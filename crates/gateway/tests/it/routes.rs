@@ -43,6 +43,7 @@ const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/samples-routes");
 
 /// Every sample. The directory holds these and its README alone.
 const ALL: &[&str] = &[
+    "gateway.400.cannot-forward.json",
     "gateway.403.relayed.json",
     "gateway.413.json",
     "gateway.429.relayed.json",
@@ -273,7 +274,13 @@ struct Gw {
 /// `main` on `servers` as written (the first with a token), `empty` with no
 /// server at all, and `other` on a server nothing listens on.
 async fn gateway_of(list: Vec<String>) -> Gw {
-    let text = format!(
+    let config = Config::parse(&config_text(list).await, test_env).unwrap();
+    gw_start(config).await
+}
+
+/// The settings text of [`gateway_of`]: its pools and their callers.
+async fn config_text(list: Vec<String>) -> String {
+    format!(
         r#"
 listen = "127.0.0.1:0"
 records = "/dev/null"
@@ -301,15 +308,21 @@ key_env = "EMPTY"
 "#,
         list.join(", "),
         closed().await
-    );
-    let config = Config::parse(&text, |v| match v {
+    )
+}
+
+fn test_env(var: &str) -> Option<String> {
+    match var {
         "KEY" => Some(KEY.into()),
         "OTHER" => Some(OTHER_POOL_KEY.into()),
         "EMPTY" => Some(EMPTY_KEY.into()),
         "TOKEN" => Some(TOKEN.into()),
         _ => None,
-    })
-    .unwrap();
+    }
+}
+
+/// The spawn of [`gateway_of`], for a config made another way.
+async fn gw_start(config: Config) -> Gw {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::unbounded_channel();
@@ -701,11 +714,45 @@ async fn a_server_that_never_sends_a_head_answers_as_it_does() {
     // The head limit is 30 seconds of the runtime's clock, which runs
     // fast here: the call, the stalled server and the test are the only
     // work the paused runtime has, so the clock reaches the limit while
-    // all three wait.
+    // all three wait. While the connect is still pending the nearest
+    // timer is the connector's `CONNECT` of 5 s, not this one: under
+    // heavy load the clock could jump to it first, and the test fails
+    // loudly then, not wrongly.
     let addr = stalled().await;
     let gw = gateway_at(&[(&format!("http://{}/v1", addr), None)]).await;
     check(
         "gateway.head-timeout.json",
+        &ask(
+            &gw,
+            "POST",
+            "/main/v1/chat/completions",
+            Some(KEY),
+            &[],
+            CHAT,
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_server_url_a_parse_refused_answers_the_400() {
+    // `Config::parse` refuses a URL a request cannot be made with
+    // (#2119). Set one on a parsed config to reach the backstop arm:
+    // the caller gets the 400 and the connection task stands.
+    let mut config = Config::parse(
+        &config_text(vec![
+            "{ url = \"http://192.0.2.7:8080/v1\", token_env = \"TOKEN\" }".into(),
+        ])
+        .await,
+        test_env,
+    )
+    .unwrap();
+    config.pools.get_mut("main").unwrap().servers[0]
+        .url
+        .push('<');
+    let gw = gw_start(config).await;
+    check(
+        "gateway.400.cannot-forward.json",
         &ask(
             &gw,
             "POST",

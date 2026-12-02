@@ -149,6 +149,18 @@ fn server_urls() {
     ] {
         refused(("https://llm.example/v1/", bad), "not an http(s) URL");
     }
+    // Admitted by `is_server_url`, refused by hyper's Uri: a forwarded
+    // call to one of these fails at the request builder (#2119).
+    for bad in [
+        "https://llm.example/v1<",
+        "https://llm.example/v1>",
+        "https://llm.example/v1`",
+    ] {
+        refused(
+            ("https://llm.example/v1/", bad),
+            "not a URL a request can be made with",
+        );
+    }
 }
 
 #[test]

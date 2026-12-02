@@ -7,6 +7,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 Changes since v2.0.0-rc.1.
 
 - `industry-millwright` now reads the whole environment through the one reader before a verb runs: a variable whose name starts with `MW_` and whose name or value is not UTF-8 stops every verb with exit 78, naming it and never printing its value. Before, the verbs that read their settings one at a time (`reserved`, `pseudonym`, `mem`, `file-issue`, `audit-agent`'s own reads, and the site verbs' API root) read such a setting as unset and ran on. `file-issue` in an audit's agent with such a `MW_AUDIT` now stops with 78, where the audit read as unset and the write was filed; with `MW_AUDIT` set it refuses the write with 77 as before (IND-G10 A7, #2013).
+- The gateway config refuses a model server URL a request cannot be made with (a path holding `<`, `>` or a backtick), with exit 78 and a why; a call whose request the builder refuses answers the 400 `cannot forward this request` instead of panicking the connection task (#2119).
 
 ## v2.0.0-rc.1 (2026-11-30)
 
