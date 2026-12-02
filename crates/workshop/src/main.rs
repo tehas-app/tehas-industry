@@ -1023,6 +1023,7 @@ async fn serve(s: Serve) -> ExitCode {
     if let Some(o) = r.obeya {
         app.obeya_with(o);
         tokio::spawn(Arc::clone(&app).keep_fragments());
+        tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
     // Each factory's ticket pages read and press through tehas's ports, on
     // a site of its repository; the people signed in are held once for all.

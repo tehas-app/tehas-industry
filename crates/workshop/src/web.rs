@@ -71,6 +71,7 @@ mod obeya;
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
+mod view_lists;
 /// What the ticket pages ask of the board, the key a person's token is
 /// held under, and what a page says of an outcome: the tests build their
 /// fake sites and their expectations by them.
@@ -333,6 +334,9 @@ pub struct App {
     /// Each factory's last failed ask of Obeya, by its kind, so a poll that
     /// keeps failing the same way is logged once.
     fragment_faults: Mutex<BTreeMap<String, String>>,
+    /// Each part's last good view list, which the list poll keeps until
+    /// the shell (#2098) draws views from it.
+    view_lists: view_lists::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -1053,6 +1057,7 @@ impl App {
             report_site: OnceLock::new(),
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
+            view_lists: view_lists::Kept::default(),
             tickets: OnceLock::new(),
             sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),

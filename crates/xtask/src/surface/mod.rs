@@ -995,7 +995,11 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         }
     }
     let arm = code.function(PROXY, "h_forward")?;
-    if calls(arm.block, "bearer") {
+    // The pool's server-key call shares the name `bearer`, so the name
+    // alone proves nothing: the entry is the caller-key check, and that
+    // is the lookup of the caller from the key. Without it the handler
+    // answers with no caller and the header line would be a lie.
+    if calls(arm.block, "bearer") && calls(arm.block, "caller") {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1058,6 +1062,10 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     Ok(())
 }
 
+/// Whether `block` calls something named `name`: the name is the last
+/// segment of a path callee (`site::bearer`) or the method of a call
+/// written on its receiver (`config.caller`), and the reader asks for
+/// either.
 fn calls(block: &syn::Block, name: &str) -> bool {
     struct V<'n>(&'n str, bool);
     impl<'a> Visit<'a> for V<'_> {
@@ -1068,6 +1076,13 @@ fn calls(block: &syn::Block, name: &str) -> bool {
                 self.1 = true;
             }
             syn::visit::visit_expr_call(self, c);
+        }
+
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if c.method == self.0 {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
         }
     }
     let mut v = V(name, false);
