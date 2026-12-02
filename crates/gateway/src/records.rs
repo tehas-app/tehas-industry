@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
+use crate::gaps::{self, Event, Gap};
 use crate::usage::Usage;
 
 /// One line of the records file. The fields with `serde(default)` are
@@ -135,9 +136,11 @@ pub struct Health {
     /// Records lost since the failure began, past [`HELD`]. A lost record's
     /// request was answered, so its tokens are spent and counted nowhere.
     pub lost: u64,
-    /// Every gap in the records not yet reconciled, oldest first.
+    /// Every gap in the records not yet reconciled, oldest first: records
+    /// lost, kept past the failure and a restart until a person says what
+    /// they cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gaps: Vec<crate::gaps::Gap>,
+    pub gaps: Vec<Gap>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -173,6 +176,11 @@ impl Watch {
 /// when it begins, again every [`SAY_AGAIN`] while it lasts with what it
 /// holds and has lost, and the first write that works again says so.
 /// `watch` holds the same for `live.json`.
+///
+/// The first record lost opens a gap and the first write that works again
+/// closes it, each a line of `gaps.jsonl` beside `path` (`gaps`). The gaps
+/// not yet reconciled are read back at the start, and while there are any
+/// the file is read again each `retry` to let go of those reconciled.
 ///
 /// A file that cannot be rotated keeps taking records up to twice `max`, and
 /// past that a record is held rather than the disk filled.
@@ -231,8 +239,13 @@ pub async fn write_saying(
     clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     exists: impl Fn(&Path) -> bool + Send + Sync + 'static,
 ) {
+    let gaps_path = gaps::path(path);
     let mut out = Out {
         path,
+        gaps_path: gaps_path.clone(),
+        gaps: Vec::new(),
+        unsaved: Vec::new(),
+        gaps_said: None,
         max,
         file: None,
         size: 0,
@@ -248,15 +261,17 @@ pub async fn write_saying(
         clock: Box::new(clock),
         exists: Box::new(exists),
     };
+    out.start_gaps();
     out.reopen().await;
     loop {
-        let next = if out.held.is_empty() && out.failing.is_none() {
+        let next = if out.held.is_empty() && out.failing.is_none() && out.gaps.is_empty() {
             records.recv().await
         } else {
             match tokio::time::timeout(saying.retry, records.recv()).await {
                 Ok(next) => next,
                 Err(_) => {
                     out.flush().await;
+                    out.tend_gaps();
                     handled();
                     continue;
                 }
@@ -267,7 +282,7 @@ pub async fn write_saying(
         line.push(b'\n');
         if out.held.len() >= HELD {
             out.held.pop_front();
-            out.lost = out.lost.saturating_add(1);
+            out.lose();
         }
         out.held.push_back(line);
         out.flush().await;
@@ -278,6 +293,15 @@ pub async fn write_saying(
 /// The records file being written, and what has been said of its failure.
 struct Out<'a, S: FnMut(&str)> {
     path: &'a Path,
+    /// `gaps.jsonl` beside the records.
+    gaps_path: std::path::PathBuf,
+    /// The gaps not yet reconciled, as [`Health`] shows them.
+    gaps: Vec<Gap>,
+    /// Lines of `gaps.jsonl` not yet written, oldest first: the disk that
+    /// loses records may lose these too.
+    unsaved: Vec<Event>,
+    /// When a failure to write `gaps.jsonl` was last said.
+    gaps_said: Option<Instant>,
     /// The size past which the file is rotated.
     max: u64,
     file: Option<tokio::fs::File>,
@@ -418,6 +442,10 @@ impl<S: FnMut(&str)> Out<'_, S> {
     /// Every held record written, `wrote` when any was: a failure that was
     /// said is said to be over.
     fn written(&mut self, wrote: bool) {
+        if self.lost > 0 {
+            self.close_gap();
+        }
+        self.save();
         if self.failing.take().is_some() {
             (self.say)(&format!(
                 "writing {} again: {} lost since {}",
@@ -429,12 +457,123 @@ impl<S: FnMut(&str)> Out<'_, S> {
         self.lost = 0;
         self.said = None;
         let now = wrote.then(|| stamp((self.clock)()));
+        let gaps = self.gaps.clone();
         self.watch.set(|h| {
             *h = Health {
                 written: now.or(h.written.take()),
+                gaps,
                 ..Health::default()
             }
         });
+    }
+
+    /// The gaps `gaps.jsonl` holds not yet reconciled. One left open by a
+    /// gateway that stopped is closed now: what it lost after its last
+    /// line is not known.
+    fn start_gaps(&mut self) {
+        match gaps::read(&self.gaps_path) {
+            Ok(book) => self.gaps = book.unreconciled(),
+            Err(e) => (self.say)(&format!("cannot read the gaps: {e}")),
+        }
+        let open: Vec<Gap> = self
+            .gaps
+            .iter()
+            .filter(|g| g.to.is_none())
+            .cloned()
+            .collect();
+        if !open.is_empty() {
+            let to = stamp((self.clock)());
+            for gap in &mut self.gaps {
+                if gap.to.is_none() {
+                    gap.to = Some(to.clone());
+                }
+            }
+            for g in open {
+                self.unsaved.push(Event::Closed {
+                    from: g.from,
+                    to: to.clone(),
+                    lost: g.lost,
+                });
+            }
+            self.save();
+        }
+        let gaps = self.gaps.clone();
+        self.watch.set(|h| h.gaps = gaps);
+    }
+
+    /// One more record lost: the first opens a gap from when the failure
+    /// began.
+    fn lose(&mut self) {
+        self.lost = self.lost.saturating_add(1);
+        match self.gaps.last_mut() {
+            Some(gap) if gap.to.is_none() => gap.lost = self.lost,
+            _ => {
+                let from = stamp(self.since);
+                self.gaps.push(Gap {
+                    from: from.clone(),
+                    to: None,
+                    lost: self.lost,
+                });
+                self.unsaved.push(Event::Opened {
+                    from,
+                    lost: self.lost,
+                });
+                self.save();
+            }
+        }
+        let (gaps, lost) = (self.gaps.clone(), self.lost);
+        self.watch.set(|h| {
+            h.gaps = gaps;
+            h.lost = lost;
+        });
+    }
+
+    /// Writing works again: the open gap ends now.
+    fn close_gap(&mut self) {
+        let to = stamp((self.clock)());
+        if let Some(gap) = self.gaps.last_mut().filter(|g| g.to.is_none()) {
+            gap.to = Some(to.clone());
+            gap.lost = self.lost;
+            self.unsaved.push(Event::Closed {
+                from: gap.from.clone(),
+                to,
+                lost: self.lost,
+            });
+        }
+    }
+
+    /// Write the lines of `gaps.jsonl` not yet written, oldest first, until
+    /// one fails. A failure is said once each `again`.
+    fn save(&mut self) {
+        while let Some(event) = self.unsaved.first() {
+            if let Err(e) = gaps::append(&self.gaps_path, event) {
+                if due(self.gaps_said, self.again) {
+                    (self.say)(&format!("cannot write {}: {e}", self.gaps_path.display()));
+                    self.gaps_said = Some(Instant::now());
+                }
+                return;
+            }
+            self.unsaved.remove(0);
+        }
+        self.gaps_said = None;
+    }
+
+    /// With no record coming: write what is unsaved, and let go of the
+    /// gaps a person has reconciled since.
+    fn tend_gaps(&mut self) {
+        self.save();
+        if self.gaps.is_empty() {
+            return;
+        }
+        let Ok(book) = gaps::read(&self.gaps_path) else {
+            return;
+        };
+        let before = self.gaps.len();
+        self.gaps.retain(|g| !book.reconciled(&g.from));
+        if self.gaps.len() != before {
+            let gaps = self.gaps.clone();
+            self.watch.set(|h| h.gaps = gaps);
+        }
     }
 
     /// Say `what` when the failure begins, and again each `again` while it
@@ -482,7 +621,7 @@ fn records(n: u64) -> String {
     }
 }
 
-fn stamp(at: DateTime<Utc>) -> String {
+pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 

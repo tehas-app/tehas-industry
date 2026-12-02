@@ -2073,7 +2073,8 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     let [gap] = &health.gaps[..] else {
         panic!("one gap: {health:?}")
     };
-    assert_eq!((gap.from.as_str(), gap.lost), (since.as_str(), 2));
+    // The record that cleared the way came while all were held: one more lost.
+    assert_eq!((gap.from.as_str(), gap.lost), (since.as_str(), 3));
     assert!(
         gap.to.as_deref().is_some_and(|to| to > since.as_str()),
         "{gap:?}"
