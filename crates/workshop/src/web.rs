@@ -1024,11 +1024,12 @@ fn chat_asked_of_table(method: &Method, path: &str) -> bool {
 
 /// The chat and landing sites' table: health and the files the pages load
 /// (#2090, steps 1-2). Everything else stays on the dispatcher until its
-/// own step. The door asks it only for these paths; its arms check the
-/// method again, as every arm does.
+/// own step. The door asks it only for these paths and only with `GET`,
+/// as the health route says; its arms check the method again, as every
+/// arm does.
 fn site_router() -> Router<Arc<App>> {
     Router::new()
-        .route("/health", any(h_health))
+        .route("/health", get(h_health))
         .fallback(h_asset)
 }
 
@@ -2723,24 +2724,20 @@ impl App {
             if landing_asked_of_table(&method, &path) {
                 return Ok(self.ask_landing(req).await);
             }
-            return Ok(match (&method, path.as_str()) {
-                (&Method::POST, p) => match site::segments(p).as_slice() {
-                    ["factory", name, "milestones"] => {
-                        let name = (*name).to_owned();
-                        self.press_milestone(&name, req).await
+            let get = method == Method::GET;
+            let post = method == Method::POST;
+            return Ok(match site::segments(path.as_str()).as_slice() {
+                ["factory", name, "milestones"] if post => {
+                    let name = (*name).to_owned();
+                    self.press_milestone(&name, req).await
+                }
+                ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                ["factory", name, "live"] if get => {
+                    if !lock(&self.board.known).factories.contains(*name) {
+                        return Ok(not_found());
                     }
-                    _ => not_found(),
-                },
-                (&Method::GET, p) => match site::segments(p).as_slice() {
-                    ["factory", name, "usage.json"] => self.factory_usage(name),
-                    ["factory", name, "live"] => {
-                        if !lock(&self.board.known).factories.contains(*name) {
-                            return Ok(not_found());
-                        }
-                        Arc::clone(&self).live_stream(Some((*name).to_owned()))
-                    }
-                    _ => not_found(),
-                },
+                    Arc::clone(&self).live_stream(Some((*name).to_owned()))
+                }
                 _ => not_found(),
             });
         }
