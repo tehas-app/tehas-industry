@@ -222,7 +222,14 @@ impl Gateway {
             };
             let uri = format!("{}/{rest}{query}", server.url);
             let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
-            let headers = out.headers_mut().expect("a new request");
+            // A URL the builder refuses, which `Config::parse` admits
+            // none of: the 400 the body arm below gives, not a panic.
+            let Some(headers) = out.headers_mut() else {
+                return Ok(refuse(
+                    StatusCode::BAD_REQUEST,
+                    "cannot forward this request",
+                ));
+            };
             copy_headers(&parts.headers, headers);
             // The usage is read from the answer, so it must not be packed.
             headers.remove(header::ACCEPT_ENCODING);
@@ -361,7 +368,9 @@ impl Gateway {
             let mut out = Request::builder()
                 .method(Method::GET)
                 .uri(format!("{}/models", server.url));
-            let h = out.headers_mut().expect("a new request");
+            let Some(h) = out.headers_mut() else {
+                return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
+            };
             copy_headers(headers, h);
             h.remove(header::ACCEPT_ENCODING);
             h.remove(header::AUTHORIZATION);
