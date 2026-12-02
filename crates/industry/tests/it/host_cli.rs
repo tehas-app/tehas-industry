@@ -183,6 +183,7 @@ fn out(reply: Reply) -> Output {
         } else {
             "failed".to_owned()
         },
+        stderr_bytes: 0,
     }
 }
 

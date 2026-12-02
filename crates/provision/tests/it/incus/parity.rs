@@ -53,6 +53,7 @@ impl Rec {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: stderr.to_owned(),
+                stderr_bytes: 0,
             }),
         ));
         self
@@ -66,6 +67,7 @@ impl Rec {
                 status: Some(status),
                 stdout: stdout.to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             }),
         ));
         self

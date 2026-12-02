@@ -346,6 +346,7 @@ impl Fake {
             } else {
                 stderr
             },
+            stderr_bytes: 0,
         }
     }
 }

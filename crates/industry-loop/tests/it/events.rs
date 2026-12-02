@@ -376,6 +376,7 @@ fn failed_output(status: i32, stderr: &str) -> factory_api::factory::Output {
         status: Some(status),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -384,6 +385,7 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
         status: Some(0),
         stdout: text.as_bytes().to_vec(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 

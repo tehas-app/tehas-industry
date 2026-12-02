@@ -36,6 +36,7 @@ impl Fake {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             },
         }
     }
@@ -315,6 +316,7 @@ fn an_answer_of_a_kind_industry_does_not_know_reads() {
         status: Some(0),
         stdout: stdout.into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     };
     for printed in [made_up(serde_json::json!(null)), word] {
         let e = ask(12, Choice::Retry).outcome(&out(printed)).unwrap_err();
@@ -339,6 +341,7 @@ fn each_exit_is_a_named_outcome() {
         status,
         stdout: stdout.as_bytes().to_vec(),
         stderr: "why".to_owned(),
+        stderr_bytes: 0,
     };
     let retry = ask(12, Choice::Retry);
     assert_eq!(
@@ -492,6 +495,7 @@ fn an_answer_a_plugin_gave_is_never_the_person_s() {
         status: Some(0),
         stdout: stdout.into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     };
     let retry = ask(12, Choice::Retry);
     assert!(retry.outcome(&out(PLUGIN.to_owned())).is_err());

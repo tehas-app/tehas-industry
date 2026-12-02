@@ -686,6 +686,7 @@ fn last_error(
         status: r.status.code(),
         stdout: Vec::new(),
         stderr: first_line(r.last_line.unwrap_or_default().as_bytes()),
+        stderr_bytes: 0,
     })
     .map_err(|f| match f.last_line.as_deref() {
         Some(said) => {
@@ -1274,6 +1275,7 @@ fn to_output(r: bounded::Ran) -> Output {
         status: r.status.code(),
         stdout: r.stdout,
         stderr: first_line(&r.stderr),
+        stderr_bytes: r.stderr.len(),
     }
 }
 

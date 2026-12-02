@@ -51,6 +51,7 @@ impl Transport for Wedged {
             status: Some(status),
             stdout: Vec::new(),
             stderr: String::new(),
+            stderr_bytes: 0,
         })
     }
 }

@@ -310,6 +310,7 @@ impl Floor for Floors {
                     .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
                     .into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             factory_api::factory::QuestionOutcome::read(n, &out)
         })
@@ -347,6 +348,7 @@ impl Floor for Floors {
                 status: Some(0),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             ask.outcome(&out)
                 .map_err(workshop_sync::ports::AnswerFault::Failed)

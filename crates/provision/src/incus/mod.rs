@@ -279,12 +279,12 @@ impl<T: Transport> IncusMachines<T> {
                 ),
             ));
         }
-        if out.stderr.len() > cap {
+        if out.stderr_bytes > cap {
             return Err(what.unread(
                 op,
                 &format!(
                     "the guest wrote {} bytes to standard error, more than the {cap} a stream may be",
-                    out.stderr.len()
+                    out.stderr_bytes
                 ),
             ));
         }

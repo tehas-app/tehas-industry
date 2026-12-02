@@ -334,6 +334,7 @@ mod tests {
             status: Some(status),
             stdout: Vec::new(),
             stderr: stderr.to_owned(),
+            stderr_bytes: 0,
         }
     }
 

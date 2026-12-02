@@ -299,6 +299,7 @@ impl Runner for Laptop {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             }),
             _ => Err(io::Error::new(io::ErrorKind::NotFound, "not here")),
         }

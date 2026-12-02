@@ -66,6 +66,7 @@ impl Runner for Fake {
             status: Some(status),
             stdout,
             stderr: stderr.to_owned(),
+            stderr_bytes: 0,
         })
     }
 

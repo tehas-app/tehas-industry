@@ -802,6 +802,7 @@ mod guards {
                 status: Some(0),
                 stdout,
                 stderr: String::new(),
+                stderr_bytes: 0,
             })
         }
     }

@@ -42,6 +42,7 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: first_line(stderr.as_bytes()),
+        stderr_bytes: 0,
     }
 }
 
@@ -733,6 +734,7 @@ fn an_answer_is_read_whichever_way_tehas_exited() {
                 status: Some(status),
                 stdout: good.stdout,
                 stderr: String::new(),
+                stderr_bytes: 0,
             }
         };
         match answer_of(&a) {
@@ -808,6 +810,7 @@ fn an_answer_that_is_not_text_is_no_answer() {
         status: Some(0),
         stdout: vec![0xff, 0xfe, 0x00],
         stderr: String::new(),
+        stderr_bytes: 0,
     };
     match answer_of(&a) {
         Read::NoAnswer(why) => assert!(why.contains("UTF-8"), "{why}"),
@@ -864,6 +867,7 @@ fn a_refusal_shows_a_bounded_answer_even_when_the_backend_kept_it_whole() {
         status: Some(2),
         stdout: format!("first {long}\nsecond {long}").into_bytes(),
         stderr: first_line("one tehas said this\ntwo it did not".as_bytes()),
+        stderr_bytes: 0,
     };
     match answer_of(&a) {
         Read::NoAnswer(why) => {
@@ -887,6 +891,7 @@ fn a_refusal_shows_one_bounded_line_of_the_factorys_error() {
         status: Some(70),
         stdout: Vec::new(),
         stderr: first_line("tehas: no state database\nand a second line".as_bytes()),
+        stderr_bytes: 0,
     };
     match answer_of(&a) {
         Read::NoAnswer(why) => {
@@ -935,6 +940,7 @@ fn every_refusal_is_no_answer_and_keeps_what_tehas_said() {
             status: Some(64),
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.to_owned(),
+            stderr_bytes: 0,
         };
         match answer_of(&a) {
             Read::NoAnswer(why) => assert!(why.contains(kept), "{why}"),

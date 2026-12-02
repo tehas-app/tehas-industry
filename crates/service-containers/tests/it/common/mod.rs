@@ -48,6 +48,7 @@ fn out(reply: Reply) -> io::Result<Output> {
             "failed".to_owned()
         },
         stdout: reply.stdout,
+        stderr_bytes: 0,
     })
 }
 
