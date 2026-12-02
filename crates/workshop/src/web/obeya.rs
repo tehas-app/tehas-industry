@@ -1574,6 +1574,23 @@ impl App {
                     &json!({ "error": ASK_WAITS, "ask": ask }),
                 );
             }
+            // The press's own walls, asked before any claim like the
+            // ask's guard above: a press they refuse leaves no key behind.
+            if let Err(r) = self.press_local_refusal(f, &setup, number, person, &action) {
+                return *r;
+            }
+            // The cut is read once: a press GitHub took part of finishes
+            // its own ending and the state is not asked of it, and the
+            // Pending answer below is decided by this same cut.
+            let cut = match self.cut_of(f, number, login, &action) {
+                Ok(c) => c,
+                Err(r) => return *r,
+            };
+            if cut.is_none()
+                && let Err(r) = self.state_refusal(f, number, &setup, &issue, &action, login)
+            {
+                return *r;
+            }
             match self.store.claim(f, number, login, key, now()) {
                 // The comment was posted: its own address answers, and
                 // GitHub is not pressed again.
@@ -1583,10 +1600,9 @@ impl App {
                 // A press of this key ended without a url: only the press
                 // GitHub took part of may be finished, never a comment
                 // posted twice.
-                Ok(CommentKey::Pending) => match self.cut_of(f, number, login, &action) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => return *refuse(StatusCode::CONFLICT, KEY_ON_WAY),
-                    Err(r) => return *r,
+                Ok(CommentKey::Pending) => match cut {
+                    Some(_) => {}
+                    None => return *refuse(StatusCode::CONFLICT, KEY_ON_WAY),
                 },
                 Ok(CommentKey::Claimed) => {}
                 Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
