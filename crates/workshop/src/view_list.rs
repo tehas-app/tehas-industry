@@ -209,17 +209,9 @@ mod tests {
     const SCHEMA: &str = include_str!("../../../api/view-list.schema.json");
     const SAMPLE: &str = include_str!("../../../api/view-list.sample.json");
 
-    fn sample() -> Value {
-        serde_json::from_str(SAMPLE).expect("sample")
-    }
-
-    fn read_sample(v: Value) -> Result<super::Read, Refused> {
-        read(serde_json::to_vec(&v).unwrap().as_slice())
-    }
-
     #[test]
     fn the_sample_is_valid() {
-        let v = sample();
+        let v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         let schema = serde_json::from_str::<Value>(SCHEMA).expect("schema");
         let errors = check(&schema, &v);
         assert!(errors.is_empty(), "{}", errors.join("\n"));
@@ -233,23 +225,23 @@ mod tests {
     fn the_schema_refuses_what_is_not_the_list() {
         let schema = serde_json::from_str::<Value>(SCHEMA).expect("schema");
 
-        let mut extra = sample();
+        let mut extra = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         extra["views"][0]["new"] = Value::Bool(true);
         assert!(!check(&schema, &extra).is_empty(), "extra passed");
 
-        let mut other = sample();
+        let mut other = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         other["list"] = 2.into();
         assert!(!check(&schema, &other).is_empty(), "other passed");
 
-        let mut lacks = sample();
+        let mut lacks = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         lacks["views"][0].as_object_mut().unwrap().remove("for");
         assert!(!check(&schema, &lacks).is_empty(), "lacks passed");
 
-        let mut kind = sample();
+        let mut kind = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         kind["views"][0]["place"]["kind"] = "sidebar".into();
         assert!(!check(&schema, &kind).is_empty(), "kind passed");
 
-        let mut audience = sample();
+        let mut audience = serde_json::from_str::<Value>(SAMPLE).expect("sample");
         audience["views"][0]["for"] = "everyone signed in".into();
         assert!(!check(&schema, &audience).is_empty(), "audience passed");
     }
@@ -263,17 +255,21 @@ mod tests {
         assert_eq!(list.views[0].place.kind, PlaceKind::FactoryTab);
         assert_eq!(list.views[0].source.kind, SourceKind::Surface);
         assert_eq!(list.views[0].audience, Audience::RepositoryReaders);
-        assert_eq!(serde_json::to_value(&list).unwrap(), sample());
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            serde_json::from_str::<Value>(SAMPLE).expect("sample")
+        );
     }
 
     /// A list of another version is refused whole, typed, not guessed.
     #[test]
     fn a_list_of_another_version_is_refused_whole() {
         for other in [0, 2] {
-            let mut v = sample();
+            let mut v = serde_json::from_str::<Value>(SAMPLE).expect("sample");
             v["list"] = other.into();
+            let body = serde_json::to_vec(&v).unwrap();
             assert!(
-                matches!(read_sample(v), Err(Refused::Version(got)) if got == other),
+                matches!(read(&body), Err(Refused::Version(got)) if got == other),
                 "list {other} read"
             );
         }
@@ -287,8 +283,9 @@ mod tests {
     /// them - is left out and said, and the rest of the list is kept.
     #[test]
     fn a_bad_view_is_left_out_and_the_rest_is_kept() {
-        let good = || sample()["views"][0].clone();
-        let mut v = sample();
+        let sample = serde_json::from_str::<Value>(SAMPLE).expect("sample");
+        let good = || sample["views"][0].clone();
+        let mut v = sample.clone();
         let mut bad_kind = good();
         bad_kind["id"] = "bad-kind".into();
         bad_kind["place"] = json!({"kind": "sidebar", "order": 1});
@@ -304,7 +301,8 @@ mod tests {
         let mut second = good();
         second["id"] = "second".into();
         v["views"] = json!([bad_kind, bad_for, names_core, unnamed, good(), second]);
-        let read = read_sample(v).expect("the list reads");
+        let body = serde_json::to_vec(&v).unwrap();
+        let read = read(&body).expect("the list reads");
         assert_eq!(read.list.views.len(), 2, "kept: {:?}", read.list.views);
         assert_eq!(read.list.views[0].id, "room");
         assert_eq!(read.list.views[1].id, "second");
