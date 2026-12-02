@@ -952,6 +952,15 @@ factory's files itself.
 **`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.** Run
 `tehas update --pending` as the factory's user, then `create` again.
 
+**A factory gave back a slot, and another factory waits a turn or two
+for it.** The log says `<name>: limit held at N: <other>'s limit not yet
+expired`. A limit sent to a factory may last its `--for` and one loop
+period more, up to two minutes, so the loop counts it against the pool's
+ceiling until then, even after a lower limit has been taken. It keeps the
+pool under its ceiling. Wait: the slot is given once that limit expires.
+In the same way, for two minutes after the loop starts, no factory in a
+pool is given more while a factory of that pool cannot be read.
+
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every
 call of the pool. Set the key right with `industry secrets set`.
