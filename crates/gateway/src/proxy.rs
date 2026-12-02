@@ -32,6 +32,7 @@ use tokio::sync::mpsc;
 use tower_service::Service;
 
 use crate::config::{Caller, Config, Server};
+use crate::limit;
 use crate::live::{InFlight, Open};
 use crate::records::{Record, Tokens, Unread};
 use crate::usage::{self, Events, Usage};
@@ -162,9 +163,9 @@ fn static_router() -> Router<Arc<Gateway>> {
 }
 
 /// One request on a pool's `/v1` path: the pool, the caller's key, then
-/// the model servers. The body limit, the records and the relay loop
-/// stay as they were; the follow-up pieces take the limit to a layer
-/// and the relay to the table's own call shape.
+/// the model servers. The body limit is the `limit` layer's own; the
+/// records and the relay loop stay as they were, and the follow-up
+/// piece takes the relay to the table's own call shape.
 async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response<Out> {
     // The table admits the shape; `split` says whether it is one, so the
     // one case the matcher lets through that `split` does not, an empty
@@ -193,14 +194,9 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
         .flatten();
 
     let (parts, body) = req.into_parts();
-    let body = match Limited::new(body, BODY_MAX).collect().await {
-        Ok(b) => b.to_bytes(),
-        Err(_) => {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request too large or cut off",
-            );
-        }
+    let body = match limit::bounded(body).await {
+        Ok(b) => b,
+        Err(words) => return refuse(StatusCode::PAYLOAD_TOO_LARGE, words),
     };
     let prepared = usage::prepare(&body);
     if pool.servers.is_empty() {

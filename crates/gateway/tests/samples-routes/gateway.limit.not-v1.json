@@ -1,0 +1,14 @@
+{
+  "status": 404,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "not a pool's /v1 path",
+      "type": "gateway"
+    }
+  }
+}
