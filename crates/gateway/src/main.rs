@@ -121,6 +121,12 @@ async fn main() -> ExitCode {
         eprintln!("records: cannot open {}: {e}", config.records.display());
         return ExitCode::from(78);
     }
+    // And the gaps file beside them: a gap that could not be kept would be
+    // lost.
+    if let Err(e) = gateway::records::prepare_gaps(&config.records) {
+        eprintln!("records: {e}");
+        return ExitCode::from(78);
+    }
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
         Ok(l) => l,
         Err(e) => {

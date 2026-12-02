@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use crate::gaps::{self, Event};
 /// The gaps in the records (`gaps.jsonl`), for `Health` and for the readers
 /// and the person who reconciles them.
-pub use crate::gaps::{Gap, Refusal, read_gaps, reconcile};
+pub use crate::gaps::{Gap, Refusal, prepare_gaps, read_gaps, reconcile};
 use crate::usage::Usage;
 
 /// One line of the records file. The fields with `serde(default)` are
@@ -245,10 +245,8 @@ pub async fn write_saying(
     clock: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     exists: impl Fn(&Path) -> bool + Send + Sync + 'static,
 ) {
-    let gaps_path = gaps::path(path);
     let mut out = Out {
         path,
-        gaps_path: gaps_path.clone(),
         book: gaps::Book::default(),
         gaps_read: false,
         unsaved: Vec::new(),
@@ -308,8 +306,6 @@ pub async fn write_saying(
 /// The records file being written, and what has been said of its failure.
 struct Out<'a, S: FnMut(&str)> {
     path: &'a Path,
-    /// `gaps.jsonl` beside the records.
-    gaps_path: std::path::PathBuf,
     /// The gaps as `gaps.jsonl` holds them, with the lines not yet written.
     book: gaps::Book,
     /// Whether `gaps.jsonl` has been read since the start. Until it is, it
@@ -524,12 +520,12 @@ impl<S: FnMut(&str)> Out<'_, S> {
             .find(|g| g.to.is_none())
     }
 
-    /// Read `gaps.jsonl`. One left open by a gateway that stopped is closed
-    /// now: what it lost after its last line is not known. A file that does
-    /// not read is said, and read again each `retry` until it does; the
-    /// loop holds the budgets while it does not.
+    /// Read `gaps.jsonl`, made first if it is missing. One left open by a
+    /// gateway that stopped is closed now: what it lost after its last line
+    /// is not known. A file that does not read is said, and read again each
+    /// `retry` until it does; the loop holds the budgets while it does not.
     fn start_gaps(&mut self) {
-        let book = match gaps::read(&self.gaps_path) {
+        let book = match gaps::prepare_gaps(self.path).and_then(|()| gaps::read(self.path)) {
             Ok(book) => book,
             Err(e) => {
                 if due(self.gaps_said, self.again) {
@@ -614,9 +610,9 @@ impl<S: FnMut(&str)> Out<'_, S> {
             return;
         }
         while let Some(event) = self.unsaved.first() {
-            if let Err(e) = gaps::append(&self.gaps_path, event) {
+            if let Err(e) = gaps::append(self.path, event) {
                 if due(self.gaps_said, self.again) {
-                    (self.say)(&format!("cannot write {}: {e}", self.gaps_path.display()));
+                    (self.say)(&format!("cannot write the gaps: {e}"));
                     self.gaps_said = Some(Instant::now());
                 }
                 return;
@@ -637,7 +633,7 @@ impl<S: FnMut(&str)> Out<'_, S> {
         if self.book.unreconciled().is_empty() {
             return;
         }
-        let Ok(mut book) = gaps::read(&self.gaps_path) else {
+        let Ok(mut book) = gaps::read(self.path) else {
             return;
         };
         for event in &self.unsaved {

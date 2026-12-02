@@ -148,7 +148,7 @@ impl Book {
     }
 }
 
-pub(crate) fn path(records: &Path) -> PathBuf {
+fn path(records: &Path) -> PathBuf {
     records.with_file_name(FILE)
 }
 
@@ -174,9 +174,10 @@ fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
     Ok(book)
 }
 
-/// The file at `path`, read under its lock. None there is no gap. A lock not
-/// won within [`LOCK_WAIT`] is a failure.
-pub(crate) fn read(path: &Path) -> Result<Book, String> {
+/// The gaps file beside `records`, read under its lock. None there is no
+/// gap. A lock not won within [`LOCK_WAIT`] is a failure.
+pub(crate) fn read(records: &Path) -> Result<Book, String> {
+    let path = &path(records);
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
@@ -253,15 +254,39 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
     }
 }
 
-/// Append `event` to the file at `path`, under its lock.
-pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
-    let _lock = lock(path, false).map_err(std::io::Error::other)?;
-    let mut file = std::fs::OpenOptions::new()
+/// Append `event` to the gaps file beside `records`, under its lock. The
+/// file is made when the gateway starts (`prepare_gaps`): one gone since is
+/// a failure, not made again empty.
+pub(crate) fn append(records: &Path, event: &Event) -> Result<(), String> {
+    let path = &path(records);
+    let _lock = lock(path, false)?;
+    std::fs::OpenOptions::new()
         .read(true)
         .append(true)
+        .open(path)
+        .and_then(|mut file| put(&mut file, event))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Make the gaps file beside `records`, and its lock file, 0600, where they
+/// are missing, so a first gap only appends. The gateway does this before
+/// it listens and refuses to start when it cannot.
+pub fn prepare_gaps(records: &Path) -> Result<(), String> {
+    let path = path(records);
+    std::fs::OpenOptions::new()
+        .append(true)
         .create(true)
-        .open(path)?;
-    put(&mut file, event)
+        .open(&path)
+        .map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    let at = lock_path(&path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&at)
+        .map_err(|e| format!("cannot make {}: {e}", at.display()))?;
+    Ok(())
 }
 
 /// The gaps beside `records` that hold or held a budget, oldest first, each
@@ -269,7 +294,7 @@ pub(crate) fn append(path: &Path, event: &Event) -> std::io::Result<()> {
 /// reconciled. One closed with nothing lost is not among them. The loop
 /// reads them here, not only from `live.json`.
 pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
-    Ok(read(&path(records))?
+    Ok(read(records)?
         .0
         .into_iter()
         .filter(|(g, done)| done.is_some() || waits(g))
