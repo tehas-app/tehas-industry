@@ -447,14 +447,17 @@ impl ApiCall {
 async fn api_call<M>(
     app: &Arc<App<M>>,
     req: AxumRequest,
-) -> Result<(ApiCall, &Site), Response<Out>> {
+) -> Result<(ApiCall, &Site), Box<Response<Out>>> {
     let path = req.uri().path().to_owned();
     let parts = site::segments(&path);
     let Some(factory) = parts.get(1).copied() else {
-        return Err(page_gone());
+        return Err(Box::new(page_gone()));
     };
     let Some(site) = app.sites.get(factory) else {
-        return Err(error(StatusCode::NOT_FOUND, "There is no wizard here."));
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "There is no wizard here.",
+        )));
     };
     let method = req.method().clone();
     let query = req.uri().query().unwrap_or("").to_owned();
@@ -466,7 +469,7 @@ async fn api_call<M>(
     let body = if method == Method::POST {
         match read_body(req.into_body()).await {
             Ok(v) => v,
-            Err(r) => return Err(*r),
+            Err(r) => return Err(r),
         }
     } else {
         json!({})
@@ -498,7 +501,7 @@ async fn h_api<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     Arc::clone(&app).api(&ac.call(site)).await
 }
@@ -514,7 +517,7 @@ async fn h_draft<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = ac.draft_id() else {
         return Arc::clone(&app).api(&ac.call(site)).await;
@@ -526,7 +529,7 @@ async fn h_draft<M: Model + 'static>(
     };
     let row = match app.draft_row(id, &call, &person) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match ac.method {
         Method::GET => Arc::clone(&app).show(&call, &row),
@@ -557,7 +560,7 @@ async fn h_say<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = ac.draft_id() else {
         return Arc::clone(&app).api(&ac.call(site)).await;
@@ -569,7 +572,7 @@ async fn h_say<M: Model + 'static>(
     };
     let row = match app.draft_row(id, &call, &person) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if ac.method != Method::POST {
         return error(StatusCode::NOT_FOUND, "There is no such call.");
@@ -585,7 +588,7 @@ async fn h_change<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = ac.draft_id() else {
         return Arc::clone(&app).api(&ac.call(site)).await;
@@ -597,7 +600,7 @@ async fn h_change<M: Model + 'static>(
     };
     let row = match app.draft_row(id, &call, &person) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if ac.method != Method::POST {
         return error(StatusCode::NOT_FOUND, "There is no such call.");
@@ -613,7 +616,7 @@ async fn h_keep<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = ac.draft_id() else {
         return Arc::clone(&app).api(&ac.call(site)).await;
@@ -625,7 +628,7 @@ async fn h_keep<M: Model + 'static>(
     };
     let row = match app.draft_row(id, &call, &person) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if ac.method != Method::POST {
         return error(StatusCode::NOT_FOUND, "There is no such call.");
@@ -644,7 +647,7 @@ async fn h_file<M: Model + 'static>(
 ) -> Response<Out> {
     let (ac, site) = match api_call(&app, req).await {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let Some(id) = ac.draft_id() else {
         return Arc::clone(&app).api(&ac.call(site)).await;
@@ -656,7 +659,7 @@ async fn h_file<M: Model + 'static>(
     };
     let row = match app.draft_row(id, &call, &person) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if ac.method != Method::POST {
         return error(StatusCode::NOT_FOUND, "There is no such call.");
@@ -893,10 +896,10 @@ impl<M: Model + 'static> App<M> {
         id: i64,
         c: &Call<'_>,
         person: &Person,
-    ) -> Result<DraftRow, Response<Out>> {
+    ) -> Result<DraftRow, Box<Response<Out>>> {
         match self.store.owned(id, c.factory, &person.login).transpose() {
-            None => Err(no_draft()),
-            Some(Err(e)) => Err(broken(&e)),
+            None => Err(Box::new(no_draft())),
+            Some(Err(e)) => Err(Box::new(broken(&e))),
             Some(Ok(r)) => Ok(r),
         }
     }
@@ -921,7 +924,7 @@ impl<M: Model + 'static> App<M> {
                 };
                 let row = match self.draft_row(id, c, &person) {
                     Ok(r) => r,
-                    Err(r) => return r,
+                    Err(r) => return *r,
                 };
                 match (m, more) {
                     (&Method::GET, []) => Arc::clone(&self).show(c, &row),
