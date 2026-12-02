@@ -467,7 +467,7 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
     .unwrap();
     let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
     let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
-    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at, &[]).unwrap();
+    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at, &[], None).unwrap();
     live("");
     let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
     assert!(!held(&log), "1 + 998 is under 1000: {log:?}");
@@ -571,7 +571,7 @@ async fn a_gap_the_loop_saw_lifts_once_it_is_reconciled() {
     std::fs::write(&gaps, &lines).unwrap();
     let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
     let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
-    gateway::records::reconcile(&records, start, 10, "ann", at, &[]).unwrap();
+    gateway::records::reconcile(&records, start, 10, "ann", at, &[], None).unwrap();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
     assert!(!budget_held(&m, "spent"), "{log:?}");
     assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
@@ -722,7 +722,7 @@ async fn an_older_gateway_lifts_only_on_a_gap_in_the_file() {
     std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 2)).unwrap();
     let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
     let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
-    gateway::records::reconcile(&records, from, 10, "ann", at, &[]).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
     live(T + 60, r#"{"lost":0}"#);
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
     assert!(!budget_held(&m, "spent"), "{log:?}");
@@ -800,7 +800,7 @@ async fn a_failure_written_as_a_gap_lifts_once_the_gap_is_in_the_file() {
 
     let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
     let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
-    gateway::records::reconcile(&records, from, 10, "ann", at, &[]).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
     live(
         T + 60,
         &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
@@ -833,9 +833,16 @@ async fn a_latch_a_person_reconciles_lets_the_budgets_go() {
 
     let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
     let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
-    let gap =
-        gateway::records::reconcile(&records, from, BUDGET_TOKENS - 2, "ann", at, &m.saved.gaps)
-            .unwrap();
+    let gap = gateway::records::reconcile(
+        &records,
+        from,
+        BUDGET_TOKENS - 2,
+        "ann",
+        at,
+        &m.saved.gaps,
+        None,
+    )
+    .unwrap();
     assert!(gap.stopped, "{gap:?}");
     live(
         T + 60,
@@ -982,7 +989,7 @@ async fn a_stale_latch_holds_until_a_person_reconciles_it() {
 
     let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
     let now = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
-    gateway::records::reconcile(&records, from, 10, "ann", now, &m.saved.gaps).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", now, &m.saved.gaps, None).unwrap();
     live(
         T + 60,
         &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),

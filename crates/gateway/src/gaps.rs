@@ -327,7 +327,10 @@ pub fn read_gaps(records: &Path) -> Result<Option<Kept>, String> {
 /// of them that begins at `from`, where the file has no gap that does, is a
 /// gap the file lost or never got: it is written, closed and stopped, with
 /// its reconcile, in one write. An open one, the loop's latch, ends at
-/// `at` (issue #2211).
+/// `at`, but not while `untrusted` says why the gateway's records are not
+/// trusted now (failing, or `live.json` stale): that gateway may still
+/// write the gap itself, and its tokens would count twice. That is
+/// [`Refusal::Open`], as for a gap still open (issue #2211).
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
@@ -335,6 +338,7 @@ pub fn reconcile(
     by: &str,
     at: DateTime<Utc>,
     held: &[Gap],
+    untrusted: Option<&str>,
 ) -> Result<Gap, Refusal> {
     let path = path(records);
     let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
@@ -367,6 +371,12 @@ pub fn reconcile(
     }
     let known = held.iter().find(|g| g.from == from);
     if let Some(known) = known.filter(|_| !book.0.iter().any(|(g, _)| g.from == from)) {
+        if let (None, Some(why)) = (&known.to, untrusted) {
+            return Err(Refusal::Open(format!(
+                "{why}: the gap from {from} is not reconciled while the gateway may still \
+                 write it; reconcile it once the gateway writes its records again"
+            )));
+        }
         let Some(file) = file.as_mut() else {
             return Err(Refusal::Failed(format!(
                 "{} is missing: the gateway makes it when it starts; start it, then reconcile again",

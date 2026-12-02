@@ -1064,7 +1064,9 @@ sudo -u industry industry usage reconcile --from <time> --tokens <n> \
 state (`loop.json`), as a gap the gateway could not write or one the file
 lost, the command writes that gap, closed and stopped, with its reconcile.
 The gateway makes `gaps.jsonl` when it starts: with the file missing the
-command exits 1, and you start the gateway first. Two gaps may
+command exits 1, and you start the gateway first. Such a gap is not
+written while `live.json` says the records fail or is old: it exits 75.
+Two gaps may
 begin in the same second, as across a restart: `--from` then names the
 oldest still waiting, and running it again reconciles the next. The
 command appends a line with the tokens, who ran it and when. Who is a
@@ -1087,8 +1089,11 @@ written unless it exits 0. Its exit statuses:
   `--from` begins no closed gap waiting to be reconciled (one already
   reconciled, or one closed with none lost, included) and none the loop
   holds.
-- 75: the gap is still open, as the gateway is still losing records. Free
-  the disk and try again once it writes again.
+- 75: the gap is still open, as the gateway is still losing records; or
+  the gap is one only the loop holds, and `live.json` says the gateway's
+  records fail or is old, so that gateway may still write the gap itself
+  and its tokens would count twice. Free the disk, start the gateway if it
+  is stopped, and try again once it writes again.
 - 1: `gaps.jsonl` cannot be read or written, is missing where the loop
   holds the gap, or its lock was held by another for over 2 seconds.
 

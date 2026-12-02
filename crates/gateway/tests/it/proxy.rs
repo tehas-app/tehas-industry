@@ -2195,7 +2195,7 @@ async fn records_lost_leave_a_gap_kept_until_it_is_reconciled() {
     let at = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
-    let done = gateway::records::reconcile(&path, from, 5_000, "ann", at, &[]).unwrap();
+    let done = gateway::records::reconcile(&path, from, 5_000, "ann", at, &[], None).unwrap();
     assert_eq!(done, gap.clone());
     for _ in 0..500 {
         caught_up_with(&mut caught_up, 1).await;
@@ -2286,6 +2286,7 @@ async fn a_stop_with_records_held_leaves_a_gap_to_reconcile() {
             "ann",
             utc("2026-11-04T09:00:00Z"),
             &[],
+            None,
         );
         assert!(done.is_ok(), "{n} held: {done:?}");
     }
@@ -2364,6 +2365,7 @@ async fn held_records_written_in_full_leave_nothing_that_holds() {
         "ann",
         utc("2026-11-04T09:00:00Z"),
         &[],
+        None,
     );
     assert!(
         matches!(again, Err(gateway::records::Refusal::NoGap(_))),
@@ -2413,6 +2415,7 @@ async fn a_reconciled_gap_leaves_the_health_under_steady_traffic() {
         "ann",
         utc("2026-11-04T09:00:00Z"),
         &[],
+        None,
     )
     .unwrap();
     steady(retry * 4).await;
@@ -2493,6 +2496,7 @@ fn a_torn_last_line_of_the_gaps_file_does_not_read() {
         "ann",
         utc("2026-11-04T09:00:00Z"),
         &[],
+        None,
     );
     assert!(
         matches!(done, Err(gateway::records::Refusal::Failed(_))),
@@ -2565,6 +2569,7 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
         "bob",
         utc("2026-11-04T09:00:00Z"),
         &[],
+        None,
     )
     .expect("the second gap waits");
     assert_eq!(
@@ -2609,6 +2614,7 @@ fn two_reconciles_of_one_gap_at_once_count_one() {
                         "ann",
                         utc("2026-11-04T09:00:00Z"),
                         &[],
+                        None,
                     )
                 })
             })
@@ -2754,7 +2760,15 @@ fn a_reconcile_of_a_gap_the_file_lacks_writes_it_with_its_reconcile() {
     ];
     let at = utc("2026-11-04T09:00:00Z");
 
-    let gap = reconcile(&path, utc(latched), 300, "ann", at, &held).unwrap();
+    // Not while the records are not trusted: the gateway may write it yet.
+    let early = reconcile(&path, utc(latched), 300, "ann", at, &held, Some("failing"));
+    assert!(
+        matches!(&early, Err(Refusal::Open(why)) if why.starts_with("failing")),
+        "{early:?}"
+    );
+    assert!(gap_events(&path).is_empty());
+
+    let gap = reconcile(&path, utc(latched), 300, "ann", at, &held, None).unwrap();
     let written = Gap {
         from: latched.to_owned(),
         to: Some("2026-11-04T09:00:00Z".to_owned()),
@@ -2763,16 +2777,24 @@ fn a_reconcile_of_a_gap_the_file_lacks_writes_it_with_its_reconcile() {
     };
     assert_eq!(gap, written);
     assert_eq!(gap_events(&path), ["closed", "reconciled"]);
-    let gap = reconcile(&path, utc(lost), 40, "ann", at, &held).unwrap();
+    let gap = reconcile(&path, utc(lost), 40, "ann", at, &held, None).unwrap();
     assert_eq!(gap, held[1]);
     assert_eq!(
         read_gaps(&path).unwrap(),
         Some(vec![(written, Some(300)), (held[1].clone(), Some(40))])
     );
 
-    let again = reconcile(&path, utc(latched), 300, "ann", at, &held);
+    let again = reconcile(&path, utc(latched), 300, "ann", at, &held, None);
     assert!(matches!(again, Err(Refusal::NoGap(_))), "{again:?}");
-    let neither = reconcile(&path, utc("2026-11-05T00:00:00Z"), 1, "ann", at, &held);
+    let neither = reconcile(
+        &path,
+        utc("2026-11-05T00:00:00Z"),
+        1,
+        "ann",
+        at,
+        &held,
+        None,
+    );
     assert!(matches!(neither, Err(Refusal::NoGap(_))), "{neither:?}");
     assert_eq!(gap_events(&path).len(), 4);
 }
@@ -2801,6 +2823,7 @@ fn a_reconcile_that_cannot_take_the_gaps_lock_fails() {
         "ann",
         utc("2026-11-04T09:00:00Z"),
         &[],
+        None,
     );
     assert!(
         matches!(&done, Err(gateway::records::Refusal::Failed(e)) if e.contains("lock")),
