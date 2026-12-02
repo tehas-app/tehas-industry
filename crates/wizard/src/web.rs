@@ -103,8 +103,9 @@ pub struct App<M> {
     /// One lock per draft, held from reading it to marking it filed, so two
     /// presses on one draft file once.
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
-    /// The page side as a route table, built on first use (#2091).
-    static_router: OnceLock<Router<Arc<App<M>>>>,
+    /// The route table, page arms and the api arm, state applied and
+    /// ready to call, built on first use (#2091).
+    static_router: OnceLock<Router<()>>,
 }
 
 /// `r` with the wizard's headers: never kept, never sniffed, no referrer,
@@ -403,6 +404,53 @@ async fn h_plain(req: AxumRequest) -> Response<Out> {
     plain(req.uri().path(), req.headers()).unwrap_or_else(page_gone)
 }
 
+/// One request on the api side: the site, the frame's session, the call.
+/// The table admits the api shape only; [`App::api`] stays the one owner
+/// of what a call is and answers, as `split` stayed the parse owner in
+/// the gateway's move. Methods are checked there, never by the table: a
+/// method no arm has answers what it always did, never a 405. The path
+/// is read with [`site::segments`], as it was in `handle`, so the
+/// spellings the matcher lets through answer what they always did.
+async fn h_api<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let path = req.uri().path().to_owned();
+    let parts = site::segments(&path);
+    let Some(factory) = parts.get(1).copied() else {
+        return page_gone();
+    };
+    let Some(site) = app.sites.get(factory) else {
+        return error(StatusCode::NOT_FOUND, "There is no wizard here.");
+    };
+    let rest: Vec<String> = parts.iter().skip(2).map(|s| (*s).to_owned()).collect();
+    let method = req.method().clone();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    let session = req
+        .headers()
+        .get(workshop::SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = if method == Method::POST {
+        match read_body(req.into_body()).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        }
+    } else {
+        json!({})
+    };
+    let call = Call {
+        factory,
+        site,
+        method: &method,
+        rest: &rest,
+        query: &query,
+        session: session.as_deref(),
+        body: &body,
+    };
+    Arc::clone(&app).api(&call).await
+}
+
 fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
     Router::new()
         .route("/health", any(h_health))
@@ -412,6 +460,9 @@ fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
         // [`crate::assets::PLAIN`] holds beyond the hashed ones.
         .route("/crates/{*rest}", any(h_plain))
         .route("/vendor/{*rest}", any(h_plain))
+        // The api side as one arm: the table says which paths are calls,
+        // `App::api` says what each one answers (#2091).
+        .route("/api/{*rest}", any(h_api))
         .fallback(|| async { page_gone() })
 }
 
@@ -539,52 +590,25 @@ impl<M: Model + 'static> App<M> {
         let method = req.method().clone();
         let path = req.uri().path().to_owned();
         let parts = site::segments(&path);
-        if let ["api", factory, rest @ ..] = parts.as_slice() {
-            let query = req.uri().query().unwrap_or("").to_owned();
-            let Some(site) = self.sites.get(*factory) else {
-                return error(StatusCode::NOT_FOUND, "There is no wizard here.");
-            };
-            let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
-            let session = req
-                .headers()
-                .get(workshop::SESSION_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let body = if method == Method::POST {
-                match read_body(req.into_body()).await {
-                    Ok(v) => v,
-                    Err(r) => return *r,
-                }
-            } else {
-                json!({})
-            };
-            let call = Call {
-                factory,
-                site,
-                method: &method,
-                rest: &rest,
-                query: &query,
-                session: session.as_deref(),
-                body: &body,
-            };
-            return Arc::clone(&self).api(&call).await;
-        }
         // A HEAD on the page side answers here, before the table: every
         // arm takes GET and gives the rest the page 404, and axum's
         // route future empties the body of any HEAD it answers at the
         // top level (its RouteFuture poll), while the kept sample pins
         // the body in-process. hyper never sent a HEAD body on the wire,
-        // so what the client sees does not change.
-        if method == Method::HEAD {
+        // so what the client sees does not change. A HEAD on the api
+        // side is an api answer, not a page answer, and goes to the
+        // table with the rest.
+        let api_shape = matches!(parts.as_slice(), ["api", _, ..]);
+        if method == Method::HEAD && !api_shape {
             return page_gone();
         }
-        // Everything that is not the api and not a HEAD answers from the
-        // route table (#2091).
+        // Everything else answers from the route table (#2091): the page
+        // arms, and every api path through one arm that hands the call
+        // to [`App::api`].
         let mut svc = self
             .static_router
-            .get_or_init(|| static_router::<M>())
-            .clone()
-            .with_state(Arc::clone(&self));
+            .get_or_init(|| static_router::<M>().with_state::<()>(Arc::clone(&self)))
+            .clone();
         let (parts, body) = req.into_parts();
         let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
         // The table is always ready, and its answer is the whole reply.
