@@ -86,6 +86,10 @@ fn act_table(catalog: &Value) -> BTreeMap<String, ActRow> {
         .as_array()
         .expect("Act branches");
     for branch in branches {
+        if branch.get("$ref").is_some() {
+            // the one copied ComponentCommon part, not a branch
+            continue;
+        }
         let event =
             &branch["if"]["properties"]["action"]["properties"]["event"]["properties"]["name"];
         let name = event["const"]
@@ -220,17 +224,21 @@ fn stream_ids(messages: &[Value]) -> BTreeSet<String> {
 }
 
 /// The stream checks: only what a schema cannot say, the graph of the
-/// stream. One root for the whole stream, a root whose kind may stand on
-/// a Surface; every child a component the stream sends; no id twice;
-/// three replies at most, so an answer never traps the person. The
-/// shape of each message is the schema's, checked above.
+/// stream. The stream holds one root at least, so an answer draws
+/// something; the copied protocol asks one of the lists of a stream for
+/// a root, not every message, so an update may come without one; a
+/// root's kind may stand on a Surface; every child a component the
+/// stream sends; no id twice in one message, while a later update may
+/// resend an id and change that component, which the same protocol
+/// allows; three replies at most, so an answer never traps the person.
+/// The shape of each message is the schema's, checked above.
 fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
     let mut errors = Vec::new();
     let ids = stream_ids(messages);
-    let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut roots = 0;
     for message in messages {
         let mut replies = 0;
+        let mut sent: BTreeSet<String> = BTreeSet::new();
         for kind in ["createSurface", "updateComponents"] {
             let Some(list) = message[kind]["components"].as_array() else {
                 continue;
@@ -293,7 +301,7 @@ fn stream_errors(c: &Value, messages: &[Value]) -> Vec<String> {
             errors.push(format!("a reply set holds {replies}, three at most"));
         }
     }
-    if roots != 1 {
+    if roots == 0 {
         errors.push(format!("the stream has {roots} roots, one is needed"));
     }
     errors
@@ -367,6 +375,11 @@ fn the_copied_folder_is_what_its_pin_line_names() {
     assert!(
         readme.contains("9319cedd44ba9b0739afc5d2cf65460c9abe63b4"),
         "pin line"
+    );
+    let manifest_text = read(&format!("{A2UI}/MANIFEST"));
+    assert!(
+        manifest_text.contains("9319cedd44ba9b0739afc5d2cf65460c9abe63b4"),
+        "the manifest names the same commit as the readme"
     );
     assert!(readme.contains("Apache-2.0"), "licence line");
     assert!(readme.contains("a2ui-project/a2ui"), "upstream line");
@@ -540,6 +553,10 @@ fn the_table_of_opens_is_the_helper_spec_table() {
         .expect("Open branches");
     let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
     for branch in branches {
+        if branch.get("$ref").is_some() {
+            // the one copied ComponentCommon part, not a branch
+            continue;
+        }
         let target = branch["if"]["properties"]["target"]["const"]
             .as_str()
             .expect("branch names a target")
@@ -706,6 +723,81 @@ fn the_other_card_shapes_validate() {
 }
 
 #[test]
+fn an_update_may_resend_a_component_by_id() {
+    // The copied protocol lets updateComponents be sent many times to
+    // change the tree, so a later message may repeat an id. Only the
+    // same message may not name an id twice. The update carries hold-1
+    // alone, note moved to another line: the copied protocol asks one of
+    // the lists of a stream for a root, not every message, and the
+    // createSurface above already sent one.
+    let mut stream = room_stream();
+    stream.push(json!({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "answer-7",
+            "components": [
+                {"id": "hold-1", "component": "Act", "label": "Hold",
+                 "note": {"@path": "/morning"},
+                 "action": {"event": {"name": "hold",
+                                      "context": {"reason": {"@path": "/morning"}}}}}
+            ]
+        }
+    }));
+    assert_valid("the resend", &stream);
+}
+
+#[test]
+fn an_update_may_come_without_a_root() {
+    // A partial update that only adds one new part needs no root of its
+    // own: the protocol words the root as a demand on the lists of a
+    // stream, and the rooted createSurface stands.
+    let mut stream = room_stream();
+    stream.push(json!({
+        "version": "1.0",
+        "updateComponents": {
+            "surfaceId": "answer-7",
+            "components": [
+                {"id": "late-1", "component": "Card", "text": "A word late."}
+            ]
+        }
+    }));
+    assert_valid("the rootless update", &stream);
+}
+
+#[test]
+fn the_common_properties_come_from_the_copied_definition() {
+    // The four common properties are the copied ComponentCommon's, once:
+    // every kind takes them by reference and stays closed to all else,
+    // so no kind re-copies them and no extra word slips in.
+    let c = catalog();
+    let common =
+        json!("https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon");
+    for (name, kind) in c["components"].as_object().unwrap() {
+        assert!(
+            kind["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|part| part["$ref"] == common),
+            "{name} must reference the copied ComponentCommon"
+        );
+    }
+    let stream = vec![json!({
+        "version": "1.0",
+        "createSurface": {
+            "surfaceId": "common-1",
+            "catalogId": catalog()["catalogId"],
+            "components": [
+                {"id": "root", "component": "Card", "text": "Plain words.",
+                 "@catalogId": "chat", "@accessibility": {"label": "the answer"},
+                 "@metadata": {"extensions": {"tehas_note": "x"}}}
+            ]
+        }
+    })];
+    assert_valid("the common properties", &stream);
+}
+
+#[test]
 fn every_row_of_both_tables_validates() {
     // One act per row of the table of acts, one open per target, one
     // call per function: the whole vocabulary of the catalog validates,
@@ -726,11 +818,7 @@ fn every_row_of_both_tables_validates() {
         };
         let mut act = json!({"id": id, "component": "Act", "label": label,
                              "action": {"event": {"name": name}}});
-        let carried = if row.context.is_empty() {
-            &row.context_required
-        } else {
-            &row.context
-        };
+        let carried = &row.context;
         if !carried.is_empty() {
             let mut context = json!({});
             for key in carried {
