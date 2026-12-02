@@ -954,10 +954,14 @@ factory's files itself.
 
 **A factory gave back a slot, and another factory waits a turn or more
 for it.** A slot a factory gives back is given in the same turn when the
-factory takes the lower limit. Otherwise the log says
-`<name>: limit held at N:` and why, and the wait keeps the pool under its
-ceiling:
+factory takes the lower limit and had nothing waiting. Otherwise the log
+says `<name>: limit held at N:` and why, and the wait keeps the pool under
+its ceiling:
 
+- `<other>'s reduction not yet shown`: `<other>` took a lower limit
+  while it had issues waiting, so it may have started one on its old
+  limit before the new one landed. The slot is given in the next turn,
+  once its status shows the new limit and what it runs.
 - `<other>'s reduction not confirmed` or `<other>'s limit not yet
   expired`: `<other>` still shows a higher limit. The slot is given in
   the first turn its status shows a lower one, or once that limit

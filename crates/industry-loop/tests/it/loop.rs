@@ -3127,7 +3127,9 @@ async fn the_pool_never_takes_more_than_its_ceiling() {
 /// Ceiling 2. a holds 2, runs 1 and has 2 in line; b, higher, has 1. The
 /// free slot goes to b and a is lowered to 1, but a starts its second
 /// cycle on the 2 it held before the 1 lands. So b waits for a's next read,
-/// and is given the slot once a's running count falls.
+/// which shows a running 2 and raises it back to that. When one of a's
+/// cycles ends, a is lowered again and b waits one more turn: once for
+/// each reduction.
 #[tokio::test]
 async fn a_slot_a_busy_factory_gives_up_waits_for_its_read() {
     let s = settings(2, &[("a", Priority::Normal), ("b", Priority::High)]);
@@ -3159,8 +3161,18 @@ async fn a_slot_a_busy_factory_gives_up_waits_for_its_read() {
 
     pool.real.get_mut("a").unwrap().running = 1;
     let calls = pool.turn(&s, &mut m, T + 60, &[], &[]).await;
-    assert_eq!(sets(&calls), [b(1, "room given")]);
+    assert_eq!(
+        sets(&calls),
+        [
+            a(1, "held for a higher-priority project"),
+            b(0, "the pool is full"),
+        ],
+    );
     assert!(pool.used(T + 60) <= 2, "{:?}", pool.real);
+
+    let calls = pool.turn(&s, &mut m, T + 90, &[], &[]).await;
+    assert_eq!(sets(&calls), [b(1, "room given")]);
+    assert!(pool.used(T + 90) <= 2, "{:?}", pool.real);
 }
 
 /// The log of the slot a busy factory gave up, on the turn that lowers it.

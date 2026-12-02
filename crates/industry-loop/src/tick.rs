@@ -789,7 +789,17 @@ pub async fn tick<B: Backend + Sync>(
             } else if unconfirmed.contains(n) {
                 (Role::Unconfirmed, held.get(n).copied())
             } else if let Some(&cycles) = confirmed.get(n) {
-                (Role::Kept, Some(cycles))
+                // One with issues in line may start on its old limit before
+                // the new one lands, so its slot waits for the next read.
+                let in_line = statuses
+                    .get(n)
+                    .and_then(|s| s.demand.as_ref())
+                    .is_some_and(|d| d.waiting > 0);
+                if in_line {
+                    (Role::Lowered, held.get(n).copied())
+                } else {
+                    (Role::Kept, Some(cycles))
+                }
             } else if statuses.contains_key(n) {
                 (Role::Kept, held.get(n).copied())
             } else {
@@ -956,6 +966,7 @@ fn held_by(order: &[(&settings::Factory, &Allowance, Place)], hold: bool) -> Str
     };
     [
         (Role::Unconfirmed, false, "reduction not confirmed"),
+        (Role::Lowered, false, "reduction not yet shown"),
         (Role::Unread, hold, unread),
         (Role::Kept, false, "limit not yet expired"),
     ]
@@ -984,6 +995,9 @@ enum Role {
     Sent,
     /// Sent a reduction this turn that was not confirmed.
     Unconfirmed,
+    /// Sent a reduction this turn that was confirmed, with issues in line:
+    /// it counts at the limit it held until a read shows the new one.
+    Lowered,
     /// Not read this turn: down, refused or not managed. It may hold the
     /// last limit sent to it.
     Unread,
