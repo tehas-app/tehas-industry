@@ -146,8 +146,21 @@ fn the_pass_through_needs_a_relayed_sample() {
     );
 }
 
-/// The surface `gateway` gives for an `h_forward` with this body.
+/// The surface `gateway` gives for an `h_forward` with this body, over
+/// a table with both #2091 layers wired.
 fn authorization_surface(body: &str) -> BTreeSet<String> {
+    route_surface(body, WIRED)
+}
+
+/// The table as the gateway writes it (#2091): the bound's layer, then
+/// the gate's last so it reads first, each added over the arm as a
+/// `route_layer` method call, then the problem-shape fallback.
+const WIRED: &str = "let _ = Router::new()\n        .route_layer(middleware::from_fn(limit::layer))\n        \
+                    .route_layer(middleware::from_fn_with_state(gw, h_gate));\n    ";
+
+/// The surface `gateway` gives for this caller check over a
+/// `static_router` with this body.
+fn route_surface(body: &str, router: &str) -> BTreeSet<String> {
     let dir = testing::TestDir::new("xtask-surface-authorization");
     let proxy = dir.join(xtask::surface::PROXY);
     std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
@@ -167,7 +180,7 @@ fn refuse() {{
     let _ = "application/json";
 }}
 fn static_router() {{
-    refuse_problem();
+    {router}refuse_problem();
 }}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
     let method = req.method().clone();
@@ -262,11 +275,9 @@ fn the_authorization_entry_goes_without_a_caller_lookup() {
 
 /// The check as the proxy writes it: the key read and the lookup
 /// together, the refusal the check gives, and the result used.
-#[test]
-fn the_authorization_entry_needs_the_caller_check() {
-    let entry = "gateway-header authorization";
-    let all = authorization_surface(
-        r#"    let method = req.method().clone();
+/// The caller check as the surface accepts it: the key read, the lookup
+/// hung off its `and_then`, the guarded arm and the check's own 401.
+const CALLER_CHECK: &str = r#"    let method = req.method().clone();
     let rest = "models";
     if method == Method::GET && rest == "models" {
             let caller = match site::bearer(req.headers())
@@ -281,11 +292,48 @@ fn the_authorization_entry_needs_the_caller_check() {
         return refuse(StatusCode::OK, "ok");
     }
     refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
-"#,
-    );
+"#;
+
+#[test]
+fn the_authorization_entry_needs_the_caller_check() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(CALLER_CHECK);
     assert!(
         all.contains(entry),
         "{entry} missing with the caller check: {all:?}"
+    );
+}
+
+// The line stands on the table's wiring too (#2208): with the caller
+// check whole, a table that no longer puts one of the #2091 layers over
+// the arm leaves the check to the handler alone, and the line goes.
+
+/// The gate's layer off the table: `h_gate` stays a name the handler
+/// calls, but the gate no longer reads the call.
+#[test]
+fn the_authorization_entry_goes_without_the_gate_layer_on_the_table() {
+    let entry = "gateway-header authorization";
+    let all = route_surface(
+        CALLER_CHECK,
+        "let _ = Router::new().route_layer(middleware::from_fn(limit::layer));\n    ",
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the gate off the table: {all:?}"
+    );
+}
+
+/// The bound's layer off the table: the same proof the other way.
+#[test]
+fn the_authorization_entry_goes_without_the_limit_layer_on_the_table() {
+    let entry = "gateway-header authorization";
+    let all = route_surface(
+        CALLER_CHECK,
+        "let _ = Router::new().route_layer(middleware::from_fn_with_state(gw, h_gate));\n    ",
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with the bound off the table: {all:?}"
     );
 }
 

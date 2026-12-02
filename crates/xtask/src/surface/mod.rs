@@ -1057,8 +1057,18 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     // cannot name. Where the gate never binds the name, only the types
     // can say what the guard compares, and this reader says so instead
     // of seeing more than a source read can see.
+    // The line stands on the table too: the check is
+    // the call's gate only while `static_router` wires both #2091
+    // layers over the arm, the gate's `h_gate` and the bound's
+    // `limit::layer`, so a removed layer shows here and not only in
+    // the gateway's own suite (#2208).
     let gate = code.function(PROXY, "route_of")?;
-    if caller_check(gate.block) && pool_bound_once(gate.sig, gate.block) {
+    let table = code.function(PROXY, "static_router")?;
+    if caller_check(gate.block)
+        && pool_bound_once(gate.sig, gate.block)
+        && layer_wired(table.block, &["h_gate"])
+        && layer_wired(table.block, &["limit", "layer"])
+    {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1110,7 +1120,6 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     {
         all.insert("gateway-content-type application/json".to_owned());
     }
-    let table = code.function(PROXY, "static_router")?;
     if calls_path_in(table.block, &["refuse_problem"]) {
         all.insert("gateway-content-type application/problem+json".to_owned());
     }
@@ -1282,6 +1291,39 @@ fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
         }
     }
     let mut v = V(words, false);
+    syn::visit::visit_block(&mut v, block);
+    v.1
+}
+
+/// Whether the block wires the named layer over the route: a
+/// `route_layer` method call whose subtree holds the path `words`, as
+/// the table builder hands `h_gate` and `limit::layer` to it (#2208).
+/// A layer named only in a handler is not on the route.
+fn layer_wired(block: &syn::Block, words: &'static [&'static str]) -> bool {
+    struct OnPath(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for OnPath {
+        fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
+            let e = syn::Expr::Path(p.clone());
+            if path_ends_with(&e, self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_path(self, p);
+        }
+    }
+    struct OnRoute(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for OnRoute {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if c.method == "route_layer" {
+                let mut p = OnPath(self.0, false);
+                syn::visit::visit_expr_method_call(&mut p, c);
+                if p.1 {
+                    self.1 = true;
+                }
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = OnRoute(words, false);
     syn::visit::visit_block(&mut v, block);
     v.1
 }

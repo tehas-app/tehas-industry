@@ -653,6 +653,36 @@ async fn an_app_can_end_while_its_table_is_cached() {
     );
 }
 
+/// The call after an ended table answers as well: `handle` takes its
+/// service from `table`, and the first call's service ends with the
+/// call, so the second call builds a fresh table and answers 200 from
+/// it. The App still ends with the world afterwards: the rebuilt table
+/// keeps no App of its own (#2144).
+#[tokio::test]
+async fn a_second_call_answers_after_its_table_ended() {
+    let w = world(Vec::new());
+    let app = Arc::clone(&w.app);
+    let weak = Arc::downgrade(&app);
+    for call in 1..=2 {
+        let res = Arc::clone(&app)
+            .handle(
+                Request::get("/health")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(res.status(), 200, "call {call}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes.as_ref(), b"ok", "call {call}");
+    }
+    drop(w);
+    drop(app);
+    assert!(
+        weak.upgrade().is_none(),
+        "the rebuilt table kept the App alive"
+    );
+}
+
 /// The per-draft arms take any method and check it themselves, as the
 /// draft arm of the api did: the method they have is the draft's or
 /// the verb's, and every other method answers "There is no such
