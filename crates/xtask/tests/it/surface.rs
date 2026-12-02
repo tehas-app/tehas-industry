@@ -122,7 +122,11 @@ fn the_list_holds_every_kind() {
 fn the_pass_through_needs_a_relayed_sample() {
     let code = xtask::surface::code::Code::load(
         &root(),
-        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+        &[
+            xtask::surface::PROXY,
+            xtask::surface::PROXY_RELAY,
+            "crates/gateway/src/limit.rs",
+        ],
     )
     .unwrap();
     let dir = testing::TestDir::new("xtask-surface-passthrough");
@@ -150,6 +154,8 @@ fn authorization_surface(body: &str) -> BTreeSet<String> {
     let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
     std::fs::create_dir_all(&samples).unwrap();
     std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
+    // The route's answers stay in `h_forward`; the caller-key check sits
+    // in `route_of`, the gate's read of #2091, and carries the variants.
     std::fs::write(
         &proxy,
         format!(
@@ -164,6 +170,14 @@ fn static_router() {{
     refuse_problem();
 }}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {{
+        return refuse(StatusCode::OK, "ok");
+    }}
+    refuse(StatusCode::BAD_REQUEST, "none")
+}}
+fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
 {body}}}"#
         ),
     )
@@ -175,9 +189,20 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
         "// the relay fixture: no status the gateway does not answer\n",
     )
     .unwrap();
+    let limit = dir.join("crates/gateway/src/limit.rs");
+    std::fs::create_dir_all(limit.parent().unwrap()).unwrap();
+    std::fs::write(
+        limit,
+        "// the limit fixture: no status the gateway does not answer\n",
+    )
+    .unwrap();
     let code = xtask::surface::code::Code::load(
         &dir,
-        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+        &[
+            xtask::surface::PROXY,
+            xtask::surface::PROXY_RELAY,
+            "crates/gateway/src/limit.rs",
+        ],
     )
     .unwrap();
     let mut all = BTreeSet::new();
@@ -203,7 +228,7 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
 // answers nothing; any unguarded accepting arm accepts another pool's
 // key, and a guard on other names than the bound caller and the request
 // pool guards nothing; a refusal that only a nested `if` returns answers
-// the branch, not the arm, and where the handler binds `pool` it binds it
+// the branch, not the arm, and where the gate binds `pool` it binds it
 // once, its initializer the pools lookup, for a shadowed or foreign
 // `pool` leaves the guard comparing fields of a value the source cannot
 // name. Each absent case below keeps the names and drops one tie of the
@@ -622,11 +647,11 @@ fn the_authorization_entry_goes_when_the_refusal_is_hidden_in_an_if() {
 }
 
 /// The guard compares the caller's pool with `pool.name`, so whatever
-/// the handler binds to `pool` decides what the guard means. A `pool`
+/// `route_of` binds to `pool` decides what the guard means. A `pool`
 /// bound by a plain `let` from another value makes the comparison
 /// unknowable: the guarded arm may accept another pool's key. The
 /// cheaper pin the reader can make is the binding itself: one binding of
-/// `pool` in the handler, its initializer the pools lookup.
+/// `pool` in the gate, its initializer the pools lookup.
 #[test]
 fn the_authorization_entry_goes_when_the_pool_is_a_plain_let() {
     let entry = "gateway-header authorization";
@@ -690,9 +715,9 @@ fn the_authorization_entry_goes_when_the_pool_is_bound_twice() {
     );
 }
 
-/// The proxy's own handler shape: the guard's `pool` is the one binding
-/// the pools lookup gives, the refusal is the arm's own top-level answer,
-/// and the check stands.
+/// The proxy's own gate shape: the guard's `pool` is the one binding
+/// the pools lookup gives, the refusal is the arm's own top-level
+/// answer, and the check stands.
 #[test]
 fn the_authorization_entry_stands_with_the_pool_bound_once_by_the_pools_lookup() {
     let entry = "gateway-header authorization";
