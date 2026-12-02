@@ -39,7 +39,7 @@ const FILING_UNDER_WAY: &str =
 /// A comment with this key was pressed and has no url yet, inside the
 /// pending window: its press may still be on its way, so the repeat posts
 /// nothing. Past the window the claim is taken over and a press may go.
-const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
+pub const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
 /// How long an Obeya comment key may be, in bytes once trimmed.
 const COMMENT_KEY_MAX: usize = 200;
 /// A ticket the session console is asked of that is not open here.

@@ -2881,16 +2881,56 @@ async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_
             Some(asked_with_key("One word.", "chat-9")),
         )
         .await;
-    assert!(
-        status == 200 || status == 409,
-        "the repeat: {status} {body}"
-    );
+    assert_eq!(status, 409, "the repeat: {body}");
+    assert_eq!(body["error"], workshop::web::KEY_ON_WAY);
     let writes = r.tracker.writes();
     assert_eq!(
         writes.len(),
         pressed,
         "the repeat posted no second comment: {writes:?}"
     );
+}
+
+/// A press the handler's own checks refuse before GitHub is pressed must
+/// leave no key behind: the same person with their own sign-in may press
+/// the key at once, as no press of it ever went.
+#[tokio::test]
+async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim() {
+    let r = rig().await;
+    // jules's access is read once with their token and kept; a sign-in
+    // that holds no token of theirs then reaches the press.
+    let _ = r.obeya(&r.session().await, "GET", "ticket/431", None).await;
+    let id = r
+        .auth
+        .session_for(Person::new("jules".into(), String::new()), now())
+        .unwrap();
+    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &notoken,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    // The refusal took no press and left no claim: the key presses now.
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the key after the refused press: {status} {body}"
+    );
+    assert_ne!(body["url"], Value::Null, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
 }
 
 #[tokio::test]

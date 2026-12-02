@@ -71,6 +71,9 @@ mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+// The 409 a held comment key answers, said by the tests through its owner
+// rather than a copy of the words.
+pub use obeya::KEY_ON_WAY;
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
