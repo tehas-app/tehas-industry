@@ -122,7 +122,11 @@ fn the_list_holds_every_kind() {
 fn the_pass_through_needs_a_relayed_sample() {
     let code = xtask::surface::code::Code::load(
         &root(),
-        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+        &[
+            xtask::surface::PROXY,
+            xtask::surface::PROXY_RELAY,
+            "crates/gateway/src/limit.rs",
+        ],
     )
     .unwrap();
     let dir = testing::TestDir::new("xtask-surface-passthrough");
@@ -150,6 +154,8 @@ fn authorization_surface(body: &str) -> BTreeSet<String> {
     let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
     std::fs::create_dir_all(&samples).unwrap();
     std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
+    // The route's answers stay in `h_forward`; the caller-key check sits
+    // in `route_of`, the gate's read of #2091, and carries the variants.
     std::fs::write(
         &proxy,
         format!(
@@ -164,6 +170,14 @@ fn static_router() {{
     refuse_problem();
 }}
 async fn h_forward(gw: Gateway, req: Request) -> Response {{
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {{
+        return refuse(StatusCode::OK, "ok");
+    }}
+    refuse(StatusCode::BAD_REQUEST, "none")
+}}
+fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
 {body}}}"#
         ),
     )
@@ -175,9 +189,20 @@ async fn h_forward(gw: Gateway, req: Request) -> Response {{
         "// the relay fixture: no status the gateway does not answer\n",
     )
     .unwrap();
+    let limit = dir.join("crates/gateway/src/limit.rs");
+    std::fs::create_dir_all(limit.parent().unwrap()).unwrap();
+    std::fs::write(
+        limit,
+        "// the limit fixture: no status the gateway does not answer\n",
+    )
+    .unwrap();
     let code = xtask::surface::code::Code::load(
         &dir,
-        &[xtask::surface::PROXY, xtask::surface::PROXY_RELAY],
+        &[
+            xtask::surface::PROXY,
+            xtask::surface::PROXY_RELAY,
+            "crates/gateway/src/limit.rs",
+        ],
     )
     .unwrap();
     let mut all = BTreeSet::new();
