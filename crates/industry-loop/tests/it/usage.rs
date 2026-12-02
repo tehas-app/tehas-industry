@@ -903,6 +903,46 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
     assert_eq!(spent.of("alpha", false, "2026-10-16"), 0);
 }
 
+/// The loop reads the gaps waiting to be reconciled from `gaps.jsonl`
+/// itself, not only from `live.json`: with no `live.json`, a gap in the
+/// file still holds, and a gaps file that does not read holds as a gap
+/// would. A gap closed with nothing lost, its held records all written,
+/// holds nothing (#2170).
+#[test]
+fn the_gaps_file_holds_the_budgets_with_no_live_json() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    let gaps = d.join("gaps.jsonl");
+    let spent = |text: &str| {
+        std::fs::write(&gaps, text).unwrap();
+        usage_db::spending(&records, now())
+    };
+
+    let closed = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
+                  {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n";
+    let e = spent(closed).err().expect("a closed gap holds");
+    assert!(
+        e.contains("records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7)"),
+        "{e}"
+    );
+
+    let open = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n";
+    let e = spent(open).err().expect("an open gap holds");
+    assert!(e.contains("records lost from 2026-10-17T12:00:00Z"), "{e}");
+
+    let e = spent("not a line of gaps\n")
+        .err()
+        .expect("a gaps file that does not read holds");
+    assert!(e.contains("gaps.jsonl"), "{e}");
+
+    let written = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
+                   {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":0}\n";
+    let s = spent(written).expect("held records written in full hold nothing");
+    assert_eq!(s.of("alpha", false, "2026-10"), 7);
+}
+
 /// What `name` spent in `at`, by the day rows of a `usage.db` made from
 /// `text` as the records file. Every day is read, not only this month's.
 fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
