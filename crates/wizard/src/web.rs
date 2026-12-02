@@ -926,7 +926,7 @@ impl<M: Model + 'static> App<M> {
         let table = self.table();
         axum::serve(
             LoudListener { source: listener },
-            table.clone().into_make_service(),
+            Router::clone(&table).into_make_service(),
         )
         .await
     }
