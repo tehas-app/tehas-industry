@@ -1445,3 +1445,30 @@ async fn a_filing_that_may_have_been_made_stays_counted() {
         assert_eq!(w.workshop.asked("/wizard/file"), 1, "after {status}");
     }
 }
+
+// The api shape without a factory is still an api answer, both methods.
+// The hand-written handle matched the api shape before its HEAD gate,
+// so GET and HEAD "/api/" answered the api's 404, "There is no wizard
+// here." The table's catch-all takes no empty rest, so the bare shape
+// is registered on the table as well. A HEAD answered by the table
+// keeps no body and carries the answer's length in content-length,
+// which is what the client sees on the wire either way: hyper never
+// writes a HEAD body. The two spellings of the pin are one answer.
+#[tokio::test]
+async fn an_api_path_without_a_factory_answers_the_no_wizard_404() {
+    let w = world(vec![]);
+    let want = json!({"error": "There is no wizard here."});
+    let (s, a) = w.ask("GET", "/api/", None).await;
+    assert_eq!(s, 404, "GET /api/: {a}");
+    assert_eq!(a, want, "GET /api/");
+    let (s, a, h) = w.ask_full("HEAD", "/api/", None).await;
+    assert_eq!(s, 404, "HEAD /api/: {a}");
+    let cl = h
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        a == want || (a == Value::Null && cl == want.to_string()),
+        "HEAD /api/: body {a}, content-length {cl}"
+    );
+}
