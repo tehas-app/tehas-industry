@@ -2967,12 +2967,7 @@ async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
     let session = r.session().await;
     let asked = json!({"text": "Per account.", "key": "chat-9"});
     let (status, body) = r
-        .obeya(
-            &session,
-            "POST",
-            "ticket/431/comment",
-            Some(asked.clone()),
-        )
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked.clone()))
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
