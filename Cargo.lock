@@ -685,6 +685,7 @@ dependencies = [
 name = "gateway"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "bytes",
  "chrono",
  "decision",
@@ -702,6 +703,7 @@ dependencies = [
  "testing",
  "tokio",
  "toml",
+ "tower-service",
 ]
 
 [[package]]
