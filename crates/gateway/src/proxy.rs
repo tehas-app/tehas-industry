@@ -786,13 +786,14 @@ mod tests {
                 )
                 .await
                 .expect("the server writes its answer head");
-            let mut conn = hyper::client::conn::http1::handshake(TokioIo::new(client_io))
-                .await
-                .expect("the handshake");
+            let (mut conn, _connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(client_io))
+                    .await
+                    .expect("the handshake");
             let req = Request::builder()
                 .method(Method::POST)
                 .uri("/v1/chat/completions")
-                .body(Full::empty())
+                .body(Full::new(Bytes::new()))
                 .expect("a request");
             conn.send_request(req)
                 .await
@@ -837,7 +838,7 @@ mod tests {
     /// and only the flush escapes the strip.
     #[test]
     fn the_usage_chunk_strips_when_the_call_crosses_the_event_bound() {
-        let (mut m, received) = metered(true);
+        let (mut m, mut received) = metered(true);
         let mut v = usage_event("cross");
         let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
         v.extend_from_slice(&flush);
@@ -858,7 +859,7 @@ mod tests {
     /// call holds a usage event.
     #[test]
     fn the_call_after_the_bound_passes_through_unmetered() {
-        let (mut m, received) = metered(true);
+        let (mut m, mut received) = metered(true);
         let raw = vec![b'y'; usage::EVENT_READ_MAX + 1];
         let out = m.pass(Bytes::from(raw.clone()));
         assert_eq!(&out[..], &raw[..]);
