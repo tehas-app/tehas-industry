@@ -2452,32 +2452,30 @@ async fn a_limit_not_sent_again_counts_at_what_it_holds() {
     );
 }
 
-/// Ceiling 2. a's status did not read, and the limit of 2 last sent to it
-/// was sent `ago` seconds ago. b has two issues waiting.
-async fn beside_an_unread_limit(ago: i64) -> (Vec<String>, Vec<String>) {
+/// Ceiling 2. At `T - ago` a is sent a limit of 2, which `takes` or
+/// fails, and b, with nothing waiting, 0. At `T` a's status does not read
+/// and b has two issues waiting.
+async fn beside_an_unread_limit(ago: i64, takes: bool) -> (Vec<String>, Vec<String>) {
     let fake = Fake::default()
-        .with("a", machine())
-        .with("b", holding(0, 2));
-    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0));
+    if !takes {
+        fake.set("a", |m| m.limit = failed(1, "no answer in time"));
+    }
     let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
     let mut m = Memory::default();
-    m.sent.insert(
-        "a".to_owned(),
-        industry_loop::control::Sent {
-            cycles: 2,
-            plan: true,
-            at: T - ago,
-        },
-    );
+    tick(&fake, &s, None, &UsageDb, &mut m, T - ago).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    fake.set("b", |m| *m = holding(0, 2));
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     (fake.take(), log)
 }
 
-/// a's limit of 2 still lasts, so the pool is full and b is sent nothing.
-#[tokio::test]
-async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
-    let (calls, log) = beside_an_unread_limit(30).await;
-    assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+/// b is sent nothing beside a's limit of 2, as the log says.
+fn held_for_a(calls: &[String], log: &[String]) {
+    assert_eq!(cycles_set(calls, "a"), None, "{calls:?}");
     assert!(
         calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
         "{calls:?}"
@@ -2488,15 +2486,89 @@ async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
     );
 }
 
+/// a's limit of 2 still lasts, so the pool is full and b is sent nothing.
+#[tokio::test]
+async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
+    let (calls, log) = beside_an_unread_limit(30, true).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit whose send failed may have arrived, so it counts as well.
+#[tokio::test]
+async fn a_limit_whose_send_failed_counts_while_it_may_last() {
+    let (calls, log) = beside_an_unread_limit(30, false).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit counts for its 90 seconds and one turn more, so a clock a
+/// little off does not free its cycles early.
+#[tokio::test]
+async fn a_limit_counts_for_a_turn_past_its_time() {
+    let (calls, log) = beside_an_unread_limit(120, true).await;
+    held_for_a(&calls, &log);
+}
+
 /// a's limit has expired, so it counts as nothing sent.
 #[tokio::test]
 async fn an_unread_factory_whose_last_limit_expired_counts_as_none() {
-    let (calls, log) = beside_an_unread_limit(90).await;
+    let (calls, log) = beside_an_unread_limit(121, true).await;
     assert!(
         calls.contains(&format!("b: {}", limit(2, "room given"))),
         "{calls:?}"
     );
     assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that runs one cycle, holds a limit of 1 and has nothing
+/// waiting.
+fn running_one() -> Machine {
+    let mut m = holding(1, 0);
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["demand"]["waiting"] = json!(0);
+    });
+    m
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`. At `T + 30` its reduction to 0
+/// fails and b is cut. At `T + 60` a is not read: the limit of 2 it took at
+/// `T` may still last, so b is sent nothing and the pool stays within 3.
+#[tokio::test]
+async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0))
+        .with("c", running_one());
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| {
+        *m = holding(2, 0);
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| *m = holding(0, 2));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    let (a_may_hold, b, c_runs) = (2, cycles_set(&calls, "b").unwrap(), 1);
+    assert!(
+        a_may_hold + b + c_runs <= 3,
+        "a may hold 2, b is sent {b}, c runs 1: {calls:?}"
+    );
 }
 
 #[tokio::test]
