@@ -417,7 +417,11 @@ fn says(text: &str, file: &str, n: u16) -> bool {
         let mut from = 0usize;
         while let Some(found) = flat[from..].find(&pat) {
             let after = from + found + pat.len();
-            if !flat[after..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            if !flat[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+            {
                 return true;
             }
             from += found + 1;
@@ -572,7 +576,8 @@ fn code_only(text: &str) -> String {
 /// and `cr"` open raw strings too (#2231).
 fn raw_head(cs: &[char], i: usize) -> Option<usize> {
     let mut at = i;
-    if at > 0 && (cs[at - 1] == 'b' || cs[at - 1] == 'c')
+    if at > 0
+        && (cs[at - 1] == 'b' || cs[at - 1] == 'c')
         && !(at > 1 && (cs[at - 2].is_alphanumeric() || cs[at - 2] == '_'))
     {
         at -= 1;
@@ -1306,7 +1311,9 @@ fn every_shared_gate_carries_weight() {
                     .filter(|m| **m >= 400 && !AT_INTERFACE.contains(&(route.as_str(), **m)))
                     .any(|n| {
                         let through = own.iter().any(|(file, func)| {
-                            fn_texts(&file_of(file), func).iter().any(|b| b.contains(token))
+                            fn_texts(&file_of(file), func)
+                                .iter()
+                                .any(|b| b.contains(token))
                                 && answers(&file_of(gate_file), gate_file, gate, *n)
                         });
                         let without = answer_of(route, *n, own, &NAMED, &[], &mut file_of);
