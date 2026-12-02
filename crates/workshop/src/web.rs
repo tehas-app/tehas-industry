@@ -891,6 +891,15 @@ fn digits(n: &str) -> bool {
     !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Whether the chat and landing tables answer `path`: health or a file the
+/// pages load. The door asks only for these, and the old arms below stay
+/// for the rest. It lives outside `handle` because the reader of the public
+/// list reads `handle`'s comparisons as routes: only the arms may name one
+/// (#2090).
+fn asked_of_table(path: &str) -> bool {
+    path == "/health" || pages::asset(path).is_some()
+}
+
 /// The chat and landing sites' table: health and the files the pages load
 /// (#2090, steps 1-2). Everything else stays on the dispatcher until its
 /// own step. The door asks it only for these paths; its arms check the
@@ -2424,7 +2433,7 @@ impl App {
         // Health and the files both sites load ride the route table now;
         // the old arms below stay for the other methods until the
         // contraction (#2090).
-        if method == Method::GET && (path == "/health" || pages::asset(&path).is_some()) {
+        if method == Method::GET && asked_of_table(&path) {
             return Ok(self.ask_site(req).await);
         }
         if method == Method::GET && path == "/health" {
@@ -2547,15 +2556,12 @@ impl App {
         let Some(rest) = path.strip_prefix("/host/") else {
             return not_found();
         };
-        if *method != Method::GET {
-            return not_found();
-        }
-        if rest == "bridge.json" {
+        if *method == Method::GET && rest == "bridge.json" {
             return self.bridge_json(f);
         }
-        match site::segments(rest).as_slice() {
-            ["obeya", "ticket", n] => self.obeya_ticket_link(f, n),
-            ["ticket", n] => self.host_ticket_link(f, n),
+        match (method, site::segments(rest).as_slice()) {
+            (&Method::GET, ["obeya", "ticket", n]) => self.obeya_ticket_link(f, n),
+            (&Method::GET, ["ticket", n]) => self.host_ticket_link(f, n),
             _ => not_found(),
         }
     }
