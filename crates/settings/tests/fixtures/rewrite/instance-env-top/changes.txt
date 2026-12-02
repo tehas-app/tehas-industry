@@ -1,1 +1,0 @@
-TEHAS_TOP dropped: the host panel left tehas core in 2.0, and tehas no longer reads it

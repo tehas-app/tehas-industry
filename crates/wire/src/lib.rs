@@ -10,6 +10,9 @@
 //!   (which wires the dispatcher) and the workshop (whose `/obeya` stream
 //!   relays the envelopes the status view carries), share one copy below
 //!   them all.
+//! - The words the workshop's wizard routes and the wizard's client of
+//!   them share: the pair is industry answering industry, so its
+//!   vocabulary has one owner here, below both, [`Visibility`] above.
 //!
 //! What a factory prints is `factory-api`'s.
 
@@ -22,6 +25,9 @@ pub mod liveness;
 pub mod refreshes;
 pub mod status;
 pub mod usage;
+mod wizard;
+
+pub use wizard::Visibility;
 
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.
 pub type Seconds = i64;

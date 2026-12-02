@@ -3,6 +3,8 @@
 
 use std::net::Ipv4Addr;
 
+use super::HostRunner;
+use provision::MachineHost;
 use provision::create::{Runner, Step};
 
 /// A network the host already has: an address on an interface, or a route.
@@ -27,6 +29,9 @@ pub struct Facts {
     pub ufw: bool,
     pub firewalld: bool,
     pub nets: Vec<Net>,
+    /// The project the host's incus client has selected, None when the host
+    /// cannot show it.
+    pub project: Option<String>,
 }
 
 /// A change init makes so the host can run factories.
@@ -39,18 +44,29 @@ pub enum Fix {
     Firewalld,
 }
 
+/// What the host is said to do with, not asked about: each line is a
+/// warning for the person, and stops nothing.
 #[derive(Debug, Default)]
 pub struct Report {
     pub problems: Vec<String>,
     pub fixes: Vec<Fix>,
+    pub warnings: Vec<String>,
 }
 
 /// The bridge init gives the factories. Its address is `[gateway] listen`.
-pub const BRIDGE: &str = "incusbr0";
+pub const BRIDGE: &str = provision::BRIDGE;
 
 const KERNEL: (u32, u32) = (6, 12);
 const SYSTEMD: u32 = 255;
-const INCUS: (u32, u32) = (7, 2);
+/// The lowest Incus the host may run. Not named `INCUS`, which the
+/// incus-argv check reads as a command line written outside the adapter.
+const LOWEST_INCUS: (u32, u32) = (7, 2);
+
+/// The project industry's machines live in when the settings name none:
+/// this word alone. A client on another is only a warning: such a host
+/// keeps working today, and with the setting the flag on every line
+/// reaches the machines anyway, so nothing here may refuse it.
+const CLIENT_PROJECT: &str = "default";
 
 fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     let p = a.1.min(b.1);
@@ -62,14 +78,27 @@ fn overlaps(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
     u32::from(a.0) & mask == u32::from(b.0) & mask
 }
 
+/// Where the project a run wants came from, so the warning can name its
+/// own source and not borrow the settings' name for a flag's value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// `[backend] project` in the settings.
+    Setting,
+    /// a `--project` of the run.
+    Flag,
+}
+
 /// The problems and fixes of a host, for a bridge at `bridge` when the
-/// settings are known.
-pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
+/// settings are known. `want` is the project the run names and where it
+/// came from (`[backend] project` or `--project`): the warning says so
+/// when the client has selected another. None leaves the question at
+/// `default`.
+pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>, want: Option<(&str, Want)>) -> Report {
     let mut r = Report::default();
     if f.kernel < KERNEL {
         r.problems.push(format!(
             "the kernel is {}.{}; Incus {}.{} needs {}.{} or newer",
-            f.kernel.0, f.kernel.1, INCUS.0, INCUS.1, KERNEL.0, KERNEL.1
+            f.kernel.0, f.kernel.1, LOWEST_INCUS.0, LOWEST_INCUS.1, KERNEL.0, KERNEL.1
         ));
     }
     if f.systemd < SYSTEMD {
@@ -89,16 +118,16 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
         );
     }
     match f.incus {
-        Some(v) if v < INCUS => r.problems.push(format!(
+        Some(v) if v < LOWEST_INCUS => r.problems.push(format!(
             "Incus is {}.{}; industry needs {}.{} or newer",
-            v.0, v.1, INCUS.0, INCUS.1
+            v.0, v.1, LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
         Some(_) => {}
         None if f.apt => r.fixes.push(Fix::InstallIncus),
         None => r.problems.push(format!(
             "Incus is not installed and init installs it only on Debian or Ubuntu; \
              install Incus {}.{} or newer, then run init again",
-            INCUS.0, INCUS.1
+            LOWEST_INCUS.0, LOWEST_INCUS.1
         )),
     }
     if let Some(b) = bridge {
@@ -112,6 +141,31 @@ pub fn check(f: &Facts, bridge: Option<(Ipv4Addr, u8)>) -> Report {
     }
     if f.firewalld {
         r.fixes.push(Fix::Firewalld);
+    }
+    if let Some(p) = &f.project {
+        let wanted = want.map(|(w, _)| w).unwrap_or(CLIENT_PROJECT);
+        if p != wanted {
+            // A named want may live ahead of the client, not behind it:
+            // "back" fits the default the client wandered off, and "to it"
+            // fits the project industry asks the client to move to.
+            let (not, source, move_to) = match want {
+                Some((_, Want::Setting)) => (
+                    format!("industry's {wanted:?}"),
+                    " ([backend] project)",
+                    "switch to it",
+                ),
+                Some((_, Want::Flag)) => (
+                    format!("industry's {wanted:?}"),
+                    " (the run's --project)",
+                    "switch to it",
+                ),
+                None => (format!("{CLIENT_PROJECT:?}"), "", "switch it back"),
+            };
+            r.warnings.push(format!(
+                "the incus client's selected project is {p:?}, not {not}{source}: \
+                 {move_to} with incus project switch {wanted}"
+            ));
+        }
     }
     r
 }
@@ -169,17 +223,15 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
                 args(&["install", "-y", "-q", "incus"]),
             ),
         ],
-        Fix::DockerForward => vec![
-            Step::new(
-                "the bridge's DOCKER-USER rules",
-                "systemctl",
-                args(&["enable", "--now", "industry-forward.service"]),
-            )
-            .unless_cmd(
-                "systemctl",
-                &["is-enabled", "--quiet", "industry-forward.service"],
-            ),
-        ],
+        Fix::DockerForward => {
+            let on = provision::systemd_argv("enable", &["--now"], "industry-forward.service");
+            let probe =
+                provision::systemd_argv("is-enabled", &["--quiet"], "industry-forward.service");
+            vec![
+                Step::new("the bridge's DOCKER-USER rules", on[0], args(&on[1..]))
+                    .unless_cmd(probe[0], &probe[1..]),
+            ]
+        }
         Fix::Ufw => ["allow in on", "route allow in on", "route allow out on"]
             .iter()
             .map(|rule| {
@@ -255,15 +307,6 @@ pub fn parse_systemd(version: &str) -> Option<u32> {
     version.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// The client version `incus version` or `incus --version` prints, as
-/// (major, minor).
-pub fn parse_incus(version: &str) -> Option<(u32, u32)> {
-    match version.lines().find(|l| l.starts_with("Client version:")) {
-        Some(line) => parse_kernel(line.split(':').nth(1)?.trim()),
-        None => parse_kernel(version.trim()),
-    }
-}
-
 /// The host's networks from `ip -j -4 addr` and `ip -j -4 route`.
 pub fn parse_nets(addr: &str, route: &str) -> Result<Vec<Net>, String> {
     let read = |t: &str| serde_json::from_str::<serde_json::Value>(t).map_err(|e| e.to_string());
@@ -309,11 +352,12 @@ fn yes<R: Runner>(r: &R, program: &str, a: &[&str]) -> bool {
 }
 
 /// Ask the host what it is.
-pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
+pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
-    let systemd = text(r, "systemctl", &["--version"])
+    let ver = provision::systemd_argv_no_unit("--version", &[]);
+    let systemd = text(r, ver[0], &ver[1..])
         .and_then(|t| parse_systemd(&t))
         .ok_or("cannot read the systemd version (systemctl --version)")?;
     let nets = parse_nets(
@@ -335,10 +379,21 @@ pub fn gather<R: Runner>(r: &R) -> Result<Facts, String> {
                 "snap list lxd >/dev/null 2>&1 || dpkg-query -W -f='${Status}' lxd 2>/dev/null | grep -q 'ok installed'",
             ],
         ),
-        incus: text(r, "incus", &["--version"]).and_then(|t| parse_incus(&t)),
-        docker: yes(r, "systemctl", &["is-active", "--quiet", "docker"]),
+        incus: r
+            .host()
+            .version()
+            .ok()
+            .flatten()
+            .map(|v| (v.major, v.minor)),
+        docker: {
+            let active = provision::systemd_argv("is-active", &["--quiet"], "docker");
+            yes(r, active[0], &active[1..])
+        },
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),
         firewalld: yes(r, "firewall-cmd", &["--state"]),
         nets,
+        // A question the preflight may not fail on: a host that cannot show
+        // its selected project is taken to be on no foreign one.
+        project: r.host().project().ok().flatten(),
     })
 }

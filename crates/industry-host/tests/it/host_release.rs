@@ -2,6 +2,7 @@
 //! The check of a signature with a given key is provision's, and its tests
 //! are there (provision's tests/it/release.rs).
 
+use crate::common::line;
 use std::path::Path;
 
 use industry_host::bootstrap::{init_command, install_steps};
@@ -78,11 +79,15 @@ fn bootstrap_never_puts_a_secret_in_argv() {
     .unwrap();
     for s in &steps {
         assert!(s.env.is_empty() && s.stdin.is_none(), "{}", s.what);
-        assert!(!s.args.iter().any(|a| a.contains("TOKEN")), "{}", s.what);
+        assert!(
+            !line(s).args.iter().any(|a| a.contains("TOKEN")),
+            "{}",
+            s.what
+        );
     }
     let lines: Vec<String> = steps
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect();
     assert_eq!(
         lines,
@@ -90,7 +95,7 @@ fn bootstrap_never_puts_a_secret_in_argv() {
             "scp -q /tmp/d/industry-v0.2.0-linux-x86_64.tar.gz root@factory-host:/tmp/industry-v0.2.0.tar.gz",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/bin \
              industry industry-gateway industry-workshop industry-mcp industry-millwright \
-             industry-concierge industry-wizard industry-patrol",
+             industry-wizard",
             "ssh root@factory-host sudo install -d -m 0755 /usr/local/share/industry",
             "ssh root@factory-host sudo rm -rf /usr/local/share/industry/skills",
             "ssh root@factory-host sudo tar -xzf /tmp/industry-v0.2.0.tar.gz -C /usr/local/share/industry skills",
@@ -117,9 +122,8 @@ fn bootstrap_runs_init_on_a_terminal() {
         Some(Path::new("answers.toml")),
     )
     .unwrap();
-    assert!(with.iter().any(
-        |s| s.args.join(" ") == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"
-    ));
+    assert!(with.iter().any(|s| line(s).args.join(" ")
+        == "-q answers.toml root@factory-host:/tmp/industry-preseed.toml"));
 }
 
 /// A file of the repository, from this crate.
@@ -203,10 +207,10 @@ fn the_install_script_installs_the_programs_of_a_host() {
 #[test]
 fn the_programs_the_host_runs_are_in_the_list() {
     let host = industry_host::release::host_programs().unwrap();
-    for p in service_containers::workshop::PROGRAMS.iter().chain([
-        &service_containers::concierge::PROGRAM,
-        &service_containers::wizard::PROGRAM,
-    ]) {
+    for p in service_containers::workshop::PROGRAMS
+        .iter()
+        .chain([&service_containers::wizard::PROGRAM])
+    {
         assert!(host.contains(p), "{p} is not a host program of the list");
     }
 }

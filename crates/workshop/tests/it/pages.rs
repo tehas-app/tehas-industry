@@ -19,23 +19,17 @@ use workshop::assets::{
 };
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements;
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
 
-const FACTORY: &str = "acme-web";
+use crate::support::{FACTORY, Quiet, seconds_now};
+
 const HOST: &str = "industry.example.org";
 
 fn dir() -> TestDir {
     TestDir::new("chat-pages")
-}
-
-struct Nothing;
-
-impl Sink for Nothing {
-    fn input(&self, _: Input) {}
 }
 
 fn status() -> Value {
@@ -104,10 +98,6 @@ fn usage() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn seconds_now() -> i64 {
-    net::now()
-}
-
 struct Server {
     _dir: TestDir,
     addr: SocketAddr,
@@ -118,7 +108,7 @@ async fn server() -> Server {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(64);
-    let sink: Arc<dyn Sink> = Arc::new(Nothing);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_string(), sink)]);
     app.set_known(known());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

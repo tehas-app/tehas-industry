@@ -14,12 +14,9 @@
 #                                               industry-workshop,
 #                                               industry-mcp,
 #                                               industry-millwright,
-#                                               industry-concierge,
 #                                               industry-wizard,
 #                                               industry-fleet (the
-#                                               laptop's), industry-patrol
-#                                               (the night guard's, pushed
-#                                               into the workshop) and the
+#                                               laptop's) and the
 #                                               workshop's
 #                                               skills/
 #   industry-vX.Y.Z-linux-ARCH.tar.gz.sha256    its hash, for sha256sum -c
@@ -30,8 +27,15 @@
 # `industry bootstrap`, `upgrade` and `install` check, so a signed file of
 # another release or of tehas is refused.
 #
-# Secret: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file (no
-# password). Its public half is deploy/minisign.pub.
+# The same files go to object storage, public read and listing off, where
+# anyone downloads them with no credential (tehas-industry#1824):
+# <root>/<tag>/<file>, and <root>/latest naming the newest stable tag.
+#
+# Secrets: INDUSTRY_MINISIGN_SECRET_KEY, the whole secret key file, and
+# INDUSTRY_MINISIGN_PASSWORD, its password, only when the key has one. No other
+# workflow names them. The public half is deploy/minisign.pub.
+# INDUSTRY_RELEASES_S3_ACCESS_KEY and _SECRET_KEY, a key that may only
+# write to the releases bucket.
 name: release
 on:
   push:
@@ -76,12 +80,12 @@ jobs:
       - name: minisign and zig at pinned versions
         run: |
           # minisign 0.12 and zig 0.14.1, checked against their hashes.
-          curl -fsSL -o "$RUNNER_TEMP/minisign.tar.gz" \
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/minisign.tar.gz" \
             https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
           echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $RUNNER_TEMP/minisign.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP" minisign-linux/x86_64/minisign 2>/dev/null
           echo "$RUNNER_TEMP/minisign-linux/x86_64" >>"$GITHUB_PATH"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
           echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.14.1" >>"$GITHUB_PATH"
@@ -136,17 +140,17 @@ jobs:
           target=$RUNNER_TEMP/target
           for arch in x86_64 aarch64; do
             cargo zigbuild --release --locked --target-dir "$target" \
-              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p concierge -p wizard -p fleet -p patrol
+              --target "$arch-unknown-linux-musl" -p industry -p gateway -p workshop -p mcp -p millwright -p wizard -p fleet
             bin=$target/$arch-unknown-linux-musl/release
             scripts/pack-release.sh "$TAG" "$DIST" "$arch" "$bin/industry" "$bin/industry-gateway" \
               "$bin/industry-workshop" "$bin/industry-mcp" "$bin/industry-millwright" \
-              "$bin/industry-concierge" "$bin/industry-wizard" "$bin/industry-fleet" \
-              "$bin/industry-patrol"
+              "$bin/industry-wizard" "$bin/industry-fleet"
           done
           cp deploy/install "$DIST/install"
       - name: sign, and check each signature with the key in the tree
         env:
           INDUSTRY_MINISIGN_SECRET_KEY: ${{ secrets.INDUSTRY_MINISIGN_SECRET_KEY }}
+          INDUSTRY_MINISIGN_PASSWORD: ${{ secrets.INDUSTRY_MINISIGN_PASSWORD }}
         run: |
           [ -n "$INDUSTRY_MINISIGN_SECRET_KEY" ] || { echo "the secret INDUSTRY_MINISIGN_SECRET_KEY is not set" >&2; exit 1; }
           umask 077
@@ -155,9 +159,69 @@ jobs:
           printf '%s\n' "$INDUSTRY_MINISIGN_SECRET_KEY" >"$key"
           for f in "$DIST"/*.tar.gz "$DIST/install"; do
             name=$(basename "$f")
-            minisign -S -s "$key" -m "$f" -t "industry $TAG $name" </dev/null >/dev/null
+            # A key with a password reads it from standard input; one without
+            # reads nothing.
+            printf '%s\n' "$INDUSTRY_MINISIGN_PASSWORD" |
+              minisign -S -s "$key" -m "$f" -t "industry $TAG $name" >/dev/null
             minisign -V -p deploy/minisign.pub -m "$f" | grep -qx "Trusted comment: industry $TAG $name"
           done
+      - name: copy the release to object storage, where it downloads with no credential
+        # tehas-industry#1824: `industry upgrade` and `bootstrap` read the
+        # files here, with no credential, and check each signature. Public
+        # read, listing off. The root is provision::layout::release::ROOT;
+        # crates/provision/tests/it/downloads.rs fails when they differ.
+        # Before the GitHub release, so a failed copy publishes nothing; a
+        # rerun puts the same files again. `latest` goes last, only for a
+        # stable release, and only when it is not older than the tag
+        # `latest` names now: a backport such as v1.0.3 after v2.0.0, or a
+        # rerun of an older release, leaves it, and is not GitHub's latest
+        # either.
+        env:
+          RELEASES_ROOT: https://idfq4.upcloudobjects.com/tehas-releases/tehas-industry
+          RELEASES_REGION: europe-1
+          INDUSTRY_RELEASES_S3_ACCESS_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_ACCESS_KEY }}
+          INDUSTRY_RELEASES_S3_SECRET_KEY: ${{ secrets.INDUSTRY_RELEASES_S3_SECRET_KEY }}
+        run: |
+          [ -n "$INDUSTRY_RELEASES_S3_ACCESS_KEY" ] && [ -n "$INDUSTRY_RELEASES_S3_SECRET_KEY" ] ||
+            { echo "the secrets INDUSTRY_RELEASES_S3_ACCESS_KEY and _SECRET_KEY are not set" >&2; exit 1; }
+          # The key goes to curl in its config on standard input, never on
+          # a command line.
+          # curl's config reads \ and " in a quoted value as escapes.
+          quoted() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+          put() {
+            printf 'user = "%s:%s"\n' "$(quoted "$INDUSTRY_RELEASES_S3_ACCESS_KEY")" "$(quoted "$INDUSTRY_RELEASES_S3_SECRET_KEY")" |
+              curl -fsS --retry 3 --retry-all-errors -K - \
+                --aws-sigv4 "aws:amz:$RELEASES_REGION:s3" -T "$1" "$RELEASES_ROOT/$2" >/dev/null
+          }
+          for f in "$DIST"/*; do
+            put "$f" "$TAG/$(basename "$f")"
+            echo "copied $(basename "$f")"
+          done
+          # Each file reads back with no credential, byte for byte.
+          for f in "$DIST"/*; do
+            curl -fsS "$RELEASES_ROOT/$TAG/$(basename "$f")" | cmp - "$f"
+          done
+          if [ "$MAKE_LATEST" = true ]; then
+            code=$(curl -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
+            case $code in
+              200) now=$(cat "$RUNNER_TEMP/latest.now")
+                [[ $now =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "latest names $now, not a stable tag" >&2; exit 1; }
+                newest=$(printf '%s\n%s\n' "${now#v}" "${TAG#v}" | sort -V | tail -1)
+                if [ "$newest" != "${TAG#v}" ]; then
+                  echo "latest stays $now, newer than $TAG"
+                  echo "MAKE_LATEST=false" >>"$GITHUB_ENV"
+                  MAKE_LATEST=false
+                fi ;;
+              403 | 404) ;;
+              *) echo "latest: answered $code" >&2; exit 1 ;;
+            esac
+          fi
+          if [ "$MAKE_LATEST" = true ]; then
+            printf '%s\n' "$TAG" >"$RUNNER_TEMP/latest"
+            put "$RUNNER_TEMP/latest" latest
+            [ "$(curl -fsS "$RELEASES_ROOT/latest")" = "$TAG" ]
+            echo "latest is $TAG"
+          fi
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}

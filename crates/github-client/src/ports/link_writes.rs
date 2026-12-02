@@ -33,10 +33,10 @@ use tehas_ports::{
 };
 
 use super::issue_reads::{
-    CUT, INCONSISTENT, Items, MALFORMED, PAGE, Page, Repo, alias, of_items, several_vars,
+    CUT, INCONSISTENT, INVALID, Items, MALFORMED, PAGE, Page, Repo, alias, of_items, several_vars,
 };
 use super::pools::GRAPHQL;
-use super::ticket_writes::{NOT_APPLIED, Name, invalid, unsent};
+use super::ticket_writes::{NOT_APPLIED, Name, unsent};
 use super::tickets::number;
 use crate::{Answer, Method};
 
@@ -241,7 +241,7 @@ pub(crate) fn kind_name(kind: &Kind) -> Got<&str> {
         Kind::Task => Ok("Task"),
         Kind::Epic => Ok("Epic"),
         Kind::Other(name) => Ok(name.as_str()),
-        _ => Err(invalid()),
+        _ => Err(INVALID),
     }
 }
 
@@ -273,7 +273,7 @@ pub(crate) fn github_time(at: At) -> Got<String> {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     if !(1..=9999).contains(&y) {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(format!(
         "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
@@ -640,7 +640,7 @@ impl Items {
     /// request.
     pub(crate) fn target_made(&mut self, title: &str, due: Option<At>) -> Got<TargetId> {
         if title.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let due_on = due.map(due_text).transpose()?;
         let body = TargetBody {
@@ -673,7 +673,7 @@ impl Items {
             due_on: None,
         };
         match edit {
-            TargetEdit::Retitle(title) if title.trim().is_empty() => return Err(invalid()),
+            TargetEdit::Retitle(title) if title.trim().is_empty() => return Err(INVALID),
             TargetEdit::Retitle(title) => body.title = Some(title),
             TargetEdit::Due(due) => body.due_on = Some(due.map(due_text).transpose()?),
             TargetEdit::Close => body.state = Some("closed"),

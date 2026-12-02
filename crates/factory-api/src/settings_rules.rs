@@ -84,6 +84,13 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// The rules the release's console printed on standard output, decoded
+    /// and read: `printed` is its bytes, asked by the caller's own line.
+    /// Its sibling [`Rules::parse`] reads the JSON a file holds.
+    pub fn read(printed: &[u8]) -> Result<Rules, String> {
+        Rules::parse(&String::from_utf8_lossy(printed)).map_err(|e| e.to_string())
+    }
+
     pub fn parse(json: &str) -> Result<Self, Error> {
         let rules: Rules = serde_json::from_str(json)?;
         if rules.settings.is_empty() {

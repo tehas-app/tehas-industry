@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::bounded::{self, Kill};
 use crate::mem;
 use crate::reserved::{self, HoldRead};
+use bounded::{self, Kill, Out};
 
 pub const USAGE: &str = "usage: industry status [industry]
   status      one line per factory of the industry:
@@ -352,7 +352,7 @@ fn as_factory(env: &HashMap<String, String>, file: &Path) -> HashMap<String, Str
     let mut e: HashMap<String, String> = env
         .iter()
         .filter(|(k, _)| {
-            !k.starts_with("MW_")
+            !crate::environment::is_setting(k)
                 || matches!(
                     k.as_str(),
                     "MW_MEMORY" | "MW_CONFIG_DIR" | "MW_FACTORY_CMD" | crate::API_SETTING
@@ -412,7 +412,7 @@ fn read_factory(cmd: &Path, env: &HashMap<String, String>, args: &[&str]) -> Ran
     let mut c = Command::new(cmd);
     c.args(args).env_clear().envs(env);
     let name = cmd.display().to_string();
-    match bounded::run(&name, &mut c, None, READ_BOUND, Kill::Group) {
+    match bounded::run(&name, &mut c, None, READ_BOUND, Kill::Group, Out::Capture) {
         Ok(ran) => Ran {
             code: match (ran.status.code(), ran.status.signal()) {
                 (Some(c), _) => u8::try_from(c).unwrap_or(1),

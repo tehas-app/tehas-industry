@@ -9,7 +9,6 @@
 pub mod chat;
 mod reads;
 pub mod records;
-pub mod scores;
 pub mod verbs;
 
 pub use reads::{FactoryTool, SessionsAsk};
@@ -35,6 +34,26 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use net::Addrs;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
+
+/// The arguments of a tool called by name: a JSON object, the only shape
+/// `tools/call` takes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ToolArgs(serde_json::Map<String, Value>);
+
+impl ToolArgs {
+    /// No arguments.
+    pub fn none() -> ToolArgs {
+        ToolArgs::default()
+    }
+
+    /// The arguments in `text`, refused unless it is a JSON object.
+    pub fn parse(text: &str) -> Result<ToolArgs, String> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => Ok(ToolArgs(map)),
+            _ => Err("the arguments are not a JSON object".into()),
+        }
+    }
+}
 
 /// The revision the handshake asks for. The server also speaks 2026-07-28,
 /// which has no `initialize`; this client starts with one.
@@ -160,8 +179,17 @@ impl Client {
         })
     }
 
+    /// A tool called by name with `args`, for a person's own call
+    /// (`industry-mcp call`): its `structuredContent` as the server gave
+    /// it, one line of JSON. Industry's own reads go through the named
+    /// reads ([`FactoryTool`]), which type their answers.
+    pub async fn call_text(&self, tool: &str, args: &ToolArgs) -> Result<String, McpError> {
+        let answer = self.call(tool, Value::Object(args.0.clone())).await?;
+        Ok(answer.to_string())
+    }
+
     /// The `structuredContent` of the tool `tool` called with `args`.
-    pub async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
+    pub(crate) async fn call(&self, tool: &str, args: Value) -> Result<Value, McpError> {
         let (mut conn, mut tools, fresh) = self.ready().await?;
         // A list kept from earlier may predate an upgrade that added the
         // tool, so it is asked for once more before the tool is called
@@ -831,6 +859,33 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("no answer in 4 seconds"), "{why}");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_exist_names_the_lookup() {
+        // A name nothing answers for is the lookup's failure, not the
+        // connect's (#166). The stand-in answers as glibc's resolver does for
+        // a name that does not exist, at once, so the test does not wait on
+        // the runner's resolver, which once ran out first (#1861).
+        let host = "no-such-factory.tehas.invalid";
+        let no_such: Find = Arc::new(|_| {
+            Box::pin(async {
+                Err(io::Error::other(
+                    "failed to lookup address information: Name or service not known",
+                ))
+            })
+        });
+        let client =
+            Client::with_lookup(&format!("http://{host}/mcp"), "k".into(), no_such).unwrap();
+        let why = client.status().await.unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("the name lookup of {host}:80 failed")),
+            "{why}"
+        );
+        assert!(why.contains("Name or service not known"), "{why}");
+        // A lookup that came back with "no such name" is not one that ran out.
+        assert!(!why.contains("no answer in"), "{why}");
+        assert!(!why.contains("the connect"), "{why}");
     }
 
     #[test]

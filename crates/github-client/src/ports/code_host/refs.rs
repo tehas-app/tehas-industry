@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use tehas_ports::{CommitId, Compared, Outcome, TagName, Unread};
 
+use super::super::issue_reads::MALFORMED;
 use super::super::site::Handle;
 use super::url_path;
 use crate::encoded;
@@ -65,10 +66,6 @@ pub(crate) struct CommitAccount {
     pub(crate) kind: Option<String>,
 }
 
-fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
-}
-
 /// The path of the one ref of tag `name`: GitHub's singular ref read,
 /// which matches the whole name, never a prefix.
 pub(crate) fn tag_ref_path(owner: &str, repo: &str, name: &TagName) -> String {
@@ -117,16 +114,16 @@ impl Handle {
         let mut object = read.object;
         for _ in 0..PEEL_MAX {
             match object.kind.as_str() {
-                "commit" => return CommitId::new(object.sha).map(Some).map_err(|_| malformed()),
+                "commit" => return CommitId::new(object.sha).map(Some).map_err(|_| MALFORMED),
                 "tag" => {
                     let tag: TagObject =
                         self.rest_read(tag_object_path(&owner, &repo, &object.sha))?;
                     object = tag.object;
                 }
-                _ => return Err(malformed()),
+                _ => return Err(MALFORMED),
             }
         }
-        Err(malformed())
+        Err(MALFORMED)
     }
 
     /// GitHub's compare of `head` to `base`, whole as GitHub gives it.
@@ -147,13 +144,13 @@ impl Handle {
         head: &CommitId,
     ) -> Result<Compared, Outcome> {
         let c = self.compared(base, head)?;
-        let count = |n: u64| u32::try_from(n).map_err(|_| malformed());
+        let count = |n: u64| u32::try_from(n).map_err(|_| MALFORMED);
         match c.status.as_str() {
             "identical" => Ok(Compared::Identical),
             "ahead" => Ok(Compared::Ahead(count(c.ahead_by)?)),
             "behind" => Ok(Compared::Behind(count(c.behind_by)?)),
             "diverged" => Ok(Compared::Diverged),
-            _ => Err(malformed()),
+            _ => Err(MALFORMED),
         }
     }
 }

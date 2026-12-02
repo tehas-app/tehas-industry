@@ -1,6 +1,6 @@
 //! The system units, from `deploy/system/`, with the layout's paths in them.
 //! The units inside the containers are each container's own (`workshop`,
-//! `concierge`, `wizard`, `obeya`), so the layout names no container.
+//! `wizard`, `obeya`), so the layout names no container.
 
 use std::path::Path;
 

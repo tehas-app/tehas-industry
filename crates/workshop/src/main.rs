@@ -25,7 +25,6 @@ use workshop::web::{self, App};
 use workshop_auth as auth;
 use workshop_sessions::relay::{self, Relay};
 use workshop_sessions::scratch;
-use workshop_sessions::scrub::Scrub;
 use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
 use workshop_sessions::shell::{self as pi_shell, PiShell};
 use workshop_sessions::shift::{self, Shift};
@@ -360,7 +359,7 @@ struct ReadyFactory {
     c: FactoryConfig,
     spec: Spec,
     schedule: settings::Schedule,
-    mcp_key: String,
+    mcp_key: redact::Secret,
     /// The name the gate's `factory history <p>` is asked for, checked in
     /// `ready` where it is read.
     project: String,
@@ -375,7 +374,7 @@ struct ReadyFactory {
 struct WebFlow {
     web: String,
     client_id: String,
-    client_secret: String,
+    client_secret: redact::Secret,
 }
 
 /// The sites the workshop's own tokens are minted through, one per
@@ -438,17 +437,13 @@ struct Ready {
     /// <p>` refuses without one, so the achievements history is read only
     /// when it is there.
     archive: bool,
-    /// The night guard's targets, from industry.toml's `[patrol]`: the
-    /// patrol's own token reads them. Empty without a `[patrol]`.
-    patrol: Vec<String>,
-    scrub: Scrub,
+    scrub: redact::Known,
     sites: auth::Sites,
     /// The App's side of GitHub's web flow: where people sign in, and its
     /// client id and secret, for the sign-in sites ([`github_client::ports::SignInClient`]).
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
-    concierge: Option<web::ConciergeItem>,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -462,8 +457,6 @@ struct Ready {
 /// The settings pull's gh directory under the state, as
 /// `industry-workshop-pull.service` names it.
 const PULL_GH: &str = "pull-gh";
-/// The patrol's gh directory under the state, as `MW_PATROL_GH` names it.
-const PATROL_GH: &str = "patrol-gh";
 
 /// The `owner/name` the settings clone at `repo` was cloned from.
 fn settings_repo(repo: &Path) -> Result<String, String> {
@@ -500,7 +493,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         problems.push(e);
         0
     });
-    let scrub = Scrub::default();
+    let scrub = redact::Known::default();
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
@@ -545,7 +538,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 web::Sender {
                     factories: workshop.senders[&name].factories.iter().cloned().collect(),
                     name,
-                    key,
+                    key: redact::Secret::new(key),
                 }
             })
             .collect(),
@@ -581,13 +574,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 .with_factories(o.factories),
         )
     });
-    // The concierge's item on each factory's bridge menu, labelled as
-    // `[concierge] label` says, for the factories it serves.
-    let concierge = settings.concierge.as_ref().map(|c| web::ConciergeItem {
-        label: c.label.clone(),
-        url: c.url.clone(),
-        factories: c.factories.keys().cloned().collect(),
-    });
     let listen = config::loopback(workshop.listen).to_string();
 
     let mut known = Known {
@@ -599,11 +585,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut milestones = Vec::new();
     let mut lines = BTreeMap::new();
     let (passed_tx, passed) = mpsc::unbounded_channel();
+    // pi's home is read once here, at the edge: the session's builders take
+    // it as a value.
+    let pi_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     // pi runs each command through this program's `-c`, which bounds it. A
     // workshop that cannot name itself runs no pi without that bound.
     let shell = match std::env::current_exe() {
         Ok(program) => Some(PiShell {
-            settings: session::pi_settings(),
+            settings: session::pi_settings(&pi_home),
             program,
         }),
         Err(e) => {
@@ -630,7 +619,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         };
         let instance = read("instance.env", &mut problems);
         let millwright = read("millwright.env", &mut problems);
-        let lanes = settings.sizes.get(&f.size).map_or(0, |z| z.concurrency);
+        let lanes = f.limits.concurrency;
         let schedule =
             settings::schedule(name, &millwright, workshop.pass_minutes).unwrap_or_else(|p| {
                 problems.extend(p);
@@ -676,7 +665,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             mcp_url: c.mcp_url.clone(),
             mcp_key_file: s.secrets.join(&mcp_key_name),
             gh_config_dir: s.state.join("gh"),
-            patrol_gh: settings.patrol.is_some().then(|| s.state.join(PATROL_GH)),
         };
         lines.insert(
             name.clone(),
@@ -698,7 +686,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             args: session::pi_args(&s.state, &workshop.model),
             env,
             state: s.state.clone(),
-            skills: session::skills_dir(),
+            skills: session::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
             shell: shell.clone(),
@@ -708,7 +696,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             c,
             spec,
             schedule,
-            mcp_key,
+            mcp_key: redact::Secret::new(mcp_key),
             project,
             tickets: settings.tickets(name),
             milestones: settings.milestones(name),
@@ -726,7 +714,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
-        client_secret: client_secret.unwrap_or_default(),
+        client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
         web: s
             .github_web
             .clone()
@@ -742,7 +730,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         web_flow,
         wizard,
         obeya,
-        concierge,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -751,9 +738,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         factories,
         gate,
         archive: settings.archive.is_some(),
-        // What the patrol may scan, not every listed target: its read token
-        // reaches no factory product the owner has not approved.
-        patrol: settings.patrolled().unwrap_or_default(),
         scrub,
         lines,
         passed,
@@ -883,25 +867,6 @@ async fn serve(s: Serve) -> ExitCode {
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
     }
-    // The patrol's targets need not be factories, so it clones them with a
-    // read token of its own, minted on the installation pi's token is of.
-    if !r.patrol.is_empty() {
-        match r.factories.first() {
-            Some(f) => {
-                tokio::spawn(watch::keep_patrol_token(
-                    Arc::clone(&sites_of),
-                    s.state.join(PATROL_GH),
-                    r.scrub.clone(),
-                    f.c.repo.clone(),
-                    r.patrol.clone(),
-                    watch::TOKEN_EVERY,
-                ));
-            }
-            None => {
-                eprintln!("industry-workshop: the patrol gets no token: no factory to mint it on")
-            }
-        }
-    }
     // The gate is asked for the status, the token use, the live stream and
     // each factory's history: one handle, cloned for each loop that needs it.
     let gate = r.gate.clone();
@@ -917,6 +882,8 @@ async fn serve(s: Serve) -> ExitCode {
     let mut watched = Vec::new();
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
+    // What pi gets of this process's environment, read once, here.
+    let kept_env = session::KeptEnv::read(|k| std::env::var(k).ok());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -952,6 +919,7 @@ async fn serve(s: Serve) -> ExitCode {
         c.markers.insert(login.clone());
         let started = Arc::new(Session::start(
             spec,
+            kept_env.clone(),
             store.clone(),
             schedule,
             r.shift,
@@ -959,7 +927,7 @@ async fn serve(s: Serve) -> ExitCode {
         ));
         sessions.push(Arc::clone(&started));
         let session: Arc<dyn Sink> = started;
-        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key) {
+        let mcp = match mcp::Client::new(&c.mcp_url, mcp_key.expose().to_owned()) {
             Ok(m) => Arc::new(m),
             Err(e) => {
                 eprintln!("industry-workshop: {}: {e}", c.name);
@@ -1020,7 +988,7 @@ async fn serve(s: Serve) -> ExitCode {
                 web: link_root,
                 exchange: r.web_flow.web.clone(),
                 id: r.web_flow.client_id.clone(),
-                secret: tehas_ports::Secret::new(r.web_flow.client_secret.clone()),
+                secret: tehas_ports::Secret::new(r.web_flow.client_secret.expose()),
                 callback: auth::callback(&origin),
             };
             match program.person_site(
@@ -1051,9 +1019,6 @@ async fn serve(s: Serve) -> ExitCode {
     app.senders_with(r.senders);
     if let Some(w) = r.wizard {
         app.wizard_with(w);
-    }
-    if let Some(c) = r.concierge {
-        app.concierge_with(c);
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);

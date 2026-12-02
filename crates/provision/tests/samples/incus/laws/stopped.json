@@ -1,0 +1,44 @@
+[
+ {
+  "from": "provision/tests/it/lifecycle.rs: the_machine_state_comes_from_incus",
+  "argv": [
+   "incus",
+   "query",
+   "/1.0/instances/a/state"
+  ],
+  "status": 0,
+  "stdout": "{\"status\":\"Stopped\"}",
+  "stderr": "",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words; slice 2 replaces it with a recording",
+  "argv": [
+   "incus",
+   "exec",
+   "a",
+   "--",
+   "true"
+  ],
+  "status": 1,
+  "stdout": "",
+  "stderr": "Error: Instance is not running",
+  "ms": 0
+ },
+ {
+  "from": "written in Incus's words, as the concierge check read them; no recording holds this line",
+  "argv": [
+   "incus",
+   "list",
+   "--format",
+   "csv",
+   "-c",
+   "n",
+   "^a$"
+  ],
+  "status": 0,
+  "stdout": "a\n",
+  "stderr": "",
+  "ms": 0
+ }
+]

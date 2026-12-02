@@ -190,18 +190,29 @@ pub fn from_release(path: &str) -> bool {
 /// (docs/specs/2026-11-23-taking-tehas-ports.md).
 pub const PORTS: &str = "console/ports/";
 
+/// tehas's licence and notice, at the root of its source. The vendored
+/// folder carries them while it holds tehas's files.
+pub const LEGAL: [&str; 2] = ["LICENSE", "NOTICE"];
+
 /// A path inside the source archive, below its top folder, is one to take.
 pub fn from_source(path: &str) -> bool {
-    ["api/", PORTS]
-        .iter()
-        .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
+    LEGAL.contains(&path)
+        || ["api/", PORTS]
+            .iter()
+            .any(|dir| path.starts_with(dir) && path.len() > dir.len() && !path.ends_with('/'))
 }
 
-/// The source's files have tehas's ports crate: its manifest and its lib.
-fn check_ports(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
+/// The source's files have tehas's ports crate, its manifest and its lib,
+/// and tehas's [`LEGAL`] files.
+fn check_source(files: &BTreeMap<String, Vec<u8>>, what: &str) -> Result<(), String> {
     for want in ["Cargo.toml", "src/lib.rs"] {
         if !files.contains_key(&format!("{PORTS}{want}")) {
             return Err(format!("{what} has no {PORTS}{want}"));
+        }
+    }
+    for want in LEGAL {
+        if !files.contains_key(want) {
+            return Err(format!("{what} has no {want}"));
         }
     }
     Ok(())
@@ -762,7 +773,21 @@ fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    run("curl", &["-fsSL", "--proto", "=https", "--retry", "2", url])
+    run("curl", &fetch_args(url))
+}
+
+/// The curl flags of a release download. A transient network failure
+/// must not fail a check or a release, so every error is retried.
+fn fetch_args(url: &str) -> [&str; 7] {
+    [
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--retry",
+        "3",
+        "--retry-all-errors",
+        url,
+    ]
 }
 
 /// The release's files taken from `what` are all there, and carry the
@@ -818,7 +843,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     if !api.keys().any(|p| p.starts_with("api/")) {
         return Err(format!("{REPO} has no api/ at {tag}"));
     }
-    check_ports(&api, &format!("{REPO} at {tag}"))?;
+    check_source(&api, &format!("{REPO} at {tag}"))?;
     files.extend(api);
     let pin = Pin::Tag {
         tag: tag.to_owned(),
@@ -897,7 +922,7 @@ pub fn take_commit(
     if !files.keys().any(|p| p.starts_with("api/")) {
         return Err(format!("{REPO} has no api/ at commit {commit}"));
     }
-    check_ports(&files, &format!("{REPO} at commit {commit}"))?;
+    check_source(&files, &format!("{REPO} at commit {commit}"))?;
     let pin = Pin::Commit {
         branch: TEHAS_BRANCH.to_owned(),
     };
@@ -935,4 +960,25 @@ pub fn write(
     std::fs::write(&to, manifest.name()).map_err(|e| format!("{}: {e}", to.display()))?;
     let to = dir.join(MANIFEST);
     std::fs::write(&to, manifest.render()).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_retries_every_curl_error() {
+        assert_eq!(
+            fetch_args("u"),
+            [
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--retry",
+                "3",
+                "--retry-all-errors",
+                "u"
+            ]
+        );
+    }
 }

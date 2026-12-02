@@ -147,6 +147,14 @@ impl Fake {
 }
 
 impl Runner for Fake {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.input(program, args, b"")
     }
@@ -447,42 +455,16 @@ fn poll_gives_up_after_ten_minutes() {
 
 #[test]
 fn check_lists_missing_repos_with_link() {
-    let (_root, l) = host();
-    let env = l.settings().join("factories/acme-web/instance.env");
-    let mut text = std::fs::read_to_string(&env).unwrap();
-    // Any TEHAS_*_REPO serves here.
-    text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
-    std::fs::write(&env, text).unwrap();
-    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
-    let r = Fake::default();
-    r.on(
-        "https://api.github.com/app\n",
-        0,
-        r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
-        "",
-    )
-    .on(
-        "/repos/other-org/releases/installation",
-        22,
-        "",
-        "curl: (22) The requested URL returned error: 404",
-    )
-    .on(
-        "access_tokens",
-        0,
-        r#"{"token":"ghs_secret_token","expires_at":"2026-10-24T20:00:00Z"}"#,
-        "",
-    )
-    .on("/installation", 0, r#"{"id":77}"#, "");
-    let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
-    let report =
-        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    let (report, r) =
+        check_with_installation(22, "", "curl: (22) The requested URL returned error: 404");
     let lines = report.lines.join("\n");
     assert!(lines.contains("example-org-industry[bot]"), "{lines}");
     assert!(lines.contains("example-org/acme-web: ok"), "{lines}");
     assert!(lines.contains("example-org/settings: ok"), "{lines}");
     assert!(lines.contains("tehas-app/tehas-factory: ok"), "{lines}");
-    assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
+    // Industry's releases need no credential (#1824): its repository is
+    // never asked for.
+    assert!(!lines.contains("tehas-app/tehas-industry"), "{lines}");
     assert!(
         lines.contains(
             "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
@@ -543,9 +525,131 @@ fn check_lists_a_public_release_repository_as_needing_no_installation() {
         lines.contains("tehas-app/tehas-factory: ok (public, no installation needed)"),
         "{lines}"
     );
-    // Industry's own repository is private on the fake: still looked up.
-    assert!(lines.contains("tehas-app/tehas-industry: ok"), "{lines}");
+    // Industry's own repository is not asked for at all (#1824).
+    assert!(!lines.contains("tehas-app/tehas-industry"), "{lines}");
     assert!(report.ok(), "{lines}");
+}
+
+#[test]
+fn repos_takes_the_settings_repository_from_the_ssh_github_com_forms() {
+    let (_root, l) = host();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
+    for url in [
+        "ssh://git@ssh.github.com:443/example-org/settings.git",
+        "ssh://git@ssh.github.com/example-org/settings.git",
+    ] {
+        let repos = github_setup::repos(&s, &l.settings(), url);
+        assert!(
+            repos.contains(&"example-org/settings".to_owned()),
+            "{url}: {repos:?}"
+        );
+    }
+    for url in [
+        "https://ssh.github.com.evil.example/example-org/settings.git",
+        "ssh://git@ssh.github.com:22/example-org/settings.git",
+        "ssh://git@ssh.github.com:4434/example-org/settings.git",
+    ] {
+        let repos = github_setup::repos(&s, &l.settings(), url);
+        assert!(
+            !repos.contains(&"example-org/settings".to_owned()),
+            "{url}: {repos:?}"
+        );
+    }
+}
+
+/// `industry github check` of the example, with other-org/releases added
+/// (any TEHAS_*_REPO serves), when GitHub answers its installation look-up
+/// with `status` (0 is a 200), `stdout` and `stderr`; every other
+/// installation is there.
+fn check_with_installation(
+    status: i32,
+    stdout: &str,
+    stderr: &str,
+) -> (github_setup::Report, Fake) {
+    let (_root, l) = host();
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let mut text = std::fs::read_to_string(&env).unwrap();
+    text.push_str("TEHAS_RELEASE_REPO=other-org/releases\n");
+    std::fs::write(&env, text).unwrap();
+    let s = industry_host::settings_phase::load(&l.settings()).unwrap();
+    let r = Fake::default();
+    r.on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"example-org-industry","permissions":{"contents":"write","issues":"write","pull_requests":"write","metadata":"read","actions":"read","checks":"read","statuses":"read"}}"#,
+        "",
+    )
+    .on(
+        "/repos/other-org/releases/installation",
+        status,
+        stdout,
+        stderr,
+    )
+    .on(
+        "access_tokens",
+        0,
+        r#"{"token":"ghs_secret_token","expires_at":"2026-10-24T20:00:00Z"}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "");
+    let secrets = format!("INDUSTRY_GITHUB_APP_KEY={}\n", b64(KEY));
+    let report =
+        github_setup::check(&r, &s, &l.settings(), &answers().settings_url, &secrets).unwrap();
+    (report, r)
+}
+
+/// The check's line for other-org/releases on that answer, and how many
+/// problems the report counts.
+fn check_line_for_installation(status: i32, stdout: &str, stderr: &str) -> (String, usize) {
+    let (report, _) = check_with_installation(status, stdout, stderr);
+    let mine: Vec<&String> = report
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("other-org/releases"))
+        .collect();
+    assert_eq!(mine.len(), 1, "{:?}", report.lines);
+    (mine[0].clone(), report.problems)
+}
+
+#[test]
+fn check_says_each_answer_on_an_installation_in_the_words_it_said() {
+    let error = |n: u16| format!("curl: (22) The requested URL returned error: {n}");
+    // Not installed: the link to install it, and nothing of GitHub's words.
+    assert_eq!(
+        check_line_for_installation(22, "", &error(404)),
+        (
+            "other-org/releases: missing — install: https://github.com/apps/example-org-industry/installations/new"
+                .to_owned(),
+            1
+        )
+    );
+    // Any other refusal or failure: the reason, as it was.
+    for n in [401, 403, 410, 500] {
+        assert_eq!(
+            check_line_for_installation(22, "", &error(n)),
+            (
+                format!(
+                    "other-org/releases: the app's installation on other-org: GitHub did not \
+                     give the App's installation on other-org ({n})"
+                ),
+                1
+            ),
+            "{n}"
+        );
+    }
+    assert_eq!(
+        check_line_for_installation(0, "{}", ""),
+        (
+            "other-org/releases: the app's installation on other-org: GitHub's answer has no \
+             installation"
+                .to_owned(),
+            1
+        )
+    );
+    assert_eq!(
+        check_line_for_installation(0, r#"{"id":12}"#, ""),
+        ("other-org/releases: ok".to_owned(), 0)
+    );
 }
 
 #[test]
@@ -909,10 +1013,10 @@ fn setup_takes_an_existing_app() {
     assert_eq!(r.count("app-manifests"), 0);
 }
 
+/// A host with no bridge yet.
 fn init_host() -> common::Host {
     let h = common::Host::default();
-    h.answer("incus network show incusbr0", 1, "");
-    h.answer("incus profile device get default eth0", 1, "");
+    h.port().with_bridge(None);
     h
 }
 
@@ -928,6 +1032,7 @@ fn facts() -> industry_host::preflight::Facts {
         ufw: false,
         firewalld: false,
         nets: Vec::new(),
+        project: None,
     }
 }
 

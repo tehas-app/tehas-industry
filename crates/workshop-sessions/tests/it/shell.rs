@@ -5,7 +5,7 @@
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use testing::{TestDir, unique_mark};
 use workshop_sessions::leftovers::{self, MARK_ENV};
@@ -69,6 +69,21 @@ fn pi_settings_that_are_not_an_object_are_refused_and_left() {
     }
 }
 
+/// The marked set, after a bounded wait: a child that has forked but not
+/// yet exec'd has no environment to read under /proc, so the first scan
+/// can miss a child the test has just spawned. The wait ends as soon as
+/// the mark shows; at the bound the test says what it saw.
+fn marked_after_exec(mark: &str) -> Vec<u32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = leftovers::marked(Path::new("/proc"), mark, std::process::id());
+        if !found.is_empty() || Instant::now() >= deadline {
+            return found;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn leftovers_with_the_mark_are_killed_and_others_left() {
     let mark = unique_mark("left");
@@ -83,7 +98,7 @@ fn leftovers_with_the_mark_are_killed_and_others_left() {
         .env(MARK_ENV, &other)
         .spawn()
         .unwrap();
-    let found = leftovers::marked(Path::new("/proc"), &mark, std::process::id());
+    let found = marked_after_exec(&mark);
     assert_eq!(found, vec![left.id()]);
     assert_eq!(leftovers::kill(&mark), 1);
     assert_eq!(left.wait().unwrap().signal(), Some(9));

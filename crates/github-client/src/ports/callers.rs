@@ -5,8 +5,6 @@
 
 use tehas_ports::Caller;
 
-/// The engineer's pass: merged changes, scores and findings.
-pub const ENGINEER: Caller = Caller::new("engineer.pass");
 /// The millwright's pass over a factory's queue and stopped runs.
 pub const MILLWRIGHT: Caller = Caller::new("millwright.pass");
 /// The millwright's `file-issue`: a finding searched for, filed or
@@ -32,8 +30,8 @@ pub const WORKSHOP_PAGE: Caller = Caller::new("workshop.page");
 /// A person's sign-in to the workshop. Public because the workshop's
 /// sign-in names it (slice 20a).
 pub const WORKSHOP_SIGN_IN: Caller = Caller::new("workshop.sign-in");
-/// The tokens the workshop keeps for pi, the settings pull, the patrol and
-/// the ticket wizard (slice 20a).
+/// The tokens the workshop keeps for pi, the settings pull and the ticket
+/// wizard (slice 20a).
 pub const WORKSHOP_TOKENS: Caller = Caller::new("workshop.tokens");
 /// The ticket wizard's and Obeya's calls as a person: who they are to a
 /// factory's repository, a ticket filed, withdrawn or changed, a filing's
@@ -46,8 +44,6 @@ pub const WORKSHOP_WIZARD: Caller = Caller::new("workshop.wizard");
 pub const WORKSHOP_REPORT: Caller = Caller::new("workshop.report");
 /// The ticket wizard, as its given token.
 pub(crate) const WIZARD: Caller = Caller::new("wizard.ticket");
-/// The concierge's gate and its tools' reads, anonymous.
-pub(crate) const CONCIERGE: Caller = Caller::new("concierge.gate");
 /// industry-loop's poll of the factories' queues and reviews. Public
 /// because the loop names no adapter: main.rs hands it this name, so the
 /// meter's rows keep one spelling.
@@ -63,7 +59,6 @@ pub const HOST: Caller = Caller::new("industry-host.command");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[
-    ENGINEER,
     MILLWRIGHT,
     FILE_ISSUE,
     MILLWRIGHT_RELEASE,
@@ -76,7 +71,6 @@ pub(crate) const ALL: &[Caller] = &[
     WORKSHOP_WIZARD,
     WORKSHOP_REPORT,
     WIZARD,
-    CONCIERGE,
     LOOP,
     OM,
     HOST,

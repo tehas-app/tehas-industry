@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use xtask::root;
-use xtask::surface::{FILE, Surface, generate, glob, names, text, usage};
+use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
 
 use super::retired;
 
@@ -31,9 +31,9 @@ fn no_public_name_is_gone() {
     assert!(
         gone.is_empty(),
         "public names gone from the code, a breaking change in 2.x:\n{}\n\
-         A listed name is removed only before v2.0.0-rc.1, as docs/contract.md \
-         says, or in the next major release: then run cargo xtask surface and \
-         add it to retired.names",
+         A listed name is removed only before v2.0.0-beta.1 or in the next \
+         major release, as docs/contract.md says; such a removal runs cargo \
+         xtask surface and adds the name to retired.names",
         gone.join("\n")
     );
 }
@@ -85,7 +85,6 @@ fn the_list_holds_every_kind() {
     for k in [
         "bridge-menu-item",
         "command",
-        "concierge-route",
         "exit",
         "factory-api",
         "feature-word",
@@ -93,6 +92,7 @@ fn the_list_holds_every_kind() {
         "file",
         "flag",
         "gateway-header",
+        "gateway-passthrough",
         "gateway-route",
         "gateway-status",
         "header",
@@ -112,6 +112,29 @@ fn the_list_holds_every_kind() {
     ] {
         assert!(kinds.contains(k), "no {k} on the surface");
     }
+}
+
+/// The `gateway-passthrough` line stands only while a relayed sample pins
+/// it: a samples directory with none left stops the generator, and one
+/// puts the line back.
+#[test]
+fn the_pass_through_needs_a_relayed_sample() {
+    let code = xtask::surface::code::Code::load(&root(), &[xtask::surface::PROXY]).unwrap();
+    let dir = testing::TestDir::new("xtask-surface-passthrough");
+    let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
+    std::fs::create_dir_all(&samples).unwrap();
+    std::fs::write(samples.join("README.md"), "# samples\n").unwrap();
+
+    let err = xtask::surface::gateway(&code, &dir, &mut BTreeSet::new()).unwrap_err();
+    assert!(err.contains("no relayed sample"), "{err}");
+
+    std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
+    let mut all = BTreeSet::new();
+    xtask::surface::gateway(&code, &dir, &mut all).unwrap();
+    assert!(
+        all.contains("gateway-passthrough model-status"),
+        "{all:?} holds no pass-through line"
+    );
 }
 
 #[test]
@@ -256,5 +279,120 @@ fn a_factory_api_module_it_does_not_read_stops_it() {
     for unread in ["pub mod extra;\n", "pub use disk::A as B;\n"] {
         let err = lines(&write(&format!("{read}{unread}"))).unwrap_err();
         assert!(err.contains("not read"), "{unread}: {err}");
+    }
+}
+
+/// A key 2.0 ignores is a field of settings' type `Gone`, which the
+/// generator leaves out as it leaves out a field serde skips: such a key is
+/// no setting of 2.x, as 1.0 kept its ignored keys off the surface.
+#[test]
+fn a_key_2_0_ignores_is_not_on_the_surface() {
+    let lib = std::fs::read_to_string(root().join("crates/settings/src/lib.rs")).unwrap();
+    for (field, line) in [
+        (
+            "gone_pause_above: Gone",
+            "setting industry.toml [disk] pause_above",
+        ),
+        (
+            "gone_host_label: Gone",
+            "setting industry.toml [workshop] host_label",
+        ),
+        ("gone_mcp: Gone", "section industry.toml [mcp]"),
+        ("gone_app: Gone", "setting industry.toml app"),
+        (
+            "gone_retract_links: Gone",
+            "setting factory.toml [workshop] retract_links",
+        ),
+    ] {
+        assert!(lib.contains(field), "{field} is gone from the settings");
+        assert!(!found().names.contains(line), "{line} is on the surface");
+    }
+    assert!(
+        found()
+            .names
+            .contains("setting industry.toml [disk] prune_above")
+    );
+}
+
+/// The factory-api argument builders, the shell quoter and the three free
+/// mcp readers are internal, not public (IND-G9 PR C): only industry's own
+/// crates use them, and they ship together. The names stay `pub` in the
+/// code, so no retired.names entry; `each_name_left_out_is_one_the_code_has`
+/// is what fails when an entry matches no generated name. `refresh_pr_args`
+/// stays on the surface: e2e's refresh seam runs its words against a real
+/// tehas.
+#[test]
+fn host_step_builders_are_internal_not_public() {
+    assert!(
+        found().names.contains("factory-api fn refresh_pr_args"),
+        "refresh_pr_args must stay on the surface",
+    );
+}
+
+/// The words `[release] roll` takes are listed from settings' `Roll`
+/// itself, so a word gone from the enum is gone from the list too.
+#[test]
+fn the_roll_values_are_on_the_surface() {
+    for v in ["off", "prepare"] {
+        let line = format!("value factory.toml [release] roll {v}");
+        assert!(
+            found().names.contains(&line),
+            "{line} is not on the surface"
+        );
+    }
+}
+
+/// Machine setup is building, not public (IND-B75): the `[backend]`
+/// settings of industry.toml and the `[machine]` settings of factory.toml
+/// leave the surface so machine setup can move to tehas-infra before 3.0.
+/// The names stay in the code, so no retired.names entry.
+#[test]
+fn machine_setup_is_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "section industry.toml [backend]",
+        "setting industry.toml [backend] image",
+        "setting industry.toml [backend] kind",
+        "setting industry.toml [backend] platform",
+        "setting industry.toml [backend] release_repo",
+        "setting industry.toml [backend] user",
+        "value industry.toml [backend] kind incus",
+        "section factory.toml [machine]",
+        "setting factory.toml [machine] packages",
+        "setting factory.toml [machine] ssh_keys",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    let machine: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("[backend]") || p.contains("[machine]"))
+        .collect();
+    assert_eq!(machine.len(), 5, "machine-setup NOT_PUBLIC entries");
+    for (p, why) in machine {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
+}
+
+/// The shaping read is building with the plugin skills it is shaped from
+/// (IND-B73): the struct and its three fields leave the surface. The name
+/// stays in the code, so no retired.names entry.
+#[test]
+fn shaping_is_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "factory-api struct Shaping",
+        "factory-api field Shaping::labels",
+        "factory-api field Shaping::section",
+        "factory-api field Shaping::skills",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    let shaping: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("Shaping"))
+        .collect();
+    assert_eq!(shaping.len(), 2, "Shaping NOT_PUBLIC entries");
+    for (p, why) in shaping {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
     }
 }

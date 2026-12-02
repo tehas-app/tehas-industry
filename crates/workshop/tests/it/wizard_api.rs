@@ -24,16 +24,13 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::store::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
+use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO};
 
-const FACTORY: &str = "acme-web";
-const REPO: &str = "acme/acme-web";
-const LANDING: &str = "industry.example.org";
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const PERSON_TOKEN: &str = fake::USER_TOKEN;
@@ -41,10 +38,8 @@ const PERSON_TOKEN: &str = fake::USER_TOKEN;
 const APP_KEY: &str = include_str!("../../../github-client/tests/fixtures/test-app-key.pem");
 const SCOPED: &str = fake::TOKEN;
 const SCOPED_EXPIRES: &str = "2099-01-01T00:00:00Z";
-/// A factory the workshop knows, whose dashboard does not show the wizard.
-const OFF: &str = "acme-api";
 /// The people the tests sign in.
-const PEOPLE: [&str; 3] = ["janit", "someone-else", "teammate"];
+const PEOPLE: [&str; 3] = ["jules", "someone-else", "teammate"];
 
 // --- the World ----------------------------------------------------------------
 
@@ -88,9 +83,9 @@ fn world_with(author: &str, ticket: impl FnOnce(TicketSpec) -> TicketSpec) -> Wo
     w
 }
 
-/// Issue #7 of janit's, with nothing on it.
+/// Issue #7 of jules's, with nothing on it.
 fn world() -> World {
-    world_with("janit", |t| t)
+    world_with("jules", |t| t)
 }
 
 /// What the World wrote.
@@ -107,13 +102,6 @@ fn filed(w: &World) -> usize {
 }
 
 // --- the workshop under test -----------------------------------------------------
-
-#[derive(Default)]
-struct Quiet;
-
-impl Sink for Quiet {
-    fn input(&self, _: Input) {}
-}
 
 struct Rig {
     _dir: TestDir,
@@ -200,7 +188,7 @@ async fn rig_minting(
     let code = auth
         .frame_code(
             Seat::Wizard,
-            &Person::new("janit".into(), PERSON_TOKEN.into()),
+            &Person::new("jules".into(), PERSON_TOKEN.into()),
             &challenge(VERIFIER),
             now(),
         )
@@ -516,7 +504,7 @@ async fn the_token_is_asked_read_only_for_the_one_repository() {
     let calls = r.gh.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(calls[0].1, "/repos/acme/acme-web/installation");
-    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("jules"));
     assert!(r.world.sent_by(&me) > 0);
 }
 
@@ -553,10 +541,10 @@ async fn filing_writes_as_the_person_with_no_mark() {
     assert!(text.starts_with("Shaped with the ticket wizard.\n\nThe panel"));
     // No label: how a ticket gets one is the ticket page's business.
     assert!(new.marks.is_empty() && new.markers.is_empty(), "{new:?}");
-    r.all_by("janit");
+    r.all_by("jules");
     // Every call, reads included, was the person's but their standing,
     // which GitHub tells the App.
-    let me = tehas_ports::Actor::Person(workshop::web::person_key("janit"));
+    let me = tehas_ports::Actor::Person(workshop::web::person_key("jules"));
     let app = tehas_ports::Actor::Ours(tehas_ports::Scope::Read);
     assert_eq!(
         r.world.sent(),
@@ -590,6 +578,66 @@ async fn a_bad_draft_or_title_files_nothing() {
     assert!(writes(&r.world).is_empty());
 }
 
+/// A stranger's and a model's draft, bound for an issue that may be public:
+/// a title or body that holds any shape of secret is a 422 that names the
+/// shape and not the value, and nothing is asked or filed (IND-G10 N7.2
+/// X11).
+#[tokio::test]
+async fn a_draft_that_holds_a_secret_files_nothing() {
+    let r = rig().await;
+    for (i, s) in redact::secret_samples().into_iter().enumerate() {
+        let mut bodies = vec![json!({"factory": FACTORY, "draft": format!("b{i}"),
+                                     "title": "Show tokens", "body": s.text})];
+        // A title is one line: a sample of several is a 400 before this.
+        if !s.text.trim_end().contains('\n') {
+            bodies.push(json!({"factory": FACTORY, "draft": format!("t{i}"),
+                               "title": s.text, "body": "b"}));
+        }
+        for body in bodies {
+            let (status, v) = r.call("POST", "/wizard/file", Some(body)).await;
+            assert_eq!(status, 422, "{:?}: {v}", s.shape);
+            let why = v["error"].as_str().unwrap();
+            assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
+            assert!(!why.contains(&s.value), "{why}");
+        }
+    }
+    assert_eq!(r.world.sent(), 0, "nothing asked");
+    assert!(writes(&r.world).is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_of_plain_lines_is_filed_as_it_was() {
+    let r = rig().await;
+    let plain = redact::plain_lines().join("\n");
+    let (status, v) = r
+        .call(
+            "POST",
+            "/wizard/file",
+            Some(json!({"factory": FACTORY, "draft": "plain", "title": "Plain", "body": plain})),
+        )
+        .await;
+    assert_eq!(status, 200, "{v}");
+    let w = writes(&r.world);
+    let Write::FileTicket(new) = &w[0].what else {
+        panic!("{w:?}");
+    };
+    let tehas_ports::Body::Text(text) = &new.text else {
+        panic!("{new:?}");
+    };
+    assert!(text.ends_with(&plain), "{text}");
+    for (i, line) in redact::plain_lines().into_iter().enumerate() {
+        let (status, v) = r
+            .call(
+                "POST",
+                "/wizard/file",
+                Some(json!({"factory": FACTORY, "draft": format!("p{i}"),
+                            "title": line, "body": "b"})),
+            )
+            .await;
+        assert_eq!(status, 200, "{line}: {v}");
+    }
+}
+
 // --- who ----------------------------------------------------------------------------
 
 #[tokio::test]
@@ -598,7 +646,7 @@ async fn who_says_what_the_person_may_do_and_keeps_it_five_minutes() {
     let v = r.who("").await;
     assert_eq!(
         v,
-        json!({"login": "janit", "can_read": true, "can_file": true, "visibility": "public"})
+        json!({"login": "jules", "can_read": true, "can_file": true, "visibility": "public"})
     );
     let asked = r.world.sent();
     r.who("").await;
@@ -612,7 +660,7 @@ async fn who_on_a_private_repo_the_person_cannot_read_says_so() {
     let v = r.who("").await;
     assert_eq!(
         v,
-        json!({"login": "janit", "can_read": false, "can_file": false, "visibility": "private"})
+        json!({"login": "jules", "can_read": false, "can_file": false, "visibility": "private"})
     );
     let (s, _) = r.file("d").await;
     assert_eq!(s, 403);
@@ -633,7 +681,7 @@ async fn who_on_a_repository_with_issues_off_or_archived_may_not_file() {
 
 #[tokio::test]
 async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:ready"))).private()).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:ready"))).private()).await;
     let v = r.who("&number=7").await;
     assert_eq!(v["visibility"], "private");
     assert_eq!(v["number"], 7);
@@ -641,7 +689,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
         (v["may_withdraw"].clone(), v["may_change"].clone()),
         (json!(true), json!(true))
     );
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:running")))).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:running")))).await;
     let v = r.who("&number=7").await;
     assert_eq!(
         (v["may_withdraw"].clone(), v["may_change"].clone()),
@@ -653,7 +701,7 @@ async fn who_names_a_private_repo_and_what_may_be_done_to_a_number() {
 
 #[tokio::test]
 async fn withdraw_while_planning_runs_is_409() {
-    let r = rig_on(world_with("janit", |t| t.mark(mark("tehas:planning")))).await;
+    let r = rig_on(world_with("jules", |t| t.mark(mark("tehas:planning")))).await;
     let (s, _) = r.withdraw().await;
     assert_eq!(s, 409);
     assert!(writes(&r.world).is_empty());
@@ -662,7 +710,7 @@ async fn withdraw_while_planning_runs_is_409() {
 #[tokio::test]
 async fn withdraw_between_planning_turns_is_allowed() {
     // Planning ran, and stopped on a question.
-    let r = rig_on(world_with("janit", |t| {
+    let r = rig_on(world_with("jules", |t| {
         t.mark(mark("tehas:question")).event(
             tehas_ports::Happened::Marked(mark("tehas:planning")),
             Some("tehas"),
@@ -676,9 +724,9 @@ async fn withdraw_between_planning_turns_is_allowed() {
 
 #[tokio::test]
 async fn a_held_ticket_may_be_withdrawn() {
-    let (text, marker) = queue::ticket::hold("janit", "later", &[]);
-    let r = rig_on(world_with("janit", |t| {
-        t.comment_marked("janit", &text, vec![marker])
+    let (text, marker) = queue::ticket::hold("jules", "later", &[]);
+    let r = rig_on(world_with("jules", |t| {
+        t.comment_marked("jules", &text, vec![marker])
     }))
     .await;
     let (s, v) = r.withdraw().await;
@@ -688,7 +736,7 @@ async fn a_held_ticket_may_be_withdrawn() {
 #[tokio::test]
 async fn withdraw_after_a_cycle_started_is_409() {
     // The cycle ran and the label is gone.
-    let r = rig_on(world_with("janit", |t| {
+    let r = rig_on(world_with("jules", |t| {
         t.event(
             tehas_ports::Happened::Marked(mark("tehas:running")),
             Some("tehas"),
@@ -718,12 +766,12 @@ async fn withdraw_comments_then_closes_not_planned() {
             },
             Write::Close { reason, .. },
         ) => {
-            assert_eq!(text, "Withdrawn by janit: filed twice");
+            assert_eq!(text, "Withdrawn by jules: filed twice");
             assert_eq!(*reason, CloseReason::NotPlanned);
         }
         _ => panic!("{w:?}"),
     }
-    r.all_by("janit");
+    r.all_by("jules");
 }
 
 #[tokio::test]
@@ -754,7 +802,7 @@ async fn someone_github_lets_triage_may_withdraw_another_persons_ticket() {
 
 #[tokio::test]
 async fn a_closed_issue_is_409() {
-    let r = rig_on(world_with("janit", |t| t.closed(CloseReason::Done))).await;
+    let r = rig_on(world_with("jules", |t| t.closed(CloseReason::Done))).await;
     assert_eq!(r.withdraw().await.0, 409);
     assert_eq!(r.change().await.0, 409);
 }
@@ -764,7 +812,7 @@ async fn a_closed_issue_is_409() {
 #[tokio::test]
 async fn change_while_a_cycle_runs_is_409() {
     for label in ["tehas:running", "tehas:planning", "tehas:refreshing"] {
-        let r = rig_on(world_with("janit", |t| t.mark(mark(label)))).await;
+        let r = rig_on(world_with("jules", |t| t.mark(mark(label)))).await;
         assert_eq!(r.change().await.0, 409, "{label}");
         assert!(writes(&r.world).is_empty());
     }
@@ -788,9 +836,9 @@ async fn change_edits_as_the_person_and_posts_no_comment() {
     );
     let noted = r.store.changes(FACTORY, 7).unwrap();
     assert_eq!(noted.len(), 1);
-    assert_eq!(noted[0].login, "janit");
+    assert_eq!(noted[0].login, "jules");
     assert!(noted[0].at > 0);
-    r.all_by("janit");
+    r.all_by("jules");
 }
 
 /// A change writes only if the issue is still as it was read: one edited on
@@ -829,7 +877,7 @@ fn the_author_or_triage_may_close() {
     assert!(!may_close(false, false));
 }
 
-/// Ticket 1 as the board reads it for its page: open, filed by janit,
+/// Ticket 1 as the board reads it for its page: open, filed by jules,
 /// with `marks` and the history `events`.
 fn read_issue(
     marks: &[tehas_ports::Mark],
@@ -837,7 +885,7 @@ fn read_issue(
 ) -> tehas_ports::WorkItem {
     use tehas_ports::{Actor, Caller, Scope, Site};
     let world = tehas_ports::fake::World::new().ticket(1, |mut t| {
-        t = t.author("janit");
+        t = t.author("jules");
         for m in marks {
             t = t.mark(m.clone());
         }
@@ -857,7 +905,7 @@ fn read_issue(
 fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
     let fresh = read_issue(&[], &[]);
     assert_eq!(
-        walk_back(&fresh, &Ticket::NotReady, "Janit", false),
+        walk_back(&fresh, &Ticket::NotReady, "Jules", false),
         (true, true)
     );
     // Not theirs and no triage: neither. Triage: both.
@@ -873,19 +921,19 @@ fn the_page_decides_withdraw_and_change_from_the_issue_it_read() {
     let mut closed = fresh.clone();
     closed.ticket.digest.state = tehas_ports::TicketState::Closed(tehas_ports::CloseReason::Done);
     assert_eq!(
-        walk_back(&closed, &Ticket::Done, "janit", true),
+        walk_back(&closed, &Ticket::Done, "jules", true),
         (false, false)
     );
     // A turn that runs: neither.
     assert_eq!(
-        walk_back(&fresh, &Ticket::Planning, "janit", false),
+        walk_back(&fresh, &Ticket::Planning, "jules", false),
         (false, false)
     );
     // A ticket whose author the site does not name is no one's.
     let mut nobody = fresh.clone();
     nobody.ticket.digest.author = None;
     assert_eq!(
-        walk_back(&nobody, &Ticket::NotReady, "janit", false),
+        walk_back(&nobody, &Ticket::NotReady, "jules", false),
         (false, false)
     );
 }
@@ -897,7 +945,7 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     // A change that closes it, in any state.
     let world = tehas_ports::fake::World::new()
         .change(9, "work", |c| c.closes(1))
-        .ticket(1, |t| t.author("janit"));
+        .ticket(1, |t| t.author("jules"));
     let linked = {
         use tehas_ports::{Actor, Caller, Scope, Site};
         tehas_ports::fake::FakeSite::new(&world)
@@ -914,14 +962,14 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     let ran = read_issue(&[], &[Happened::Marked(running)]);
     for issue in [linked, named, ran] {
         assert_eq!(
-            walk_back(&issue, &Ticket::Queued, "janit", false),
+            walk_back(&issue, &Ticket::Queued, "jules", false),
             (false, true),
             "{issue:?}"
         );
     }
     // Nothing names it: both.
     assert_eq!(
-        walk_back(&read_issue(&[], &[]), &Ticket::Queued, "janit", false),
+        walk_back(&read_issue(&[], &[]), &Ticket::Queued, "jules", false),
         (true, true)
     );
 }
@@ -1006,7 +1054,7 @@ async fn a_5xx_after_the_issue_was_made_keeps_the_press_pending() {
     .await;
     assert_eq!(r.file("d").await.0, 502);
     assert!(matches!(
-        r.store.filed(FACTORY, "janit", "d").unwrap(),
+        r.store.filed(FACTORY, "jules", "d").unwrap(),
         Some(Filed::Pending { .. })
     ));
     let (s, v) = r.file("d").await;
@@ -1024,7 +1072,7 @@ async fn a_file_github_refused_is_forgotten() {
     })
     .await;
     assert_eq!(r.file("d").await.0, 403);
-    assert_eq!(r.store.filed(FACTORY, "janit", "d").unwrap(), None);
+    assert_eq!(r.store.filed(FACTORY, "jules", "d").unwrap(), None);
     assert_eq!(r.file("d").await.0, 200);
     assert_eq!(filed(&r.world), 1);
 }
@@ -1035,7 +1083,7 @@ async fn an_old_lost_press_with_no_issue_files_again() {
     r.store
         .set_filed(
             FACTORY,
-            "janit",
+            "jules",
             "d",
             &Filed::Pending {
                 at: Some(now() - 301),
@@ -1055,7 +1103,7 @@ async fn an_old_lost_press_with_no_issue_files_again() {
 async fn a_lost_press_with_no_time_counts_as_old() {
     let r = rig().await;
     r.store
-        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: None })
+        .set_filed(FACTORY, "jules", "d", &Filed::Pending { at: None })
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
@@ -1089,8 +1137,8 @@ async fn a_title_with_a_control_character_files_nothing() {
 #[tokio::test]
 async fn a_withdraw_retried_after_its_close_failed_comments_once() {
     // The first try commented; its close did not reach GitHub.
-    let r = rig_on(world_with("janit", |t| {
-        t.comment("janit", "Withdrawn by janit: filed twice")
+    let r = rig_on(world_with("jules", |t| {
+        t.comment("jules", "Withdrawn by jules: filed twice")
     }))
     .await;
     let (s, v) = r.withdraw().await;
@@ -1099,8 +1147,8 @@ async fn a_withdraw_retried_after_its_close_failed_comments_once() {
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(matches!(w[0].what, Write::Close { .. }), "{w:?}");
     // Someone else's withdrawal comment does not count as this person's.
-    let r = rig_on(world_with("janit", |t| {
-        t.comment("someone-else", "Withdrawn by janit: forged")
+    let r = rig_on(world_with("jules", |t| {
+        t.comment("someone-else", "Withdrawn by jules: forged")
     }))
     .await;
     assert_eq!(r.withdraw().await.0, 200);
@@ -1188,7 +1236,7 @@ async fn an_older_issue_with_the_same_title_is_not_the_lost_press() {
     let w = w.ticket(5, |t| {
         t.title("Show tokens per panel")
             .text(&format!("{SHAPED}\n\nThe panel should say."))
-            .author("janit")
+            .author("jules")
     });
     w.set_now(At::new(now()));
     let r = rig_faulty(w, |f| {
@@ -1212,15 +1260,202 @@ async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
     let alike = |t: TicketSpec| {
         t.title("Show tokens per panel")
             .text(&format!("{SHAPED}\n\nThe panel should say."))
-            .author("janit")
+            .author("jules")
     };
     let w = world().ticket(11, alike).ticket(10, alike);
     let r = rig_on(w).await;
     r.store
-        .set_filed(FACTORY, "janit", "d", &Filed::Pending { at: Some(now()) })
+        .set_filed(FACTORY, "jules", "d", &Filed::Pending { at: Some(now()) })
         .unwrap();
     let (s, v) = r.file("d").await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["number"], 11);
     assert_eq!(filed(&r.world), 0);
+}
+
+// --- the typed forms beside the loose body (IND-G4a, tehas-obeya#329) -------------
+
+use wire::Visibility;
+use workshop::wizard_api;
+
+/// The reply of an answer as the routes write it: a status and a body.
+fn answered(status: u16, body: Value) -> wizard_api::Reply {
+    wizard_api::Reply {
+        status,
+        body,
+        signed_out: false,
+    }
+}
+
+/// A sample's body, as its test wrote it.
+fn sample_body(name: &str) -> Value {
+    let path = std::path::Path::new(crate::samples::DIR).join(name);
+    let raw = std::fs::read(path).unwrap();
+    serde_json::from_slice::<Value>(&raw).unwrap()["body"].clone()
+}
+
+/// The typed standing answers what the loose reads take off the who
+/// route's bytes, on the samples tehas-obeya pins: the sign-in answer
+/// carries the login alone, so it has no standing, and the standing
+/// answer carries its four fields. The Obeya route's `allowed` sits
+/// beside them: a reader that does not know a field ignores it, and so
+/// does the typed form.
+#[test]
+fn the_typed_standing_answers_the_who_samples_as_the_loose_reads_do() {
+    let signed = answered(200, sample_body("who.json"));
+    assert_eq!(signed.login().as_deref(), Some("jules"));
+    assert_eq!(signed.who(), None, "a login alone is no standing");
+    assert_eq!(signed.error(), None);
+
+    let reply = answered(200, sample_body("who.factory.json"));
+    assert_eq!(reply.login().as_deref(), Some("jules"));
+    assert_eq!(
+        reply.who(),
+        Some(wizard_api::Who {
+            login: "jules".into(),
+            can_read: true,
+            can_file: true,
+            visibility: Visibility::Private,
+            number: None,
+            may_withdraw: None,
+            may_change: None,
+        })
+    );
+    // The same bytes, read loose the way the wizard reads them.
+    let b = &reply.body;
+    assert_eq!(b["login"].as_str(), Some("jules"));
+    assert_eq!(b["can_read"].as_bool(), Some(true));
+    assert_eq!(b["can_file"].as_bool(), Some(true));
+    assert_eq!(b["visibility"].as_str(), Some("private"));
+}
+
+/// The typed forms answer the bytes the routes answer, per shape: the
+/// who route's number trio together, the token as the fake minted it, the
+/// filing's two fields and nothing else, the withdraw's and the change's
+/// echoes, and the append's `ok` with the issue's address.
+#[tokio::test]
+async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
+    let r = rig().await;
+
+    let v = r.who("&number=7").await;
+    let reply = answered(200, v.clone());
+    let st = reply.who().expect("a standing answer");
+    assert_eq!(st.login, "jules");
+    assert_eq!(st.visibility, Visibility::Public);
+    assert_eq!(st.number, Some(7));
+    assert_eq!(st.may_withdraw, v["may_withdraw"].as_bool());
+    assert_eq!(st.may_change, v["may_change"].as_bool());
+    assert!(st.may_withdraw.is_some() && st.may_change.is_some());
+    assert_eq!(reply.filed(), None, "a standing is no filing");
+
+    let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(
+        answered(status, v).token(),
+        Some(wizard_api::Token {
+            token: redact::Secret::new(SCOPED),
+            expires_at: SCOPED_EXPIRES.into(),
+            expires: 4_070_908_800,
+        })
+    );
+
+    let (status, v) = r.file("d").await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    let filed = reply.filed().expect("a filing answer");
+    assert_eq!(filed.number, 8);
+    assert!(filed.url.ends_with("/8"), "{}", filed.url);
+    // The answer is exactly the two fields the typed form reads.
+    assert_eq!(reply.body, json!({"number": 8, "url": filed.url}));
+
+    // A change first, while the issue is open; a withdraw closes it after.
+    let (status, v) = r.change().await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    assert_eq!(
+        reply.changed(),
+        Some(wizard_api::Changed {
+            number: 7,
+            changed: true,
+        })
+    );
+    assert_eq!(reply.withdrawn(), None, "an edit says nothing of a close");
+
+    let (status, v) = r.withdraw().await;
+    assert_eq!(status, 200, "{v}");
+    let reply = answered(status, v);
+    assert_eq!(
+        reply.withdrawn(),
+        Some(wizard_api::Withdrawn {
+            number: 7,
+            closed: true,
+        })
+    );
+
+    // The append's bytes are pinned by Obeya's `text.json` sample.
+    let reply = answered(200, sample_body("text.json"));
+    assert_eq!(
+        reply.appended(),
+        Some(wizard_api::Appended {
+            ok: true,
+            url: "https://github.example/acme/acme-web/issues/432".into(),
+        })
+    );
+}
+
+/// A body that is not an answer is refused typed, and the loose bytes are
+/// what they were, so the loose reads take from them what they always
+/// took: `null`, a wrong type and a field left out answer nothing on both
+/// sides. The refusal's sentence stays for the loose reader.
+#[test]
+fn a_body_that_is_no_answer_is_refused_typed_and_answered_loose_as_before() {
+    for bad in [
+        json!(null),
+        json!("no object"),
+        json!([]),
+        json!({}),
+        json!({"error": 7}),
+        json!({"error": null}),
+        // A standing with a field missing, empty or of another type.
+        json!({"login": "", "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": null, "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": "jules", "can_read": "true", "can_file": true, "visibility": "public"}),
+        json!({"login": "jules", "can_read": true, "can_file": true, "visibility": 42}),
+        json!({"login": "jules", "can_read": true, "can_file": true}),
+        // The three of a number come together, or none.
+        json!({"login": "jules", "can_read": true, "can_file": true,
+               "visibility": "public", "number": 7}),
+        json!({"login": "jules", "can_read": true, "can_file": true,
+               "visibility": "public", "number": "7", "may_withdraw": true, "may_change": false}),
+        // A token missing, empty, or with another shape of an end.
+        json!({"token": "", "expires_at": "x", "expires": 1}),
+        json!({"token": null, "expires_at": "x", "expires": 1}),
+        json!({"token": "t", "expires_at": "x"}),
+        json!({"token": "t", "expires_at": "x", "expires": "1"}),
+        // A filing, a close and an edit with a field of another shape.
+        json!({"number": 0, "url": "u"}),
+        json!({"number": null, "url": "u"}),
+        json!({"number": 7}),
+        json!({"number": 7, "closed": "yes"}),
+        json!({"number": 7, "changed": 1}),
+        // An append that does not say it added, or leaves the address out.
+        json!({"ok": false, "url": "u"}),
+        json!({"url": "u"}),
+    ] {
+        let reply = answered(200, bad.clone());
+        assert_eq!(reply.who(), None, "{bad}");
+        assert_eq!(reply.token(), None, "{bad}");
+        assert_eq!(reply.filed(), None, "{bad}");
+        assert_eq!(reply.withdrawn(), None, "{bad}");
+        assert_eq!(reply.changed(), None, "{bad}");
+        assert_eq!(reply.appended(), None, "{bad}");
+        // The loose bytes are untouched: the typed refusal read them, it
+        // did not change them.
+        assert_eq!(reply.body, bad);
+    }
+    // The sentence of a refusal, typed like the wizard reads it.
+    let why = "the body is not a JSON object";
+    let reply = answered(400, json!({"error": why}));
+    assert_eq!(reply.error(), Some(why));
+    assert_eq!(reply.login(), None);
 }

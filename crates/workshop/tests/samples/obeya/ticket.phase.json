@@ -5,7 +5,7 @@
     "issue": 436,
     "title": "Issue 436",
     "url": "https://github.com/acme/acme-web/issues/436",
-    "you": "janit",
+    "you": "jules",
     "managed": true,
     "state": {
       "says": "In tehas:p-audit-review",
@@ -69,7 +69,7 @@
       {
         "id": "opened",
         "at": 1000000,
-        "who": "janit",
+        "who": "jules",
         "kind": "opened",
         "text": "Shaped with the ticket wizard.\n\nWhat issue 436 asks for.",
         "url": "https://github.com/acme/acme-web/issues/436",

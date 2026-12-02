@@ -8,12 +8,9 @@
 #                                        words, in the backlog and in every
 #                                        component's repository
 #   new <component> <severity> <title> <body-file> [security]
-#       [improvement] [cross-project]    files one issue in the backlog;
+#                                        files one issue in the backlog;
 #                                        prints its URL. security adds
-#                                        that label, for triage's rule;
-#                                        improvement and cross-project
-#                                        add industry's labels of a cycle
-#                                        finding
+#                                        that label, for triage's rule
 #   comment <backlog-issue> <body-file>  comments on one backlog issue; it
 #                                        never writes anywhere else
 #   visibility <component>               prints private or public: private
@@ -29,7 +26,8 @@
 #                                visibility read, never written.
 #                                "name=-" for one with no repository.
 # Exit: 0 done; 1 gh failed; 3 an open backlog issue has this title;
-#   64 bad usage; 65 the body looks like it holds a token; 77 new or comment
+#   64 bad usage; 65 the title, the body or the search words look like they
+#   hold a token or key; 77 new or comment
 #   from an audit's agent (MW_AUDIT set), which files nothing; 78 settings missing
 #   or malformed, the backlog is one of the components' repositories, or
 #   industry-millwright is not on PATH.

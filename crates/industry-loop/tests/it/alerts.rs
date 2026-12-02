@@ -161,9 +161,18 @@ fn paused_by_either_switch_says_its_own_way_out() {
     let mut r = Run::new(defaults());
     r.turn(&label, T0);
     let a = r.turn(&label, T0 + 2 * HOUR).to_vec();
-    assert!(
-        a[0].text
-            .ends_with("To end it: take tehas:pause off the control issue.")
+    assert_eq!(
+        a[0].text,
+        "Takes no new work: paused by the tehas:pause label. To end it: take tehas:pause off on GitHub."
+    );
+
+    let both = status(|v| v["paused"] = json!({"local": true, "label": true}));
+    let mut r = Run::new(defaults());
+    r.turn(&both, T0);
+    let a = r.turn(&both, T0 + 2 * HOUR).to_vec();
+    assert_eq!(
+        a[0].text,
+        "Takes no new work: paused by tehas pause and by the tehas:pause label. To end it: tehas resume on the factory, and take tehas:pause off on GitHub."
     );
 }
 
@@ -550,7 +559,7 @@ fn an_alert_is_a_warn_message_with_a_stable_id() {
     assert_eq!(m.text, "Takes no new work.");
     assert_eq!(m.link.as_deref(), Some("https://web.example.org/"));
     assert!(m.id.starts_with("industry-paused-"), "{}", m.id);
-    assert!(m.args().is_some());
+    assert!(crate::asked::message_args(&m).is_some());
     // The same alert with another text is the same message.
     assert_eq!(alerts::message(&paused_alert("Other words.")).id, m.id);
     // Two tickets holding one factory are two messages, each within tehas's
@@ -585,7 +594,7 @@ fn a_long_or_odd_alert_is_made_one_tehas_takes() {
     let long = alerts::message(&paused_alert(&format!("{}\nend", "word ".repeat(60))));
     assert_eq!(long.text.chars().count(), 200);
     assert!(long.text.ends_with('…') && !long.text.contains('\n'));
-    assert!(long.args().is_some());
+    assert!(crate::asked::message_args(&long).is_some());
     let mut bad = paused_alert("x");
     bad.link = "javascript:alert(1)".to_owned();
     assert_eq!(alerts::message(&bad).link, None);
@@ -664,7 +673,9 @@ async fn an_unreadable_list_changes_nothing_and_is_said_once() {
     let log = alerts::write_all(&f, &mut memory, &none).await;
     assert_eq!(log.len(), 1);
     assert!(
-        log[0].starts_with("web: host messages not sent: host messages unreadable: exit 1"),
+        log[0].starts_with(
+            "web: host messages not sent: host messages unreadable: tehas host-message list: exit 1"
+        ),
         "{log:?}"
     );
     assert!(f.writes("web").is_empty(), "fails closed");

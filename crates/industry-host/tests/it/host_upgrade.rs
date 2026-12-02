@@ -2,16 +2,21 @@
 //! cannot hold, and rolled back when the check fails.
 
 use crate::common;
+use crate::sums::sum_line;
 
 use std::path::Path;
+use std::time::Duration;
 
 use common::Host;
-use industry_host::upgrade::{newer, run};
+use industry_host::upgrade::{container_left, newer, run};
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, save};
 use provision::layout::release;
+use provision::{
+    Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
+};
 use tehas_ports::Actor;
-use tehas_ports::fake::{CodeHostOp, Fault, Op};
+use tehas_ports::fake::{CodeHostOp, Fault, IdentityOp, Op};
 
 /// The version the upgrade is told this program has: no crate's, so an
 /// upgrade that read its own crate's version (0.1.0) or the binary's would
@@ -32,11 +37,6 @@ fn copy(from: &Path, to: &Path) {
 }
 
 fn host() -> (testing::TestDir, Layout, Host) {
-    host_of(true)
-}
-
-/// `host`, its release repository private or public to a stranger.
-fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     let r = testing::TestDir::new("industry-upgrade");
     let l = Layout::under(&r);
     copy(
@@ -55,11 +55,6 @@ fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
-    // Private, as industry's release repository is to a stranger: read as
-    // the App, with a token that reads code over it alone.
-    if private {
-        let _ = h.1.world(release::REPO).private();
-    }
     let same = format!("v{CURRENT}");
     for tag in ["v9.0.0", "v0.0.1", "v0.37.0", "v1.0.0", &same] {
         released(&h, tag);
@@ -67,12 +62,29 @@ fn host_of(private: bool) -> (testing::TestDir, Layout, Host) {
     (r, l, h)
 }
 
-/// The release `tag` on the fake code host, carrying the files for x86_64.
+/// The release `tag` on the fake object storage, carrying the files for
+/// x86_64: the tarball, its `.sha256` as `sha256sum` writes it, and its
+/// signature.
 fn released(h: &Host, tag: &str) {
-    let files = release::files(tag, "x86_64");
-    let bodies: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "a file")).collect();
-    h.1.release(release::REPO, tag, &bodies);
+    let [tarball, _, _] = release::files(tag, "x86_64");
+    released_with_sum(h, tag, &sum_line(&tarball, TARBALL));
 }
+
+/// The release `tag` as [`released`] makes it, with `sum` as its `.sha256`.
+fn released_with_sum(h: &Host, tag: &str, sum: &str) {
+    let [tarball, sha, sig] = release::files(tag, "x86_64");
+    h.2.release(
+        tag,
+        &[
+            (tarball.as_str(), TARBALL),
+            (sha.as_str(), sum),
+            (sig.as_str(), "a signature"),
+        ],
+    );
+}
+
+/// The body of every tarball on the fake object storage.
+const TARBALL: &str = "a file";
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
@@ -89,6 +101,63 @@ fn signed(_: &Path, _: &str, _: &str) -> Result<(), String> {
 
 fn quiet() -> impl FnMut(&str) {
     |_: &str| {}
+}
+
+/// The 1.x concierge's container, by its name.
+fn concierge() -> Target {
+    Target::of("concierge").unwrap()
+}
+
+#[test]
+fn a_container_named_concierge_refuses_the_upgrade() {
+    let h = Host::default();
+    // There in any state, stopped too, it refuses; gone, it does not.
+    h.port().machine(&concierge(), Presence::Stopped);
+    let e = container_left(&h)
+        .unwrap()
+        .unwrap_or_else(|| panic!("refused"));
+    assert!(
+        e.starts_with("the container concierge, the 1.x concierge's, is still on this host: "),
+        "{e}"
+    );
+    assert!(e.contains("stop and delete it first"), "{e}");
+    assert!(
+        e.ends_with("as docs/upgrade-2.0.md says; nothing was changed"),
+        "{e}"
+    );
+    h.port().machine(&concierge(), Presence::Missing);
+    assert_eq!(container_left(&h).unwrap(), None);
+    // The strict presence read each time, and nothing else: not the
+    // state, which reads any "not found" as gone.
+    assert_eq!(
+        h.port().calls(),
+        vec![Call::Exists(concierge()), Call::Exists(concierge())]
+    );
+}
+
+#[test]
+fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
+    // A host whose machine tools cannot be reached is not a host without
+    // the container: the check failed to answer, and the upgrade is refused.
+    let h = Host::default();
+    h.port().unreachable();
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         cannot reach the machine host; nothing was changed"
+    );
+    // Nor is a read the host refused, with the container not there.
+    let h = Host::default();
+    h.port().fail(
+        MachineOp::State,
+        Times::Always,
+        MachineFault::Refused(Refusal::Invalid, Said::new("the list exited 1: failed")),
+    );
+    assert_eq!(
+        container_left(&h).unwrap_err(),
+        "cannot tell whether the container concierge is on this host: \
+         the list exited 1: failed; nothing was changed"
+    );
 }
 
 #[test]
@@ -209,15 +278,38 @@ fn a_forced_downgrade_to_the_oldest_release_goes_ahead() {
 #[test]
 fn the_newest_release_is_asked_for_when_none_is_given() {
     let (_r, l, h) = host();
-    // Published last, so the code host's latest.
-    h.1.world(release::REPO).advance(60);
-    released(&h, "v0.0.1");
+    h.2.put("latest", b"v0.0.1\n");
     let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("v0.0.1"), "{e}");
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "the latest release is read as the App, with a token that reads code alone"
+    assert_eq!(
+        h.2.asked(),
+        [format!("{}/latest", common::DOWNLOADS)],
+        "the newest release is read from latest, with no credential"
     );
+    assert_eq!(h.1.sent(), 0, "{:?}", h.1.reaches());
+}
+
+#[test]
+fn a_latest_that_names_no_stable_tag_stops_before_any_download() {
+    for body in [
+        "",
+        "v9.0.0-rc.1\n",
+        "v9.0.0\nv9.1.0\n",
+        "9.0.0\n",
+        "../v9.0.0\n",
+    ] {
+        let (_r, l, h) = host();
+        h.2.put("latest", body.as_bytes());
+        let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
+        assert!(
+            e.starts_with("the newest release: latest names"),
+            "{body:?}: {e}"
+        );
+        assert_eq!(h.2.asked().len(), 1, "{body:?}");
+    }
+    let (_r, l, h) = host();
+    let e = run(&h, &l, CURRENT, None, false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("/latest: missing or refused"), "{e}");
 }
 
 #[test]
@@ -390,44 +482,98 @@ fn a_clean_rollback_gives_only_the_first_failure() {
     );
 }
 
-/// A private release is read as the App with a token that reads code over
-/// that repository alone, never with no credential and never as a person;
-/// the token is the adapter's and is in no command line.
+/// Industry's release is downloaded from object storage with no
+/// credential (#1824): no code host site is made for it, and nothing is
+/// asked of GitHub but what the skills repositories need.
 #[test]
-fn a_private_release_is_read_with_a_token_over_it_alone() {
+fn the_release_is_downloaded_with_no_credential() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(h.1.read_as_files(release::REPO) > 0);
     assert!(
         h.1.reaches()
             .iter()
-            .all(|(repo, kind)| repo == release::REPO && *kind == "app"),
+            .all(|(repo, _)| repo != "tehas-app/tehas-industry"),
         "{:?}",
         h.1.reaches()
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
-    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+    let want: Vec<String> = release::files("v9.0.0", "x86_64")
+        .iter()
+        .map(|f| format!("{}/v9.0.0/{f}", common::DOWNLOADS))
+        .collect();
+    assert_eq!(h.2.asked(), want);
     let work = l.home().join("upgrade");
-    for f in release::files("v9.0.0", "x86_64") {
-        assert_eq!(std::fs::read_to_string(work.join(&f)).unwrap(), "a file");
+    let [tarball, sha, sig] = release::files("v9.0.0", "x86_64");
+    let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap();
+    assert_eq!(read(&tarball), TARBALL);
+    assert_eq!(read(&sha), sum_line(&tarball, TARBALL));
+    assert_eq!(read(&sig), "a signature");
+}
+
+/// What a release whose `.sha256` holds `sum` stops with, and that it
+/// stops before the signature is checked or anything is unpacked.
+fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
+    let (_r, l, h) = host();
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    released_with_sum(&h, "v9.1.0", &sum(&tarball));
+    let verified = std::cell::Cell::new(false);
+    let verify = |_: &Path, _: &str, _: &str| {
+        verified.set(true);
+        Ok(())
+    };
+    let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, verify, &mut quiet()).unwrap_err();
+    assert!(!verified.get(), "the signature was checked: {e}");
+    assert!(!h.ran("tar -xzf"), "{e}");
+    assert!(!h.ran("install -m 0755"), "{e}");
+    e
+}
+
+#[test]
+fn a_tarball_whose_sum_is_not_its_own_stops_before_any_install() {
+    let e = refused_for_its_sum(|tarball| sum_line(tarball, "another file"));
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    assert_eq!(
+        e,
+        format!(
+            "download v9.1.0 for x86_64: {tarball}: its SHA-256 is not the one \
+             {tarball}.sha256 names"
+        )
+    );
+}
+
+#[test]
+fn a_sum_that_is_not_sha256sums_line_stops_before_any_install() {
+    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    let want = format!(
+        "download v9.1.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
+         {tarball}"
+    );
+    let good = sum_line(&tarball, TARBALL);
+    let hex = good[..64].to_owned();
+    for bad in [
+        String::new(),
+        format!("{hex}\n"),
+        format!("{hex}  other.tar.gz\n"),
+        format!("{}  {tarball}\n", hex.to_uppercase()),
+        format!("{good}{good}"),
+    ] {
+        let e = refused_for_its_sum(|_| bad.clone());
+        assert!(e.starts_with(&want), "{bad:?}: {e}");
     }
 }
 
-/// A public release is read with no credential: no token is made for it.
-#[test]
-fn a_public_release_is_read_with_no_credential() {
-    let (_r, l, h) = host_of(false);
-    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert_eq!(h.1.read_as_files(release::REPO), 0);
-    assert!(h.1.sent_by(release::REPO, &Actor::Anonymous) > 0);
-    assert_eq!(downloads(&l, "v9.0.0").len(), 3);
+/// `repo`'s site refuses every ask for a token as the factory's.
+fn no_tokens(h: &Host, repo: &str) {
+    for op in [IdentityOp::Token, IdentityOp::TokenOver] {
+        h.1.fail(repo, Op::Identity(op), Fault::SignedOut);
+    }
 }
 
 #[test]
 fn a_release_missing_a_file_stops_before_any_change() {
     let (_r, l, h) = host();
     let files = release::files("v9.1.0", "x86_64");
-    h.1.release(release::REPO, "v9.1.0", &[(files[0].as_str(), "a file")]);
+    h.2.release("v9.1.0", &[(files[0].as_str(), "a file")]);
     let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
         e.contains(&format!("the release v9.1.0 has no {}", files[1])),
@@ -593,11 +739,7 @@ fn only_the_secret_moves_into_github_and_is_unset() {
     h.answer_containing("/new/industry settings check", 0, "");
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "read as the App, with a token: {:?}",
-        h.1.reaches()
-    );
+    assert!(!h.2.asked().is_empty(), "the release was downloaded");
     assert!(
         said.iter().any(|s| s
             == "settings rewritten: industry.toml: [github] app_id = 123456 added: the app's ID, \
@@ -677,12 +819,7 @@ fn the_app_key_under_the_workshops_old_name_alone_stops_the_upgrade_before_any_c
     assert!(!h.ran("install -m 0755"), "{:#?}", h.calls.borrow());
 }
 
-const CHAT: [&str; 4] = [
-    "industry-workshop",
-    "industry-mcp",
-    "industry-millwright",
-    "industry-concierge",
-];
+const CHAT: [&str; 3] = ["industry-workshop", "industry-mcp", "industry-millwright"];
 
 /// A host where an earlier release put the chat's programs and skills.
 fn with_the_chat(l: &Layout) {
@@ -713,7 +850,6 @@ fn an_upgrade_puts_the_chats_programs_and_skills_in_place() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {new}/{p} {bin}/{p}")),
@@ -823,7 +959,6 @@ fn a_release_without_the_skills_puts_the_old_one_back() {
         "industry-workshop",
         "industry-mcp",
         "industry-millwright",
-        "industry-concierge",
     ] {
         assert!(
             h.ran(&format!("install -m 0755 {bin}/{p}.prev {bin}/{p}")),
@@ -899,8 +1034,18 @@ fn with_workshop_settings(l: &Layout) {
 
 /// The workshop's container is here when `there` names it.
 fn containers(h: &Host, there: &[&str]) {
-    let status = if there.contains(&"workshop") { 0 } else { 1 };
-    h.answer("incus info workshop", status, "");
+    if there.contains(&"workshop") {
+        h.port().machine(&workshop(), Presence::Running);
+    }
+}
+
+fn workshop() -> Target {
+    Target::Service(Service::Workshop)
+}
+
+/// Whether the port was asked about the workshop's container.
+fn asked_for_the_workshop(h: &Host) -> bool {
+    !h.port().never(|c| *c == Call::Exists(workshop()))
 }
 
 /// The `workshop create` an upgrade runs, as `systemd-run` is called for it.
@@ -944,16 +1089,68 @@ fn an_upgrade_brings_the_workshops_container_up_to_date_after_the_check() {
         at("systemctl is-active") < at("systemd-run"),
         "the host's check passes first: {calls:#?}"
     );
-    assert!(at("incus info workshop") < at("systemd-run"));
     drop(calls);
+    assert!(asked_for_the_workshop(&h));
     assert!(said.iter().any(|s| s == "upgraded to v9.0.0"), "{said:#?}");
+    // A unit of its own, ended by systemd a little before the host stops
+    // waiting, and the host's wait is the bring-up's bound.
+    assert!(
+        line.starts_with(&format!(
+            "systemd-run --unit={BRING_UP_UNIT} -p RuntimeMaxSec=7110 --pipe --wait "
+        )),
+        "{line}"
+    );
+    let bounds = h.bounds.borrow();
+    assert_eq!(
+        bounds
+            .iter()
+            .filter(|(l, _)| l.starts_with("systemd-run"))
+            .map(|(_, b)| *b)
+            .collect::<Vec<_>>(),
+        [BRING_UP_BOUND],
+        "{bounds:#?}"
+    );
+}
+
+/// The unit the upgrade's bring-up runs as.
+const BRING_UP_UNIT: &str = "industry-upgrade-workshop.service";
+/// How long the upgrade waits for the bring-up: two hours.
+const BRING_UP_BOUND: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// A bring-up that runs out its bound may still be running or done: the
+/// unit is told to stop, the words name it to wait for or stop, and the
+/// host's upgrade stays, since it passed its check.
+#[test]
+fn a_bring_up_past_its_bound_stops_its_unit_and_names_it() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.times_out("systemd-run");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "upgraded to v9.0.0, but the workshop's container did not report taking it: \
+             bring the workshop's container up to date: systemd-run: no answer in 7200s: \
+             it may still be running or done; {BRING_UP_UNIT} was told to stop\n\
+             if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first; \
+             then sudo industry workshop create brings it up to date again"
+        )
+    );
+    assert!(
+        h.ran(&format!("systemctl stop --no-block {BRING_UP_UNIT}")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+    let bin = l.bin().display().to_string();
+    assert!(!h.ran(&format!("install -m 0755 {bin}/industry.prev")));
 }
 
 #[test]
 fn without_a_workshop_in_the_settings_the_upgrade_leaves_incus_alone() {
     let (_r, l, h) = host();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    assert!(!h.ran("incus info workshop"), "{:#?}", h.calls.borrow());
+    assert!(!asked_for_the_workshop(&h), "{:#?}", h.port().calls());
     assert!(workshop_create_line(&h).is_none());
 }
 
@@ -963,6 +1160,45 @@ fn a_workshop_whose_container_is_not_there_is_not_made_by_an_upgrade() {
     with_workshop_settings(&l);
     containers(&h, &[]);
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        workshop_create_line(&h).is_none(),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// A strict read that cannot answer is not a container that is not there:
+/// the upgrade says it cannot tell, brings nothing up, and stays upgraded.
+#[test]
+fn a_workshop_container_that_cannot_be_told_says_so_and_makes_nothing() {
+    let (_r, l, h) = host();
+    with_workshop_settings(&l);
+    containers(&h, &["workshop"]);
+    h.port().exists_as(
+        &workshop(),
+        Err(MachineFault::Unreachable(Said::new(
+            "cannot reach the machine host",
+        ))),
+    );
+    let mut said = Vec::new();
+    run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        signed,
+        &mut |s: &str| said.push(s.to_owned()),
+    )
+    .unwrap();
+    assert!(
+        said.iter().any(|s| {
+            s == "cannot tell whether the workshop container is here: \
+                  cannot reach the machine host; workshop create brings it up"
+        }),
+        "{said:#?}"
+    );
+    assert!(asked_for_the_workshop(&h));
     assert!(
         workshop_create_line(&h).is_none(),
         "{:#?}",
@@ -993,6 +1229,13 @@ fn a_workshop_that_does_not_take_the_release_says_so_and_keeps_the_host_upgraded
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(e.contains("upgraded to v9.0.0"), "{e}");
     assert!(e.contains("sudo industry workshop create"), "{e}");
+    // Whatever ended the bring-up, the words say to let its unit end first.
+    assert!(
+        e.contains(&format!(
+            "if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` it first"
+        )),
+        "{e}"
+    );
     let bin = l.bin().display().to_string();
     assert!(
         !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
@@ -1160,12 +1403,13 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
 }
 
 /// A private skills repository is read as the App, with a token that
-/// reads code over it alone; no token is in a command line and `gh` is not
+/// reads code over it alone, which the host never holds; `gh` is not
 /// asked.
 #[test]
 fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
+    no_tokens(&h, "acme/skills");
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
     assert!(
@@ -1431,11 +1675,7 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
     // The release was read with the ID industry.toml writes and the key, and
     // the new release's check was asked: its answer is what stops the
     // upgrade.
-    assert!(
-        h.1.read_as_files(release::REPO) > 0,
-        "read as the App, with a token: {:?}",
-        h.1.reaches()
-    );
+    assert!(!h.2.asked().is_empty(), "the release was downloaded");
     assert_eq!(downloads(&l, "v9.0.0").len(), 3);
     assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
     assert!(
@@ -1443,7 +1683,7 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
             .any(|l| l.starts_with("this release cannot read the settings")),
         "{said:#?}"
     );
-    // What is no longer used is said only of settings this release read.
+    // No line tells a person to unset a name the upgrade unsets itself.
     assert!(
         !said
             .iter()
@@ -1476,7 +1716,7 @@ fn unreadable_settings_without_github_cannot_read_the_release() {
     with_an_unknown_table(&l);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("has no [github] app_id to read the release with"),
+        e.contains("has no [github] app_id to read the skills repositories with"),
         "{e}"
     );
     assert!(!h.ran("gh "), "{:#?}", h.calls.borrow());
@@ -1491,24 +1731,29 @@ fn said_by(h: &Host, l: &Layout, tag: &str) -> (Result<(), String>, Vec<String>)
     (done, said)
 }
 
-/// industry.toml with the pause step's key 1.0 still loads; its text before.
-fn with_a_pause_key(l: &Layout) -> String {
-    let toml = l.settings().join("industry.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, format!("{text}\n[disk]\npause_above = 92\n")).unwrap();
+/// The factory's instance.env with a setting under millwright's name before
+/// the rename, which tehas 2.0 refuses and the rewrite takes out; its text
+/// before. A key 1.0 accepted and 2.0 ignores is no such vehicle: the
+/// rewrite leaves it.
+fn with_an_old_millwright_name(l: &Layout) -> String {
+    let env = l.settings().join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(&env, format!("{text}TEHAS_FIXER_LOGIN=acme-millwright\n")).unwrap();
     text
 }
 
 #[test]
 fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
     let (_r, l, h) = host();
-    let text = with_a_pause_key(&l);
+    let text = with_an_old_millwright_name(&l);
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     let at = said
         .iter()
         .position(|s| {
-            s.starts_with("settings rewritten: industry.toml: [disk] pause_above dropped")
+            s.starts_with(
+                "settings rewritten: factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped",
+            )
         })
         .unwrap_or_else(|| panic!("{said:#?}"));
     assert!(
@@ -1520,8 +1765,8 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
         "the rewrite comes after the download: {said:#?}"
     );
     assert_eq!(
-        std::fs::read_to_string(l.settings().join("industry.toml")).unwrap(),
-        format!("{text}\n[disk]\n")
+        std::fs::read_to_string(l.settings().join("factories/acme-web/instance.env")).unwrap(),
+        text
     );
     // The new release judged the rewritten copy, not the checkout.
     let checked = h
@@ -1537,13 +1782,13 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
 #[test]
 fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
     let (_r, l, h) = host();
-    with_a_pause_key(&l);
+    with_an_old_millwright_name(&l);
     h.answer(
         "systemd-creds decrypt",
         0,
         &format!("GH_CYCLE_TOKEN=old\n{}", app_secrets()),
     );
-    let toml = l.settings().join("industry.toml");
+    let toml = l.settings().join("factories/acme-web/instance.env");
     let before = std::fs::read_to_string(&toml).unwrap();
     let (done, said) = said_by(&h, &l, "v0.0.1");
     assert!(done.unwrap_err().contains("not newer"));
@@ -1673,22 +1918,19 @@ fn an_upgrade_unsets_the_per_role_apps_secrets() {
     }
 }
 
-/// 1.0's `[[app]]` goes from industry.toml, each app named, and its deploy
+/// 1.0's `[[app]]` stays in industry.toml, which 2.0 ignores, and its deploy
 /// token is unset from every layer: the shared one, industry's own, each
 /// factory's and the app's own, where 1.0 told an operator to set it.
 #[test]
-fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
+fn an_upgrade_keeps_the_apps_and_unsets_their_deploy_token() {
     let (_r, l, h) = host();
     let toml = l.settings().join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(
-        &toml,
-        format!(
-            "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
-             factory = \"acme-web\"\nschema_floor = 3\n"
-        ),
-    )
-    .unwrap();
+    let text = format!(
+        "{text}\n[[app]]\nname = \"billing\"\nrepo = \"acme/billing\"\n\
+         factory = \"acme-web\"\nschema_floor = 3\n"
+    );
+    std::fs::write(&toml, &text).unwrap();
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -1697,10 +1939,7 @@ fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
     let (done, said) = said_by(&h, &l, "v9.0.0");
     done.unwrap();
     assert!(
-        said.iter().any(|s| s.starts_with(
-            "settings rewritten: industry.toml: [[app]] app \"billing\" dropped, with its \
-             schema_floor"
-        )),
+        !said.iter().any(|s| s.starts_with("settings rewritten")),
         "{said:#?}"
     );
     assert!(
@@ -1721,18 +1960,13 @@ fn an_upgrade_drops_the_apps_and_unsets_their_deploy_token() {
             "{layer}: {said:#?}"
         );
     }
-    let after = std::fs::read_to_string(&toml).unwrap();
-    assert!(
-        !after.contains("[[app]]") && !after.contains("schema_floor"),
-        "{after}"
-    );
-    assert!(after.contains("[gateway]"), "the rest stays: {after}");
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
 }
 
 #[test]
 fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (_r, l, h) = host();
-    with_a_pause_key(&l);
+    with_an_old_millwright_name(&l);
     h.answer(
         "systemd-creds decrypt",
         0,
@@ -1742,13 +1976,13 @@ fn a_rewrite_that_stops_part_way_says_what_it_did() {
     let (done, _) = said_by(&h, &l, "v9.0.0");
     let e = done.unwrap_err();
     assert!(e.contains("the rewrite stopped part way"), "{e}");
-    assert!(e.contains("done industry.toml"), "{e}");
+    assert!(e.contains("done factories/acme-web/instance.env"), "{e}");
     assert!(e.contains("not done industry.env"), "{e}");
     assert!(!e.contains("nothing was changed"), "{e}");
     assert!(
-        !std::fs::read_to_string(l.settings().join("industry.toml"))
+        !std::fs::read_to_string(l.settings().join("factories/acme-web/instance.env"))
             .unwrap()
-            .contains("pause_above")
+            .contains("TEHAS_FIXER_LOGIN")
     );
 }
 

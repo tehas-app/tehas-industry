@@ -12,7 +12,6 @@ import {
   GENERIC,
   NOT_THIS,
   b64url,
-  bodyOf,
   canFile,
   discardAllAsk,
   challengeOf,
@@ -35,6 +34,14 @@ import {
   ticketUrl,
   upsert,
 } from "../assets/industry-wizard.model.js";
+
+// The answer's text is parsed in the wire module (industry-wizard.wire.js),
+// the page's one client. That module loads the kit's vendored solid, which
+// asks for a document as its module loads, so the test answers those two
+// calls with empty objects before taking the module in. bodyOf itself is
+// pure: the document never reaches it.
+globalThis.document ??= { createTreeWalker: () => ({}), createElement: () => ({}) };
+const { bodyOf } = await import("../assets/industry-wizard.wire.js");
 
 const NOW = 1_800_000_000;
 const DAY = 86400;

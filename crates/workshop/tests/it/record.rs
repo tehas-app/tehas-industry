@@ -12,9 +12,10 @@ use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::status::View;
 use workshop::web::App;
-use workshop_sessions::pacer::Input;
 use workshop_sessions::session::Sink;
 use workshop_sync::store::Store;
+
+use crate::support::Quiet;
 
 const FACTORY: &str = "tehas";
 /// 2026-11-04T18:00:00Z.
@@ -102,18 +103,12 @@ fn one_pass_over_a_fixed_queue_writes_the_expected_record() {
     }
 }
 
-struct Nothing;
-
-impl Sink for Nothing {
-    fn input(&self, _: Input) {}
-}
-
 #[tokio::test]
 async fn the_app_takes_the_allowance_from_the_status_and_the_slots_from_the_sync() {
     let d = dir();
     let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(16);
-    let sink: Arc<dyn Sink> = Arc::new(Nothing);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
     let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
 
     let before = app.line_record(FACTORY, NOW, 1800, 3, None);

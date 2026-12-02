@@ -4,7 +4,6 @@ use gateway::config::Config;
 
 const KEY_A: &str = "ka-0123456789abcdef0123456789abcdef";
 const KEY_B: &str = "kb-0123456789abcdef0123456789abcdef";
-const KEY_CONCIERGE: &str = "kc-0123456789abcdef0123456789abcdef";
 const TOKEN: &str = "upstream-token-xyz";
 
 fn env(var: &str) -> Option<String> {
@@ -62,6 +61,31 @@ fn a_good_file() {
     assert_eq!(c.caller(KEY_B).unwrap().pool, "other");
     assert!(c.caller("ka-0123456789abcdef0123456789abcdeX").is_none());
     assert!(c.caller("").is_none());
+}
+
+/// A server's token from redact's corpus prints as `Secret(..)` in the
+/// config's Debug (G10, N8-3). Only the samples a header can carry as they
+/// are reach the config: the rest are refused before it holds them.
+#[test]
+fn a_server_s_token_prints_as_secret() {
+    let mut held = 0;
+    for s in redact::secret_samples() {
+        let value = s.value.clone();
+        let env = move |var: &str| match var {
+            "TOKEN" => Some(value.clone()),
+            other => env(other),
+        };
+        let Ok(c) = Config::parse(GOOD, env) else {
+            continue;
+        };
+        held += 1;
+        let shown = format!("{c:?}");
+        assert!(!shown.contains(&s.value), "{shown}");
+        assert!(shown.contains("Secret(..)"), "{shown}");
+        let token = c.pools["main"].servers[0].token.as_ref().unwrap();
+        assert_eq!(token.expose(), s.value);
+    }
+    assert!(held > 0, "no sample reached the config");
 }
 
 #[test]
@@ -152,13 +176,13 @@ fn the_rest_of_the_file() {
 
 // --- From industry's settings -----------------------------------------------
 
-/// The example tree, loaded. It has no `[engineer]`, `[fleet]` or `[obeya]`,
+/// The example tree, loaded. It has no `[fleet]` or `[obeya]`,
 /// fields only the loader sets, and stops here if it gains one; a test sets
 /// the public fields it needs.
 fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
-    assert!(!s.engineer_on() && !s.obeya_on());
+    assert!(!s.obeya_on());
     assert!(settings::view::fleet::Fleet::of(&s).is_err());
     s
 }
@@ -177,8 +201,15 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             tag: "v0.8.0".to_owned(),
             pool: "main".to_owned(),
             size: "small".to_owned(),
+            limits: settings::Size {
+                cpus: 4,
+                memory_gib: 8,
+                concurrency: 1,
+            },
+            cycles: None,
             priority: decision::Priority::Normal,
             wip: None,
+            public: false,
             machine: settings::FactoryMachine::default(),
             budget: settings::Budget::default(),
             tickets: None,
@@ -190,7 +221,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             repo: "acme/web".to_owned(),
             domain: None,
             remanufacture: settings::Remanufacture::default(),
-            patrol_product: false,
             om_outbox: None,
             app: None,
         }
@@ -206,11 +236,12 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         source: settings::Source::Checkout {
             platform: "/srv/tehas".to_owned(),
         },
+        project: None,
     };
     s.pools = BTreeMap::from([(
         "main".to_owned(),
         settings::Pool {
-            ceiling: 1,
+            ceiling: Some(1),
             max_wait: 86_400,
             stuck_after: settings::STUCK_AFTER_DEFAULT,
             budget: settings::Budget::default(),
@@ -238,14 +269,12 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
     s.notes = Vec::new();
     s.refused = BTreeMap::new();
     s.github = Some(settings::Github { app_id: 1 });
-    s.concierge = None;
     s.wizard = None;
     s.archive = None;
     s.warehouse = None;
     s.disk = Default::default();
     s.developers = Default::default();
     s.skills = Default::default();
-    s.patrol = None;
     s
 }
 
@@ -420,92 +449,10 @@ fn chat_alone_is_a_gateway_caller() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn concierge(pool: &str) -> settings::Concierge {
-    settings::Concierge {
-        listen: "0.0.0.0:8491".parse().unwrap(),
-        url: "https://concierge.example.org".into(),
-        address_header: "cf-connecting-ip".into(),
-        label: settings::CONCIERGE_LABEL_DEFAULT.into(),
-        model: "m".into(),
-        pool: pool.into(),
-        limits: settings::Limits::default(),
-        factories: std::collections::BTreeMap::new(),
-    }
-}
-
-#[test]
-fn concierge_is_a_caller_of_its_pool() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.gateway.as_mut().unwrap().servers.insert(
-        "other".to_owned(),
-        vec![settings::Server {
-            models: Default::default(),
-            url: "http://other.example/v1".to_owned(),
-            token_env: None,
-        }],
-    );
-    s.concierge = Some(concierge("other"));
-    let key = "k".repeat(40);
-    let env = |var: &str| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(key.clone()),
-        v => industry_env(v),
-    };
-    let c = Config::from_settings(&s, env).unwrap();
-    let caller = c.caller(&key).unwrap();
-    assert_eq!(
-        (caller.name.as_str(), caller.pool.as_str()),
-        (settings::CONCIERGE, "other")
-    );
-    s.concierge = None;
-    let c = Config::from_settings(&s, env).unwrap();
-    assert!(c.caller(&key).is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_without_its_key_is_left_out_and_the_rest_still_run() {
-    // [concierge] reaches the settings by the five-minute pull, before init
-    // makes the key. A restart then must not stop every factory's models.
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let c = Config::from_settings(&s, industry_env).unwrap();
-    assert_eq!(
-        c.left_out,
-        ["caller concierge: INDUSTRY_GATEWAY_KEY_CONCIERGE is not set"]
-    );
-    assert_eq!(c.caller(KEY_A).unwrap().name, "acme-web");
-    assert!(c.caller("").is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_with_a_bad_key_stops_the_gateway() {
-    // Only a key that is not there is waited for: a wrong one is a mistake.
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    for (key, says) in [
-        ("", "empty or has spaces"),
-        ("has spaces", "empty or has spaces"),
-        ("short", "shorter than"),
-    ] {
-        let e = Config::from_settings(&s, |var| match var {
-            "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(key.into()),
-            v => industry_env(v),
-        })
-        .unwrap_err();
-        assert!(e.contains(says), "{e}");
-    }
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 #[test]
 fn a_caller_in_use_without_its_key_stops_the_gateway() {
     let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
+    let s = industry(&dir);
     let e = Config::from_settings(&s, |var| match var {
         "INDUSTRY_GATEWAY_KEY_ACME_WEB" => None,
         v => industry_env(v),
@@ -515,35 +462,6 @@ fn a_caller_in_use_without_its_key_stops_the_gateway() {
         e.contains("INDUSTRY_GATEWAY_KEY_ACME_WEB is not set"),
         "{e}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn nothing_is_left_out_with_the_key_there() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let c = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(KEY_CONCIERGE.into()),
-        v => industry_env(v),
-    })
-    .unwrap();
-    assert!(c.left_out.is_empty(), "{:?}", c.left_out);
-    assert_eq!(c.caller(KEY_CONCIERGE).unwrap().name, "concierge");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn concierge_shares_a_key_with_no_one() {
-    let dir = scratch();
-    let mut s = industry(&dir);
-    s.concierge = Some(concierge("main"));
-    let e = Config::from_settings(&s, |var| match var {
-        "INDUSTRY_GATEWAY_KEY_CONCIERGE" => Some(KEY_A.into()),
-        v => industry_env(v),
-    })
-    .unwrap_err();
-    assert!(e.contains("another caller's"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

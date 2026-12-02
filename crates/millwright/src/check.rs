@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::comment::norm;
+use crate::comment::{defuse, norm};
 use crate::facts::{Facts, NO_PARK_KEY, NO_PARK_OPTIONS, NO_PARK_REFINE_OPTIONS, REFINE};
 use crate::marker::Action;
 
@@ -241,7 +241,9 @@ fn judge(d: Decision, f: &Facts) -> Decision {
     if d.action == Action::Retry && !rests && !f.outage {
         return to_person(d, "it named no past ticket the factory could find".into());
     }
-    if d.action == Action::Ask && f.asked.iter().any(|q| norm(q) == norm(&d.question)) {
+    // An earlier question is read back as its comment shows it, masked.
+    let asking = norm(&defuse(&d.question));
+    if d.action == Action::Ask && f.asked.iter().any(|q| norm(q) == asking) {
         return to_person(d, "it asked this before".into());
     }
     d

@@ -13,10 +13,11 @@ use settings::Settings;
 use provision::create::{self, Runner};
 use provision::layout::Layout;
 use provision::layout::units::{ENABLE, units};
+use provision::{
+    BridgeProbe, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status, Target,
+};
 
-/// The throwaway container the check makes and removes.
-pub const PROBE: &str = "industry-check";
-const IMAGE: &str = "images:alpine/3.22";
+use super::HostRunner;
 
 fn v(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| (*x).to_owned()).collect()
@@ -26,42 +27,64 @@ fn ok<R: Runner>(r: &R, program: &str, args: &[String]) -> bool {
     r.ask(program, args).is_ok_and(|o| o.ok())
 }
 
-/// The probe container, there already or launched now. A launch that fails
-/// gives its own reason: a broken Incus is not a broken network.
-fn probe<R: Runner>(r: &R) -> Result<(), String> {
-    if ok(r, "incus", &v(&["info", PROBE])) {
-        return Ok(());
+/// From a throwaway container on the bridge: GitHub, and the gateway when
+/// there is one. A container that cannot be started gives its own reason:
+/// a broken host is not a broken network.
+fn reach(probe: &impl BridgeProbe, s: &Settings, failed: &mut Vec<String>) {
+    let mut targets = vec![Reach::GitHub];
+    if let Some(g) = &s.gateway {
+        targets.push(Reach::Gateway(g.listen));
     }
-    let start = format!("cannot start a container from {IMAGE} on the bridge");
-    match r.run_last_error(
-        "incus",
-        &v(&["launch", IMAGE, PROBE, "--ephemeral", "--quiet"]),
-        &[],
-    ) {
-        Ok(o) if o.ok() => Ok(()),
-        Ok(o) => Err(format!("{start}: {}", o.failure())),
-        Err(e) => Err(format!("{start}: {e}")),
+    match probe.reach(&targets) {
+        Ok(reached) => failed.extend(reached.into_iter().filter(|(_, ok)| !ok).map(
+            |(t, _)| match t {
+                Reach::GitHub => {
+                    "a container on the bridge cannot reach https://github.com".to_owned()
+                }
+                Reach::Gateway(at) => {
+                    format!("a container on the bridge cannot reach the gateway at {at}")
+                }
+            },
+        )),
+        Err(e) => failed.push(e.to_string()),
     }
 }
 
-/// From the probe container: GitHub, and the gateway when there is one.
-fn reach<R: Runner>(r: &R, s: &Settings, failed: &mut Vec<String>) {
-    let github = "for i in $(seq 30); do wget -q -T 5 --spider https://github.com && exit 0; sleep 2; done; exit 1";
-    if !ok(r, "incus", &v(&["exec", PROBE, "--", "sh", "-c", github])) {
-        failed.push("a container on the bridge cannot reach https://github.com".to_owned());
-    }
-    if let Some(g) = &s.gateway {
-        let (ip, port) = (g.listen.ip().to_string(), g.listen.port().to_string());
-        if !ok(
-            r,
-            "incus",
-            &v(&["exec", PROBE, "--", "nc", "-z", "-w", "3", &ip, &port]),
-        ) {
-            failed.push(format!(
-                "a container on the bridge cannot reach the gateway at {}",
-                g.listen
-            ));
-        }
+/// One read says the machine is gone and the strict read says it is there:
+/// nothing is guessed from a pair that disagrees.
+const GONE_AND_THERE: &str = "its state says it is not there and the host's list says it is";
+
+/// A factory's machine as init and the doctor read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The port's strict read answered, and the machine is not there.
+    Missing,
+    Running,
+    Stopped,
+    /// There, in a status that is neither running nor stopped: its word.
+    Other(String),
+}
+
+/// What the host says of factory `name`'s machine. A name no machine can
+/// have, or a read that cannot answer, is an error: whether a machine is
+/// there is the port's strict read's answer, so a broken read never passes
+/// as a machine not made.
+pub fn found<R: Runner>(r: &R, name: &str) -> Result<Found, String> {
+    let m = MachineName::new(name).map_err(|e| e.to_string())?;
+    let t = Target::Factory(m);
+    match r.machines().exists(&t) {
+        Ok(false) => Ok(Found::Missing),
+        Err(f) => Err(f.to_string()),
+        // The machine is there; only its word is still unknown. A state
+        // that still says it is not, or that does not read, is an error:
+        // the two reads disagree, and nothing is guessed from that.
+        Ok(true) => match r.machines().status(&t) {
+            Ok(Status::Running) => Ok(Found::Running),
+            Ok(Status::Stopped) => Ok(Found::Stopped),
+            Ok(Status::Other(word)) => Ok(Found::Other(word)),
+            Ok(Status::Missing) => Err(GONE_AND_THERE.to_owned()),
+            Err(f) => Err(f.to_string()),
+        },
     }
 }
 
@@ -133,10 +156,8 @@ fn millwright<R: Runner>(
             path.display()
         )),
     }
-    let result = r.ask(
-        "systemctl",
-        &v(&["show", "--property=Result", "--value", MILLWRIGHT]),
-    );
+    let show = provision::systemd_argv("show", &["--property=Result", "--value"], MILLWRIGHT);
+    let result = r.ask(show[0], &v(&show[1..]));
     let problem = match result {
         Ok(o) if o.ok() => {
             let said = String::from_utf8_lossy(&o.stdout).trim().to_owned();
@@ -204,10 +225,7 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
     let settings::Backend::Incus { user, image, .. } = &s.backend;
     let mut failed = Vec::new();
     for (name, f) in &s.factories {
-        let Some(size) = s.sizes.get(&f.size) else {
-            failed.push(format!("{name}: no size {} in the settings", f.size));
-            continue;
-        };
+        let size = &f.limits;
         let m = create::Machine {
             name,
             user,
@@ -215,7 +233,14 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             cpus: size.cpus,
             memory_gib: size.memory_gib,
         };
-        if !ok(r, "incus", &v(&["info", name])) {
+        let found = match found(r, name) {
+            Ok(found) => found,
+            Err(e) => {
+                failed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        if found == Found::Missing {
             say(&format!("{name}: no machine yet; its size is not checked"));
             continue;
         }
@@ -227,22 +252,61 @@ pub fn sizes<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&str)) -> Vec<
             ),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
-        if !ok(r, "incus", &v(&["exec", name, "--", "true"])) {
+        let not_running = match &found {
+            Found::Stopped => Some("is stopped".to_owned()),
+            Found::Other(word) => Some(format!("is not running ({word})")),
+            Found::Missing | Found::Running => None,
+        };
+        if let Some(how) = not_running {
             say(&format!(
-                "{name}: the machine is stopped; its slice is not checked"
+                "{name}: the machine {how}; its slice is not checked"
             ));
             continue;
         }
         if let Err(e) = create::check_slice(r, &m) {
             failed.push(format!("{name}: {e}: {fix}"));
         }
+        match create::cycles_behind(r, &m, size.concurrency) {
+            Ok(Some(line)) => failed.push(format!("{name}: {line}")),
+            Ok(None) => {}
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
     }
     failed
 }
 
+/// What the host keeps for itself beside its factories: CPUs and GiB.
+const HOST_CPUS: u32 = 2;
+const HOST_MEMORY_GIB: u32 = 8;
+
+/// Whether the factories' sizes fit a host of `cpus` CPUs and `memory_gib`
+/// GiB less what it keeps for itself: a line for the cycles and one for the
+/// memory that do not, each a note, since a size is a ceiling, not a
+/// reservation, and the pool's ceiling bounds what runs together.
+pub fn fits(s: &Settings, cpus: u32, memory_gib: u32) -> Vec<String> {
+    let cycles: u32 = s.factories.values().map(|f| f.limits.concurrency).sum();
+    let memory: u32 = s.factories.values().map(|f| f.limits.memory_gib).sum();
+    let (cpus_left, memory_left) = (
+        cpus.saturating_sub(HOST_CPUS),
+        memory_gib.saturating_sub(HOST_MEMORY_GIB),
+    );
+    let mut notes = Vec::new();
+    if cycles > cpus_left {
+        notes.push(format!(
+            "the factories run up to {cycles} cycles at once and the host has {cpus_left} CPUs for them ({cpus} less {HOST_CPUS}): the pool's ceiling bounds what runs together"
+        ));
+    }
+    if memory > memory_left {
+        notes.push(format!(
+            "the factories' machines may use {memory} GiB together and the host has {memory_left} GiB for them ({memory_gib} less {HOST_MEMORY_GIB}): with every factory full, builds can run out of memory"
+        ));
+    }
+    notes
+}
+
 /// Every failure, each on a line; none when the host is well. The check
 /// `init` and `upgrade` end with: millwright's last run is said.
-pub fn run<R: Runner>(
+pub fn run<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -253,7 +317,7 @@ pub fn run<R: Runner>(
 
 /// The check `doctor` runs: as `run`, and millwright's last run fails it.
 /// It also names each extra milestone ([`extra_milestones`]).
-pub fn doctor<R: Runner>(
+pub fn doctor<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -280,22 +344,14 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
             "{}/{name}.extra",
             service_containers::workshop::MILESTONES_EXTRA
         );
-        let Ok(out) = r.ask(
-            "incus",
-            &v(&[
-                "exec",
-                service_containers::workshop::CONTAINER,
-                "--",
-                "cat",
-                &file,
-            ]),
-        ) else {
+        let Ok(file) = GuestPath::new(&file) else {
             continue;
         };
-        if !out.ok() {
+        let workshop = Target::Service(Service::Workshop);
+        let Ok(Some(bytes)) = r.machines().read(&workshop, &file) else {
             continue;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
+        };
+        let text = String::from_utf8_lossy(&bytes);
         for title in text.lines().map(str::trim).filter(|t| !t.is_empty()) {
             say(&format!(
                 "{name}: milestone {title:?} sits between next and the backlog, so it is no slot and industry leaves it alone; move its tickets and close it on GitHub, or drop it in the Milestones view once it is empty"
@@ -304,7 +360,7 @@ pub fn extra_milestones<R: Runner>(r: &R, s: &Settings, say: &mut impl FnMut(&st
     }
 }
 
-fn check<R: Runner>(
+fn check<R: HostRunner>(
     r: &R,
     l: &Layout,
     s: &Settings,
@@ -313,16 +369,13 @@ fn check<R: Runner>(
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
     for u in running(s) {
-        if !ok(r, "systemctl", &v(&["is-active", "--quiet", u])) {
+        let active = provision::systemd_argv("is-active", &["--quiet"], u);
+        if !ok(r, active[0], &v(&active[1..])) {
             failed.push(format!("{u} is not running (journalctl -u {u})"));
         }
     }
     millwright(r, l, s, last, &mut failed, say);
-    match probe(r) {
-        Ok(()) => reach(r, s, &mut failed),
-        Err(e) => failed.push(e),
-    }
-    let _ = r.ask("incus", &v(&["delete", "--force", PROBE]));
+    reach(&r.host(), s, &mut failed);
     let status = format!(
         "for i in $(seq 30); do {} status --state {} >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1",
         l.bin().join("industry").display(),
@@ -335,7 +388,8 @@ fn check<R: Runner>(
         .ok()
         .flatten()
         .and_then(|a| a.names);
-    if names.is_some() && !ok(r, "systemctl", &v(&["is-active", "--quiet", "caddy"])) {
+    let caddy = provision::systemd_argv("is-active", &["--quiet"], "caddy");
+    if names.is_some() && !ok(r, caddy[0], &v(&caddy[1..])) {
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
     }
     developers(r, l, s, names.is_some(), say);

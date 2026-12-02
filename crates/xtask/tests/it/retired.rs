@@ -6,9 +6,9 @@
 //! since a test names a retired route to show that it answers 404. Docs are
 //! left out because plans are records.
 
-use std::process::Command;
-
 use xtask::root;
+
+use super::texts::texts;
 
 /// One line of `retired.names`: what to refuse, and the issue that retired it.
 #[derive(Debug, PartialEq)]
@@ -75,11 +75,14 @@ impl Pattern {
 
 /// The tracked files the check reads: each crate's `src`, `assets` and build
 /// files, the workspace manifest and README, the example settings, the
-/// scripts, the workflows, the skills and the deploy files.
+/// scripts, the workflows, the skills and the deploy files. The architecture
+/// script and its tests are tehas-standard's, the same bytes in every
+/// repository, so this repository's retired words do not bind them.
 fn scanned(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
         ["crates", "testing", ..] => false,
+        ["scripts", "architecture.py" | "architecture_test.py"] => false,
         ["crates", _, "src" | "assets", _, ..] => true,
         ["crates", _, "Cargo.toml" | "build.rs" | "askama.toml"] => true,
         ["Cargo.toml" | "README.md"] => true,
@@ -132,26 +135,9 @@ fn hits(list: &[Retired], path: &str, text: &str) -> Vec<String> {
 fn no_retired_name_comes_back() {
     let root = root();
     let list = parse(&std::fs::read_to_string(root.join("retired.names")).unwrap()).unwrap();
-    let out = Command::new("git")
-        .args(["ls-files", "-z"])
-        .current_dir(&root)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git ls-files failed");
     let mut found = Vec::new();
-    for path in String::from_utf8(out.stdout).unwrap().split('\0') {
-        if path.is_empty() || !scanned(path) {
-            continue;
-        }
-        // A file deleted in the working tree but still in the index.
-        let Ok(bytes) = std::fs::read(root.join(path)) else {
-            continue;
-        };
-        // Images and fonts hold no names.
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        found.extend(hits(&list, path, &text));
+    for (path, text) in texts(&["ls-files", "-z"], scanned) {
+        found.extend(hits(&list, &path, &text));
     }
     assert!(
         found.is_empty(),
@@ -215,6 +201,44 @@ fn code_settings_and_scripts_are_scanned() {
 }
 
 #[test]
+fn the_standards_shared_script_is_not_scanned() {
+    assert!(!scanned("scripts/architecture.py"));
+    assert!(!scanned("scripts/architecture_test.py"));
+    assert!(scanned("scripts/architecture.sh"));
+    assert!(scanned("scripts/x/architecture.py"));
+}
+
+/// tehas-standard's v2 script, the same bytes in every repository. Its
+/// sha256s pin it, since the retired-names scan skips it: a new version
+/// changes these with the standard, in all repositories together.
+const STANDARD_SCRIPT: [(&str, &str); 2] = [
+    (
+        "scripts/architecture.py",
+        "485a7e639236c5236e542ff7fb2c9b9d815fcb7646745cbdb5c89f180cd0452b",
+    ),
+    (
+        "scripts/architecture_test.py",
+        "dc24197b1b772a5112229231af6d8cb21ebb4deae9ad58656dddd1f807e2698a",
+    ),
+];
+
+#[test]
+fn the_standards_shared_script_is_the_standards_bytes() {
+    use sha2::{Digest, Sha256};
+    for (path, want) in STANDARD_SCRIPT {
+        let bytes = std::fs::read(root().join(path)).expect("the standard's script is in the tree");
+        let got: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            got, want,
+            "{path} is not tehas-standard's bytes: take the standard's file, or change it there and in every repository together"
+        );
+    }
+}
+
+#[test]
 fn tests_docs_and_the_list_are_not_scanned() {
     assert!(!scanned("crates/workshop/tests/it/auth.rs"));
     assert!(!scanned("crates/testing/src/browser.rs"));
@@ -264,6 +288,25 @@ fn the_old_comment_edits_fires_and_the_ports_trait_method_does_not() {
         !list.iter().any(|r| r.pattern.matches(port)),
         "the port's method"
     );
+}
+
+#[test]
+fn the_machine_port_s_unbounded_fires_and_std_s_does_not() {
+    let list = parse(&std::fs::read_to_string(root().join("retired.names")).unwrap()).unwrap();
+    let port = "    if run.within == provision::Bound::Unbounded {";
+    let inside = "        (_, crate::machines::Bound::Unbounded) => None,";
+    let std = "    let all = map.range((std::ops::Bound::Unbounded, Included(&k)));";
+    let bare = "    let all = map.range((Bound::Unbounded, Bound::Unbounded));";
+    assert!(
+        list.iter().any(|r| r.pattern.matches(port)),
+        "the crate's path"
+    );
+    assert!(
+        list.iter().any(|r| r.pattern.matches(inside)),
+        "the port's path"
+    );
+    assert!(!list.iter().any(|r| r.pattern.matches(std)), "std's");
+    assert!(!list.iter().any(|r| r.pattern.matches(bare)), "a bare one");
 }
 
 #[test]

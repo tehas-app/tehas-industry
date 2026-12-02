@@ -51,6 +51,15 @@ pub struct AppInfo {
     pub permissions: BTreeMap<String, String>,
 }
 
+/// The App's installation on a repository's owner, as GitHub answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installation {
+    /// Installed: the installation's ID.
+    On(u64),
+    /// GitHub's 404: the App is not installed on the owner.
+    Missing,
+}
+
 /// What kind of account an owner is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnerKind {
@@ -205,20 +214,27 @@ pub fn login(api: &str, agent: &'static str, app: &App) -> Result<String, String
 }
 
 /// The App's installation on `repo`'s owner (`owner/name`), asked as the
-/// App. A reason ends with GitHub's status in brackets, `(404)` for an
-/// owner the App is not installed on.
-pub fn installation(api: &str, agent: &'static str, app: &App, repo: &str) -> Result<u64, String> {
+/// App: `Missing` for an owner the App is not installed on. Any other
+/// status is a reason that ends with it in brackets.
+pub fn installation(
+    api: &str,
+    agent: &'static str,
+    app: &App,
+    repo: &str,
+) -> Result<Installation, String> {
     let path = app::installation_path(repo)?;
     let owner = repo.split_once('/').map(|(o, _)| o).unwrap_or_default();
     let what = format!("the app's installation on {owner}");
     let answer = ask(api, agent, Method::GET, &path, Some(app), &what)?;
-    if answer.status != 200 {
-        return Err(format!(
-            "{what}: GitHub did not give the App's installation on {owner} ({})",
-            answer.status
-        ));
+    match answer.status {
+        200 => app::installation_answer(&answer.body)
+            .map(Installation::On)
+            .map_err(|e| format!("{what}: {e}")),
+        404 => Ok(Installation::Missing),
+        status => Err(format!(
+            "{what}: GitHub did not give the App's installation on {owner} ({status})"
+        )),
     }
-    app::installation_answer(&answer.body).map_err(|e| format!("{what}: {e}"))
 }
 
 /// Whether `owner` is an organisation or a person, by GitHub's public

@@ -16,9 +16,9 @@ fn dir() -> TestDir {
 
 /// `industry-workshop -c command`, as pi starts it: in a process group of
 /// its own, with `bound` in its environment when given, and `mark` on it
-/// and on all it starts.
-fn shell_command(command: &str, bound: Option<&str>, mark: &str) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_industry-workshop"));
+/// and on all it starts. `home` is its HOME.
+fn shell_command(home: &Path, command: &str, bound: Option<&str>, mark: &str) -> Command {
+    let mut c = crate::program::workshop(home);
     c.arg("-c")
         .arg(command)
         .env_remove(BOUND_ENV)
@@ -47,8 +47,9 @@ fn until_none_marked(mark: &str) {
 
 #[test]
 fn a_command_that_returns_exits_as_it_does_with_its_output() {
+    let d = dir();
     let mark = unique_mark("returns");
-    let out = shell_command("echo out; echo err >&2; exit 3", Some("10"), &mark)
+    let out = shell_command(&d, "echo out; echo err >&2; exit 3", Some("10"), &mark)
         .process_group(0)
         .output()
         .unwrap();
@@ -59,11 +60,12 @@ fn a_command_that_returns_exits_as_it_does_with_its_output() {
 
 #[test]
 fn a_command_that_never_returns_is_killed_with_all_it_started_at_the_bound() {
+    let d = dir();
     let mark = unique_mark("hangs");
     let began = Instant::now();
     // The shape that held a pass: a command substitution waiting on a
     // process that never exits.
-    let out = shell_command("PORT=$(sleep 600); echo never", Some("10"), &mark)
+    let out = shell_command(&d, "PORT=$(sleep 600); echo never", Some("10"), &mark)
         .process_group(0)
         .output()
         .unwrap();
@@ -85,10 +87,15 @@ fn a_bad_bound_runs_nothing() {
     let d = dir();
     let touched = d.path().join("ran");
     let mark = unique_mark("bad-bound");
-    let out = shell_command(&format!("touch {}", touched.display()), Some("1h"), &mark)
-        .process_group(0)
-        .output()
-        .unwrap();
+    let out = shell_command(
+        &d,
+        &format!("touch {}", touched.display()),
+        Some("1h"),
+        &mark,
+    )
+    .process_group(0)
+    .output()
+    .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("MW_COMMAND_TIMEOUT \"1h\""));
     assert!(!touched.exists());
@@ -100,7 +107,7 @@ fn a_shell_in_its_callers_group_runs_nothing() {
     let touched = d.path().join("ran");
     let mark = unique_mark("no-group");
     // Killing its group would kill this test.
-    let out = shell_command(&format!("touch {}", touched.display()), None, &mark)
+    let out = shell_command(&d, &format!("touch {}", touched.display()), None, &mark)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));

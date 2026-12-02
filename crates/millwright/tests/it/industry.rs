@@ -73,26 +73,17 @@ fn industry() -> Industry {
             return github_reach::graphql(None);
         }
         let v: serde_json::Value = serde_json::from_str(&a.body).unwrap_or_default();
-        // The board's list of the stopped issues, over MCP: none.
-        if v["query"]
-            .as_str()
-            .is_some_and(|q| q.contains("list: issues("))
-        {
-            return Answer::new(
-                200,
-                r#"{"data":{"repository":{"list":{"totalCount":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]},"keys":{"nodes":[]}}}}"#,
-            );
-        }
         let one = held.join(format!("held-{}.json", v["variables"]["number"]));
         let free = || {
             let n = v["variables"]["number"].as_u64().unwrap_or(1);
             Ok::<_, std::io::Error>(github_reach::work_item(n, &[]).to_string())
         };
         let text = std::fs::read_to_string(one).or_else(|_| free()).unwrap();
-        Answer::new(
-            200,
-            github_reach::of_repo(&text, &v["variables"]).to_string(),
-        )
+        // One answer for every question, so no route reads the question:
+        // the issue asked, and no stopped issue for the board's list that
+        // the sweep over MCP asks.
+        let answer = github_reach::of_repo(&text, &v["variables"]);
+        Answer::new(200, github_reach::no_list(answer).to_string())
     });
     std::fs::write(dir.join("api"), &fake.url).unwrap();
     Industry { dir, _fake: fake }

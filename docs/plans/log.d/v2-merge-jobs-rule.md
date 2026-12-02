@@ -1,0 +1,1 @@
+| 2026-11-26 | Standing rule for the merge lanes (after #1795 landed early from a merge job left running): a background merge job is stopped when the plan changes, and the running jobs are checked before every merge | v2/merge-jobs |
