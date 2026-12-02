@@ -469,6 +469,37 @@ async fn another_persons_draft_is_404() {
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
+/// The per-draft arms take any method and check it themselves, as the
+/// draft arm of the api did: the method they have is the draft's or
+/// the verb's, and every other method answers "There is no such
+/// call." after the preamble and the row, never a 405 (#2091).
+#[tokio::test]
+async fn a_wrong_method_on_a_per_draft_path_answers_no_such_call() {
+    let w = world(Vec::new());
+    let (id, _) = w.start("bug").await;
+    let base = format!("/api/acme/drafts/{id}");
+    for (method, path, body) in [
+        ("POST", base.clone(), Some(json!({}))),
+        ("GET", format!("{base}/say"), None),
+        ("GET", format!("{base}/change"), None),
+        ("GET", format!("{base}/keep"), None),
+        ("GET", format!("{base}/file"), None),
+        ("DELETE", format!("{base}/keep"), None),
+    ] {
+        let (s, a) = w.ask(method, &path, body).await;
+        assert_eq!(s, 404, "{method} {path}");
+        assert_eq!(a["error"], "There is no such call.", "{method} {path}");
+    }
+    // The preamble and the row run before the method: a verb on a
+    // draft that is not there is still no draft, and so is a DELETE on
+    // the collection's own word, which is not a draft either.
+    for path in ["/api/acme/drafts/999/say", "/api/acme/drafts/discard-all"] {
+        let (s, a) = w.ask("DELETE", path, None).await;
+        assert_eq!(s, 404, "{path}");
+        assert_eq!(a["error"], "There is no such draft.", "{path}");
+    }
+}
+
 #[tokio::test]
 async fn change_supersedes_later_lines() {
     let w = world(vec![
