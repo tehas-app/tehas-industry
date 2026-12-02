@@ -1882,6 +1882,32 @@ fn cases() -> Vec<Case> {
             COOKIE,
             None,
         ),
+        // The empty-name tails the last arm answers, asked signed in so
+        // the case pins the arm and not the gate (#2168).
+        case(
+            "factory milestones empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//milestones",
+            COOKIE,
+            None,
+        ),
+        case(
+            "factory milestones.json empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//milestones.json",
+            COOKIE,
+            None,
+        ),
+        case(
+            "factory releases empty name",
+            "GET",
+            INDUSTRY,
+            "/factory//releases",
+            COOKIE,
+            None,
+        ),
         case(
             "factory usage trailing slash",
             "GET",
