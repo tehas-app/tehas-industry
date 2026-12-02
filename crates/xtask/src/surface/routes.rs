@@ -6,13 +6,17 @@
 //!   match arm or an `if let`;
 //! - a slice of segments with a guard naming the method, `["f", project] if
 //!   get`;
-//! - a chain of conditions, `method == Method::POST && path == "/wizard/take"`.
+//! - a chain of conditions, `method == Method::POST && path == "/wizard/take"`;
+//! - a router's registration, `.route("/host/ticket/{n}", any(h_host_link))`:
+//!   the path is its literal or the `const` of the same file naming it, and
+//!   the method is the `get` or `post` or `any` wrapper; a matchit `{name}`
+//!   is the placeholder a binding gets.
 //!
 //! A literal path that starts with `/` is whole; segments and other literals
 //! go after the handler's prefix. A binding in a segment is a placeholder
 //! (`n` is `<n>`), and `_` as the method is any.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use syn::visit::Visit;
 use syn::{BinOp, Expr, Lit, Pat};
@@ -30,8 +34,10 @@ pub fn routes(
     prefix: &str,
 ) -> Result<BTreeSet<String>, String> {
     let f = code.function(rel, func)?;
+    let consts = code.str_consts(rel)?;
     let mut v = Routes {
         prefix,
+        consts,
         out: BTreeSet::new(),
     };
     f.block.visit_with(&mut v);
@@ -43,6 +49,7 @@ pub fn routes(
 
 struct Routes<'p> {
     prefix: &'p str,
+    consts: BTreeMap<String, String>,
     out: BTreeSet<String>,
 }
 
@@ -117,7 +124,62 @@ impl<'a> Visit<'a> for Routes<'_> {
         syn::visit::visit_expr_binary(self, b);
     }
 
+    fn visit_expr_method_call(&mut self, e: &'a syn::ExprMethodCall) {
+        if e.method == "route"
+            && e.args.len() == 2
+            && let Some(m) = wrapper_method(&e.args[1])
+            && let Some(p) = self.route_path(&e.args[0])
+        {
+            self.add(&m, vec![p]);
+        }
+        syn::visit::visit_expr_method_call(self, e);
+    }
+
     fn visit_attribute(&mut self, _: &'a syn::Attribute) {}
+}
+
+/// `GET` of `get(h)`, `POST` of `post(h)`, `ANY` of `any(h)`.
+fn wrapper_method(arg: &Expr) -> Option<String> {
+    let Expr::Call(call) = arg else { return None };
+    let Expr::Path(p) = &*call.func else {
+        return None;
+    };
+    match p.path.get_ident()?.to_string().as_str() {
+        "get" => Some("GET".to_owned()),
+        "post" => Some("POST".to_owned()),
+        "any" => Some("ANY".to_owned()),
+        _ => None,
+    }
+}
+
+impl Routes<'_> {
+    /// The path a `.route` call registers: the literal, or the value of
+    /// the same file's `const` naming it, with each matchit `{name}`
+    /// turned into the placeholder a binding gets.
+    fn route_path(&self, arg: &Expr) -> Option<String> {
+        let value = match arg {
+            Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(s), ..
+            }) => s.value(),
+            Expr::Path(p) => p
+                .path
+                .get_ident()
+                .and_then(|i| self.consts.get(&i.to_string()))?
+                .clone(),
+            _ => return None,
+        };
+        let mut out = String::new();
+        let mut rest = value.as_str();
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let tail = &rest[open + 1..];
+            let close = tail.find('}')?;
+            out.push_str(&placeholder(&tail[..close]));
+            rest = &tail[close + 1..];
+        }
+        out.push_str(rest);
+        Some(out)
+    }
 }
 
 fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
