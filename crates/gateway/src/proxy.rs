@@ -163,8 +163,8 @@ fn static_router() -> Router<Arc<Gateway>> {
 
 /// One request on a pool's `/v1` path: the pool, the caller's key, then
 /// the model servers. The body limit, the records and the relay loop
-/// stay as they were; G2 takes the limit to a layer and G3 the relay to
-/// the table's own call shape.
+/// stay as they were; the follow-up pieces take the limit to a layer
+/// and the relay to the table's own call shape.
 async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response<Out> {
     // The table admits the shape; `split` says whether it is one, so the
     // one case the matcher lets through that `split` does not, an empty
