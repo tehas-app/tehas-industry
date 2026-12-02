@@ -689,16 +689,12 @@ const SITE: &str = "crates/site/src/lib.rs";
 /// door itself must make the call, and comments are gone before any
 /// matching. The body gate's token is absent on purpose: the doors that
 /// read their bodies past this file's view answer at the interface, in
-/// `AT_INTERFACE`.
-const SHARED: [(&str, &str, &str); 6] = [
-    // The wizard's API, which both gated families reach by calling it.
-    ("wizard_api::serve", WIZ, "serve"),
-    ("wizard_api::token", WIZ, "token"),
-    ("wizard_api::who", WIZ, "who"),
-    ("wizard_api::triage", WIZ, "triage"),
-    ("wizard_api::point_refused", WIZ, "point_refused"),
-    ("wizard_api::secret_refused", WIZ, "secret_refused"),
-];
+/// `AT_INTERFACE`. Every pair must answer a documented fault on its
+/// own: `every_shared_gate_carries_weight` weighs each entry and goes
+/// red on a decorative one. The wizard's gates answer through the
+/// route-keyed `NAMED` table today, so the list stands empty; a pair
+/// earns its place by carrying weight (#2231).
+const SHARED: [(&str, &str, &str); 0] = [];
 
 /// The pairs a door answers through a function other than its owner:
 /// the route, the number, the file of the answering function, that
