@@ -2,6 +2,12 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.0.0-rc.1.
+
+- `industry-millwright` now reads the whole environment through the one reader before a verb runs: a variable whose name starts with `MW_` and whose name or value is not UTF-8 stops every verb with exit 78, naming it and never printing its value. Before, the verbs that read their settings one at a time (`reserved`, `pseudonym`, `mem`, `file-issue`, `audit-agent`'s own reads, and the site verbs' API root) read such a setting as unset and ran on. `file-issue` in an audit's agent with such a `MW_AUDIT` now stops with 78, where the audit read as unset and the write was filed; with `MW_AUDIT` set it refuses the write with 77 as before (IND-G10 A7, #2013).
+
 ## v2.0.0-rc.1 (2026-11-30)
 
 2.0.0 release candidate 1, since v2.0.0-beta.6. It is a candidate for the 2.0.0 release, for a test host only: name its tag to upgrade one, since `latest` never points at a pre-release. It closes the secret exits (IND-G10): a new crate, redact, is the one owner of what a secret looks like, and the settings check, file-issue, the workshop's exits and chat, Obeya's routes and the millwright's helper ask it. It vendors tehas v2.0.0-beta.2. It ships with two written limits, below: five Incus write bounds that are not measured on a real host, and the end of support for tehas-factory 1.4.x and tehas-obeya 0.6.x 30 days after the finals. The merge trains #1974, #1989, #1991, #1993, #1998, #2002, #2005, #2018 and #2022 carried the pull requests named here. #2041 carried the candidate's fix-before-tag list (#2026) in one batch.
