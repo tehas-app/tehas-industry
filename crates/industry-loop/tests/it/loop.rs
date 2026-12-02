@@ -2592,7 +2592,7 @@ async fn a_reduction_taken_frees_its_slot_at_once() {
     pool.real.get_mut("a").unwrap().running = 1;
     let a = |cycles, why| format!("a: {}", limit(cycles, why));
     let b = |cycles, why| format!("b: {}", limit(cycles, why));
-    let turns: [(i64, u32, u32, &[&str], Vec<String>); 3] = [
+    let turns: [Turn<'_>; 3] = [
         (
             0,
             1,
@@ -2637,7 +2637,7 @@ async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
     let a = |cycles, why| format!("a: {}", limit(cycles, why));
     let b = |cycles, why| format!("b: {}", limit(cycles, why));
     let c = |cycles, why| format!("c: {}", limit(cycles, why));
-    let turns: [(i64, u32, u32, &[&str], Vec<String>); 3] = [
+    let turns: [Turn<'_>; 3] = [
         (
             0,
             2,
@@ -2830,6 +2830,10 @@ impl Pool {
     }
 }
 
+/// One turn of a pool: its time after `T`, the issues a and b have
+/// waiting, the factories not read, and the limits the loop sets.
+type Turn<'a> = (i64, u32, u32, &'a [&'a str], Vec<String>);
+
 /// The limits set in `calls`.
 fn sets(calls: &[String]) -> Vec<&str> {
     calls
@@ -2850,7 +2854,7 @@ async fn a_slot_freed_is_given_once_and_not_back_beside_an_unread_factory() {
     let mut m = started_at(&pool.fake, &s, T - 300).await;
     let a = |cycles, why| format!("a: {}", limit(cycles, why));
     let b = |cycles, why| format!("b: {}", limit(cycles, why));
-    let turns: [(i64, u32, u32, &[&str], Vec<String>); 5] = [
+    let turns: [Turn<'_>; 5] = [
         (
             0,
             1,
