@@ -900,6 +900,25 @@ fn asked_of_table(path: &str) -> bool {
     path == "/health" || pages::asset(path).is_some()
 }
 
+/// Whether the factory table answers `path`: the bridge file, or one of
+/// the two ticket links with a plain digits number, as the raw path
+/// came. A spelling the old dispatcher did not answer as one of these,
+/// percent-encoded or doubled, never reaches the table: it keeps the
+/// old answer, and the table never decodes one (#2090, read 1 of #2146).
+/// It lives outside `handle` for the same reader as `asked_of_table`.
+fn factory_asked_of_table(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/host/") else {
+        return false;
+    };
+    if rest == "bridge.json" {
+        return true;
+    }
+    match rest.strip_prefix("obeya/ticket/").or_else(|| rest.strip_prefix("ticket/")) {
+        Some(n) => digits(n),
+        None => false,
+    }
+}
+
 /// The chat and landing sites' table: health and the files the pages load
 /// (#2090, steps 1-2). Everything else stays on the dispatcher until its
 /// own step. The door asks it only for these paths; its arms check the
@@ -2412,10 +2431,10 @@ impl App {
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
         if let Site::Factory(f) = &site {
-            // The route table answers the site's GETs; every other method
-            // keeps the old path, and the table's fallback is the 404 the
-            // dispatcher would answer anyway (#2090).
-            if method == Method::GET {
+            // The route table answers the site's three answers, asked only
+            // in the shapes they have: every other method and every other
+            // spelling keeps the old path (#2090, read 1 of #2146).
+            if method == Method::GET && factory_asked_of_table(&path) {
                 return Ok(self.ask_factory(req, f).await);
             }
             return Ok(self.factory_site(f, &method, &path));
@@ -2430,9 +2449,10 @@ impl App {
                 .host_site(&site, f, &method, &path, &query, req, peer)
                 .await);
         }
-        // Health and the files both sites load ride the route table now;
-        // the old arms below stay for the other methods until the
-        // contraction (#2090).
+        // Health and the files both sites load ride the route table now.
+        // The old GET arms below take the one method and the shapes the
+        // table was just asked for, so they answer nothing until the
+        // contraction deletes them (#2090, read 1 of #2146).
         if method == Method::GET && asked_of_table(&path) {
             return Ok(self.ask_site(req).await);
         }
