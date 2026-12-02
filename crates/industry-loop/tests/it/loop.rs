@@ -2282,6 +2282,220 @@ async fn an_increase_that_fits_beside_a_failed_reduction_is_sent_at_once() {
     assert_eq!(m.sent["b"].cycles, 1);
 }
 
+/// The cycles of the limit set on `name`, if one was.
+fn cycles_set(calls: &[String], name: &str) -> Option<u32> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .find_map(|c| c.strip_prefix(&set)?.split(' ').next()?.parse().ok())
+}
+
+/// A machine that runs one cycle and is drained: its limit lasts until
+/// cleared, so the loop sends it none.
+fn drained_running_one() -> Machine {
+    let mut m = machine();
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+    });
+    m
+}
+
+/// A machine that lacks "limit", so the loop does not manage it.
+fn unmanaged() -> Machine {
+    let mut api: Value = serde_json::from_str(API).unwrap();
+    api["features"] = json!(["status"]);
+    Machine {
+        api: ok(&api),
+        ..machine()
+    }
+}
+
+/// Ceiling 3. a's reduction from 2 failed, b goes from 0 to 2, and c runs
+/// 1 and was not read, so it is sent nothing. The cut lands on b, the one
+/// being sent a limit, so what runs and what is sent stay within 3.
+#[tokio::test]
+async fn a_cut_lands_only_on_a_limit_being_sent() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 2))
+        .with("c", machine());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    m.saved.running.insert("c".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    let b = cycles_set(&calls, "b").unwrap();
+    assert!(2 + b + 1 <= 3, "a holds 2, b is sent {b}, c runs 1: {calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. a's reduction from 1 failed, b goes from 0 to 1, and c is
+/// drained with 1 running. c is sent nothing, so b waits.
+#[tokio::test]
+async fn a_drained_factory_running_a_cycle_is_not_cut() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("b", holding(0, 1))
+        .with("c", drained_running_one());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 5. a's reduction from 2 failed and b goes from 0 to 1. Last in
+/// the decision's order come d, down, e, drained, and u, unmanaged, each
+/// running 1 and sent nothing. The cut passes over them to b.
+#[tokio::test]
+async fn factories_sent_nothing_after_the_increase_are_passed_over() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 1))
+        .with("d", machine())
+        .with("e", drained_running_one())
+        .with("u", unmanaged());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("d", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        5,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::High),
+            ("d", Priority::Low),
+            ("e", Priority::Low),
+            ("u", Priority::Low),
+        ],
+    );
+    let mut m = Memory::default();
+    m.saved.running.insert("d".to_owned(), 1);
+    m.saved.running.insert("u".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    for name in ["d", "e", "u"] {
+        assert_eq!(cycles_set(&calls, name), None, "{calls:?}");
+    }
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. d was sent 0 ten seconds ago, so it is not sent again, but it
+/// shows a limit of 2. That limit counts, and b waits for it.
+#[tokio::test]
+async fn a_limit_not_sent_again_counts_at_what_it_holds() {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("d", holding(2, 0));
+    let s = settings(2, &[("b", Priority::Normal), ("d", Priority::Normal)]);
+    let mut m = Memory::default();
+    m.sent.insert(
+        "d".to_owned(),
+        industry_loop::control::Sent {
+            cycles: 0,
+            plan: true,
+            at: T - 10,
+        },
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "d"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: d's limit not yet lowered".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. a's status did not read, and the limit of 2 last sent to it
+/// was sent `ago` seconds ago. b has two issues waiting.
+async fn beside_an_unread_limit(ago: i64) -> (Vec<String>, Vec<String>) {
+    let fake = Fake::default()
+        .with("a", machine())
+        .with("b", holding(0, 2));
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    m.sent.insert(
+        "a".to_owned(),
+        industry_loop::control::Sent {
+            cycles: 2,
+            plan: true,
+            at: T - ago,
+        },
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    (fake.take(), log)
+}
+
+/// a's limit of 2 still lasts, so the pool is full and b is sent nothing.
+#[tokio::test]
+async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
+    let (calls, log) = beside_an_unread_limit(30).await;
+    assert_eq!(cycles_set(&calls, "a"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's status not read".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// a's limit has expired, so it counts as nothing sent.
+#[tokio::test]
+async fn an_unread_factory_whose_last_limit_expired_counts_as_none() {
+    let (calls, log) = beside_an_unread_limit(90).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
