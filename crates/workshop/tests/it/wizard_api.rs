@@ -21,7 +21,7 @@ use tehas_ports::{AccountKind, At, CloseReason, Site, Standing, Write};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::App;
+use workshop::web::{App, BODY_MAX};
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::session::Sink;
@@ -395,6 +395,36 @@ async fn the_token_route_needs_a_person_s_session() {
         assert!(v.get("token").is_none());
     }
     assert!(r.gh.calls().is_empty(), "{:?}", r.gh.calls());
+}
+
+/// The size gate of web.rs stands before all three POST doors: a body
+/// over the cap answers 413 before it is parsed. The cap is read from
+/// its owner, `BODY_MAX`, not copied, and each body rides past it.
+/// The document's 413 for these doors answers here, in the running
+/// App, where the route reader cannot follow the hop (#2197).
+#[tokio::test]
+async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
+    let r = rig().await;
+    for (path, body) in [
+        (
+            "/wizard/change",
+            json!({"factory": FACTORY, "number": 7, "title": "t",
+                   "body": "x".repeat(BODY_MAX)}),
+        ),
+        (
+            "/wizard/file",
+            json!({"factory": FACTORY, "draft": "d", "title": "t",
+                   "body": "x".repeat(BODY_MAX)}),
+        ),
+        (
+            "/wizard/withdraw",
+            json!({"factory": FACTORY, "number": 7, "reason": "x".repeat(BODY_MAX)}),
+        ),
+    ] {
+        let (status, v) = r.call("POST", path, Some(body)).await;
+        assert_eq!(status, 413, "{path}: {v}");
+        assert_eq!(v["error"], "the request is too big", "{path}");
+    }
 }
 
 #[tokio::test]

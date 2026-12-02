@@ -532,6 +532,22 @@ const SHARED: [(&str, &str, Option<&str>); 2] = [
     ),
 ];
 
+/// The faults this test does not read because one hop stands in the
+/// way: the wizard's three POST doors answer 413 in the gate of
+/// `web.rs` that reads their body, a hop the route reader cannot follow
+/// (#2197), and no text in the reader's vocabulary can name it without
+/// becoming a second owner of the route knowledge. Each pair is proven
+/// at the interface instead, by
+/// `the_wizard_post_doors_answer_413_over_the_body_cap` in
+/// `crates/workshop/tests/it/wizard_api.rs`, which posts an over-cap
+/// body to the running App. Listed by route and number: every other
+/// fault of these doors still answers in the code here.
+const AT_INTERFACE: [(&str, u16); 3] = [
+    ("POST /wizard/change", 413),
+    ("POST /wizard/file", 413),
+    ("POST /wizard/withdraw", 413),
+];
+
 /// Every fault a gated operation documents is said by the code that
 /// answers it: mapped through the table, the literal stands in the
 /// function's text or, where the answer is shared, in its file.
@@ -546,6 +562,9 @@ fn the_documented_faults_answer_in_the_code() {
             continue; // the routes no gated family answers
         };
         for n in op.statuses.iter().filter(|n| **n >= 400) {
+            if AT_INTERFACE.contains(&(route.as_str(), *n)) {
+                continue; // proven at the interface, named above
+            }
             let found = own.iter().any(|(file, func)| {
                 let text = texts
                     .entry(file.as_str())
