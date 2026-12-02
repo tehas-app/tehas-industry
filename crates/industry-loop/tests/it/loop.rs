@@ -481,6 +481,70 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
     assert!(held(&log), "2 + 998 is the budget: {log:?}");
 }
 
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost
+/// `lost` records, as the gateway writes them.
+fn gap_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":{lost}}}\n"
+    )
+}
+
+/// Whether the last turn held `name` at its token budget.
+fn budget_held(m: &Memory, name: &str) -> bool {
+    m.allowed
+        .get(name)
+        .is_some_and(|a| a.why == decision::Why::BudgetSpent)
+}
+
+/// A gap waiting to be reconciled that the loop has seen holds the budgets
+/// after `gaps.jsonl` is deleted: the loop keeps it in its own state until
+/// the file shows it reconciled (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_holds_after_the_gaps_file_is_deleted() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "a deleted file lets nothing go: {log:?}");
+}
+
+/// The gaps the loop has seen are saved with its state, so they hold after
+/// the loop restarts with the gaps file gone (#2211).
+#[tokio::test]
+async fn the_gaps_the_loop_saw_outlast_its_restart() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let state = dir();
+    industry_loop::save(&state, &m.saved).unwrap();
+    let mut m = Memory::default();
+    m.saved = industry_loop::load(&state).unwrap();
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
