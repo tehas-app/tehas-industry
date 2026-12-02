@@ -4,12 +4,15 @@
 //! every `$ref` names a schema document in `api/`, and the samples pass
 //! the schemas (#2092).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use testing::schema::check;
 use xtask::root;
+use xtask::surface::ROUTES;
+use xtask::surface::code::Code;
 use xtask::surface::generate;
+use xtask::surface::routes;
 
 const DOC: &str = "api/openapi.yaml";
 
@@ -245,4 +248,292 @@ fn the_document_refs_hold_their_samples() {
             errors.join("\n")
         );
     }
+}
+
+/// What one operation declares: its security, as alternatives each an
+/// ordered list of schemes, and the response codes it documents.
+#[derive(Default)]
+struct Operation {
+    security: Vec<Vec<String>>,
+    statuses: Vec<u16>,
+}
+
+/// The operations under `paths:`, keyed as the reader spells routes,
+/// with their security and documented codes.
+fn doc_ops(text: &str) -> BTreeMap<String, Operation> {
+    let mut ops: BTreeMap<String, Operation> = BTreeMap::new();
+    let mut path: Option<String> = None;
+    let mut route: Option<String> = None;
+    let mut sec = false;
+    let mut resp = false;
+    for line in text.lines() {
+        if line == "components:" {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("  ")
+            && !rest.starts_with(' ')
+            && let Some(p) = path_of(rest)
+            && p.starts_with('/')
+        {
+            path = Some(p.to_owned());
+            route = None;
+            continue;
+        }
+        if let Some(key) = line.strip_prefix("    ").and_then(|m| m.strip_suffix(':'))
+            && !key.starts_with(' ')
+            && METHODS.contains(&key)
+            && let Some(p) = &path
+        {
+            route = Some(format!(
+                "{} {}",
+                key.to_uppercase(),
+                p.replace('{', "<").replace('}', ">")
+            ));
+            ops.entry(route.clone().unwrap()).or_default();
+            sec = false;
+            resp = false;
+            continue;
+        }
+        let Some(r) = &route else { continue };
+        if line.starts_with("      ") && !line.starts_with("       ") {
+            sec = line.trim() == "security:";
+            resp = line.trim() == "responses:";
+            continue;
+        }
+        if sec && let Some(item) = line.strip_prefix("        - ") {
+            let scheme = item.split(':').next().unwrap_or_default().trim().to_owned();
+            ops.get_mut(r).unwrap().security.push(vec![scheme]);
+        } else if sec
+            && line.starts_with("          ")
+            && let Some((s, _)) = line.trim_start().split_once(':')
+            && ops.get(r).is_some_and(|o| !o.security.is_empty())
+        {
+            ops.get_mut(r)
+                .unwrap()
+                .security
+                .last_mut()
+                .unwrap()
+                .push(s.trim().to_owned());
+        } else if resp {
+            if let Some(code) = line.trim().strip_prefix('"')
+                && let Some(rest) = code.strip_suffix("\":")
+                && let Ok(n) = rest.parse::<u16>()
+            {
+                ops.get_mut(r).unwrap().statuses.push(n);
+            }
+        }
+    }
+    ops
+}
+
+/// `components.securitySchemes`, as each scheme's attributes.
+fn doc_schemes(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut scheme: Option<String> = None;
+    let mut on = false;
+    for line in text.lines() {
+        if line == "  securitySchemes:" {
+            on = true;
+            continue;
+        }
+        if !on {
+            continue;
+        }
+        if line == "  schemas:" {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("    ")
+            && !rest.starts_with(' ')
+            && let Some(name) = rest.strip_suffix(':')
+        {
+            scheme = Some(name.to_owned());
+            out.insert(name.to_owned(), BTreeMap::new());
+        } else if let (Some(s), true) = (&scheme, line.starts_with("      "))
+            && !line.starts_with("       ")
+            && let Some((k, v)) = line.trim_start().split_once(": ")
+        {
+            out.get_mut(s.as_str())
+                .unwrap()
+                .insert(k.to_owned(), v.trim().to_owned());
+        }
+    }
+    out
+}
+
+/// Each route the router answers and the table's sources that answer it,
+/// read through the reader itself: the mapping shares the table's owner.
+fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
+    let sources: Vec<&str> = ROUTES
+        .iter()
+        .filter(|s| s.kind == "route")
+        .map(|s| s.file)
+        .collect();
+    let code = Code::load(&root(), &sources).expect("the route files parse");
+    let mut owners: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for s in ROUTES.iter().filter(|s| s.kind == "route") {
+        let set = routes::routes(&code, s.file, s.func, s.prefix).unwrap_or_else(|e| panic!("{e}"));
+        for r in set {
+            owners
+                .entry(r)
+                .or_default()
+                .push((s.file.to_owned(), s.func.to_owned()));
+        }
+    }
+    owners
+}
+
+/// The name the tower gives the faults the document may document.
+fn status_name(n: u16) -> Option<&'static str> {
+    Some(match n {
+        400 => "BAD_REQUEST",
+        401 => "UNAUTHORIZED",
+        403 => "FORBIDDEN",
+        404 => "NOT_FOUND",
+        409 => "CONFLICT",
+        413 => "PAYLOAD_TOO_LARGE",
+        422 => "UNPROCESSABLE_ENTITY",
+        429 => "TOO_MANY_REQUESTS",
+        500 => "INTERNAL_SERVER_ERROR",
+        502 => "BAD_GATEWAY",
+        503 => "SERVICE_UNAVAILABLE",
+        504 => "GATEWAY_TIMEOUT",
+        _ => return None,
+    })
+}
+
+/// How a file says a fault: the wizard's family answers with a number,
+/// the rest of the doors with the tower's name.
+fn says(text: &str, file: &str, n: u16) -> bool {
+    if file.ends_with("wizard_api.rs") {
+        text.contains(&format!("fail({n},")) || text.contains(&format!("status: {n}"))
+    } else {
+        match status_name(n) {
+            Some(name) => text.contains(&format!("StatusCode::{name}")),
+            None => text.contains(&format!("from_u16({n})")),
+        }
+    }
+}
+
+/// The text of `func`'s body, braces matched: a reading heuristic for
+/// the file and name the table itself names.
+fn fn_text(text: &str, func: &str) -> Option<&str> {
+    let at = text.find(&format!("fn {func}("))?;
+    let open = at + text[at..].find('{')?;
+    let mut depth = 0usize;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&text[open..open + i + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The schemes are the doors the workshop reads: the api keys name the
+/// headers `web.rs` checks, and the sender key is the bearer token the
+/// sender is looked up by.
+#[test]
+fn the_schemes_name_the_doors_the_code_reads() {
+    let schemes = doc_schemes(&doc_text());
+    let names: Vec<&String> = schemes.keys().collect();
+    assert_eq!(
+        names,
+        vec!["obeyaKey", "senderKey", "session", "wizardKey"],
+        "the document's schemes",
+    );
+    assert_eq!(schemes["senderKey"]["type"], "http");
+    assert_eq!(schemes["senderKey"]["scheme"], "bearer");
+    for (name, header) in [
+        ("wizardKey", "x-industry-wizard"),
+        ("obeyaKey", "x-industry-obeya"),
+        ("session", "x-industry-session"),
+    ] {
+        assert_eq!(schemes[name]["type"], "apiKey", "{name}");
+        assert_eq!(schemes[name]["in"], "header", "{name}");
+        assert_eq!(schemes[name]["name"], header, "{name}");
+    }
+    let web = std::fs::read_to_string(root().join("crates/workshop/src/web.rs"))
+        .expect("web.rs is there");
+    for header in [
+        "x-industry-wizard",
+        "x-industry-obeya",
+        "x-industry-session",
+    ] {
+        assert!(
+            web.contains(&format!("\"{header}\"")),
+            "the document's header {header} is not read in web.rs",
+        );
+    }
+    assert!(
+        web.contains("site::bearer"),
+        "the sender's bearer key is not read in web.rs",
+    );
+}
+
+/// The door each operation stands behind is written into it: the
+/// messages take the sender key, the wizard and Obeya families their
+/// own key with a person's session, all but the four seats' entries.
+#[test]
+fn every_operation_declares_the_key_of_its_door() {
+    let ops = doc_ops(&doc_text());
+    let mut checked = 0;
+    for (route, op) in &ops {
+        let want: &[&str] = if route.contains(" /api/") {
+            &["senderKey"]
+        } else if route == "POST /wizard/take" || route == "GET /wizard/serves" {
+            &["wizardKey"]
+        } else if route.contains(" /wizard/") {
+            &["wizardKey", "session"]
+        } else if route == "POST /obeya/take" || route == "GET /obeya/serves" {
+            &["obeyaKey"]
+        } else if route.contains(" /obeya/") {
+            &["obeyaKey", "session"]
+        } else {
+            continue;
+        };
+        let want: Vec<String> = want.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(
+            op.security,
+            vec![want],
+            "{route} does not declare its door's one alternative",
+        );
+        checked += 1;
+    }
+    assert!(checked > 20, "the operations checked: {checked}");
+}
+
+/// Every fault a gated operation documents is said by the code that
+/// answers it: mapped through the table, the literal stands in the
+/// function's text or, where the answer is shared, in its file.
+#[test]
+fn the_documented_faults_answer_in_the_code() {
+    let ops = doc_ops(&doc_text());
+    let owners = route_owners();
+    let mut texts: BTreeMap<&str, String> = BTreeMap::new();
+    let mut checked = 0;
+    for (route, op) in &ops {
+        let Some(own) = owners.get(route) else {
+            continue; // the routes no gated family answers
+        };
+        for n in op.statuses.iter().filter(|n| **n >= 400) {
+            let found = own.iter().any(|(file, func)| {
+                let text = texts
+                    .entry(file.as_str())
+                    .or_insert_with(|| std::fs::read_to_string(root().join(file)).unwrap());
+                fn_text(text, func).is_some_and(|body| says(body, file, *n)) || says(text, file, *n)
+            });
+            assert!(
+                found,
+                "{route} documents {n}, which the answering code does not say",
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 40, "the faults checked: {checked}");
 }
