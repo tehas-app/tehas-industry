@@ -27,7 +27,10 @@ use std::io;
 
 use provision::backend::Output;
 use provision::create::{Runner, System};
-use provision::{BridgeProbe, IncusMachines, Local, MachineHost};
+use provision::{
+    BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
+};
+use settings::Settings;
 
 /// provision's runner, with the host's side of the machine port: its tools,
 /// storage, bridge and profile, and the probe on the bridge. [`System`]
@@ -58,5 +61,36 @@ impl HostRunner for System {
 impl HostRunner for provision::create::OnProject {
     fn host(&self) -> impl MachineHost + BridgeProbe + '_ {
         IncusMachines::new(Local).with_project(self.project.clone())
+    }
+}
+
+/// The parts' view lists the workshop's list poll wrote in the workshop's
+/// own state, for `industry status`: the host reaches the container-local
+/// file on the machine port, as `doctor` reaches the workshop's milestone
+/// files. The path has one owner beside the poll's writer:
+/// [`service_containers::workshop::STATE`] and [`wire::view_list::FILE`].
+/// Settings that name no workshop say the empty list, truthfully: no poll
+/// runs then. An absent file is the empty list too; a file that does not
+/// read, and a host that cannot reach the container, are the one
+/// `unreadable` entry rather than a failure: status is about the snapshot,
+/// and the view lists field says what it holds of its own.
+pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view_list::Entry> {
+    if s.is_some_and(|s| s.workshop.is_none()) {
+        return Vec::new();
+    }
+    let Ok(guest) = GuestPath::new(&format!(
+        "{}/{}",
+        service_containers::workshop::STATE,
+        wire::view_list::FILE
+    )) else {
+        return vec![wire::view_list::unreadable()];
+    };
+    match r
+        .machines()
+        .read(&Target::Service(Service::Workshop), &guest)
+    {
+        Ok(Some(bytes)) => wire::view_list::from_bytes(&bytes),
+        Ok(None) => Vec::new(),
+        Err(_) => vec![wire::view_list::unreadable()],
     }
 }

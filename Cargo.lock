@@ -1091,6 +1091,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "toml",
+ "wire",
 ]
 
 [[package]]

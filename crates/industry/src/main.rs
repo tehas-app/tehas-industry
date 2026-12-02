@@ -20,7 +20,7 @@ use settings::{Backend, Settings};
 // One literal, as the surface generator reads it: its label placeholders
 // are filled where it is printed.
 const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR] [--once]
-       industry status --state DIR [--records FILE] [--json | --line]
+       industry status --state DIR [--records FILE] [--repo DIR] [--json | --line]
        industry factory create <project> --repo DIR --secrets DIR [--project NAME]
        industry factory upgrade <project> --repo DIR --secrets DIR [--tag vX.Y.Z] [--no-drain]
        industry factory adopt <project> --repo DIR --from USER@HOST [--rehearse]
@@ -61,7 +61,10 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   gateway's token totals per factory, pool and model for
                   today and this hour. With --line, only the line's record
                   of each factory's last millwright pass, as one Markdown
-                  table
+                  table. The parts' view lists the workshop's list poll
+                  wrote come beside the snapshot, read from the workshop's
+                  own state on the machine port: --repo names the settings
+                  to read them against, none named the host's own
   factory create  make the factory's machine, or bring it up to date: the
                   container, tehas from its signed release at the factory's
                   tag (or from a checkout, with [backend] platform), its
@@ -379,6 +382,9 @@ enum Args {
     Status {
         state: PathBuf,
         records: Option<PathBuf>,
+        /// The settings the view lists are read against; none named: the
+        /// host's own.
+        repo: Option<PathBuf>,
         json: bool,
         line: bool,
     },
@@ -452,11 +458,13 @@ fn args() -> Option<Args> {
     let factory = match command.as_str() {
         "loop" => None,
         "status" => {
-            let (mut state, mut records, mut json, mut line) = (None, None, false, false);
+            let (mut state, mut records, mut repo, mut json, mut line) =
+                (None, None, None, false, false);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--state" => state = Some(PathBuf::from(it.next()?)),
                     "--records" => records = Some(PathBuf::from(it.next()?)),
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--json" => json = true,
                     "--line" => line = true,
                     _ => return None,
@@ -469,6 +477,7 @@ fn args() -> Option<Args> {
             return Some(Args::Status {
                 state: state?,
                 records,
+                repo,
                 json,
                 line,
             });
@@ -830,9 +839,10 @@ async fn main() -> ExitCode {
         Args::Status {
             state,
             records,
+            repo,
             json,
             line: false,
-        } => status(&state, records.as_deref(), json),
+        } => status(&state, records.as_deref(), repo.as_deref(), json),
         Args::Millwright {
             repo,
             state,
@@ -1650,7 +1660,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 record(&format!("{asked}: stopped: status needs --state"));
                 return ExitCode::from(EX_CONFIG);
             };
-            return match status_json(state) {
+            return match status_json(state, Some(&s), &runner) {
                 Ok(text) => {
                     println!("{text}");
                     record(&format!("{asked}: printed the status"));
@@ -2041,13 +2051,19 @@ fn gate_words(issue: u64, by: &str) -> Result<factory_api::factory::AnswerAsk, S
         .ok_or_else(|| "no words came".to_owned())
 }
 
-/// What `industry status --state DIR --json` prints.
-fn status_json(state: &Path) -> Result<String, String> {
+/// What `industry status --state DIR --json` prints, on the gate's
+/// settings and runner: the parts' view lists come from the workshop's
+/// own state, read on the machine port.
+fn status_json<R: provision::create::Runner>(
+    state: &Path,
+    settings: Option<&Settings>,
+    runner: &R,
+) -> Result<String, String> {
     industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
         let installed = industry_host::skill_repos::installed(&skills);
         let mut view = industry_loop::status::view(snapshot, installed);
-        view.view_lists = industry_loop::load_view_lists(state);
+        view.view_lists = industry_host::load_view_lists(runner, settings);
         json_value(&view, None)
     })
 }
@@ -2143,7 +2159,25 @@ fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChang
 /// missing are not totals of zero. The clock is read once, so the age of the
 /// snapshot, the day and the hour of the totals are one instant. The two
 /// views are put together here, so `status` stays the snapshot's own view.
-fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
+fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool) -> ExitCode {
+    // The settings the parts' view lists are read against: `--repo` when
+    // given, malformed 78 as the gate says, and the host's own otherwise,
+    // where none load quietly: no settings read names no workshop, and
+    // the command says no lists rather than fail on a machine that is no
+    // host.
+    let settings = match repo {
+        Some(repo) => match settings::load(repo) {
+            Ok(s) => Some(s),
+            Err(problems) => {
+                for problem in problems.0 {
+                    log(&format!("the settings are malformed: {problem}"));
+                }
+                // 78, as for any malformed setting: nothing was printed.
+                return ExitCode::from(EX_CONFIG);
+            }
+        },
+        None => settings::load(&provision::layout::Layout::system().settings()).ok(),
+    };
     let snapshot = match industry_loop::load_status(state) {
         Ok(s) => s,
         Err(e) => {
@@ -2156,10 +2190,14 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     let skills = provision::layout::Layout::system().skills();
     let mut view =
         industry_loop::status::view(snapshot, industry_host::skill_repos::installed(&skills));
-    // The parts' view lists the workshop's list poll keeps under the
-    // state, read at this edge as the skills are: the loop does not keep
-    // them, the poll's file says them.
-    view.view_lists = industry_loop::load_view_lists(state);
+    // The parts' view lists the workshop's list poll wrote in the
+    // workshop's own state, read at this edge as the skills are, on the
+    // machine port: the loop does not keep them, the poll's file says them.
+    let runner = provision::create::OnProject::new(industry::host::cli::want_project(
+        None,
+        settings.as_ref(),
+    ));
+    view.view_lists = industry_host::load_view_lists(&runner, settings.as_ref());
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
