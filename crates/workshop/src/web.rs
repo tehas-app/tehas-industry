@@ -1357,6 +1357,13 @@ impl App {
         let _ = self.obeya.set(obeya);
     }
 
+    /// The list poll's file goes under `dir`, the state directory that
+    /// `serve` names: the same one `industry status --state` reads, so
+    /// the poll's entries reach the status view.
+    pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
+        self.view_lists.set_dir(dir);
+    }
+
     /// The site a person signs in through on `origin`, and the people it
     /// holds.
     fn sign_in_site(

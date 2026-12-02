@@ -69,6 +69,20 @@ pub fn save_liveness(dir: &Path, state: &liveness::State) -> io::Result<()> {
     write_whole(dir, liveness::LIVENESS, state)
 }
 
+/// The parts' view lists the workshop's list poll wrote in `dir`, for
+/// `industry status --json` to print beside the snapshot. An absent file
+/// is the empty list; a file that is there and does not read, or cannot
+/// be read, is said with the one `unreadable` entry rather than stopping
+/// the command: status is about the snapshot, and the view lists field
+/// says what it holds of its own.
+pub fn load_view_lists(dir: &Path) -> Vec<wire::view_list::Entry> {
+    match std::fs::read(dir.join(wire::view_list::FILE)) {
+        Ok(body) => wire::view_list::from_bytes(&body),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => vec![wire::view_list::unreadable()],
+    }
+}
+
 /// The last snapshot the loop saved in `dir`.
 pub fn load_status(dir: &Path) -> Result<status::Snapshot, String> {
     let path = dir.join(status::STATUS);

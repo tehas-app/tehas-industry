@@ -10,6 +10,7 @@ use testing::schema::check;
 const SCHEMA: &str = include_str!("../../../../api/status.schema.json");
 const SAMPLE: &str = include_str!("../../../../api/status.sample.json");
 const RECORDS: &str = include_str!("../../../../api/status.records.json");
+const VIEW_LISTS_SCHEMA: &str = include_str!("../../../../api/view-list.schema.json");
 
 fn json(text: &str) -> Value {
     serde_json::from_str(text).expect("JSON")
@@ -20,14 +21,17 @@ fn valid(v: &Value) {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// The sample less what the loop does not keep: the version, which the view
-/// adds, and the skills repositories, which come from the host's record.
-fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
+/// The sample less what the loop does not keep: the version, which the
+/// view adds, the skills repositories, which come from the host's record,
+/// and the view lists, which the command reads from the poll's file when
+/// it prints the view.
+fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>, Vec<wire::view_list::Entry>) {
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
-    (serde_json::from_value(v).expect("a snapshot"), repos)
+    let lists = serde_json::from_value(o.remove("view_lists").unwrap()).unwrap();
+    (serde_json::from_value(v).expect("a snapshot"), repos, lists)
 }
 
 #[test]
@@ -51,17 +55,29 @@ fn the_schema_refuses_what_is_not_the_view() {
         .as_object_mut()
         .unwrap()
         .remove("why");
-    for (what, v) in [("extra", extra), ("one", one), ("lacks", lacks)] {
+    let mut no_lists = json(SAMPLE);
+    no_lists.as_object_mut().unwrap().remove("view_lists");
+    let mut closed = json(SAMPLE);
+    closed["view_lists"][0]["new"] = Value::Bool(true);
+    for (what, v) in [
+        ("extra", extra),
+        ("one", one),
+        ("lacks", lacks),
+        ("no view lists", no_lists),
+        ("a new entry field", closed),
+    ] {
         assert!(!check(&schema, &v).is_empty(), "{what} passed");
     }
 }
 
-/// Every field of the sample goes through the loop's snapshot and comes out
-/// of the view as it went in, and the view prints nothing the sample lacks.
+/// Every field of the sample goes through the loop's snapshot and comes
+/// out of the view as it went in, the view lists as the command sets them
+/// at its edge, and the view prints nothing the sample lacks.
 #[test]
 fn the_view_of_the_sample_s_snapshot_is_the_sample() {
-    let (snapshot, repos) = snapshot_of_sample();
-    let view = View::new(snapshot, repos);
+    let (snapshot, repos, lists) = snapshot_of_sample();
+    let mut view = View::new(snapshot, repos);
+    view.view_lists = lists;
     assert_eq!(serde_json::to_value(&view).unwrap(), json(SAMPLE));
 }
 
@@ -100,4 +116,19 @@ fn the_schema_names_every_event_and_no_other() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(listed, names);
+}
+
+/// The status schema's view shape is a copy of the view list schema's, so
+/// the poll's entries always say the views a part's list can hold: the
+/// two copies cannot part unseen.
+#[test]
+fn the_two_schemas_hold_one_view_shape() {
+    let status = json(SCHEMA);
+    let lists = json(VIEW_LISTS_SCHEMA);
+    for def in ["view", "place", "source"] {
+        assert_eq!(
+            status["$defs"][def], lists["$defs"][def],
+            "the {def} parted"
+        );
+    }
 }

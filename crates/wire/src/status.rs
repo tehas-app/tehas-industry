@@ -95,6 +95,17 @@ pub struct View {
     /// command reads the host's record when it prints the view.
     #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+    /// The parts' view lists as the workshop's list poll keeps them, read
+    /// from the poll's file ([`crate::view_list::FILE`]) under the state
+    /// directory when the command prints the view. The loop does not keep
+    /// them and neither does the workshop's memory reach here: the poll
+    /// writes the file. An absent file is the empty list; a file that is
+    /// there and does not read says so with one `unreadable` entry. A
+    /// part whose list was refused shows no views and its fault. How long
+    /// an entry stays good is the reader's check against its `at`, as the
+    /// shell (#2098) will keep it.
+    #[serde(default)]
+    pub view_lists: Vec<crate::view_list::Entry>,
     /// The newest events the loop raised, oldest first, at most
     /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
     /// the ones it has not seen on the `/obeya` stream of their factory.
@@ -186,6 +197,7 @@ impl View {
             lines,
             disk,
             skill_repos,
+            view_lists: Vec::new(),
             events,
         }
     }

@@ -2046,7 +2046,9 @@ fn status_json(state: &Path) -> Result<String, String> {
     industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
         let installed = industry_host::skill_repos::installed(&skills);
-        json_value(&industry_loop::status::view(snapshot, installed), None)
+        let mut view = industry_loop::status::view(snapshot, installed);
+        view.view_lists = industry_loop::load_view_lists(state);
+        json_value(&view, None)
     })
 }
 
@@ -2152,8 +2154,12 @@ fn status(state: &Path, records: Option<&Path>, json: bool) -> ExitCode {
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
     let skills = provision::layout::Layout::system().skills();
-    let view =
+    let mut view =
         industry_loop::status::view(snapshot, industry_host::skill_repos::installed(&skills));
+    // The parts' view lists the workshop's list poll keeps under the
+    // state, read at this edge as the skills are: the loop does not keep
+    // them, the poll's file says them.
+    view.view_lists = industry_loop::load_view_lists(state);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

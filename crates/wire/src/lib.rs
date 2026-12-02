@@ -13,6 +13,9 @@
 //! - The words the workshop's wizard routes and the wizard's client of
 //!   them share: the pair is industry answering industry, so its
 //!   vocabulary has one owner here, below both, [`Visibility`] above.
+//! - The parts' view lists, in `view_list`: the typed shape and the
+//!   poll's file name, which the workshop's list poll (which writes the
+//!   file) and the industry binary (whose status command reads it) share.
 //!
 //! What a factory prints is `factory-api`'s.
 
@@ -25,6 +28,7 @@ pub mod liveness;
 pub mod refreshes;
 pub mod status;
 pub mod usage;
+pub mod view_list;
 mod wizard;
 
 pub use wizard::Visibility;

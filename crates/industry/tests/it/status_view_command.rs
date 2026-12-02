@@ -22,13 +22,16 @@ fn valid(v: &Value) {
 }
 
 /// The sample less what the loop does not keep: the version, which the view
-/// adds, and the skills repositories, which come from the host's record.
-fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
+/// adds, the skills repositories, which come from the host's record, and
+/// the view lists, which the command reads from the poll's file under the
+/// state.
+fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>, Vec<wire::view_list::Entry>) {
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
-    (serde_json::from_value(v).expect("a snapshot"), repos)
+    let lists = serde_json::from_value(o.remove("view_lists").unwrap()).unwrap();
+    (serde_json::from_value(v).expect("a snapshot"), repos, lists)
 }
 
 fn run(args: &[&Path]) -> (i32, String, String) {
@@ -50,8 +53,13 @@ fn run(args: &[&Path]) -> (i32, String, String) {
 #[test]
 fn the_command_prints_the_sample() {
     let d = TestDir::new("industry-status-view");
-    let (snapshot, _) = snapshot_of_sample();
+    let (snapshot, _, lists) = snapshot_of_sample();
     industry_loop::save_status(&d, &snapshot).unwrap();
+    std::fs::write(
+        d.join(wire::view_list::FILE),
+        serde_json::to_vec(&lists).unwrap(),
+    )
+    .unwrap();
     let state = d.to_path_buf();
     let (code, out, err) = run(&[
         Path::new("status"),
@@ -123,4 +131,50 @@ fn a_snapshot_with_a_bad_event_prints_without_it() {
     let printed = json(&out);
     valid(&printed);
     assert_eq!(printed["events"], serde_json::json!([good]));
+}
+
+/// The view lists come from the poll's file under the state: no file is
+/// no views and no words, and a file that is there and does not read is
+/// neither a failure nor silent: the one entry says `unreadable` and the
+/// command prints.
+#[test]
+fn the_view_lists_file_is_said_as_it_reads() {
+    let d = TestDir::new("industry-status-view-lists");
+    let (snapshot, _, _) = snapshot_of_sample();
+    industry_loop::save_status(&d, &snapshot).unwrap();
+    let state = d.to_path_buf();
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &state,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let printed = json(&out);
+    valid(&printed);
+    assert_eq!(
+        printed["view_lists"],
+        serde_json::json!([]),
+        "no file printed words"
+    );
+
+    std::fs::write(
+        d.join(wire::view_list::FILE),
+        b"{ the poll promised an array",
+    )
+    .unwrap();
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &state,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "an unreadable file stopped the command: {err}");
+    let printed = json(&out);
+    valid(&printed);
+    assert_eq!(
+        printed["view_lists"],
+        serde_json::json!([{"part": wire::view_list::UNREADABLE_PART, "views": [], "at": null, "fault": "unreadable"}]),
+        "the unreadable file did not say itself"
+    );
 }

@@ -7,8 +7,10 @@
 //! `api/view-list.sample.json`; the test module at the foot of this file
 //! holds them to these types. The document is public: plugin builders write
 //! against it, so within [`LIST`] a field or a value is only added. The
-//! module is `pub(crate)` until the shell (#2098) reads the lists from
-//! outside the workshop, so nothing here is public either.
+//! typed shape is `wire`'s `view_list` module, which the status view
+//! shares; reading a part's body into it is this module's, and stays
+//! `pub(crate)` until the shell (#2098) reads the lists from outside the
+//! workshop.
 //!
 //! Fail closed, per view and per list (rules 3 and 4 of the spec).
 //! [`read`] refuses a list of another version, not guessed, and answers
@@ -23,6 +25,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::time::Duration;
+
+use wire::view_list::View;
 
 /// The list document's own version. A reader takes only this one.
 pub(crate) const LIST: u64 = 1;
@@ -54,81 +58,6 @@ pub(crate) struct ViewList {
     /// The views the part offers that this reader knows, each with its
     /// place and source.
     pub(crate) views: Vec<View>,
-}
-
-/// One view a part offers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct View {
-    /// Names the view within its part's list.
-    pub(crate) id: String,
-    /// The label the shell shows for the view.
-    pub(crate) title: String,
-    /// Where the view sits.
-    pub(crate) place: Place,
-    /// Where the view's content comes from.
-    pub(crate) source: Source,
-    /// Who may see the view. The source checks again, as rule 5 of the
-    /// spec says.
-    #[serde(rename = "for")]
-    pub(crate) audience: Audience,
-}
-
-/// Where a view sits, and its place among the views of that kind.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Place {
-    pub(crate) kind: PlaceKind,
-    /// Smaller first.
-    pub(crate) order: u64,
-}
-
-/// The places the shell knows. A view of a kind outside this set is left
-/// out and said, never guessed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum PlaceKind {
-    /// The shell's menu.
-    Menu,
-    /// A tab of a factory.
-    FactoryTab,
-    /// A ticket.
-    Ticket,
-    /// The landing page.
-    Landing,
-}
-
-/// Where a view's content comes from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Source {
-    pub(crate) kind: SourceKind,
-    /// For a surface where on the part's API the stream is, for a plugin
-    /// where its files are. `{factory}` stands for the factory's name.
-    pub(crate) path: String,
-}
-
-/// The kinds of source a part's list names (section 7.1 of the spec).
-/// The schema's set also holds `core`, which a part's list does not name:
-/// [`read`] leaves such a view out and says so.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum SourceKind {
-    /// An A2UI v1.0 stream from the part's API, drawn by the shell's
-    /// renderer and catalog.
-    Surface,
-    /// A plugin's framed view on its own origin, under plugin standard v3
-    /// section 9.
-    Plugin,
-}
-
-/// Who may see a view. One value per view; the source checks again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum Audience {
-    /// Everyone signed in.
-    SignedIn,
-    /// Those who may read the factory's repository.
-    RepositoryReaders,
-    /// The instance's admins.
-    Admins,
 }
 
 /// `list` as a reader takes it: [`LIST`], or an error that names the version.
@@ -232,9 +161,10 @@ pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Audience, LIST, PlaceKind, Refused, SourceKind, ViewList, read};
+    use super::{LIST, Refused, ViewList, read};
     use serde_json::{Value, json};
     use testing::schema::check;
+    use wire::view_list::{Audience, PlaceKind, SourceKind};
 
     const SCHEMA: &str = include_str!("../../../api/view-list.schema.json");
     const SAMPLE: &str = include_str!("../../../api/view-list.sample.json");
