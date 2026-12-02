@@ -291,42 +291,22 @@ for l in security error-handling type-safety performance architecture simplicity
 m audit next comp-b >/dev/null 2>&1
 check "next exits 1 when every lens runs" 1 $?
 
-# A patrol's lock: one per repository across the industry's factories.
-p1=$(m audit start o/tools patrol 2026-11-08T12:00:00Z)
-check "a patrol's lock prints an id" 1 "$([ -n "$p1" ] && echo 1)"
-m audit start o/tools patrol 2026-11-08T12:00:00Z >/dev/null 2>&1
-check "the lock refuses a second patrol of one target" 1 $?
-MW_FACTORY=f2 m audit start o/tools patrol 2026-11-08T12:00:00Z >/dev/null 2>&1
-check "and from another factory of the industry" 1 $?
-p3=$(MW_FACTORY=f3 m audit start o/tools patrol 2026-11-08T12:00:00Z)
-check "another industry has a lock of its own" 1 "$([ -n "$p3" ] && echo 1)"
-p2=$(m audit start o/other patrol 2026-11-08T12:00:00Z)
-check "a patrol of another target may run beside it" 1 "$([ -n "$p2" ] && echo 1)"
+# 1.x's patrol lock is gone: patrol is no lens, and a lens audit's target
+# is a word.
 m audit start comp-a patrol 2026-11-08T12:00:00Z >/dev/null 2>&1
-check "a patrol's target is owner/name, not a component's word" 64 $?
+check "patrol is no lens" 64 $?
 m audit start o/tools security abc123 >/dev/null 2>&1
-check "a lens audit's target is still a word" 64 $?
-check "next never names the patrol" security "$(m audit next comp-a)"
-check "a running patrol is listed" 1 "$(m audit list o/tools | grep -c '^o/tools | patrol | never | - | 1 running$')"
-m audit end "$p1" "done" "backlog#9" && m audit end "$p2" abandoned
-p4=$(m audit start o/tools patrol 2026-11-09T12:00:00Z)
-check "an ended patrol frees the lock" 1 "$([ -n "$p4" ] && echo 1)"
-m audit end "$p4" "done" ""
+check "a lens audit's target is a word" 64 $?
 
-# The order of idle work, as the skill states it: the line before both, a
-# patrol before an audit when industry-patrol next names a target.
+# The order of idle work, as the skill states it: the line before an audit.
 audit_skill=$here/../../millwright-audit/SKILL.md
 at() { grep -n -m1 -F -- "$1" "$audit_skill" | cut -d: -f1; }
-line=$(at "1. **The line.**") patrol=$(at "2. **A patrol.**") audit=$(at "3. **An audit.**")
-check "the skill puts the line before both" 1 "$([ -n "$line" ] && [ "$line" -lt "$patrol" ] && [ "$line" -lt "$audit" ] && echo 1)"
-check "and a patrol before an audit" 1 "$([ -n "$patrol" ] && [ "$patrol" -lt "$audit" ] && echo 1)"
-check "a patrol comes first when industry-patrol next names a target" 1 \
-  "$(sed -n "${patrol},$((audit - 1))p" "$audit_skill" | grep -c 'When `industry-patrol next` names a target, patrol it')"
-check "the skill links the patrol" 1 "$(grep -c '(patrol.md)\|`patrol.md`' "$audit_skill" | awk '{print ($1 > 0)}')"
-check "the patrol stops cleanly without industry-patrol on PATH" 1 \
-  "$(grep -c 'no patrol: industry-patrol is not on PATH' "$here/../../millwright-audit/patrol.md")"
+line=$(at "1. **The line.**") audit=$(at "2. **An audit.**")
+check "the skill puts the line before an audit" 1 "$([ -n "$line" ] && [ -n "$audit" ] && [ "$line" -lt "$audit" ] && echo 1)"
 
-# A memory from before the patrol: its audits CHECK knows only the lenses.
+# A memory from before 1.x's patrol: its audits CHECK knows only the
+# lenses. Opening it moves the table to today's, which keeps 1.x's patrol
+# rows, with every audit and its id.
 cp "$MW_MEMORY" "$tmp/prepatrol.db"
 sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
   CREATE TABLE audits_old (id INTEGER PRIMARY KEY, at TEXT NOT NULL, industry TEXT NOT NULL,
@@ -336,11 +316,11 @@ sqlite3 "$tmp/prepatrol.db" "DELETE FROM audits WHERE lens = 'patrol';
     ended_at TEXT, findings TEXT NOT NULL DEFAULT '');
   INSERT INTO audits_old SELECT * FROM audits; DROP TABLE audits; ALTER TABLE audits_old RENAME TO audits;"
 rows=$(sqlite3 "$tmp/prepatrol.db" 'select count(*) || " " || max(id) from audits')
-pp=$(MW_MEMORY=$tmp/prepatrol.db m audit start o/tools patrol 2026-11-08T12:00:00Z)
-check "an older memory takes a patrol's lock" 1 "$([ -n "$pp" ] && echo 1)"
-check "and keeps its audits and their ids" "$rows" \
-  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits where lens != 'patrol'")"
 check "the lens record reads the same" security "$(MW_MEMORY=$tmp/prepatrol.db m audit next comp-a)"
+check "an older memory takes today's audits table" 1 \
+  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) from sqlite_master where type = 'table' and name = 'audits' and sql like '%''patrol''%'")"
+check "and keeps its audits and their ids" "$rows" \
+  "$(sqlite3 "$tmp/prepatrol.db" "select count(*) || ' ' || max(id) from audits")"
 
 # The backlog's triage: one row per item, applied, ended, counted.
 t1=$(m triage add 5 split loop 2026-10-27T09:00:00Z "tehas ticket A, by hand")

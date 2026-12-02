@@ -21,10 +21,10 @@ use tehas_ports::{
     Unread, WebLink,
 };
 
+use super::super::issue_reads::MALFORMED;
+use super::super::rest_shapes::PageInfo;
 use super::super::site::Handle;
-
-/// The most a page of GitHub's asks for.
-const PAGE: u32 = 100;
+use super::super::{REST_PAGE, per_page};
 
 const TAGS: &str = "query($owner: String!, $name: String!, $first: Int!, $after: String) { repository(owner: $owner, name: $name) { refs(refPrefix: \"refs/tags/\", first: $first, after: $after, orderBy: {field: TAG_COMMIT_DATE, direction: DESC}) { totalCount pageInfo { hasNextPage endCursor } nodes { name target { __typename oid ... on Tag { tagger { date } target { __typename oid } } } } } } }";
 
@@ -45,7 +45,7 @@ pub(crate) fn tags_ask(owner: &str, name: &str, want: u32) -> (&'static str, Tag
         TagsAsk {
             owner: owner.to_owned(),
             name: name.to_owned(),
-            first: want.min(PAGE),
+            first: want.min(REST_PAGE),
             after: None,
         },
     )
@@ -55,7 +55,7 @@ impl TagsAsk {
     /// The next page, after `cursor`, of the `left` still wanted.
     pub(crate) fn next(&mut self, cursor: &str, left: u32) {
         self.after = Some(cursor.to_owned());
-        self.first = left.min(PAGE);
+        self.first = left.min(REST_PAGE);
     }
 }
 
@@ -71,7 +71,7 @@ pub(crate) const RELEASE_PAGES_MAX: u32 = 10;
 /// The path of page `page` of releases, `per` a page, as
 /// `recent_releases` asks it.
 pub(crate) fn releases_path(owner: &str, name: &str, per: u32, page: u32) -> String {
-    format!("/repos/{owner}/{name}/releases?per_page={per}&page={page}")
+    format!("/repos/{owner}/{name}/releases{}", per_page(per, page))
 }
 
 #[derive(Deserialize)]
@@ -91,14 +91,6 @@ struct Refs {
     #[serde(rename = "pageInfo")]
     page: PageInfo,
     nodes: Vec<RefNode>,
-}
-
-#[derive(Deserialize)]
-struct PageInfo {
-    #[serde(rename = "hasNextPage")]
-    more: bool,
-    #[serde(rename = "endCursor")]
-    cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -154,38 +146,30 @@ pub(crate) struct Asset {
     pub(crate) size: u64,
 }
 
-fn malformed() -> Outcome {
-    Outcome::Unread(Unread::Malformed)
-}
-
 fn at(text: &str) -> Result<At, Outcome> {
     crate::app::epoch_of(text)
         .and_then(|t| i64::try_from(t).ok())
         .map(At::new)
-        .ok_or_else(malformed)
+        .ok_or(MALFORMED)
 }
 
 /// A tag in the port's words: the commit it names, an annotated tag
 /// peeled once, made when its tagger dated it; a lightweight tag has no
 /// time of its own. A tag of anything but a commit is no answer to read.
 fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
-    let name = TagName::new(node.name).map_err(|_| malformed())?;
+    let name = TagName::new(node.name).map_err(|_| MALFORMED)?;
     let (commit, made, annotated) = match node.target.kind.as_str() {
         "Commit" => (node.target.oid, None, false),
         "Tag" => {
-            let made = node
-                .target
-                .tagger
-                .and_then(|t| t.date)
-                .ok_or_else(malformed)?;
+            let made = node.target.tagger.and_then(|t| t.date).ok_or(MALFORMED)?;
             match node.target.target {
                 Some(inner) if inner.kind == "Commit" => (inner.oid, Some(made), true),
-                _ => return Err(malformed()),
+                _ => return Err(MALFORMED),
             }
         }
-        _ => return Err(malformed()),
+        _ => return Err(MALFORMED),
     };
-    let mut tag = Tag::new(name, CommitId::new(commit).map_err(|_| malformed())?);
+    let mut tag = Tag::new(name, CommitId::new(commit).map_err(|_| MALFORMED)?);
     tag.at = made.as_deref().map(at).transpose()?;
     tag.annotated = annotated;
     Ok(tag)
@@ -195,8 +179,8 @@ fn tag_of(node: RefNode) -> Result<Tag, Outcome> {
 pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
     let mut release = Release::new(
         ReleaseId::new(r.id.to_string()),
-        TagName::new(r.tag_name).map_err(|_| malformed())?,
-        WebLink::new(r.html_url).map_err(|_| malformed())?,
+        TagName::new(r.tag_name).map_err(|_| MALFORMED)?,
+        WebLink::new(r.html_url).map_err(|_| MALFORMED)?,
     );
     release.title = r.name.unwrap_or_default();
     release.draft = r.draft;
@@ -205,7 +189,7 @@ pub(crate) fn release_of(r: RestRelease) -> Result<Release, Outcome> {
     release.notes = r.body.unwrap_or_default();
     let mut files = Vec::new();
     for a in r.assets {
-        let name = FileName::new(a.name).map_err(|_| malformed())?;
+        let name = FileName::new(a.name).map_err(|_| MALFORMED)?;
         files.push(ReleaseFile::new(name, a.size));
     }
     release.files = files;
@@ -248,11 +232,7 @@ impl Handle {
         let mut total = None;
         loop {
             let data: TagsData = self.graphql_read(query, &ask)?;
-            let refs = data
-                .repository
-                .ok_or_else(malformed)?
-                .refs
-                .ok_or_else(malformed)?;
+            let refs = data.repository.ok_or(MALFORMED)?.refs.ok_or(MALFORMED)?;
             if *total.get_or_insert(refs.total) != refs.total {
                 return Err(Outcome::Unread(Unread::Inconsistent));
             }
@@ -294,7 +274,7 @@ impl Handle {
         first: NonZeroU32,
     ) -> Result<Took<Release>, Outcome> {
         let want = first.get() as usize;
-        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(PAGE);
+        let per = u32::try_from(want + 1).unwrap_or(u32::MAX).min(REST_PAGE);
         let (owner, name) = (self.shared.owner.clone(), self.shared.name.clone());
         let mut releases = Vec::new();
         let mut ids = BTreeSet::new();
@@ -337,8 +317,8 @@ impl Handle {
         let mut ids = BTreeSet::new();
         for page in 1..=RELEASE_PAGES_MAX {
             let read: Vec<RestRelease> =
-                self.rest_read(releases_path(&owner, &name, PAGE, page))?;
-            let short = (read.len() as u32) < PAGE;
+                self.rest_read(releases_path(&owner, &name, REST_PAGE, page))?;
+            let short = (read.len() as u32) < REST_PAGE;
             for r in read {
                 if !ids.insert(r.id) {
                     return Err(Outcome::Unread(Unread::Inconsistent));

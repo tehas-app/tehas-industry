@@ -2,9 +2,13 @@
 //! tehas-om outbox and files each draft on the factory's repository as the
 //! industry's App. Spec `docs/specs/2026-11-21-om-intake.md`.
 //!
-//! Industry only reads the outbox. What it filed is kept in its own state,
-//! so a draft is filed once, and a pending write is looked for by its
-//! marker before it is tried again. Nothing it files carries a `tehas:`
+//! Industry only reads the outbox. What it filed is kept in its own state:
+//! every change of that state, the record of a done file included, is saved
+//! before the pass goes on and a failed save is said, so a draft is filed
+//! once and a stop files no duplicate; a write begun on an earlier pass is
+//! looked for in GitHub by its fingerprint's text, and the look of a raise
+//! by the marker, before anything is tried again. Nothing it files carries
+//! a `tehas:`
 //! label: a field report waits for a person's approval as every ticket does.
 //!
 //! It reaches GitHub through the adapter's ports alone (I4 slice 21), as
@@ -110,12 +114,24 @@ pub fn marker(fingerprint: &str) -> Result<Marker, String> {
 /// marker is not in it: it goes beside the text ([`marker`]). A body over
 /// [`BODY_CHARS`] after the pass is refused, and so is a text that still
 /// holds a marker of tehas's or industry's, which the adapter writes alone.
+/// A title or body that holds what looks like a secret is refused too,
+/// naming its shape and never its value: a draft quotes the live product's
+/// logs, and a masked one would file a report with a hole in it, so the
+/// draft stays in the outbox for a person. It is checked as written and
+/// again after the pass: the pass drops hidden characters, which can join
+/// a value split in two, and its quoting of a mention can cut an address
+/// that holds a password.
 pub fn text(d: &Draft, repo: &str) -> Result<(String, String), String> {
-    let title: String = ticket_text::neutral(&d.title, repo)
-        .chars()
-        .take(ticket_text::TITLE_CHARS)
-        .collect();
+    let title = ticket_text::neutral(&d.title, repo);
     let body = ticket_text::neutral(&d.body, repo);
+    for (part, raw, passed) in [("title", &d.title, &title), ("body", &d.body, &body)] {
+        if let Some(shape) = redact::holds_secret(raw).or_else(|| redact::holds_secret(passed)) {
+            return Err(format!(
+                "the {part} holds what looks like a secret ({shape:?})"
+            ));
+        }
+    }
+    let title: String = title.chars().take(ticket_text::TITLE_CHARS).collect();
     if body.chars().count() > BODY_CHARS {
         return Err(format!("the body is over {BODY_CHARS} characters"));
     }
@@ -145,11 +161,7 @@ pub fn state_path(state: &Path, factory: &str) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<State, String> {
-    match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    Ok(provision::analytics::read_json(path)?.unwrap_or_default())
 }
 
 /// Written whole, so a crash leaves the old state or the new.
@@ -314,16 +326,28 @@ pub async fn intake<T: Tracker>(
         let s = step(&e.digest, &e.name, &d, state);
         if s == Step::Done {
             if !state.files.contains_key(&e.name) {
+                // The record of the done file is written into the state
+                // before the save that must carry it: a save that fails
+                // here loses the record and the next pass redoes the
+                // write believing none was kept, so the failure is said
+                // and the pass stops, as at every other save site.
                 state.files.insert(e.name.clone(), e.digest.clone());
-                let _ = save_state(state);
+                if let Err(why) = save_state(state) {
+                    r.problems.push(why);
+                    return r;
+                }
             }
             continue;
         }
         let (title, body) = match text(&d, repo) {
             Ok(t) => t,
             Err(why) => {
-                // Said once: this version of the file is never filed, so a
-                // later pass does not say it again.
+                // Said once: this version of the file is never filed and
+                // nothing of it is re-written; the digest is recorded so no
+                // later pass says it again. Dropping a failed save here
+                // would cost a lost record and a pass reporting itself
+                // clean while the next pass says it again. So the save
+                // below speaks its failure and the pass stops.
                 r.problems.push(format!("{}: skipped: {why}", e.name));
                 state.files.insert(e.name.clone(), e.digest.clone());
                 if let Err(why) = save_state(state) {

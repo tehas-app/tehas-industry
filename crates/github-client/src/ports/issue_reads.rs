@@ -39,6 +39,7 @@ use crate::Method;
 pub(crate) const MALFORMED: Outcome = Outcome::Unread(Unread::Malformed);
 pub(crate) const INCONSISTENT: Outcome = Outcome::Unread(Unread::Inconsistent);
 pub(crate) const CUT: Outcome = Outcome::Unread(Unread::Cut);
+pub(crate) const INVALID: Outcome = Outcome::Refused(Refusal::Invalid);
 
 /// The most items one GraphQL page holds.
 pub(crate) const PAGE: usize = 100;

@@ -1,6 +1,7 @@
 //! init's machine phase: what it installs and makes, in order, and that a
 //! second run finds it done.
 
+use crate::common::{line, unless};
 use industry_host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use industry_host::preflight::{Fix, Report};
 use provision::layout::Layout;
@@ -10,13 +11,14 @@ fn report(fixes: &[Fix]) -> Report {
     Report {
         problems: Vec::new(),
         fixes: fixes.to_vec(),
+        warnings: Vec::new(),
     }
 }
 
 fn lines(fixes: &[Fix]) -> Vec<String> {
     steps(&Layout::system(), &report(fixes), true)
         .iter()
-        .map(|s| format!("{} {}", s.program, s.args.join(" ")))
+        .map(|s| format!("{} {}", line(s).program, line(s).args.join(" ")))
         .collect()
 }
 
@@ -35,47 +37,34 @@ fn position(lines: &[String], starts: &str) -> usize {
 fn fresh_host_steps_in_order() {
     let l = lines(&[Fix::InstallIncus, Fix::DockerForward]);
     let incus = position(&l, "apt-get install -y -q incus");
-    let preseed = position(&l, "incus admin init --preseed");
     let user = position(&l, "useradd --system");
     let group = position(&l, "usermod -aG incus-admin industry");
     let reload = position(&l, "systemctl daemon-reload");
     let forward = position(&l, "systemctl enable --now industry-forward.service");
-    assert!(
-        incus < preseed && preseed < user && user < group && group < reload && reload < forward
-    );
+    assert!(incus < user && user < group && group < reload && reload < forward);
+}
+
+/// The storage is the machine port's, between the tools and the users.
+#[test]
+fn the_storage_comes_after_the_tools_and_before_the_users() {
+    let all = steps(&Layout::system(), &report(&[Fix::InstallIncus]), true);
+    let before: Vec<&str> = all.before_storage.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(before.last(), Some(&"git, gh and minisign"), "{before:?}");
+    assert!(before.iter().any(|w| w.contains("Incus")), "{before:?}");
+    assert_eq!(all.after_storage[0].what, "the industry user");
 }
 
 #[test]
 fn incus_present_skips_the_repository() {
     let l = lines(&[]);
     assert!(!l.iter().any(|x| x.contains("zabbly")), "{l:#?}");
-    assert!(
-        l.iter()
-            .any(|x| x.starts_with("incus admin init --preseed"))
-    );
-}
-
-#[test]
-fn preseed_goes_on_stdin() {
-    let all = steps(&Layout::system(), &report(&[]), true);
-    let s = all
-        .iter()
-        .find(|s| s.args.first().map(String::as_str) == Some("admin"))
-        .unwrap();
-    let yaml = s.stdin.as_deref().unwrap();
-    assert!(yaml.contains("driver: dir"), "{yaml}");
-    assert_eq!(s.check, "incus");
-    assert_eq!(s.unless.as_ref().unwrap().join(" "), "storage show default");
 }
 
 #[test]
 fn every_step_that_makes_something_is_skipped_when_it_is_there() {
     let all = steps(&Layout::system(), &report(&[]), true);
-    let user = all.iter().find(|s| s.program == "useradd").unwrap();
-    assert_eq!(
-        (user.check, user.unless.as_ref().unwrap().join(" ")),
-        ("id", "industry".to_owned())
-    );
+    let user = all.iter().find(|s| line(s).program == "useradd").unwrap();
+    assert_eq!(unless(user), ("id", "industry".to_owned()));
     let tools = all
         .iter()
         .find(|s| s.what.contains("git, gh and minisign"))
@@ -150,7 +139,10 @@ fn fix_files_never_touch_daemon_json() {
 #[test]
 fn no_reload_when_no_file_changed() {
     let all = steps(&Layout::system(), &report(&[Fix::Ufw]), false);
-    assert!(!all.iter().any(|s| s.args.join(" ") == "daemon-reload"));
+    assert!(
+        !all.iter()
+            .any(|s| line(s).args.join(" ") == "daemon-reload")
+    );
     assert!(
         all.iter().all(|s| s.unless.is_some()),
         "every step can find itself done: {:#?}",
@@ -166,10 +158,10 @@ fn no_reload_when_no_file_changed() {
 #[test]
 fn the_industry_user_has_no_login_shell() {
     let all = steps(&Layout::system(), &report(&[]), true);
-    let user = all.iter().find(|s| s.program == "useradd").unwrap();
-    assert_eq!(user.args.last().map(String::as_str), Some("industry"));
-    let at = user.args.iter().position(|a| a == "--shell").unwrap();
-    assert_eq!(user.args[at + 1], "/usr/sbin/nologin");
+    let user = all.iter().find(|s| line(s).program == "useradd").unwrap();
+    assert_eq!(line(user).args.last().map(String::as_str), Some("industry"));
+    let at = line(user).args.iter().position(|a| a == "--shell").unwrap();
+    assert_eq!(line(user).args[at + 1], "/usr/sbin/nologin");
     assert_eq!(provision::layout::SHELL, "/usr/sbin/nologin");
     let l = lines(&[]);
     let made = position(&l, "useradd --system");
@@ -177,17 +169,16 @@ fn the_industry_user_has_no_login_shell() {
     assert!(made < back);
     let s = all
         .iter()
-        .find(|s| s.program == "usermod" && s.args.first().map(String::as_str) == Some("--shell"))
+        .find(|s| {
+            line(s).program == "usermod"
+                && line(s).args.first().map(String::as_str) == Some("--shell")
+        })
         .unwrap();
-    assert_eq!(s.check, "sh");
+    let (check, args) = unless(s);
+    assert_eq!(check, "sh");
     assert!(
-        s.unless
-            .as_ref()
-            .unwrap()
-            .join(" ")
-            .contains("getent passwd industry | cut -d: -f7)\" = /usr/sbin/nologin"),
-        "{:?}",
-        s.unless
+        args.contains("getent passwd industry | cut -d: -f7)\" = /usr/sbin/nologin"),
+        "{args}"
     );
     assert!(
         !l.iter().any(|x| x.ends_with("--shell /bin/sh industry")),
@@ -205,18 +196,16 @@ fn the_gate_user_has_a_shell_and_no_group() {
     let gate = all
         .iter()
         .find(|s| {
-            s.program == "useradd" && s.args.last().map(String::as_str) == Some("industry-gate")
+            line(s).program == "useradd"
+                && line(s).args.last().map(String::as_str) == Some("industry-gate")
         })
         .unwrap();
     assert_eq!(
-        gate.args.join(" "),
+        line(gate).args.join(" "),
         "--system --no-create-home --home-dir /var/lib/industry-gate --shell /bin/sh \
          --user-group industry-gate"
     );
-    assert_eq!(
-        (gate.check, gate.unless.as_ref().unwrap().join(" ")),
-        ("id", "industry-gate".to_owned())
-    );
+    assert_eq!(unless(gate), ("id", "industry-gate".to_owned()));
     assert!(position(&l, "useradd --system") < position(&l, "useradd --system --no-create-home"));
     // Its home is root's, so the account owns nothing on the host, and
     // sshd's StrictModes accepts it.
@@ -250,8 +239,8 @@ fn every_state_directory_is_the_industry_users_at_0750() {
         &report(&[]),
         true,
     );
-    assert!(under.iter().any(|s| s.program == "install"
-        && s.args.last().map(String::as_str) == Some("/tmp/x/var/lib/industry/state/fleet")));
+    assert!(under.iter().any(|s| line(s).program == "install"
+        && line(s).args.last().map(String::as_str) == Some("/tmp/x/var/lib/industry/state/fleet")));
 }
 
 #[test]

@@ -14,12 +14,10 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 
-/// The app's private key, as the base64 of its `.pem` file, in industry's
-/// secrets. It is the only app's key.
-pub const KEY: &str = "INDUSTRY_GITHUB_APP_KEY";
-
-/// The app industry acts as: its ID (`[github] app_id`) and the private key
-/// of [`KEY`]. Its installations are looked up per owner, not kept.
+/// The app industry acts as: its ID (`[github] app_id`) and its private key,
+/// which the settings read from industry's secrets under the name they own
+/// (`settings::GITHUB_APP_KEY`, or a factory's own app's). Its installations
+/// are looked up per owner, not kept.
 #[derive(Clone, PartialEq, Eq)]
 pub struct App {
     pub id: u64,
@@ -146,6 +144,11 @@ pub fn epoch_of(t: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
+/// What a refused key is called. Not the secret's name: the settings own
+/// that, and an app's key is under one of two names (industry's app or a
+/// factory's own).
+const WHAT: &str = "the app's private key";
+
 /// The PEM file whose base64 is `b64`, checked to be an RSA key.
 pub fn pem_of_base64(b64: &str) -> Result<String, String> {
     let pem = STANDARD
@@ -153,9 +156,9 @@ pub fn pem_of_base64(b64: &str) -> Result<String, String> {
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(|| {
-            format!("{KEY}: not the base64 of the app's .pem file (base64 -w0 key.pem)")
+            format!("{WHAT}: not the base64 of the app's .pem file (base64 -w0 key.pem)")
         })?;
-    key_pair(&pem).map_err(|e| format!("{KEY}: {e}"))?;
+    key_pair(&pem).map_err(|e| format!("{WHAT}: {e}"))?;
     Ok(pem)
 }
 
@@ -260,6 +263,6 @@ pub fn installation_token(answer: &[u8]) -> Result<InstallationToken, String> {
 
 // The App's setup on GitHub (I4 slice 22b): adapter setup, not a port.
 pub use crate::setup::{
-    AppInfo, Converted, OwnerKind, app_info, convert, installation, installations, login,
-    owner_kind,
+    AppInfo, Converted, Installation, OwnerKind, app_info, convert, installation, installations,
+    login, owner_kind,
 };

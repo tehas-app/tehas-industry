@@ -6,8 +6,8 @@
 //! Each edit keeps the file's comments and layout, and is checked by loading
 //! the settings again: a change that leaves them malformed is put back.
 //!
-//! [`Retag`] moves a factory's tag in a settings checkout: fleet's commit of
-//! the tags a rollout moved.
+//! [`Retag`] moves a factory's tag in a settings checkout. Only the tests
+//! use it since fleet's push went (#1932).
 
 use std::path::{Path, PathBuf};
 

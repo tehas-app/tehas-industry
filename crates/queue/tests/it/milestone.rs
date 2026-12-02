@@ -6,9 +6,7 @@ use queue::milestone::{
     parse_title, standing, title, to_close, to_make,
 };
 
-fn v(s: &str) -> Version {
-    Version::parse(s).unwrap()
-}
+use super::support::v;
 
 /// Released at `s`.
 fn at(s: &str) -> Standing {

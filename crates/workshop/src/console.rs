@@ -1,14 +1,12 @@
 //! A ticket's session console as Obeya shows it: the run the factory is on
 //! for the ticket, or its last one, and a chunk of that run's console,
 //! cleaned for a page. The console is read through the factory's MCP server
-//! (`factory_sessions`, `factory_session`, `factory_log`), the same reads
-//! the engineer makes of a cycle.
+//! (`factory_sessions`, `factory_session`, `factory_log`).
 //!
 //! Everything here but the reads is pure: which run, where a chunk is cut,
 //! and what is taken out of it. The factory masks what it knows to be
-//! secret; [`workshop_sessions::scrub::mask_secrets`] is a second layer for what looks
-//! like one, and like any matching it narrows a leak rather than rules one
-//! out.
+//! secret; [`redact::mask`] is a second layer for what looks like one, and
+//! like any matching it narrows a leak rather than rules one out.
 
 use factory_api::mcp::{LogChunk, SessionDetail, SessionLines, SessionLog, Sessions, StatusAnswer};
 use mcp::{FactoryTool, McpError, SessionsAsk};
@@ -125,22 +123,31 @@ pub struct Run {
 }
 
 /// The run of issue `n` in a page of its runs: the newest one still
-/// running, else the newest that ended. None when there is none.
-pub fn current_run(page: &Sessions, n: u64) -> Option<Run> {
-    let runs: Vec<_> = page
-        .sessions
-        .as_ref()?
+/// running, else the newest that ended. None when the page lists runs and
+/// none of them is this issue's. A page that lists no runs at all is an
+/// error: it says nothing about the runs, and "no run" would be a claim
+/// the answer never made.
+pub fn current_run(page: &Sessions, n: u64) -> Result<Option<Run>, String> {
+    let Some(runs) = page.sessions.as_ref() else {
+        return Err("the page of runs does not list its runs".to_owned());
+    };
+    let runs: Vec<_> = runs
         .iter()
         .filter(|s| s.id.as_deref().is_some_and(|id| !id.is_empty()))
         .filter(|s| s.issue.is_none_or(|i| i == n))
         .collect();
     let ended = |s: &&factory_api::mcp::Session| s.ended.as_deref().is_some_and(|e| !e.is_empty());
-    let chosen = runs.iter().find(|s| !ended(s)).or_else(|| runs.first())?;
-    Some(Run {
-        id: chosen.id.clone()?,
+    let Some(chosen) = runs.iter().find(|s| !ended(s)).or_else(|| runs.first()) else {
+        return Ok(None);
+    };
+    let Some(id) = chosen.id.clone() else {
+        return Err("the chosen run has no id".to_owned());
+    };
+    Ok(Some(Run {
+        id,
         live: !ended(chosen),
         logs: chosen.logs.clone(),
-    })
+    }))
 }
 
 /// Whether a run's logs have the log `file`.
@@ -164,8 +171,11 @@ pub struct Shown {
 
 /// What of the factory's `raw` text read at `start` of a log of `size`
 /// bytes is shown, cleaned. Only whole lines are shown where more may
-/// follow, so a value is never masked in two halves: a line cut at the
-/// chunk's end waits for the next read. A first read that starts inside the
+/// follow, so a value on one line is never masked in two halves: a line cut
+/// at the chunk's end waits for the next read. A private key block spans
+/// lines and is masked only in the read that holds its BEGIN line, so its
+/// key lines in a later read, or in a first read that starts inside it,
+/// show. A first read that starts inside the
 /// log drops the line it starts in the middle of. A line longer than a
 /// chunk is shown as it comes.
 pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown {
@@ -215,7 +225,7 @@ pub fn shown(raw: &str, start: u64, size: u64, live: bool, first: bool) -> Shown
 /// `text` as a page may show it: control characters out, then anything
 /// that looks secret hidden.
 pub fn clean(text: &str) -> String {
-    workshop_sessions::scrub::mask_secrets(&strip_controls(text))
+    redact::mask(&strip_controls(text))
 }
 
 /// `text` without terminal escape sequences and control characters, but
@@ -332,18 +342,20 @@ mod tests {
             {"id": "work-5-2", "issue": 5, "ended": ""},
             {"id": "work-5-1", "issue": 5, "ended": "2026-11-20T10:00:00Z"},
         ]}));
-        let run = current_run(&answer, 5).unwrap();
+        let run = current_run(&answer, 5).unwrap().unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-2", true));
         let answer = page(json!({"sessions": [
             {"id": "work-5-3", "issue": 5, "ended": "2026-11-21T10:00:00Z",
              "logs": [{"file": "console"}]},
             {"id": "work-9-1", "issue": 9},
         ]}));
-        let run = current_run(&answer, 5).unwrap();
+        let run = current_run(&answer, 5).unwrap().unwrap();
         assert_eq!((run.id.as_str(), run.live), ("work-5-3", false));
         assert!(has_log(run.logs.as_ref().unwrap(), LOG));
-        assert_eq!(current_run(&page(json!({"sessions": []})), 5), None);
-        assert_eq!(current_run(&page(json!({})), 5), None);
+        assert_eq!(current_run(&page(json!({"sessions": []})), 5), Ok(None));
+        // A page that does not list its runs says nothing about them: "no
+        // run" would be a claim the answer never made.
+        assert!(current_run(&page(json!({})), 5).is_err());
         let agent = SessionLog {
             file: Some("agent".into()),
         };

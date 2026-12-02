@@ -1659,11 +1659,13 @@ fn a_close_and_a_reopen_read_no_labels_so_many_labels_do_not_stop_them() {
     all_played(&player);
 }
 
-/// A person's write goes out with the person's own credential, and a
-/// given token's actor's with that token: never the factory's.
+/// Each actor's write goes out with its own credential, in the
+/// authorization header alone: a person's, a given token's and the
+/// operator's are theirs, never the factory's, and the factory's is the
+/// token minted for it. No credential is in a path or query (rule 5).
 #[tokio::test]
-async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
-    let r = super::rig(|_| {});
+async fn each_actors_writes_carry_their_own_credential_in_the_header_alone() {
+    let r = super::rig(|o| o.operator = Some(Secret::new("gho_theoperators")));
     r.keyring.person(
         PersonKey::new("pressing"),
         "a-person",
@@ -1681,6 +1683,8 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
         for by in [
             Actor::Person(PersonKey::new("pressing")),
             Actor::Given(PersonKey::new("handed")),
+            Actor::Operator,
+            Actor::Ours(Scope::Full),
         ] {
             let mut h = writer_as(&site, &by).expect("a write handle");
             let body = json!({ "body": "x" });
@@ -1689,21 +1693,36 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
     })
     .await;
     assert!(sent.is_ok());
-    let auth: Vec<String> = r
-        .fake
-        .calls()
-        .into_iter()
+    let calls = r.fake.calls();
+    let auth: Vec<&str> = calls
+        .iter()
         .filter(|c| c.1.ends_with("/issues/7/comments"))
-        .map(|c| c.2)
+        .map(|c| c.2.as_str())
         .collect();
+    let ours = format!("Bearer {}", crate::fake::TOKEN);
     assert_eq!(
         auth,
-        vec![
-            "Bearer gho_thepersonsown".to_owned(),
-            "Bearer ghs_handedin".to_owned()
+        [
+            "Bearer gho_thepersonsown",
+            "Bearer ghs_handedin",
+            "Bearer gho_theoperators",
+            ours.as_str(),
         ]
     );
-    assert_eq!(r.fake.mints(), 0, "the factory's token is never minted");
+    assert_eq!(r.fake.mints(), 1, "the factory's token alone is minted");
+    for (method, path, auth, _) in &calls {
+        assert!(auth.starts_with("Bearer "), "{method} {path}: {auth:?}");
+        for secret in [
+            crate::fake::TOKEN,
+            "gho_thepersonsown",
+            "ghs_handedin",
+            "gho_theoperators",
+            "eyJ",
+            "Bearer",
+        ] {
+            assert!(!path.contains(secret), "{secret} in {method} {path}");
+        }
+    }
 }
 
 /// A person's token GitHub no longer takes, met on any port, is dropped
@@ -1712,14 +1731,14 @@ async fn a_persons_and_a_given_actors_writes_carry_their_own_credential() {
 #[test]
 fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
     use tehas_ports::Keyring as _;
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![there_step(
         7,
         super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
     )]);
     site.shared()
         .keyring
-        .person(person.clone(), "janit", Secret::new("gho_janit"));
+        .person(person.clone(), "jules", Secret::new("gho_jules"));
     let by = Actor::Person(person.clone());
     let got = writer_as(&site, &by)
         .expect("a handle while the token is held")
@@ -1735,15 +1754,15 @@ fn a_persons_refused_token_is_dropped_and_the_next_handle_sends_nothing() {
 #[test]
 fn a_401_on_an_old_token_keeps_the_token_signed_in_since() {
     use tehas_ports::Keyring as _;
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![there_step(
         7,
         super::reads::answer(401, r#"{"message":"Bad credentials"}"#),
     )]);
     let ring = &site.shared().keyring;
-    ring.person(person.clone(), "janit", Secret::new("gho_old"));
+    ring.person(person.clone(), "jules", Secret::new("gho_old"));
     let mut h = writer_as(&site, &Actor::Person(person.clone())).expect("a handle");
-    ring.person(person.clone(), "janit", Secret::new("gho_new"));
+    ring.person(person.clone(), "jules", Secret::new("gho_new"));
     assert_eq!(
         h.note(&key(7), "words", &[]).map(|p| p.id),
         Err(Outcome::SignedOut)
@@ -1760,7 +1779,7 @@ fn a_401_on_an_old_token_keeps_the_token_signed_in_since() {
 /// sends (slice 17).
 #[test]
 fn a_refused_token_held_again_sends_nothing_and_a_new_one_sends() {
-    let person = PersonKey::new("workshop:janit");
+    let person = PersonKey::new("workshop:jules");
     let (site, player) = played(vec![
         there_step(
             7,
@@ -1776,16 +1795,16 @@ fn a_refused_token_held_again_sends_nothing_and_a_new_one_sends() {
     ]);
     let people = super::super::site::People::of(Arc::clone(&site.shared().keyring));
     let by = Actor::Person(person.clone());
-    people.hold(&person, "janit", "gho_old");
+    people.hold(&person, "jules", "gho_old");
     let first = writer_as(&site, &by)
         .expect("a handle")
         .note(&key(7), "words", &[]);
     assert_eq!(first.map(|p| p.id), Err(Outcome::SignedOut));
     // A new session that still holds the old token.
-    people.hold(&person, "janit", "gho_old");
+    people.hold(&person, "jules", "gho_old");
     assert_eq!(writer_as(&site, &by).err(), Some(Outcome::SignedOut));
     // A sign-in with a new token.
-    people.hold(&person, "janit", "gho_new");
+    people.hold(&person, "jules", "gho_new");
     let posted = writer_as(&site, &by)
         .expect("a handle")
         .note(&key(7), "words", &[])

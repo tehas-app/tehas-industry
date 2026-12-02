@@ -108,8 +108,7 @@ fn last_ask<'a>(item: &'a WorkItem, n: u64, who: &Machine) -> Option<(usize, Vec
 }
 
 /// The logins of the people who commented on ticket `n` after the
-/// millwright's newest ask, each once, in lower case, as the parent's
-/// `ask_candidates`.
+/// millwright's newest ask, each once, in lower case.
 pub fn item_ask_candidates(item: &WorkItem, n: u64, who: &Machine) -> BTreeSet<String> {
     let Some((at, all)) = last_ask(item, n, who) else {
         return BTreeSet::new();
@@ -123,7 +122,7 @@ pub fn item_ask_candidates(item: &WorkItem, n: u64, who: &Machine) -> BTreeSet<S
 }
 
 /// The millwright's ask on ticket `n` that no person who may write has
-/// answered yet, as the parent's `open_ask`.
+/// answered yet.
 pub fn item_open_ask(
     item: &WorkItem,
     n: u64,
@@ -144,9 +143,9 @@ pub fn item_open_ask(
     })
 }
 
-/// What the millwright did on ticket `n`, oldest first, in Obeya's words,
-/// as the parent's `millwright_acts`: told by its marker, never by the
-/// login, which it shares with the factory.
+/// What the millwright did on ticket `n`, oldest first, in Obeya's words:
+/// told by its marker, never by the login, which it shares with the
+/// factory.
 pub fn item_millwright_acts(item: &WorkItem, n: u64) -> Vec<Value> {
     let text = rewritten(&item.ticket.text)
         .then(|| json!({ "what": "The millwright changed the ticket's text.", "at": null }));

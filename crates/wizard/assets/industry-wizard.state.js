@@ -5,11 +5,28 @@
 import { pageStore } from "../../../vendor/tehas/host/fun/kit/state.js";
 import { PLACEHOLDER, upsert } from "./industry-wizard.model.js";
 
+// The shapes the wizard's API gives the store, as the service builds them
+// (crates/wizard/src/web.rs: list, draft_json and show; the words come from
+// store.rs and decide.rs). The blocks and an open question are the model's.
+/**
+ * @typedef {{ state: "fresh" } | { state: "soon", days_left: number }
+ *   | { state: "gone" }} Expiry
+ * @typedef {{ id: number, kind: "feature" | "bug", part: string | null,
+ *   title: string | null, body: string | null, touched: number, kept: boolean,
+ *   filed_number: number | null, version: number, expiry: Expiry,
+ *   shaped_with?: string[], filed_url?: string | null }} Draft
+ * @typedef {{ login: string, can_file: boolean, audience: string,
+ *   notice?: string, drafts: Draft[] }} Me
+ * @typedef {{ seq: number, at: number, text: string, step: number,
+ *   superseded: boolean, choices: string[] | null, issue: number | null,
+ *   who: "person" | "wizard" | "note" | "card" }} Line
+ */
+
 const fresh = () => ({
   session: "",
-  me: /** @type {any} */ (null),
-  draft: /** @type {any} */ (null),
-  lines: /** @type {any[]} */ ([]),
+  me: /** @type {Me | null} */ (null),
+  draft: /** @type {Draft | null} */ (null),
+  lines: /** @type {Line[]} */ ([]),
   last: 0,
   // The version of the draft as it was last drawn: the only one sent, so a
   // press is for the ticket the person saw.
@@ -29,9 +46,9 @@ const fresh = () => ({
   placeholder: PLACEHOLDER.start,
   // The log of the views the page builds as it goes: the sign-in, the
   // start and a ticket filed with no page to frame.
-  blocks: /** @type {any[]} */ ([]),
+  blocks: /** @type {import("./industry-wizard.model.js").Block[]} */ ([]),
   // An open question: { title, text, presses, foot }.
-  modal: /** @type {any} */ (null),
+  modal: /** @type {import("./industry-wizard.model.js").Ask | null} */ (null),
 });
 
 export const useWizard = pageStore("wizard", {

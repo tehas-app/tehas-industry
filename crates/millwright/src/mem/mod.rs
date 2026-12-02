@@ -27,6 +27,44 @@ use std::path::PathBuf;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
+/// The `shape` values of the millwright's trait vocabulary. The same list
+/// as `mw_trait_shapes` in `skills/millwright/scripts/mw-env.sh`; a test
+/// keeps the two in step.
+pub const SHAPES: &[&str] = &[
+    "hello",
+    "api",
+    "monolith",
+    "fullstack",
+    "cli",
+    "library",
+    "platform",
+];
+
+/// Whether a word is `key=value` from the millwright's trait vocabulary
+/// (`skills/millwright/traits/README.md`), by the same rules as
+/// `mw_trait_ok` in `mw-env.sh`.
+pub fn trait_ok(word: &str) -> bool {
+    let Some((key, value)) = word.split_once('=') else {
+        return false;
+    };
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let lower_digit = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    match key {
+        "lang" => {
+            first.is_ascii_lowercase()
+                && chars.all(|c| lower_digit(c) || matches!(c, '+' | '#' | '_' | '-'))
+        }
+        "shape" => SHAPES.contains(&value),
+        "tests" => lower_digit(first) && chars.all(|c| lower_digit(c) || matches!(c, '_' | '-')),
+        "gate" => matches!(value, "short" | "long"),
+        "ui" => matches!(value, "yes" | "no"),
+        _ => false,
+    }
+}
+
 /// The verbs here, as `mw-mem`'s usage says them.
 pub const USAGE: &str = queue::fill!(
     "Usage: MW_FACTORY=<name> mw-mem <command> [args]
@@ -152,10 +190,6 @@ pub const USAGE: &str = queue::fill!(
                                           exits 1 when every lens runs
   audit start <target> <lens> <commit>    begin one; prints its id; exits 1
                                           when that lens already runs
-  audit start <owner/name> patrol <copy-date>
-                                          the lock of a patrol (night
-                                          guard); exits 1 when one of that
-                                          repository already runs
   audit end <id> <done|abandoned> [findings]
   audit list [target] [--all|--limit <n>]
                                           each lens: last run, running. The
@@ -283,7 +317,7 @@ impl Settings {
         let factory = required("MW_FACTORY")?;
         let traits = set("MW_TRAITS").unwrap_or_default();
         let traits: Vec<String> = traits.split_whitespace().map(str::to_owned).collect();
-        if let Some(w) = traits.iter().find(|w| !rubrics::trait_ok(w)) {
+        if let Some(w) = traits.iter().find(|w| !trait_ok(w)) {
             return Err(Stop::setting(format!(
                 "MW_TRAITS has a word outside traits/README.md: {w}"
             )));

@@ -1,7 +1,7 @@
 //! `cargo xtask config-check --settings <path>`, on the cleaned fixture
-//! tree in tests/fixtures/config-check: acme holds every key the 2.0
-//! rewrite takes out, example-org loads as it is, and broken has no
-//! `[backend]`.
+//! tree in tests/fixtures/config-check: acme holds every key 2.0 ignores
+//! and a factory's setting the rewrite takes out, example-org loads as it
+//! is, and broken has no `[backend]`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,20 +62,38 @@ fn each_instance_is_rewritten_on_a_copy_and_loaded() {
     let scratch = testing::TestDir::new("xtask-config-check-scratch");
     let checked = xtask::config_check(&dir, &scratch.join("copies"), None);
     assert!(!checked.failed, "{:#?}", checked.lines);
-    let changed: Vec<&String> = checked
-        .lines
-        .iter()
-        .filter(|l| l.starts_with("changed acme: "))
-        .collect();
-    assert_eq!(changed.len(), 4, "{:#?}", checked.lines);
     assert_eq!(
         checked.lines[0],
-        "changed acme: industry.toml: [disk] pause_above dropped: the pause step is gone, and \
-         on a low disk the factory's own cycle stop acts"
+        "changed acme: factories/acme-web/instance.env: TEHAS_FIXER_LOGIN dropped: millwright's \
+         name before the rename, which nothing reads"
     );
-    assert!(changed[3].starts_with("changed acme: industry.toml: [workshop] host_label dropped"));
+    // Every key 2.0 ignores is a note, in the order of the file structs, and
+    // fails nothing.
+    let notes: Vec<&str> = checked.lines[1..10]
+        .iter()
+        .map(|l| {
+            let l = l
+                .strip_prefix("note acme: ")
+                .unwrap_or_else(|| panic!("{l}"));
+            l.split(" is ignored, ").next().unwrap()
+        })
+        .collect();
     assert_eq!(
-        checked.lines[4..],
+        notes,
+        [
+            "industry.toml: [concierge]",
+            "industry.toml: [mcp]",
+            "industry.toml: [[app]]",
+            "industry.toml: [disk] pause_above",
+            "industry.toml: [disk] pause_undo",
+            "industry.toml: [disk] pause_free_bytes",
+            "industry.toml: [workshop] host_label",
+            "industry.toml: [workshop] terminal_chat",
+            "factories/acme-web/factory.toml: [workshop] retract_links",
+        ]
+    );
+    assert_eq!(
+        checked.lines[10..],
         [
             "pass acme/acme-web",
             "pass acme",
@@ -264,13 +282,12 @@ fn the_render_writes_what_provision_pushes() {
         "{gateway}"
     );
     // The gateway's key for each provider of industry's models.json, then
-    // the MCP keys of the chat and the concierge that read it: by name
+    // the MCP key of the chat that reads it: by name
     // alone, never quoted, for tehas's config-check --env.
     let redacted = std::fs::read_to_string(out.join("acme-web/env.redacted")).unwrap();
     assert_eq!(
         redacted,
-        "TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP_KEYS=<redacted>\n\
-         TEHAS_MCP_DASHBOARD_KEYS=<redacted>\n"
+        "TEHAS_MODEL_KEY_FLEET=<redacted>\nTEHAS_MCP_KEYS=<redacted>\n"
     );
     assert!(gateway.contains("$TEHAS_MODEL_KEY_FLEET"), "{gateway}");
     assert!(

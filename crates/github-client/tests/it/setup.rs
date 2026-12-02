@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use github_client::App;
-use github_client::app::{self, OwnerKind};
+use github_client::app::{self, Installation, OwnerKind};
 use github_client::ports::{self, Reach};
 use serde_json::json;
 use tehas_ports::{Actor, FileName, Scope, TagName};
@@ -71,17 +71,27 @@ fn the_apps_permissions_and_installations_are_read_as_the_app() {
 }
 
 #[test]
-fn a_missing_installation_names_the_owner_and_githubs_status() {
+fn a_missing_installation_is_a_named_outcome_and_others_name_githubs_status() {
     let f = fake_http::start();
-    let e = app::installation(&f.url, AGENT, &the_app(), "nobody-acme/w").unwrap_err();
-    assert!(
-        e.contains("nobody-acme") && e.trim_end().ends_with("(404)"),
-        "{e}"
+    // GitHub's 404: the App is not installed on the owner.
+    assert_eq!(
+        app::installation(&f.url, AGENT, &the_app(), "nobody-acme/w"),
+        Ok(Installation::Missing)
     );
     f.set("/repos/acme/w/installation", 200, &json!({"id": 174742089}));
     assert_eq!(
-        app::installation(&f.url, AGENT, &the_app(), "acme/w").unwrap(),
-        174742089
+        app::installation(&f.url, AGENT, &the_app(), "acme/w"),
+        Ok(Installation::On(174742089))
+    );
+    // Any other status is a failure that names the owner and the status.
+    f.set("/repos/gone/w/installation", 403, &json!({}));
+    assert_eq!(
+        app::installation(&f.url, AGENT, &the_app(), "gone/w"),
+        Err(
+            "the app's installation on gone: GitHub did not give the App's \
+             installation on gone (403)"
+                .to_owned()
+        )
     );
 }
 

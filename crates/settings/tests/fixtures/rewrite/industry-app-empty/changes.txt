@@ -1,1 +1,0 @@
-[[app]] dropped: an empty list of apps; industry deploys no apps, and 2.0 does not read [[app]]

@@ -1,33 +1,8 @@
-use std::collections::BTreeMap;
-
-use queue::{Epic, Item, Order, Pin, State, View, awaiting};
+use queue::{Order, Pin, State, awaiting};
 
 use State::{CanStart, NeedsApproval, Running, Waits};
 
-fn view(epics: Vec<(u64, Vec<(u64, State)>)>, loose: Vec<(u64, State)>) -> View {
-    let item = |(issue, state): (u64, State)| Item {
-        issue,
-        title: format!("issue {issue}"),
-        state,
-    };
-    View {
-        epics: epics
-            .into_iter()
-            .map(|(epic, parts)| {
-                let parts = parts.into_iter().map(item).collect();
-                let title = format!("epic {epic}");
-                (epic, Epic { epic, title, parts })
-            })
-            .collect::<BTreeMap<_, _>>(),
-        loose: loose
-            .into_iter()
-            .map(|(n, s)| (n, item((n, s))))
-            .collect::<BTreeMap<_, _>>(),
-        releases: BTreeMap::new(),
-        working: Default::default(),
-        refreshing: Default::default(),
-    }
-}
+use super::support::view;
 
 #[test]
 fn priority_then_epics_then_loose_and_only_what_needs_approval() {

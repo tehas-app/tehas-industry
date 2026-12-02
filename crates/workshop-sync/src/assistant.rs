@@ -17,16 +17,17 @@
 //! no gateway key. What the model writes is data: it is shown as text, or
 //! read for a tool's name in a `match`.
 
+use factory_api::ISSUE_MAX;
 use factory_api::mcp::StatusAnswer;
 use queue::ticket::{self, Action};
 use serde_json::{Map, Value, json};
 
-pub use model_client::{Answer, Call};
+pub use model_client::{Answer, Call, Message, Tool};
 use model_client::{Failure, Gateway, Model};
 
 use crate::ports::Reads;
 use crate::store::{ChatKind, ChatRow};
-use crate::ticket_chat::{self, Fut, ISSUE_MAX, proposable};
+use crate::ticket_chat::{self, Fut, proposable};
 use tehas_ports::WorkItem;
 
 /// The rules and the voice the model is given.
@@ -81,7 +82,6 @@ pub const NO_ANSWER: &str =
     "The assistant could not answer just now. Send your message again in a minute.";
 
 const NO_TOOL: &str = "there is no such tool";
-const BAD_NUMBER: &str = "number must be a whole number from 1 to 999999999";
 const NO_TICKET: &str = "there is no such ticket in this project";
 const BAD_ENTRY: &str = "entry must be the id of a logbook entry, as read_ticket or the \
      ticket's logbook gives it";
@@ -104,11 +104,11 @@ const SHOWN: &str = "shown to the person as a button in their chat; nothing is d
 
 /// The model, as the assistant asks it. A trait, so tests can stand in.
 pub trait Ask: Send + Sync {
-    fn ask<'a>(&'a self, messages: &'a [Value], tools: &'a [Value]) -> Fut<'a, Answer>;
+    fn ask<'a>(&'a self, messages: &'a [Message], tools: &'a [Tool]) -> Fut<'a, Answer>;
 }
 
 impl Ask for Gateway {
-    fn ask<'a>(&'a self, messages: &'a [Value], tools: &'a [Value]) -> Fut<'a, Answer> {
+    fn ask<'a>(&'a self, messages: &'a [Message], tools: &'a [Tool]) -> Fut<'a, Answer> {
         Box::pin(async move {
             Model::ask(self, messages, tools)
                 .await
@@ -146,7 +146,7 @@ impl<A: Ask> Patient<A> {
 }
 
 impl<A: Ask> Ask for Patient<A> {
-    fn ask<'a>(&'a self, messages: &'a [Value], tools: &'a [Value]) -> Fut<'a, Answer> {
+    fn ask<'a>(&'a self, messages: &'a [Message], tools: &'a [Tool]) -> Fut<'a, Answer> {
         Box::pin(async move {
             let mut tried = 1;
             loop {
@@ -191,24 +191,21 @@ pub struct Scope {
     pub now: i64,
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-                "additionalProperties": false,
-            },
-        },
-    })
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Tool {
+    Tool::new(
+        name,
+        description,
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        }),
+    )
 }
 
 /// The five tools, as the model is told of them.
-pub fn schemas() -> Vec<Value> {
+pub fn schemas() -> Vec<Tool> {
     let words = json!({"type": "string", "minLength": 1, "maxLength": WORDS_MAX});
     let number = json!({"type": "integer", "minimum": 1, "maximum": ISSUE_MAX});
     vec![
@@ -529,6 +526,11 @@ fn error(why: &str) -> Value {
     json!({"error": why})
 }
 
+/// The refusal of an issue number, which names factory-api's bound.
+fn bad_number() -> String {
+    format!("number must be a whole number from 1 to {ISSUE_MAX}")
+}
+
 /// One call, run. A proposal comes back beside its result, for the turn to
 /// keep; nothing else comes out of a call. `proposed` is how many presses
 /// the turn has proposed, `edited` whether it proposed a change.
@@ -546,7 +548,7 @@ pub async fn run(
                 .as_u64()
                 .filter(|n| (1..=ISSUE_MAX).contains(n));
             let Some(n) = n else {
-                return (error(BAD_NUMBER), None);
+                return (error(&bad_number()), None);
             };
             match reads.ticket(n).await {
                 Ok(Some(issue)) => (ticket_summary(&issue, scope.number), None),
@@ -559,7 +561,7 @@ pub async fn run(
                 .as_u64()
                 .filter(|n| (1..=ISSUE_MAX).contains(n));
             let Some(n) = n else {
-                return (error(BAD_NUMBER), None);
+                return (error(&bad_number()), None);
             };
             let id = call.args["entry"]
                 .as_str()
@@ -648,14 +650,11 @@ fn ticket_context(view: &Value) -> Value {
 /// ticket are one system message: a model's chat template may refuse a
 /// system message anywhere but first (Qwen's answers 400, "System message
 /// must be at the beginning.").
-pub fn messages(view: &Value, section: &str) -> Vec<Value> {
-    let mut out = vec![json!({
-        "role": "system",
-        "content": format!(
-            "{SYSTEM}{section}\n\nThe ticket, as the page shows it to this person now:\n{}",
-            ticket_context(view)
-        ),
-    })];
+pub fn messages(view: &Value, section: &str) -> Vec<Message> {
+    let mut out = vec![Message::System(format!(
+        "{SYSTEM}{section}\n\nThe ticket, as the page shows it to this person now:\n{}",
+        ticket_context(view)
+    ))];
     let rows: Vec<&Value> = view["chat"]
         .as_array()
         .into_iter()
@@ -678,41 +677,45 @@ pub fn messages(view: &Value, section: &str) -> Vec<Value> {
     for r in rows.into_iter().skip(skip) {
         let text = r["text"].as_str().unwrap_or("");
         let next = match r["kind"].as_str() {
-            Some("say") => json!({"role": "user", "content": text}),
-            Some("file") => json!({"role": "user", "content": file_content(r)}),
-            Some("propose") => {
-                json!({"role": "assistant", "content": format!("(proposed: {text})")})
-            }
-            Some("edit") => json!({
-                "role": "assistant",
-                "content": format!(
-                    "(proposed a change: the title {:?} and the text {:?})",
-                    r["title"].as_str().unwrap_or(""),
-                    r["body"].as_str().unwrap_or("")
-                ),
-            }),
-            _ => json!({"role": "assistant", "content": text}),
+            Some("say") => Message::User(text.to_owned()),
+            Some("file") => Message::User(file_content(r)),
+            Some("propose") => said(format!("(proposed: {text})")),
+            Some("edit") => said(format!(
+                "(proposed a change: the title {:?} and the text {:?})",
+                r["title"].as_str().unwrap_or(""),
+                r["body"].as_str().unwrap_or("")
+            )),
+            _ => said(text.to_owned()),
         };
         // A message and the files sent with it are one turn of the
         // person's: some chat templates refuse two user turns in a row.
         let file = r["kind"] == "file";
-        let join = (file || with_file) && next["role"] == "user";
+        let join = (file || with_file) && matches!(next, Message::User(_));
         with_file = file;
-        if let Some(last) = out.last_mut()
-            && join
-            && last["role"] == "user"
-        {
-            let joined = format!(
-                "{}\n\n{}",
-                last["content"].as_str().unwrap_or(""),
-                next["content"].as_str().unwrap_or("")
-            );
-            last["content"] = json!(joined);
-        } else {
+        let joined = join
+            && match out.last_mut() {
+                Some(Message::User(prev)) => {
+                    if let Message::User(words) = &next {
+                        *prev = format!("{prev}\n\n{words}");
+                    }
+                    true
+                }
+                _ => false,
+            };
+        if !joined {
             out.push(next);
         }
     }
     out
+}
+
+/// The assistant's own words, sent back as its turn: a thing it proposed or
+/// said earlier in the chat.
+fn said(text: String) -> Message {
+    Message::Assistant {
+        text: Some(text),
+        calls: Vec::new(),
+    }
 }
 
 /// A file the person attached, as the assistant reads it: its name, its
@@ -800,22 +803,10 @@ pub async fn turn(
                 edit,
             });
         }
-        let calls: Vec<Value> = answer
-            .calls
-            .iter()
-            .map(|c| {
-                json!({
-                    "id": c.id,
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": c.args.to_string()},
-                })
-            })
-            .collect();
-        messages.push(json!({
-            "role": "assistant",
-            "content": answer.text,
-            "tool_calls": calls,
-        }));
+        messages.push(Message::Assistant {
+            text: answer.text.clone(),
+            calls: answer.calls.clone(),
+        });
         for (i, call) in answer.calls.iter().enumerate() {
             let result = if i < CALLS_PER_ROUND {
                 let (result, proposed) =
@@ -829,11 +820,10 @@ pub async fn turn(
             } else {
                 error(PAST_THE_ROUND)
             };
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call.id,
-                "content": result.to_string(),
-            }));
+            messages.push(Message::ToolResult {
+                id: call.id.clone(),
+                content: result.to_string(),
+            });
         }
     }
     Err("the turn ran out of rounds".to_owned())

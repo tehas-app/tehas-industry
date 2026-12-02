@@ -22,6 +22,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 net = { path = "../net" }
 queue = { path = "../queue" }
+redact = { path = "../redact" }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +30,7 @@ settings = { path = "../settings" }
 ticket-text = { path = "../ticket-text" }
 tokio.workspace = true
 site = { path = "../site" }
+wire = { path = "../wire" }
 
 [dev-dependencies]
 testing = { path = "../testing", features = ["fakes"] }

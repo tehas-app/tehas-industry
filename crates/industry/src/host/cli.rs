@@ -6,11 +6,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use industry_host::HostRunner;
 use industry_host::bootstrap;
 use industry_host::check;
-use industry_host::creds::{
-    self, elevate, elevate_concierge, elevate_obeya, elevate_wizard, elevate_workshop,
-};
+use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
 use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -19,14 +18,14 @@ use industry_host::release;
 use industry_host::settings_phase::{self, Needs};
 use industry_host::skill_repos;
 use industry_host::upgrade;
-use provision::create::{Runner, System, run_steps};
+use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
-       industry doctor
-       industry upgrade [--version vX.Y.Z] [--force]
+       industry doctor [--project NAME]
+       industry upgrade [--version vX.Y.Z] [--force] [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
@@ -53,9 +52,9 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   release: checked, kept as .prev, and put back when the
                   check fails. Then, when the workshop's container is there,
                   workshop create gives it the new ones and restarts
-                  the workshop. Factories and the concierge's container are
-                  not touched: concierge create after it gives the
-                  concierge the new ones
+                  the workshop. Factories are not touched. While a
+                  container named concierge, the 1.x concierge's, is
+                  here, it changes nothing and exits 78
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
@@ -93,8 +92,17 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, workshop create, wizard
-  create and obeya create as root with millwright's, and concierge create as
-  industry with the shared secrets";
+  create and obeya create as root with millwright's";
+
+// The statuses the host commands end with, named: 1, 64, 77 and 78, the
+// same statuses as the binary's own in main.rs, with the meanings
+// docs/contract.md gives in "Exit statuses". They live in this file, not in
+// a file of their own: the surface generator reads the consts of a file
+// only when its text names `ExitCode::`.
+pub const EX_FAILED: u8 = 1;
+pub const EX_USAGE: u8 = 64;
+pub const EX_REFUSED: u8 = 77;
+pub const EX_CONFIG: u8 = 78;
 
 fn say(line: &str) {
     // The GitHub wizard's link is pasted into a browser whole: no prefix.
@@ -120,8 +128,7 @@ fn root() -> Result<(), ExitCode> {
         Ok(())
     } else {
         say("run it with sudo");
-        // 77: no permission, as sysexits has it.
-        Err(ExitCode::from(77))
+        Err(ExitCode::from(EX_REFUSED))
     }
 }
 
@@ -162,31 +169,7 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
         Err(e) => {
             say(&format!("systemd-run: {e}"));
-            ExitCode::from(1)
-        }
-    })
-}
-
-/// `concierge create` on a host init set up: run as root, without `--repo`.
-fn concierge(rest: &[String]) -> Option<ExitCode> {
-    if rest != ["create"] {
-        return None;
-    }
-    let l = Layout::system();
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let a = answers::load(&l).ok().flatten()?;
-    if !is_root(&status) {
-        return None;
-    }
-    let dir = settings_phase::settings_dir(&l, &a);
-    let ran = std::process::Command::new("systemd-run")
-        .args(elevate_concierge(&l, &dir))
-        .status();
-    Some(match ran {
-        Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
-        Err(e) => {
-            say(&format!("systemd-run: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -327,48 +310,129 @@ fn units(l: &Layout) -> ExitCode {
         Ok(_) => ExitCode::SUCCESS,
         Err(Stop::Settings(e)) => {
             e.lines().for_each(say);
-            ExitCode::from(78)
+            ExitCode::from(EX_CONFIG)
         }
         Err(Stop::Failed(e)) => {
             e.lines().for_each(say);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
 
-fn doctor() -> ExitCode {
+/// `industry doctor [--project NAME]`: the flag overrides the setting for
+/// this run, on the port and in the preflight's words. A value that is not
+/// a name stops the command before it asks anything.
+fn doctor(args: &[String]) -> Option<ExitCode> {
+    let project = parse_doctor_args(args)?;
+    if let Err(e) = crate::check_project(project.as_deref()) {
+        say(&e);
+        return code(EX_USAGE);
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    Some(doctor_run(project.as_deref()))
+}
+
+/// The arguments of `industry doctor`: Some with the `--project` of the
+/// run, None for anything else, which is the usage.
+fn parse_doctor_args(args: &[String]) -> Option<Option<String>> {
+    let mut it = args.iter();
+    let mut project = None;
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--project" => project = Some(it.next()?.clone()),
+            _ => return None,
+        }
+    }
+    Some(project)
+}
+
+/// The project of a run: the `--project` flag over `[backend] project`.
+/// None when neither names one. Doctor and upgrade resolve it the same way,
+/// so the port and the preflight's words agree on one value.
+pub fn want_project(flag: Option<&str>, settings: Option<&settings::Settings>) -> Option<String> {
+    flag.map(str::to_owned).or_else(|| {
+        settings
+            .and_then(|s| match &s.backend {
+                settings::Backend::Incus { project, .. } => project.as_deref(),
+            })
+            .map(str::to_owned)
+    })
+}
+
+/// The host's memory in whole GiB, from `/proc/meminfo`'s `MemTotal`.
+fn host_memory_gib() -> Option<u32> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    u32::try_from(kib / (1024 * 1024)).ok()
+}
+
+fn doctor_run(project: Option<&str>) -> ExitCode {
     let l = Layout::system();
-    let r = System;
+    // The settings are read before the host is asked: `[backend] project`
+    // is what the port carries and what the warning compares against.
+    let loaded = match answers::load(&l) {
+        Ok(Some(a)) => Some(settings_phase::load(&settings_phase::settings_dir(&l, &a))),
+        Ok(None) => None,
+        Err(e) => Some(Err(e)),
+    };
+    let settings = loaded.as_ref().and_then(|r| r.as_ref().ok());
+    let want = want_project(project, settings);
+    let src = want.as_ref().map(|_| {
+        if project.is_some() {
+            preflight::Want::Flag
+        } else {
+            preflight::Want::Setting
+        }
+    });
+    let r = OnProject::new(want.clone());
     let facts = match preflight::gather(&r) {
         Ok(f) => f,
         Err(e) => {
             say(&e);
-            return ExitCode::from(78);
+            return ExitCode::from(EX_CONFIG);
         }
     };
-    let mut bad = preflight::check(&facts, None).problems;
-    match answers::load(&l) {
-        Ok(Some(a)) => match settings_phase::load(&settings_phase::settings_dir(&l, &a)) {
-            Ok(s) => {
-                if let Ok(b) = settings::bridge::bridge(&s) {
-                    bad.extend(preflight::clashes(&facts, b));
-                }
-                if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
-                    bad.extend(lines);
-                }
-                bad.extend(check::sizes(&r, &s, &mut say));
+    let report = preflight::check(&facts, None, want.as_deref().zip(src));
+    for w in &report.warnings {
+        say(w);
+    }
+    let mut bad = report.problems;
+    match loaded {
+        Some(Ok(s)) => {
+            if let Ok(b) = settings::bridge::bridge(&s) {
+                bad.extend(preflight::clashes(&facts, b));
             }
-            Err(e) => bad.push(e),
-        },
-        Ok(None) => bad.push("init has not run on this host".to_owned()),
-        Err(e) => bad.push(e),
+            if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
+                bad.extend(lines);
+            }
+            bad.extend(check::sizes(&r, &s, &mut say));
+            let cpus = std::thread::available_parallelism()
+                .map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
+            match host_memory_gib() {
+                Some(gib) if cpus > 0 => check::fits(&s, cpus, gib).iter().for_each(|n| say(n)),
+                _ => say(
+                    "the host's CPUs or memory could not be read: the factories' sizes are not checked against it",
+                ),
+            }
+        }
+        Some(Err(e)) => bad.push(e),
+        None => bad.push("init has not run on this host".to_owned()),
     }
     if bad.is_empty() {
         say("all is well");
         ExitCode::SUCCESS
     } else {
         bad.iter().for_each(|b| say(b));
-        ExitCode::from(1)
+        ExitCode::from(EX_FAILED)
     }
 }
 
@@ -489,7 +553,6 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(1);
         }
     };
-    settings::obsolete(&secrets).iter().for_each(|w| say(w));
     let refused = settings::refused_secrets(&secrets);
     if !refused.is_empty() {
         refused.iter().for_each(|e| say(e));
@@ -593,8 +656,16 @@ fn developer(args: &[String]) -> Option<ExitCode> {
 
 /// `industry settings check --repo <dir> [--secrets <dir>]`: the settings
 /// after `industry upgrade`'s rewrite, judged on a copy. A 1.0.x release
-/// upgrading to this one asks it, so a tree that still holds a key the
-/// rewrite takes out passes.
+/// upgrading to this one asks it and runs no rewrite, and then this release
+/// loads the tree as it is. So the check judges what 2.0 loads: a key 1.0
+/// accepted and 2.0 removes loads with a note, and the rewrite changes no
+/// key of industry.toml or factory.toml: it drops a factory's setting under
+/// millwright's old name, which tehas refuses, and moves the app's ID, which
+/// [`unmoved_app_id`] requires before such an upgrade. The check passes a
+/// line under millwright's old name as one the rewrite drops (`cargo xtask
+/// config-check` says it as a `changed` line), but a 1.0.x upgrade leaves it
+/// in place and tehas 2.0 refuses it. So such a line must leave
+/// instance.env before a factory moves to tehas 2.0.
 fn check_settings(args: &[String]) -> Option<ExitCode> {
     let (mut dir, mut secrets) = (None, None);
     let mut it = args.iter();
@@ -649,8 +720,8 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
     }
 }
 
-/// The layers the settings check reads: the shared one, millwright's and
-/// the concierge's, and each factory's own.
+/// The layers the settings check reads: the shared one, millwright's, and
+/// each factory's own.
 fn checked_layers(s: &settings::Settings) -> Vec<String> {
     std::iter::once(creds::layer(None))
         .chain(creds::OWN_LAYERS.iter().map(|o| creds::layer(Some(*o))))
@@ -677,16 +748,35 @@ fn secrets_refused_in(s: &settings::Settings, repo: &Path, secrets: &Path) -> Ve
 /// is an app ID the upgrade would still move from the shared layer into the
 /// settings in `dir`: a 1.0.x program's upgrade runs no rewrite, so 2.0
 /// would read no ID, and 2.0's own upgrade gives this check the settings
-/// with the ID moved.
+/// with the ID moved. So is the 1.x concierge's container
+/// ([`upgrade::container_left`]), and so is a host the check cannot
+/// answer about: a question not answered is no clearance. A 1.0.x
+/// upgrade asks this check before it changes anything.
 fn host_secrets_refused(s: &settings::Settings, dir: &Path) -> Vec<String> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let l = Layout::system();
-    if !is_root(&status) || !matches!(answers::load(&l), Ok(Some(_))) {
+    host_secrets_refused_on(&System, &status, s, dir, &Layout::system())
+}
+
+/// `host_secrets_refused` with the machine, the process status and the
+/// layout given, public for the wiring test: a fake host answers the
+/// concierge question, and a temporary layout and a written status stand
+/// for the root run, without one.
+pub fn host_secrets_refused_on<R: Runner>(
+    r: &R,
+    status: &str,
+    s: &settings::Settings,
+    dir: &Path,
+    l: &Layout,
+) -> Vec<String> {
+    if !is_root(status) || !matches!(answers::load(l), Ok(Some(_))) {
         return Vec::new();
     }
-    let mut out = Vec::new();
+    let mut out: Vec<String> = match upgrade::container_left(r) {
+        Ok(line) => line.into_iter().collect(),
+        Err(e) => vec![e],
+    };
     for layer in checked_layers(s) {
-        match creds::read(&System, &l, &layer) {
+        match creds::read(r, l, &layer) {
             Ok(text) => {
                 out.extend(
                     settings::envfile::problems(&text)
@@ -744,7 +834,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         Ok(s) => ExitCode::from(u8::try_from(s.code().unwrap_or(1)).unwrap_or(1)),
         Err(e) => {
             say(&format!("systemd-run: {e}"));
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -764,7 +854,7 @@ fn bootstrap(args: &[String]) -> Option<ExitCode> {
         Ok(code) => code,
         Err(e) => {
             say(&e);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     })
 }
@@ -781,8 +871,7 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
     let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
-    let dir = std::env::temp_dir().join(format!("industry-bootstrap-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         bootstrap::download(&r, tag, arch, &dir)?;
@@ -811,18 +900,89 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     ))
 }
 
+/// A new folder of this user's alone under the temporary directory, for
+/// bootstrap's downloads. Made with mkdir, never reused: a name someone else
+/// made first, a symlink among them, is passed over, so no download is
+/// written through it.
+fn staging_dir() -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for _ in 0..16 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir = base.join(format!(
+            "industry-bootstrap-{}-{nanos:09}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no new folder for the download",
+        base.display()
+    ))
+}
+/// `industry upgrade [--version TAG] [--force] [--project NAME]`: the
+/// project is `[backend] project`, with the flag over it for this run, so
+/// the gate's question about the concierge's container and the run's port
+/// ask that project's machines. A value that is not a name stops the
+/// command before it asks anything.
 fn upgrade(args: &[String]) -> Option<ExitCode> {
-    let (mut wanted, mut force) = (None, false);
+    let (wanted, force, project) = parse_upgrade_args(args)?;
+    if let Err(e) = crate::check_project(project.as_deref()) {
+        say(&e);
+        return code(EX_USAGE);
+    }
+    if let Err(c) = root() {
+        return Some(c);
+    }
+    // The settings are read before the host is asked, as in doctor: the
+    // concierge gate must see the same project the machines live in, or a
+    // container in the named project reads absent and the gate lets the
+    // upgrade through.
+    let l = Layout::system();
+    let settings = match answers::load(&l) {
+        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)).ok(),
+        Ok(None) => None,
+        // The settings of this host do not read: upgrade::run will say so
+        // with its own words; the gate asks no project it cannot know.
+        Err(_) => None,
+    };
+    let want = want_project(project.as_deref(), settings.as_ref());
+    upgrade_gated(&OnProject::new(want), wanted.as_deref(), force)
+}
+
+/// The arguments of `industry upgrade`: Some with the tag, the force and
+/// the `--project` of the run, None for anything else, which is the usage.
+fn parse_upgrade_args(args: &[String]) -> Option<(Option<String>, bool, Option<String>)> {
+    let (mut wanted, mut force, mut project) = (None, false, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--version" => wanted = Some(it.next()?.clone()),
             "--force" => force = true,
+            "--project" => project = Some(it.next()?.clone()),
             _ => return None,
         }
     }
-    if let Err(c) = root() {
-        return Some(c);
+    Some((wanted, force, project))
+}
+
+/// `industry upgrade` after its argument parsing and the root check: the
+/// concierge gate first, then [`upgrade::run`]. The runner is a parameter,
+/// public for the wiring test, which shows the gate refusing before the
+/// run asks the host anything.
+pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) -> Option<ExitCode> {
+    match upgrade::container_left(r) {
+        Ok(Some(e)) | Err(e) => {
+            say(&e);
+            return code(78);
+        }
+        Ok(None) => {}
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
         let [tarball, _, sig] = provision::layout::release::files(tag, arch);
@@ -830,23 +990,21 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         release::verify(&data, &signature, tag, &tarball)
     };
-    Some(
-        match upgrade::run(
-            &System,
-            &Layout::system(),
-            crate::version(),
-            wanted.as_deref(),
-            force,
-            verify,
-            &mut say,
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                e.lines().for_each(say);
-                ExitCode::from(1)
-            }
-        },
-    )
+    match upgrade::run(
+        r,
+        &Layout::system(),
+        crate::version(),
+        wanted,
+        force,
+        verify,
+        &mut say,
+    ) {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(e) => {
+            e.lines().for_each(say);
+            Some(ExitCode::from(EX_FAILED))
+        }
+    }
 }
 
 /// `industry fleet ...`: only the forms `fleet::unlock::parse` takes, run
@@ -868,7 +1026,7 @@ fn fleet_command(rest: &[String]) -> ExitCode {
         }
         Err(e) => {
             say(&e);
-            ExitCode::from(1)
+            ExitCode::from(EX_FAILED)
         }
     }
 }
@@ -880,12 +1038,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "init" => init(rest),
         "bootstrap" => bootstrap(rest),
         "upgrade" => upgrade(rest),
-        "doctor" if rest.is_empty() => {
-            if let Err(c) = root() {
-                return Some(c);
-            }
-            Some(doctor())
-        }
+        "doctor" => doctor(rest),
         "secrets" => secrets(rest),
         "developer" => developer(rest),
         "github" => github(rest),
@@ -894,7 +1047,6 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         }
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
-        "concierge" => return concierge(rest),
         "wizard" => return wizard(rest),
         "obeya" => return obeya(rest),
         "version" if rest.is_empty() => {
@@ -907,6 +1059,6 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
     // A command of the host's with arguments it does not take.
     done.or_else(|| {
         eprintln!("usage:\n{USAGE}");
-        Some(ExitCode::from(64))
+        Some(ExitCode::from(EX_USAGE))
     })
 }

@@ -20,7 +20,9 @@ use std::sync::{Arc, Mutex};
 use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
 use queue::ticket::{self, Ticket, label};
+use redact::Secret;
 use serde_json::{Value, json};
+use site::param;
 use tehas_ports::{
     ALL_MAX, AccountId, Actor, At, Body, Bound, CloseReason, Item, MarkerEdit, NewTicket, Outcome,
     PersonKey, Priority, Revision, Scope, Sent, Site, Standing as Rank, Step, Unread, WorkItem,
@@ -29,7 +31,7 @@ use workshop_sync::ticket_chat;
 
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
-use workshop_sync::github::{outcome_clause, split_repo};
+use workshop_sync::github::{Speaker, outcome_clause, split_repo};
 use workshop_sync::store::{Filed, Store};
 
 /// The line a filed issue's body starts with.
@@ -63,11 +65,197 @@ const MINT_WINDOW: i64 = 3600;
 /// An answer: a status and a JSON body, and whether GitHub no longer took
 /// the person's sign-in, which ends their sessions. The routes read that
 /// from here, never from the status.
-#[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub signed_out: bool,
+}
+
+// The `token` route's body holds a factory's read token: its Debug shows
+// `Secret(..)` in its place, and the body itself stays the answer.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut body = self.body.clone();
+        if let Some(t) = body.get_mut("token") {
+            *t = Value::String("Secret(..)".to_owned());
+        }
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("body", &body)
+            .field("signed_out", &self.signed_out)
+            .finish()
+    }
+}
+
+/// What a `who` route with a `factory` answers of a person and a
+/// repository, typed (IND-G4a, tehas-obeya#329): the fields [`who`]
+/// writes, as plain Rust types. The loose [`Reply::body`] stays the
+/// answer: the route still writes these bytes with `json!`, and
+/// [`Reply::who`] reads beside it. A field an answer gains later, as
+/// the Obeya route's `allowed`, is no field here: a reader that does not
+/// know one ignores it (contract, "Readers").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Who {
+    /// The person's account. Never empty, as [`who`] answers it.
+    pub login: String,
+    pub can_read: bool,
+    pub can_file: bool,
+    /// One of the two words of [`wire::Visibility`].
+    pub visibility: wire::Visibility,
+    /// The issue the route was asked about. [`who`] writes it with the
+    /// two below it, for a `number`, and never one alone.
+    pub number: Option<u64>,
+    pub may_withdraw: Option<bool>,
+    pub may_change: Option<bool>,
+}
+
+/// A factory's read token as [`token`] answers it: the minted secret, when
+/// it ends as GitHub writes it, and that time in seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub token: Secret,
+    pub expires_at: String,
+    pub expires: u64,
+}
+
+/// The issue [`file`] opened: its number and its address, as [`filed`]
+/// answers them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub number: u64,
+    pub url: String,
+}
+
+/// The answer of a [`withdraw`] that closed an issue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Withdrawn {
+    pub number: u64,
+    pub closed: bool,
+}
+
+/// The answer of a [`change`]: whether anything changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub number: u64,
+    pub changed: bool,
+}
+
+/// The answer of an [`append`] that added a point: the route answers `ok`
+/// true, and never otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub ok: bool,
+    pub url: String,
+}
+
+impl Reply {
+    /// The person's account, which both `who` answers carry. [`None`] for
+    /// a body that carries none. The four fields of the standing read
+    /// beside it with [`Reply::who`].
+    pub fn login(&self) -> Option<String> {
+        Some(
+            self.body["login"]
+                .as_str()
+                .filter(|l| !l.is_empty())?
+                .to_owned(),
+        )
+    }
+
+    /// The standing the `who` route answered, typed. [`None`] for a body
+    /// that is not one [`who`] answers with a `factory`: a standing field
+    /// missing or of another shape than the route writes, or the three of
+    /// a `number` not written together. The loose `body` is what the route
+    /// answered, byte for byte.
+    pub fn who(&self) -> Option<Who> {
+        let b = &self.body;
+        let opt_bool = |k: &str| match &b[k] {
+            Value::Null => Some(None),
+            Value::Bool(x) => Some(Some(*x)),
+            _ => None,
+        };
+        let (number, may_withdraw, may_change) = (
+            match &b["number"] {
+                Value::Null => None,
+                Value::Number(n) => Some(n.as_u64()?),
+                _ => return None,
+            },
+            opt_bool("may_withdraw")?,
+            opt_bool("may_change")?,
+        );
+        // [`who`] writes the three together, or none.
+        if number.is_some() != (may_withdraw.is_some() && may_change.is_some()) {
+            return None;
+        }
+        Some(Who {
+            login: b["login"].as_str().filter(|l| !l.is_empty())?.to_owned(),
+            can_read: b["can_read"].as_bool()?,
+            can_file: b["can_file"].as_bool()?,
+            visibility: wire::Visibility::of(b["visibility"].as_str()?)?,
+            number,
+            may_withdraw,
+            may_change,
+        })
+    }
+
+    /// The token answer's fields, typed: what [`token`] mints and answers.
+    /// [`None`] for a body that is not one, and for the refusals, which
+    /// carry [`Reply::error`] alone.
+    pub fn token(&self) -> Option<Token> {
+        let b = &self.body;
+        Some(Token {
+            token: Secret::new(b["token"].as_str().filter(|t| !t.is_empty())?),
+            expires_at: b["expires_at"].as_str()?.to_owned(),
+            expires: b["expires"].as_u64()?,
+        })
+    }
+
+    /// The answer of a press that filed an issue, typed. [`None`] when a
+    /// field is missing or of another shape than [`filed`] writes, as the
+    /// press's own reads refuse such an answer too.
+    pub fn filed(&self) -> Option<Opened> {
+        let b = &self.body;
+        Some(Opened {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            url: b["url"].as_str()?.to_owned(),
+        })
+    }
+
+    /// The answer of a press that withdrew an issue, typed.
+    pub fn withdrawn(&self) -> Option<Withdrawn> {
+        let b = &self.body;
+        Some(Withdrawn {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            closed: b["closed"].as_bool()?,
+        })
+    }
+
+    /// The answer of a press that changed an issue, typed.
+    pub fn changed(&self) -> Option<Changed> {
+        let b = &self.body;
+        Some(Changed {
+            number: b["number"].as_u64().filter(|n| *n > 0)?,
+            changed: b["changed"].as_bool()?,
+        })
+    }
+
+    /// The answer of an append that added the point, typed: `ok` true and
+    /// the issue's address, as [`append`] answers them.
+    pub fn appended(&self) -> Option<Appended> {
+        let b = &self.body;
+        if b["ok"].as_bool() != Some(true) {
+            return None;
+        }
+        Some(Appended {
+            ok: true,
+            url: b["url"].as_str()?.to_owned(),
+        })
+    }
+
+    /// The sentence a refusal carries, as [`fail`] writes it. The wizard
+    /// reads it the same way its client does.
+    pub fn error(&self) -> Option<&str> {
+        self.body["error"].as_str()
+    }
 }
 
 fn ok(body: Value) -> Reply {
@@ -179,15 +367,6 @@ fn is_draft(s: &str) -> bool {
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// The query's value of `name`, plain: a factory name or a number.
-fn param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .filter_map(|kv| kv.split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v)
 }
 
 /// The answer to a wizard route past the key and the session, none when the
@@ -354,7 +533,10 @@ fn refused(o: &Outcome, what: &str) -> Reply {
         Outcome::Refused(_) => fail(422, &format!("GitHub would not {what}")),
         o => fail(
             502,
-            &format!("GitHub was asked to {what}: {}", outcome_clause(o)),
+            &format!(
+                "GitHub was asked to {what}: {}",
+                outcome_clause(o, Speaker::Operator)
+            ),
         ),
     }
 }
@@ -577,11 +759,16 @@ pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
         Ok(s) => s,
         Err(r) => return r,
     };
+    let visibility = if s.private {
+        wire::Visibility::Private
+    } else {
+        wire::Visibility::Public
+    };
     let mut out = json!({
         "login": person.login,
         "can_read": s.can_read,
         "can_file": s.can_file,
-        "visibility": if s.private { "private" } else { "public" },
+        "visibility": visibility.as_str(),
     });
     if let Some(n) = param(query, "number") {
         let Some(n) = n.parse::<u64>().ok().filter(|n| *n > 0) else {
@@ -622,6 +809,35 @@ async fn may_walk_back(
     Ok((t.may_withdraw(person, s), t.may_change(person, s)))
 }
 
+/// A 422 for a title or body that holds what looks like a secret, naming
+/// its shape and never its value. A stranger's and a model's words, bound
+/// for an issue that may be public, are refused before anything is asked,
+/// so the person takes the value out.
+pub(crate) fn secret_refused(title: &str, body: &str) -> Option<Reply> {
+    refused_for_secret(&[("title", title), ("body", body)], "file again")
+}
+
+/// The same for Obeya's "Add to the ticket": the point as it was sent and
+/// as it is added, since making it one line joins what a check reads apart.
+pub(crate) fn point_refused(sent: &str, point: &str) -> Option<Reply> {
+    refused_for_secret(&[("point", sent), ("point", point)], "add it again")
+}
+
+/// The 422 for the first of `parts` that holds what looks like a secret,
+/// which ends by telling the person to take it out and `again`.
+fn refused_for_secret(parts: &[(&str, &str)], again: &str) -> Option<Reply> {
+    parts.iter().find_map(|(part, text)| {
+        redact::holds_secret(text).map(|shape| {
+            fail(
+                422,
+                &format!(
+                    "the {part} holds what looks like a secret ({shape:?}): take it out and {again}"
+                ),
+            )
+        })
+    })
+}
+
 /// `POST /wizard/file`, and each issue of an Obeya filing: one issue as the
 /// person, once per draft.
 pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
@@ -642,6 +858,9 @@ pub async fn file(env: &Env<'_>, v: &Value, person: &Person) -> Reply {
     }
     if body.len() > BODY_MAX {
         return fail(400, "the body is too long");
+    }
+    if let Some(r) = secret_refused(title, body) {
+        return r;
     }
     let repo = match repo_of(env, factory) {
         Ok(r) => r,

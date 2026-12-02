@@ -41,13 +41,21 @@ pub fn sweep(status: &Status) -> Result<Vec<String>, String> {
 
 /// `refused <n>` for each issue whose newest work run, where it was read
 /// (`factory_sessions`), was a start the factory refused before any step.
-/// An issue whose run was not read has no line: the word is all this adds.
+/// An issue whose run was not read has no line here: [`not_read`] says it,
+/// so no silence passes for a run that was not a refusal.
 pub fn refused(newest: &BTreeMap<u64, Session>) -> Vec<String> {
     newest
         .iter()
         .filter(|(n, run)| run.refused_start(**n))
         .map(|(n, _)| format!("refused {n}"))
         .collect()
+}
+
+/// The line of an issue whose newest work run the sessions did not give:
+/// the word of a refusal is unknown for it, and it is never said as no
+/// refusal.
+pub fn not_read(issue: u64) -> String {
+    format!("not read {issue}")
 }
 
 /// The longest line `status_lines` prints, in characters.
@@ -67,7 +75,7 @@ pub const STATUS_ITEMS_MAX: usize = 10;
 /// limit <key>=<value> ...
 /// queue <key>=<value> ...                 a list counts as its length
 /// cycle <issue> <status> <step> [since <time>]
-/// planning <issue> [turn <n>]
+/// planning <issue> [turn <n>]              or `planning not read`
 /// demand <key>=<value> ...
 /// platform <key>=<value> ...
 /// repo <repo>
@@ -111,14 +119,20 @@ pub fn status_lines(status: &StatusLines) -> Result<Vec<String>, String> {
         line
     });
     push_list(&mut lines, "cycle", cycles);
-    let planning = status.planning.iter().map(|p| {
-        let issue = p.issue.map_or("-".to_owned(), |n| n.to_string());
-        match p.turn {
-            Some(t) => format!("{issue} turn {t}"),
-            None => issue,
+    match &status.planning {
+        Some(planning) => {
+            let planning = planning.iter().map(|p| {
+                let issue = p.issue.map_or("-".to_owned(), |n| n.to_string());
+                match p.turn {
+                    Some(t) => format!("{issue} turn {t}"),
+                    None => issue,
+                }
+            });
+            push_list(&mut lines, "planning", planning);
         }
-    });
-    push_list(&mut lines, "planning", planning);
+        // Not read is not "no planning": say so rather than print nothing.
+        None => lines.push("planning not read".to_owned()),
+    }
     for (key, map) in [("demand", &status.demand), ("platform", &status.platform)] {
         if let Some(p) = pairs(map) {
             lines.push(format!("{key} {p}"));

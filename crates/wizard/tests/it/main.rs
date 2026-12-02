@@ -12,7 +12,11 @@ mod issues;
 mod memory;
 mod pages;
 mod read;
+<<<<<<< HEAD
 mod routes;
+=======
+mod secrets;
+>>>>>>> origin/v2.1
 mod store;
 mod token;
 mod turn;

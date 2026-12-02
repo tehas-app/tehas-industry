@@ -55,18 +55,19 @@ use tehas_ports::{
     AccountKind, Applied, Blobs, BlueprintNo, Body, ChangeFilter, ChangeNo, ChangeStates,
     CodeHostWrites, CommentId, CommitId, Did, FileName, Got, Lost, Mark, Marker, MarkerEdit,
     MergeHow, NewChange, NewRelease, Outcome, Posted, Proposal, ProposalPart, Proposed, Refusal,
-    ReleaseId, Scope, Sent, Status, StatusState, Sum, TagName, Unread, WebLink,
+    ReleaseId, Scope, Sent, Status, StatusState, Sum, TagName, WebLink,
 };
 
 use super::board_cache::around;
 use super::edit_writes::rewritten;
 use super::identity::read;
-use super::issue_reads::{INCONSISTENT, MALFORMED, Page, Who, account};
+use super::issue_reads::{INCONSISTENT, INVALID, MALFORMED, Page, Who, account};
 use super::marker_text;
 use super::marker_write;
 use super::pools::Asked;
+use super::rest_shapes::{CommentBody, EditBody, LabelsBody, Made, StateBody, StateSet};
 use super::site::{Cred, Handle};
-use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, invalid, label_of, unsent};
+use super::ticket_writes::{NOT_APPLIED, Name, ends_with_folded, label_of, unsent};
 use super::wire::Ask;
 use crate::{Answer, Method, encoded};
 
@@ -180,37 +181,6 @@ impl PullHeld {
     }
 }
 
-/// The body of a pull request's state set.
-#[derive(Serialize)]
-struct StateBody<'a> {
-    state: &'a str,
-}
-
-/// GitHub's answer to a pull request's state set.
-#[derive(Deserialize)]
-struct StateSet {
-    state: String,
-}
-
-/// The body of a label put on a pull request.
-#[derive(Serialize)]
-struct LabelsBody<'a> {
-    labels: [&'a str; 1],
-}
-
-/// The body of a comment made.
-#[derive(Serialize)]
-struct CommentBody<'a> {
-    body: &'a str,
-}
-
-/// GitHub's answer to a comment made.
-#[derive(Deserialize)]
-struct Made {
-    id: u64,
-    html_url: String,
-}
-
 /// The body of a pull request opened.
 #[derive(Serialize)]
 pub(crate) struct OpenBody<'a> {
@@ -232,15 +202,6 @@ pub(crate) struct Opened {
 #[derive(Deserialize)]
 pub(crate) struct OpenedHead {
     pub(crate) sha: String,
-}
-
-/// The body of a pull request's edit: only what changes.
-#[derive(Serialize)]
-struct EditBody<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    body: Option<&'a str>,
 }
 
 /// GitHub's answer to a pull request edited.
@@ -355,7 +316,7 @@ pub(crate) fn maybe(o: &Outcome) -> bool {
 pub(crate) fn text_of(body: &Body) -> Got<&str> {
     match body {
         Body::Text(t) => Ok(t),
-        Body::Summed(_) => Err(invalid()),
+        Body::Summed(_) => Err(INVALID),
     }
 }
 
@@ -399,7 +360,7 @@ pub(crate) fn closes_tail(text: &str) -> &str {
 pub(crate) fn change_body(new: &NewChange) -> Got<String> {
     let text = text_of(&new.body)?;
     if marker_write::foreign_text(text) {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(with_closes(text, &closes_block(&new.closes)))
 }
@@ -498,7 +459,7 @@ impl Handle {
         body: &B,
     ) -> Got<Answer> {
         let mut ask = Ask::new(method, path);
-        ask.body = Some(serde_json::to_string(body).map_err(|_| invalid())?);
+        ask.body = Some(serde_json::to_string(body).map_err(|_| INVALID)?);
         self.send_ask(ask)
     }
 
@@ -568,12 +529,19 @@ impl Handle {
         match held.state()? {
             State::Closed => return Ok(()),
             // tehas-ports' fake: a merged change does not close.
-            State::Merged => return Err(invalid()),
+            State::Merged => return Err(INVALID),
             State::Open => {}
         }
         let path = self.pull_path(no);
         let sent = self
-            .judged_write(Method::PATCH, path, &StateBody { state: "closed" })
+            .judged_write(
+                Method::PATCH,
+                path,
+                &StateBody {
+                    state: "closed",
+                    state_reason: None,
+                },
+            )
             .and_then(|a| {
                 let set: StateSet = read(&a.body)?;
                 if set.state == "closed" {
@@ -593,7 +561,7 @@ impl Handle {
         let (held, _) = self.pull_held(no)?;
         // tehas-ports' fake: a mark on a change that is not open is refused.
         if held.state()? != State::Open {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let carries = |labels: &[String]| labels.iter().any(|l| l.eq_ignore_ascii_case(&label));
         if carries(&held.labels()?) {
@@ -664,7 +632,7 @@ impl Handle {
         let body = marker_write::write(text, markers, None)?;
         // GitHub takes no empty comment.
         if body.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         self.pull_held(no)?;
         let path = format!("{}/issues/{}/comments", self.repo_path(), no.get());
@@ -692,10 +660,10 @@ impl Handle {
     ) -> Got<WebLink> {
         markers.check()?;
         if title.is_some_and(|t| t.trim().is_empty()) {
-            return Err(invalid());
+            return Err(INVALID);
         }
         if body.is_some_and(marker_write::foreign_text) {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let (held, _) = self.pull_held(no)?;
         let link = self.pull_link(&held.url, no)?;
@@ -732,7 +700,7 @@ impl Handle {
     fn open_of(&mut self, new: &NewChange) -> Got<Posted<ChangeNo>> {
         let body = change_body(new)?;
         if new.title.trim().is_empty() || new.head == new.base {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let open = OpenBody {
             title: &new.title,
@@ -809,7 +777,7 @@ impl Handle {
                 _ => return Err(MALFORMED),
             },
             // Refused before the actor's check; kept for the match.
-            _ => return Err(invalid()),
+            _ => return Err(INVALID),
         };
         let path = format!("{}/merge", self.pull_path(no));
         let body = MergeBody {
@@ -881,7 +849,7 @@ impl Handle {
 
     fn status_of(&mut self, at: &CommitId, status: &Status) -> Did {
         if status.name.trim().is_empty() {
-            return Err(invalid());
+            return Err(INVALID);
         }
         let path = format!("{}/statuses/{}", self.repo_path(), encoded(at.as_str()));
         let body = StatusBody {
@@ -985,7 +953,7 @@ impl CodeHostWrites for Handle {
             how,
             MergeHow::Merge | MergeHow::Squash | MergeHow::Rebase | MergeHow::Site
         ) {
-            let refused = Err(invalid());
+            let refused = Err(INVALID);
             return self.answered(refused);
         }
         self.writing(Op::Merge, |h| h.merge_of(no, head, how))
@@ -1045,22 +1013,22 @@ impl CodeHostWrites for Handle {
 pub(crate) fn blob(files: &dyn Blobs, sum: &Sum) -> Got<Vec<u8>> {
     use sha2::Digest;
     use std::io::Read;
-    let mut reader = files.open(sum).ok_or_else(invalid)?;
+    let mut reader = files.open(sum).ok_or(INVALID)?;
     let mut bytes = Vec::new();
     reader
         .by_ref()
         .take(sum.len.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|_| invalid())?;
+        .map_err(|_| INVALID)?;
     if bytes.len() as u64 != sum.len {
-        return Err(invalid());
+        return Err(INVALID);
     }
     let hex: String = sha2::Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
     if hex != sum.sha256.as_str() {
-        return Err(invalid());
+        return Err(INVALID);
     }
     Ok(bytes)
 }
@@ -1068,5 +1036,5 @@ pub(crate) fn blob(files: &dyn Blobs, sum: &Sum) -> Got<Vec<u8>> {
 /// A commit's id from GitHub's answer; one that does not read is
 /// `Unread(Malformed)`.
 pub(crate) fn commit_id(sha: &str) -> Got<CommitId> {
-    CommitId::new(sha.to_owned()).map_err(|_| Outcome::Unread(Unread::Malformed))
+    CommitId::new(sha.to_owned()).map_err(|_| MALFORMED)
 }

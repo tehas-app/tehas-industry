@@ -1,7 +1,8 @@
 # Names this repository retired. crates/xtask/tests/it/retired.rs fails when one
 # comes back in crates/*/src, crates/*/assets, a crate's Cargo.toml, build.rs
 # or askama.toml, the root Cargo.toml or README.md, example/, scripts/,
-# .github/workflows/, skills/ or deploy/.
+# .github/workflows/, skills/ or deploy/. The architecture script and its
+# tests are tehas-standard's and are not scanned.
 #
 # One entry per line: a pattern, a tab, then the issue or pull request that
 # retired it. A pattern is a fixed string, or a word written \bname\b that
@@ -164,9 +165,10 @@ host_label = \"	#1401
 host_label is needed	#1401
 
 # I12 item 12 (v2/i12-annex-12): 2.0's loader no longer parses `[disk]
-# pause_*` or `[workshop] host_label`. `industry upgrade`'s rewrite takes them
-# out of a 1.0.x tree and names them, so the keys themselves stay off this
-# list; the loader's fields and notes for them, and xtask's `Why::Old`, go.
+# pause_*` or `[workshop] host_label`. The loader names them to ignore them
+# (settings' Gone fields, under other field names), so the keys themselves
+# stay off this list; the old fields and notes for them, and xtask's
+# `Why::Old`, go.
 \bold_host_label\b	v2/i12-annex-12
 host_label is no longer a setting	v2/i12-annex-12
 is no longer used: the pause step is gone	v2/i12-annex-12
@@ -677,10 +679,10 @@ achievements::gate_history	#1602
 \bOLD_WORKSHOP_COPY\b	#1600
 industry-foreman	#1600
 # Industry's own MCP server, removed in I12 by the owner's decision: it was
-# building and no release started it. industry upgrade drops [mcp] from
-# industry.toml (settings::rewrite_industry) and unsets the caller key
-# (settings::unused_secrets), so the table and the secret's name stay out of
-# this list. The industry-mcp command, mcp::Client and mcp::records stay.
+# building and no release started it. The loader ignores [mcp] in
+# industry.toml with a note (a Gone field) and industry upgrade unsets the
+# caller key (settings::unused_secrets), so the table and the secret's name
+# stay out of this list. The industry-mcp command, mcp::Client and mcp::records stay.
 mcp::server	#1605
 \bFactorySecrets\b	#1605
 \bMcpOptions\b	#1605
@@ -727,8 +729,7 @@ obeya::on(	#1620
 
 # The concierge's filing remnants: the concierge files no issues, the
 # ticket wizard does. `[concierge.limits] filed_per_day` stays off this list,
-# since industry upgrade's rewrite names it to drop it from a 1.0.x
-# industry.toml. may_file, mark_filed, note_filed and filed_body stay off it
+# since a 1.0.x industry.toml may still hold it, in the [concierge] the loader ignores. may_file, mark_filed, note_filed and filed_body stay off it
 # too: the wizard and millwright have their own.
 \bADDRESS_FILED\b	#1619
 \baddress_filed\b	#1619
@@ -741,8 +742,8 @@ obeya::on(	#1620
 # grant setting go from industry, and the skill's grant mode with them;
 # millwright's start limit is its own constant (millwright::facts::MAX_STARTS).
 # The label held apart until tehas dropped it was the last, so the hold goes
-# too. TEHAS_MILLWRIGHT_FEED and the other grant settings are not here: the
-# config rewrite names them to drop them. Nor are the sessions' Spec and
+# too. TEHAS_MILLWRIGHT_FEED and the other grant settings are not here: a
+# 1.x factory still reads them, and tehas 2.0 names them to ignore them. Nor are the sessions' Spec and
 # Reach instance_env fields: the word is live in settings' rewrite and the
 # workshop's config, and a field is never written by its type's path.
 \bMW_FEED\b	#1627
@@ -904,10 +905,10 @@ lock::unit(	#1660
 
 # Epic #415's deploy code, removed in I12 by the owner's decision of
 # 2026-11-22: no deploy or rollback command was built, and nothing read the
-# settings. industry upgrade drops [[app]] with its schema_floor from
-# industry.toml (settings::rewrite_industry) and unsets INDUSTRY_DEPLOY_TOKEN
-# from every layer (settings::unused_secrets), so the table, the key and the
-# secret's name stay out of this list. GitHub's tag list stays for the
+# settings. The loader ignores [[app]] with its schema_floor in
+# industry.toml with a note (a Gone field), and industry upgrade unsets
+# INDUSTRY_DEPLOY_TOKEN from every layer (settings::unused_secrets), so the
+# table, the key and the secret's name stay out of this list. GitHub's tag list stays for the
 # workshop's milestones (workshop_sync's Forge::tags), so Gh's tags is not
 # listed either.
 \bdeploy_gate\b	#1668
@@ -929,8 +930,8 @@ release_gate.rs	#1668
 # The workshop's terminal chat experiment, removed in I12 by the owner's
 # decision of 2026-11-22: a terminal's sign-in and chat routes on a factory
 # site, the host site's approve page, workshop-auth's terminal sessions and
-# the workshop's terminal view. industry upgrade drops [workshop]
-# terminal_chat from industry.toml (settings::rewrite_industry), so the key
+# the workshop's terminal view. The loader ignores [workshop]
+# terminal_chat in industry.toml with a note (a Gone field), so the key
 # stays out of this list.
 /host/cli/sign-in	#1671
 /host/cli/ticket	#1671
@@ -1276,3 +1277,327 @@ github_client::usage	I4 slice 23
 \bNO_VERB\b	I12 item 17
 AnswerRefused::NoVerb	I12 item 17
 \bDiskUnread\b	I12 item 17
+\brefuses_history\b	I12 item 17
+Read::NoHistory	I12 item 17
+Via::Feature	I12 item 17
+\bLACKS\b	I12 item 17
+
+# Removed settings are ignored, not refused, through 2.x (owner,
+# 2026-11-25; docs/contract.md, "Removed settings are ignored"): a key 1.0
+# accepted and 2.0 removes loads with a note, and industry upgrade's
+# rewrite no longer takes it out of industry.toml or factory.toml, nor
+# drops the instance.env lines tehas 2.0 loads with a warning. The keys
+# themselves stay off this list: the loader names them to ignore them.
+\brewrite_industry\b	ignored settings
+\brewrite_factory\b	ignored settings
+\bPAUSE_KEYS\b	ignored settings
+\bMCP_TABLE\b	ignored settings
+\bFILED_PER_DAY\b	ignored settings
+\bTERMINAL_CHAT\b	ignored settings
+\bRETRACT_LINKS\b	ignored settings
+\bterminal_chat_dropped\b	ignored settings
+\bapp_dropped\b	ignored settings
+\bENERGY_SETTINGS\b	ignored settings
+\bPLUGIN_SETTINGS\b	ignored settings
+\bdropped_plugin_setting\b	ignored settings
+\bPARKED_LAB\b	ignored settings
+dropped: the pause step is gone	ignored settings
+host_label dropped: every factory	ignored settings
+terminal_chat = true dropped	ignored settings
+retract_links dropped: the workshop	ignored settings
+dropped: an empty list of apps	ignored settings
+left tehas core in 2.0, and tehas no longer reads it	ignored settings
+
+# The industrial engineer, cycle scoring and rubrics, removed from 2.0
+# (owner, 2026-11-25; docs/contract.md, "The industrial engineer and cycle
+# scoring are gone"), with what served only them: industry-mcp's
+# failing-scores, the engineer's caller and its reserved factory name, and
+# file-issue's improvement and cross-project words. `[engineer]` itself
+# stays off this list: the loader names it to ignore it. The trait
+# vocabulary moved to millwright::mem.
+industry-engineer	engineer removed
+industrial-engineer	engineer removed
+failing-scores	engineer removed
+MW_ENGINEER_DB	engineer removed
+engineer scores	engineer removed
+--engineer	engineer removed
+engineer::	engineer removed
+engineer.pass	engineer removed
+crates/engineer	engineer removed
+crates/rubrics	engineer removed
+"../engineer"	engineer removed
+"../rubrics"	engineer removed
+\bengineer_on\b	engineer removed
+\bENGINEER\b	engineer removed
+\bENGINEER_GATEWAY_KEY\b	engineer removed
+INDUSTRY_ENGINEER_GATEWAY_KEY	engineer removed
+\bNO_ENGINEER\b	engineer removed
+\bEngineerFile\b	engineer removed
+\bEngineerLimitsFile\b	engineer removed
+\bEngineerScores\b	engineer removed
+\bengineer_scores\b	engineer removed
+\bscoring_lines\b	engineer removed
+\bscores_verb\b	engineer removed
+mcp::scores	engineer removed
+\bENGINEER_STORE\b	engineer removed
+Command::Scores	engineer removed
+rubrics::	engineer removed
+\bRubricSet\b	engineer removed
+\bis_rubric_file\b	engineer removed
+\bparse_traits\b	engineer removed
+industry::IMPROVEMENT	engineer removed
+
+# The queue's cross-project hold and the millwright's skip for it, removed
+# from 2.0 since nothing files a cross-project cycle finding any more.
+industry::held	cross-project hold removed
+Skip::CrossProject	cross-project hold removed
+held-cross-project	cross-project hold removed
+
+# The cross-project label, which only the cycle findings and the hold read.
+# Written as a string literal, since the skills still name the label on
+# findings left in a backlog.
+"cross-project"	cross-project label removed
+\bCROSS_PROJECT\b	cross-project label removed
+industry::ALL	cross-project label removed
+
+# The night guard's patrol, removed from 2.0 (owner, 2026-11-25): the patrol
+# crate and industry-patrol's code, its settings (ignored, not refused, so
+# bare patrol and [patrol] stay off this list), the workshop's patrol token
+# keeper, the scan user's setup and the patrol's lock in the millwright's
+# memory. industry-patrol and patrol-scan stay off: workshop create names
+# the 1.x binary and scan user to remove them. Its verbs are on, and so is
+# `[patrol] product`, the setting the factory's patrol read.
+patrol::	patrol, 2.0
+crates/patrol	patrol, 2.0
+"../patrol"	patrol, 2.0
+\bpatrolled\b	patrol, 2.0
+\bpatrol_product\b	patrol, 2.0
+\bpatrol_gh\b	patrol, 2.0
+MW_PATROL_GH	patrol, 2.0
+\bPATROL_GH\b	patrol, 2.0
+\bPATROL_USER\b	patrol, 2.0
+\bPATROL_SUDOERS\b	patrol, 2.0
+\bpatrol_sudoers_steps\b	patrol, 2.0
+\bkeep_patrol_token\b	patrol, 2.0
+\bpatrol_grant\b	patrol, 2.0
+\bPatrolGrant\b	patrol, 2.0
+\bPatrolSeen\b	patrol, 2.0
+\bpatrol_words\b	patrol, 2.0
+\bforbidden_line\b	patrol, 2.0
+\btoken_seen\b	patrol, 2.0
+\bPatrol\b	patrol, 2.0
+\bPatrolFile\b	patrol, 2.0
+\bFactoryPatrolFile\b	patrol, 2.0
+patrol.md	patrol, 2.0
+industry-patrol next	patrol, 2.0
+industry-patrol sandbox	patrol, 2.0
+[patrol] product	patrol, 2.0
+
+# The concierge, removed from 2.0 (owner, 2026-11-25; docs/contract.md,
+# "The concierge is gone"). Bare `concierge` and `[concierge]` stay off:
+# the ignored field, the reserved name, the upgrade-only layer and the
+# upgrade's refusal while its container is there name them. So do
+# `industry-concierge`, which init --units-only takes away from a host,
+# and the two secrets, which industry upgrade unsets.
+industry concierge	concierge removed
+crates/concierge	concierge removed
+"../concierge"	concierge removed
+deploy/concierge	concierge removed
+\bconcierge_service\b	concierge removed
+service_containers::concierge	concierge removed
+settings::Concierge	concierge removed
+settings::CONCIERGE	concierge removed
+settings::Limits	concierge removed
+industry::CONCIERGE	concierge removed
+\bConciergeFactory\b	concierge removed
+\bConciergeFile\b	concierge removed
+\bConciergeFactoryFile\b	concierge removed
+\bConciergeNames\b	concierge removed
+\bConciergeMachine\b	concierge removed
+\bConciergeItem\b	concierge removed
+\bCONCIERGE_ITEM\b	concierge removed
+\bCONCIERGE_CONTAINER\b	concierge removed
+\bconcierge_with\b	concierge removed
+\bconcierge_mcp_key_env\b	concierge removed
+\bCONCIERGE_MCP_KEY_PREFIX\b	concierge removed
+\bCONCIERGE_LABEL_DEFAULT\b	concierge removed
+\bCONCIERGE_LABEL_MAX\b	concierge removed
+\bconcierge_address\b	concierge removed
+\belevate_concierge\b	concierge removed
+\bconcierge_units\b	concierge removed
+\bconcierge_create\b	concierge removed
+\bconcierge_status\b	concierge removed
+\bConciergeCreate\b	concierge removed
+\bConciergeStatus\b	concierge removed
+\bconcierge_limits\b	concierge removed
+\bconcierge_managed\b	concierge removed
+\bis_header_name\b	concierge removed
+settings::is_label	concierge removed
+not_the_concierge	concierge removed
+concierge.gate	concierge removed
+concierge-route	concierge removed
+web::CONCIERGE	concierge removed
+\bKIT_SCRIPTS\b	concierge removed
+anonymous::Seen	concierge removed
+anonymous::gate_reserve	concierge removed
+Anonymous::reserving	concierge removed
+Anonymous::visibility	concierge removed
+Anonymous::renews	concierge removed
+Anonymous::issue	concierge removed
+Anonymous::search	concierge removed
+Ask::Gate	concierge removed
+github::ensure_mark(	concierge removed
+push::MCP_DASHBOARD_KEYS	concierge removed
+FactoryTool::DASHBOARD	concierge removed
+\bon_dashboard\b	concierge removed
+
+# A list of decisions reads whole or not at all (grade R4, IND-G11b).
+\blist_of_decisions\b	R4 IND-G11b
+
+# IND-G9: factory-api's old twins, pub(crate) before beta.1
+factory_api::factory::status_args	IND-G9
+factory_api::factory::status_text_args	IND-G9
+factory_api::order_clear	IND-G9
+factory_api::order_show	IND-G9
+factory_api::host_message_list	IND-G9
+factory_api::host_message_clear	IND-G9
+factory_api::history_issue(	IND-G9
+factory_api::mcp::cycle_issues	IND-G9
+factory_api::mcp::status_repo	IND-G9
+factory_api::mcp::overview	IND-G9
+answers::status_repo	IND-G9
+answers::overview	IND-G9
+answers::cycle_issues	IND-G9
+
+# factory-api: the limit and host message builders are internal since 2.0;
+# a caller asks Factory::limit_set and Factory::host_message_set. Here a
+# call (`.args()`) is not caught, only a doc link or path. The real guard is
+# that these are the surface's names: surface.rs's
+# no_name_is_both_public_and_retired fails if either becomes public again.
+LimitSet::args	factory-api internal, 2.0
+HostMessageSet::args	factory-api internal, 2.0
+
+# workshop-sync's Obeya reader of a ticket's JSON, gone in #1736 for the
+# WorkItem readers (item_ask_candidates and its neighbours). Only
+# ask_candidates was used by another crate (the workshop). The \b form,
+# since the fixed string is inside the live item_ask_candidates.
+\bask_candidates\b	obeya, 2.0
+
+# industry's releases no longer come from its GitHub repository.
+\bprovision::layout::release::REPO\b	#1824
+
+# Surface lines gone from the code with no line here before (B18, #1851).
+# Each is written as its surface line, so the surface test also refuses it
+# if it comes back on the list.
+command industry engineer	#1778
+label cross-project	#1778
+exit industry 69	#1751
+bridge-menu-item concierge	#1805
+
+# IND-G1 slice 10: industry-host asks Incus through the machine port. The
+# version reads in the adapter, and the probe container is the adapter's.
+\bparse_incus\b	IND-G1 slice 10
+\bcheck::PROBE\b	IND-G1 slice 10
+
+# IND-G1 slices 5a, 5b and 13: the names the moves onto the machine
+# port took out. A step is an act on the machine or a host command; the
+# boot poll, the sizes and the factory user's runs are the port's; and the
+# hold note's key is the adapter's alone.
+\bStep::incus\b	IND-G1 slice 5a
+\bboot_of\b	IND-G1 slice 5a
+\bwait_for_boot\b	IND-G1 slice 5a
+\bmemory_bytes\b	IND-G1 slice 5a
+\bslice_memory_max\b	IND-G1 slice 5a
+\bMachines::size\b	IND-G1 slice 5a
+\bMachine::root\b	IND-G1 slice 5b
+\bask_step\b	IND-G1 slice 5b
+\bStep::host\b	IND-G1 slice 5b
+\bunless_own\b	IND-G1 slice 13
+\bhold::KEY\b	IND-G1 slice 13
+
+# IND-G1 slice 13: root paths of provision that nothing outside the crate
+# used. Only the path is caught, not a name in a `use provision::{..}` list.
+provision::OverRunner	IND-G1 slice 13
+provision::PRESEED	IND-G1 slice 13
+provision::BOOTSTRAP_BOUND	IND-G1 slice 13
+provision::GUEST_MARGIN	IND-G1 slice 13
+provision::INSTALL_BOUND	IND-G1 slice 13
+provision::create::APT_BOUND	IND-G1 slice 13
+provision::create::BOOTSTRAP_BOUND	IND-G1 slice 13
+provision::create::INSTALL_BOUND	IND-G1 slice 13
+provision::create::SETUP_BOUND	IND-G1 slice 13
+provision::create::STEP_BOUND	IND-G1 slice 13
+
+# The concierge check asked `incus list` itself. It asks the machine
+# port's strict presence read, `MachineState::exists`, since #1868.
+\bcontainer_there\b	#1868
+
+# The second copy of the bounded run: the helper moved to crates/bounded, and these names went
+# with their copies (#1872).
+\bwait_within\b	#1872
+\bkill_group\b	#1872
+millwright::bounded	#1872
+crate::bounded	#1872
+
+# The laptop's push of the moved tags and the read-only report: dead
+# entry points, no command called them (#1932). The bare words report,
+# Report, Reported, Step, Machine, Host, Factory, Industry, branch,
+# usable, GATE and RELEASES are too common to retire as words; the
+# report's module path goes as one, and token_read and its kin go as
+# the distinctive names of the push.
+\bpush_moved\b	#1932
+\bMovedFactory\b	#1932
+\bPushOutcome\b	#1932
+\bPushError\b	#1932
+\bASKPASS\b	#1932
+\bcommit_message\b	#1932
+\btoken_read\b	#1932
+\breport_with\b	#1932
+\bHostReach\b	#1932
+\bstep_text\b	#1932
+\bOverSsh\b	#1932
+\bSSH_FAILED\b	#1932
+fleet::report	#1932
+fleet::System	#1932
+
+# IND-G1 B1: each Incus write has a bound of its own, so the ways to make a
+# run or an adapter call with none went. The variant is named by the port's
+# paths alone, so this list does not flag std::ops::Bound::Unbounded. The
+# architecture check's incus-unbounded still does, in crates/**/src.
+provision::Bound::Unbounded	IND-G1 B1
+machines::Bound::Unbounded	IND-G1 B1
+\bHow::RunEnv\b	IND-G1 B1
+\bHow::RunLastError\b	IND-G1 B1
+
+# IND-G10 N7.3 slice 2: the workshop's callers ask redact (`mask`, `Known`,
+# `HIDDEN`, `REMOVED`), and workshop-sessions' scrub module went with its
+# mask_secrets.
+\bworkshop_sessions::scrub\b	IND-G10 N7.3 S2
+\bmask_secrets\b	IND-G10 N7.3 S2
+# G10 N8-2/N8-3: the wizard's and provision's own Secret types went for
+# redact's, whose one way to the value is expose(). The methods only they had
+# are named by their paths, so a len() or text() elsewhere is not flagged.
+Secret::text	G10 N8-3
+Secret::len	G10 N8-3
+Secret::is_empty	G10 N8-3
+Secret::bytes	G10 N8-3
+
+# IND-G10 N7.3 slice 3: file-issue refuses through redact's gate,
+# redact::holds_secret, where it matched a pattern of its own, and the
+# audit takes redact::GITHUB_PREFIXES. TOKEN_PREFIXES went from replay at S4
+# and from the audit here, so no table of that name is left.
+\bholds_token\b	IND-G10 N7.3 S3
+\bTOKEN_PREFIXES\b	IND-G10 N7.3 S3
+
+# I12: GH_CYCLE_TOKEN's warning went (clean-house annex row and step 12).
+# The upgrade unsets the secret and factory create leaves it out, so the
+# name itself stays off this list.
+settings::obsolete	I12 GH_CYCLE_TOKEN
+
+# The rc.1 batch's R1 lows (#2026): the App key's secret name is settings'
+# GITHUB_APP_KEY alone, so github-client's copy went, and the start order's
+# reason is gate-client's ORDER_REASON, so the gate's and the workshop's
+# copies went.
+\bapp::KEY\b	#2026
+gate::ORDER_REASON	#2026
+github::ORDER_REASON	#2026

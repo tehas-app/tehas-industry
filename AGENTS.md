@@ -1,5 +1,8 @@
 # AGENTS.md
 
+This repository follows tehas-standard v2 (`tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/v2/v2
+
 Rules for agents working in this repository.
 
 ## What this is
@@ -111,12 +114,12 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 
 ## Coding standard
 
-`.tehas/coding-standard` says which standard this repository follows. It
-says `v1` until the refactoring on `refactor/coding-standard-v2` is done
-(`docs/plans/2026-11-21-coding-standard-v2.md`); then `v2`, the
-architecture method (tehas-docs, `wiki/decisions/architecture-method.md`).
-v2 is about where knowledge lives, not the code style, which stays as
-"Style" says. The rules in short:
+`tehas.toml`'s `[standard] version` says which standard this repository
+follows (`v2` since 2.0.0-alpha.1; see
+`docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
+(tehas-docs, `wiki/decisions/architecture-method.md`). v2 is about where
+knowledge lives, not the code style, which stays as "Style" says. The rules
+in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -136,9 +139,9 @@ counts in `architecture.toml`, with its own tests in
 `scripts/architecture_test.py`. The script is the same file in every
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
-lowers its `max`, and a `max` above 0 says `why`. At `v1` it is skipped;
-on a pull request into the branch run it with
-`--force --base origin/refactor/coding-standard-v2`. The map of who knows
+lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
+enforces at `v2` and skips at `v1`; on a pull request run it with
+`--base origin/<base>`. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
@@ -168,13 +171,14 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-1.0.txt` lists every public name, written by `cargo xtask
+`api/surface-2.0.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
 `crates/xtask/tests/it/surface.rs` fails when a listed name is gone from the
 code, and when the file is stale. A change that adds a command, flag,
 setting, route, label or other public name runs `cargo xtask surface` and
 commits the file. One that deletes a public name does the same and adds the
-name to `retired.names`, and only before the freeze (v1.0.0-rc.1).
+name to `retired.names`, and only before the freeze that `docs/contract.md`
+names (v2.0.0-beta.1 for 2.0).
 
 The time budget: no single test file (a module of `tests/it/`) runs over
 60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when
@@ -183,8 +187,8 @@ timeout waits it once: give it a bound of its own where the code takes one,
 or wait several questions out at once. A change that goes over the budget
 says so in its pull request.
 
-The scripts and styles of the workshop, the wizard and the concierge are
-served by names that hold a hash of their bytes, from the generated
+The scripts and styles of the workshop and the wizard are served by names
+that hold a hash of their bytes, from the generated
 `src/assets.rs` in each of those crates. After changing a file in their
 `assets/` folders, run `cargo xtask web`; the gate fails while a generated
 file is stale. Pages name a script or style by its constant

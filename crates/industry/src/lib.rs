@@ -40,6 +40,19 @@ impl industry_loop::liveness::Probe for WorkshopProbe<'_> {
     }
 }
 
+/// A `--project` value, checked as `[backend] project` is: a name
+/// (lowercase letters, digits and `-`), or the command stops before it
+/// asks the host anything. None passes through as none.
+pub fn check_project(value: Option<&str>) -> Result<Option<String>, String> {
+    match value {
+        Some(v) if !settings::is_name(v) => Err(format!(
+            "--project {v:?} is not a name (lowercase letters, digits and -)"
+        )),
+        Some(v) => Ok(Some(v.to_owned())),
+        None => Ok(None),
+    }
+}
+
 /// Where industry's secrets are: the `--secrets` directory, or else the
 /// credentials systemd loaded for the unit (`CREDENTIALS_DIRECTORY`), each
 /// a file named as the layer it holds. None when neither is there.

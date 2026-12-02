@@ -141,6 +141,28 @@ impl World {
             .await
     }
 
+    /// Makes every write of a message or a filing to the use counters fail,
+    /// as a full disk or a locked database would, until `count_again`.
+    fn counts_fail(&self) {
+        self.counters()
+            .execute_batch(
+                "CREATE TRIGGER uses_fail BEFORE INSERT ON uses
+             WHEN NEW.what IN ('message', 'filed')
+             BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+            )
+            .unwrap();
+    }
+
+    fn count_again(&self) {
+        self.counters()
+            .execute_batch("DROP TRIGGER uses_fail;")
+            .unwrap();
+    }
+
+    fn counters(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self._dir.join("wizard.db")).unwrap()
+    }
+
     fn github_writes(&self) -> Vec<fake::Seen> {
         self.github
             .seen()
@@ -189,7 +211,11 @@ async fn a_whole_talk_closed_before_filing_makes_no_github_write() {
 }
 
 async fn filed_world() -> (World, i64, u64) {
-    let w = world(talk());
+    filed_world_with(WizardLimits::default()).await
+}
+
+async fn filed_world_with(limits: WizardLimits) -> (World, i64, u64) {
+    let w = world_with(limits, talk());
     w.github.set("/search/issues", 200, &json!({"items": []}));
     w.workshop.set(
         "/wizard/file",
@@ -473,8 +499,8 @@ async fn change_supersedes_later_lines() {
         .collect();
     assert_eq!(superseded, ["the token panel", "What should change there?"]);
     // The model was not given what was changed.
-    let last = w.model.asked().last().unwrap().clone();
-    let sent = serde_json::to_string(&last).unwrap();
+    let asked = w.model.asked();
+    let sent = common::all_text(asked.last().unwrap());
     assert!(!sent.contains("the token panel"));
     assert!(sent.contains("the activity panel"));
     assert!(sent.contains("a row per day"));
@@ -1029,7 +1055,7 @@ async fn a_call_s_session_is_what_the_read_token_is_asked_with() {
         .expect("the token was asked");
     assert_eq!(ask.headers["x-industry-session"], SESSION);
     let held = app.sites()["acme"].tools.token().await.unwrap();
-    assert_eq!(held.text(), "read-token");
+    assert_eq!(held.expose(), "read-token");
     assert_eq!(workshop.asked("/wizard/token"), 1, "held, not asked again");
 }
 
@@ -1044,10 +1070,7 @@ async fn a_turn_runs_when_the_workshop_cannot_read_the_skills() {
     let (id, v) = w.start("feature").await;
     w.say(id, v, "a row per day").await;
     assert_eq!(w.workshop.asked("/wizard/skills"), 1);
-    let system = w.model.asked()[0][0]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let system = common::system(&w.model.asked()[0][0]).to_owned();
     assert!(!system.contains("## From the plugin"), "{system}");
     let (_, shown) = w.show(id).await;
     assert_eq!(
@@ -1091,10 +1114,7 @@ async fn a_ticket_after_a_shaped_turn_keeps_shaped_with() {
         );
         w.say(id, v, "one row per factory too").await;
         assert_eq!(w.workshop.asked("/wizard/skills"), 2);
-        let system = w.model.asked()[2][0]["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let system = common::system(&w.model.asked()[2][0]).to_owned();
         assert!(!system.contains("## From the plugin"), "{system}");
         let versions = w.app.store().ticket_versions(id).unwrap();
         assert_eq!(versions.len(), 2, "{versions:?}");
@@ -1163,4 +1183,265 @@ async fn the_draft_says_which_plugins_shaped_its_ticket() {
     assert_eq!(asked[0].headers["x-industry-wizard"], "wizard-key");
     let (_, shown) = w.show(id).await;
     assert_eq!(shown["draft"]["shaped_with"], json!(["Spec interview"]));
+}
+
+// --- the typed answers beside the loose body (IND-G4a, tehas-obeya#329) -----------
+
+use wire::Visibility;
+use wizard::{Answer, Filed, ReadToken, Standing};
+
+/// The typed reads answer what the loose reads take, on the bytes the
+/// workshop's fakes answer: the standing of the who fake's bytes, the
+/// session of the take's, the filing's two fields, and the token as
+/// token.rs pins its bytes. The client's own reads above are what these
+/// tie to.
+#[tokio::test]
+async fn the_typed_reads_answer_the_bytes_the_fakes_answer() {
+    let fake = fake::start();
+    fake.set(
+        "/wizard/who",
+        200,
+        &json!({"login": "ann", "can_read": true, "can_file": false, "visibility": "public"}),
+    );
+    fake.set("/wizard/take", 200, &json!({"session": "new-session"}));
+    fake.set("/wizard/file", 200, &json!({"number": 3, "url": "u"}));
+    let w = Workshop::new(
+        &fake.url,
+        "http://industry.example.org",
+        Secret::new("wizard-key"),
+    )
+    .unwrap();
+    let a = w.who(SESSION, "acme").await.unwrap();
+    assert_eq!(
+        a.standing(),
+        Some(Standing {
+            login: "ann".into(),
+            can_read: true,
+            can_file: false,
+            visibility: Visibility::Public,
+        })
+    );
+    assert_eq!(a.session(), None, "a standing is no take");
+    let a = w.take("one-use", "made-in-frame").await.unwrap();
+    assert_eq!(a.session(), Some("new-session"));
+    let a = w.file(SESSION, "acme", "d", "t", "b").await.unwrap();
+    assert_eq!(
+        a.filed(),
+        Some(Filed {
+            number: 3,
+            url: "u".into(),
+        })
+    );
+    // The token's bytes, as token.rs pins them: the secret and its end,
+    // `expires_at` passed by with the body and read by no one.
+    let a = Answer {
+        status: 200,
+        body: json!({"token": "read-token", "expires_at": "2027-01-15T08:00:00Z",
+                     "expires": 4_070_908_800_u64}),
+    };
+    assert_eq!(
+        a.token(),
+        Some(ReadToken {
+            token: Secret::new("read-token"),
+            expires: 4_070_908_800,
+        })
+    );
+    // The refusal's sentence, as error() has always read it.
+    let a = Answer {
+        status: 400,
+        body: json!({"error": "the body is not a JSON object"}),
+    };
+    assert_eq!(a.error(), Some("the body is not a JSON object"));
+    assert_eq!(a.standing(), None);
+}
+
+/// A body that is no answer is refused typed, and the loose bytes are
+/// what they were, so the loose reads answer exactly as before: a `who`
+/// answer that never said `can_read` still fails the call closed at 403,
+/// and its login still reads.
+#[tokio::test]
+async fn a_body_that_is_no_answer_is_refused_typed_and_answered_loose_as_before() {
+    for bad in [
+        json!(null),
+        json!("no object"),
+        json!([]),
+        json!({}),
+        json!({"login": "", "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": null, "can_read": true, "can_file": true, "visibility": "public"}),
+        json!({"login": "ann", "can_read": "true", "can_file": true, "visibility": "public"}),
+        json!({"login": "ann", "can_read": true, "can_file": true, "visibility": 42}),
+        json!({"login": "ann", "can_read": true, "can_file": true}),
+        json!({"token": "", "expires": 1}),
+        json!({"token": null, "expires": 1}),
+        json!({"token": "t"}),
+        json!({"token": "t", "expires": "1"}),
+        json!({"session": null}),
+        json!({"number": 0, "url": "u"}),
+        json!({"number": null, "url": "u"}),
+        json!({"number": 3}),
+    ] {
+        let a = Answer {
+            status: 200,
+            body: bad.clone(),
+        };
+        assert_eq!(a.standing(), None, "{bad}");
+        assert_eq!(a.token(), None, "{bad}");
+        assert_eq!(a.session(), None, "{bad}");
+        assert_eq!(a.filed(), None, "{bad}");
+        // The loose bytes are untouched: the typed refusal read them, it
+        // did not change them.
+        assert_eq!(a.body, bad);
+    }
+    // The loose fail closed is as it was: a standing field the workshop
+    // did not answer is not taken as allowed, and the call ends 403.
+    let w = world(Vec::new());
+    w.workshop.set(
+        "/wizard/who",
+        200,
+        &json!({"login": "ann", "can_file": true, "visibility": "public"}),
+    );
+    let (s, v) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(s, 403, "{v}");
+    // A `visibility` the route wrote another way reads private loose, as
+    // it did, and nothing typed.
+    let w = world(Vec::new());
+    w.workshop
+        .set("/wizard/who", 200, &json!({"visibility": null}));
+    let (s, _) = w.ask("GET", "/api/acme/drafts", None).await;
+    assert_eq!(
+        s, 502,
+        "no login to read: the workshop's answer is no person"
+    );
+}
+
+/// A message whose use cannot be counted is one the limits cannot see, so it
+/// is refused before it is kept or answered, and none gets past the limit.
+#[tokio::test]
+async fn a_message_that_cannot_be_counted_is_refused() {
+    let limits = WizardLimits {
+        messages_per_10_minutes: 1,
+        ..WizardLimits::default()
+    };
+    let w = world_with(limits, vec![says("Tell me more.")]);
+    let (id, v) = w.start("bug").await;
+    w.counts_fail();
+    let mut v = v;
+    for _ in 0..2 {
+        let (s, a) = w.say_only(id, v, "the panel is empty").await;
+        assert_eq!(s, 503, "{a}");
+        assert_eq!(a["error"], web::UNCOUNTED);
+        v = a["version"].as_u64().unwrap();
+    }
+    w.app.settled().await;
+    assert_eq!(w.model.calls(), 0);
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["lines"], json!([]), "{shown}");
+    assert_eq!(shown["draft"]["version"], v);
+    w.count_again();
+    let v = w.say(id, v, "the panel is empty").await;
+    let (s, a) = w.say_only(id, v, "since Monday").await;
+    assert_eq!(s, 429, "{a}");
+    assert_eq!(w.model.calls(), 1);
+}
+
+/// A filing whose use cannot be counted is not filed, so the filings a day
+/// stay within the limit.
+#[tokio::test]
+async fn a_filing_that_cannot_be_counted_is_refused() {
+    let limits = WizardLimits {
+        filed_per_person_per_day: 1,
+        ..WizardLimits::default()
+    };
+    let (w, id, v) = filed_world_with(limits).await;
+    let path = format!("/api/acme/drafts/{id}/file");
+    w.counts_fail();
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 503, "{a}");
+    assert_eq!(a["error"], web::UNCOUNTED);
+    assert_eq!(w.workshop.asked("/wizard/file"), 0);
+    let (_, shown) = w.show(id).await;
+    assert_eq!(shown["draft"]["filed_number"], Value::Null);
+    w.count_again();
+    let v = shown["draft"]["version"].as_u64().unwrap();
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 200, "{a}");
+    // The one filing of the day was counted: the next draft is refused.
+    w.model.push(talk());
+    let (id, v) = w.start("feature").await;
+    let v = w.say(id, v, "I want tokens per day").await;
+    let v = w.say(id, v, "yes, the token panel").await;
+    let (s, a) = w
+        .ask(
+            "POST",
+            &format!("/api/acme/drafts/{id}/file"),
+            Some(json!({"version": v})),
+        )
+        .await;
+    assert_eq!(s, 429, "{a}");
+    assert_eq!(w.workshop.asked("/wizard/file"), 1);
+}
+
+/// A press the workshop says filed nothing gives its use back, so pressing
+/// again is not refused by the limit.
+#[tokio::test]
+async fn a_filing_the_workshop_refuses_is_not_counted() {
+    let limits = WizardLimits {
+        filed_per_person_per_day: 1,
+        ..WizardLimits::default()
+    };
+    let (w, id, v) = filed_world_with(limits).await;
+    let path = format!("/api/acme/drafts/{id}/file");
+    w.workshop.set(
+        "/wizard/file",
+        401,
+        &json!({"error": "GitHub does not accept your sign-in. Sign in again."}),
+    );
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 401, "{a}");
+    w.workshop.set(
+        "/wizard/file",
+        200,
+        &json!({"number": 12, "url": "https://github.com/acme/app/issues/12"}),
+    );
+    let v = a["version"].as_u64().unwrap();
+    let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+    assert_eq!(s, 200, "{a}");
+    assert_eq!(a["number"], 12);
+}
+
+/// A press whose issue GitHub may have made stays counted: a 409 while an
+/// earlier press is looked for, a 5xx, or a filing with no number to read.
+#[tokio::test]
+async fn a_filing_that_may_have_been_made_stays_counted() {
+    let limits = WizardLimits {
+        filed_per_person_per_day: 1,
+        ..WizardLimits::default()
+    };
+    let maybe = [
+        (
+            409,
+            json!({"error": "Wait a few minutes, then press File again."}),
+        ),
+        (502, json!({"error": "GitHub was asked to open the issue"})),
+        (
+            500,
+            json!({"error": "issue #12 was filed but not recorded"}),
+        ),
+        (201, json!({"url": "https://github.com/acme/app/issues/12"})),
+    ];
+    for (status, body) in maybe {
+        let (w, id, v) = filed_world_with(limits).await;
+        let path = format!("/api/acme/drafts/{id}/file");
+        w.workshop.set("/wizard/file", status, &body);
+        let (_, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+        w.workshop.set(
+            "/wizard/file",
+            200,
+            &json!({"number": 12, "url": "https://github.com/acme/app/issues/12"}),
+        );
+        let v = a["version"].as_u64().unwrap();
+        let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
+        assert_eq!(s, 429, "after {status}: {a}");
+        assert_eq!(w.workshop.asked("/wizard/file"), 1, "after {status}");
+    }
 }
