@@ -777,15 +777,30 @@ mod tests {
             .build()
             .expect("a runtime");
         rt.block_on(async move {
-            use tokio::io::AsyncWriteExt;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let mut server = server_io;
-            server
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                      transfer-encoding: chunked\r\n\r\n",
-                )
-                .await
-                .expect("the server writes its answer head");
+            // The answer is written only once the request has arrived: a
+            // response read before its request is an UnexpectedMessage.
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                loop {
+                    let mut buf = [0u8; 512];
+                    let n = server.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                    if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = server
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                          transfer-encoding: chunked\r\n\r\n",
+                    )
+                    .await;
+            });
             let (mut conn, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(client_io))
                     .await
