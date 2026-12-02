@@ -137,6 +137,80 @@ fn the_pass_through_needs_a_relayed_sample() {
     );
 }
 
+/// The `gateway-header authorization` line stands on the caller-key step,
+/// not on any call named `bearer`: the pool's server-key call `bearer
+/// (server)` shares the name, so a handler that only relayed the key
+/// would keep the line while nobody checked the caller. The lookup of
+/// the caller from the key is what puts it there.
+#[test]
+fn the_authorization_entry_needs_the_caller_lookup() {
+    let dir = testing::TestDir::new("xtask-surface-authorization");
+    let proxy = dir.join(xtask::surface::PROXY);
+    std::fs::create_dir_all(proxy.parent().unwrap()).unwrap();
+    let samples = dir.join(xtask::surface::GATEWAY_SAMPLES);
+    std::fs::create_dir_all(&samples).unwrap();
+    std::fs::write(samples.join("gateway.503.relayed.json"), "{}\n").unwrap();
+    let read = |body: &str| {
+        std::fs::write(
+            &proxy,
+            format!(
+                r#"fn split(path: &str) -> Option<(&str, &str)> {{
+    let _ = "v1/";
+    None
+}}
+async fn h_forward(gw: Gateway, req: Request) -> Response {{
+{body}}}"#
+            ),
+        )
+        .unwrap();
+        let code = xtask::surface::code::Code::load(&dir, &[xtask::surface::PROXY]).unwrap();
+        let mut all = BTreeSet::new();
+        xtask::surface::gateway(&code, &dir, &mut all).unwrap();
+        all
+    };
+    let entry = "gateway-header authorization";
+    // The pool's server-key call alone: `bearer` is called and no caller
+    // is looked up, so the header is not on the surface.
+    let all = read(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+        for server in &servers {
+            let Ok(key) = bearer(server) else {
+                return refuse(StatusCode::BAD_GATEWAY, "no token");
+            };
+            let _ = key;
+        }
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        all.contains("gateway-passthrough model-status"),
+        "{all:?} holds no pass-through line"
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} on a handler with no caller lookup: {all:?}"
+    );
+    // The lookup of the caller from the key is what puts it there.
+    let all = read(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+        let _ = site::bearer(req.headers())
+            .and_then(|k| gw.config.caller(k));
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        all.contains(entry),
+        "{entry} missing with the caller lookup: {all:?}"
+    );
+}
+
 #[test]
 fn a_usage_text_names_its_commands_and_flags() {
     let text = "usage: tool loop --repo DIR [--once]
