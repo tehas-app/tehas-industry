@@ -9,8 +9,10 @@
 //! - a chain of conditions, `method == Method::POST && path == "/wizard/take"`;
 //! - a router's registration, `.route("/host/ticket/{n}", any(h_host_link))`:
 //!   the path is its literal or the `const` of the same file naming it, and
-//!   the method is the `get` or `post` or `any` wrapper; a matchit `{name}`
-//!   is the placeholder a binding gets.
+//!   the method is the `get` or `post` or `any` wrapper, through any chain of
+//!   `.fallback(handler)` or `.head(handler)` on it; a matchit `{name}` is
+//!   the placeholder a binding gets. A `.route` it cannot read, and any `.nest` or
+//!   `.route_service`, stops the read with the file and line.
 //!
 //! A literal path that starts with `/` is whole; segments and other literals
 //! go after the handler's prefix. A binding in a segment is a placeholder
@@ -36,11 +38,17 @@ pub fn routes(
     let f = code.function(rel, func)?;
     let consts = code.str_consts(rel)?;
     let mut v = Routes {
+        rel,
+        func,
         prefix,
         consts,
         out: BTreeSet::new(),
+        unreadable: Vec::new(),
     };
     f.block.visit_with(&mut v);
+    if let Some(bad) = v.unreadable.first() {
+        return Err(bad.clone());
+    }
     if v.out.is_empty() {
         return Err(format!("{rel}: {func} answers no route this can read"));
     }
@@ -48,9 +56,13 @@ pub fn routes(
 }
 
 struct Routes<'p> {
+    rel: &'p str,
+    func: &'p str,
     prefix: &'p str,
     consts: BTreeMap<String, String>,
     out: BTreeSet<String>,
+    /// Registrations this reader cannot read, each naming file and line.
+    unreadable: Vec<String>,
 }
 
 impl Routes<'_> {
@@ -63,6 +75,30 @@ impl Routes<'_> {
             };
             self.out.insert(format!("{method} {whole}"));
         }
+    }
+
+    /// The registration `route(path, wrapper(handler))` adds, or why it
+    /// cannot read it.
+    fn read_route(&mut self, e: &syn::ExprMethodCall) -> Option<String> {
+        if e.args.len() != 2 {
+            return Some("its arguments are not the path and the handler".to_owned());
+        }
+        let Some(m) = wrapper_method(&e.args[1]) else {
+            return Some("its handler is not get(), post() or any()".to_owned());
+        };
+        let Some(p) = self.route_path(&e.args[0]) else {
+            return Some("its path is not a literal or a const of this file naming it".to_owned());
+        };
+        self.add(&m, vec![p]);
+        None
+    }
+
+    fn fail(&mut self, e: &syn::ExprMethodCall, what: &str, why: &str) {
+        let line = e.method.span().start().line;
+        self.unreadable.push(format!(
+            "{}:{line}: {} cannot read {what}: {why}",
+            self.rel, self.func
+        ));
     }
 
     fn pattern(&mut self, pat: &Pat, guard: Option<&Expr>) {
@@ -125,12 +161,22 @@ impl<'a> Visit<'a> for Routes<'_> {
     }
 
     fn visit_expr_method_call(&mut self, e: &'a syn::ExprMethodCall) {
-        if e.method == "route"
-            && e.args.len() == 2
-            && let Some(m) = wrapper_method(&e.args[1])
-            && let Some(p) = self.route_path(&e.args[0])
-        {
-            self.add(&m, vec![p]);
+        match e.method.to_string().as_str() {
+            "route" => {
+                if let Some(why) = self.read_route(e) {
+                    self.fail(e, ".route", &why);
+                }
+            }
+            // A nested router and a service answer outside the table the
+            // reader walks: reading them would list routes no walk finds.
+            "nest" | "route_service" => {
+                self.fail(
+                    e,
+                    &format!(".{}", e.method),
+                    "it registers routes this cannot read",
+                );
+            }
+            _ => {}
         }
         syn::visit::visit_expr_method_call(self, e);
     }
@@ -138,8 +184,19 @@ impl<'a> Visit<'a> for Routes<'_> {
     fn visit_attribute(&mut self, _: &'a syn::Attribute) {}
 }
 
-/// `GET` of `get(h)`, `POST` of `post(h)`, `ANY` of `any(h)`.
+/// `GET` of `get(h)`, `POST` of `post(h)`, `ANY` of `any(h)`. A chain of
+/// `.fallback(handler)` and `.head(handler)` on the wrapper answers the
+/// path's other methods and its HEAD with the fallback, which the
+/// registration does not: they are peeled, and the method is the
+/// wrapper's (#2090).
 fn wrapper_method(arg: &Expr) -> Option<String> {
+    let mut arg = arg;
+    while let Expr::MethodCall(m) = arg {
+        if m.method != "fallback" && m.method != "head" {
+            return None;
+        }
+        arg = &m.receiver;
+    }
     let Expr::Call(call) = arg else { return None };
     let Expr::Path(p) = &*call.func else {
         return None;
