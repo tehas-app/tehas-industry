@@ -4,7 +4,7 @@
 //! which the chat is built from on its own.
 
 use chrono::{DateTime, TimeZone, Utc};
-use gateway::records::{Key, Record, Span, Tokens, Total};
+use gateway::records::{Key, Record, Span, Tokens, Total, Unread};
 use gateway::usage::Usage;
 use industry_loop::usage::{self, Group, Live, Stored};
 use serde_json::json;
@@ -157,6 +157,26 @@ fn the_issue_is_kept_in_the_rows_a_record_adds_to() {
             .all(|(_, _, _, issue, _)| issue.is_none()),
         "a record that names no issue"
     );
+}
+
+#[test]
+fn a_stream_past_the_event_bound_leaves_the_spend_not_trusted() {
+    // The record the gateway writes when a stream passed EVENT_READ_MAX:
+    // unknown with a reason, never a counted zero.
+    let r = record(
+        "2026-11-01T11:58:00Z",
+        None,
+        Some("m"),
+        Tokens::unknown(Unread::TooBig),
+    );
+    for (_, _, _, _, total) in &usage::rows_of(&r) {
+        assert_eq!((total.requests, total.unknown), (1, 1), "not trusted");
+        assert_eq!(
+            (total.input, total.output, total.cached),
+            (0, 0, 0),
+            "no counted zero to trust instead"
+        );
+    }
 }
 
 #[test]
