@@ -1,0 +1,213 @@
+// The industry prototype's scenarios: each of the eight views and the
+// room's stub draws, with its heading and main parts, and its entry in the
+// shell's top bar leads to it; then walks across the views. Each acts as a
+// person would and checks what the page shows, only through `p`
+// (kit/types.js, Page). All are designed in the prototype for now: the
+// built pages run them once the build has its fixture mode (#2095).
+
+import { designed, traverse } from "./kit/scenario.js";
+
+const BUILT = "the built run comes with the fixture mode, #2095";
+const view = (p) => p.d.getElementById("view");
+const texts = (p, sel) => p.all(sel).map((e) => e.textContent.trim());
+
+// Opens `route` from another view by the shell's top bar entry `label`.
+async function byNav(p, check, from, label, route) {
+  await p.goto(from);
+  await p.press(".shell-nav a", label);
+  check("the top bar's " + label + " leads to " + route, p.route() === route);
+  const on = p.d.querySelector(".shell-nav a[aria-current=page]");
+  check("the top bar marks " + label, !!on && on.textContent === label);
+}
+
+designed("the landing page draws its panels, and Industry leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/room", "Industry", "/");
+  await p.find("#view h2", "Pool main");
+  const heads = texts(p, "#view h2");
+  for (const h of ["acme-web needs a look", "Pool main", "Pool spare", "Token use", "Line", "Liveness", "Millwright activity", "Achievements", "Endpoints", "Features", "Disk"]) {
+    check("a panel is headed " + h, heads.includes(h));
+  }
+  check("the title is the host's name", p.d.title === "example.org");
+  check("the top bar's tabs name the sections", texts(p, ".topbar .tabs .tab").includes("Liveness"));
+  check("the links say Chat and Sign out", !!p.byText(".topbar .links a", "Chat") && !!p.byText(".topbar .links button", "Sign out"));
+  check("a factory's problem is text, never markup", !!p.byText(".problem", "<script>alert(1)</script>") && !view(p).querySelector("script"));
+  check("each factory row has its links", !!p.byText("td a", "tokens") && !!p.byText("td a", "Obeya ↗"));
+});
+
+designed("sign-in draws its card, and Sign in leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Sign in", "/signin");
+  await p.one(".signin-card");
+  check("the title is the sign-in's", p.d.title === "Sign in · tehas industry");
+  check("it says what signing in is for", !!p.byText(".signin-card p", "Sign in to see the factories and their work."));
+  check("it has one button, Sign in with GitHub", p.all(".signin-card a").length === 1 && !!p.byText(".signin-button", "Sign in with GitHub"));
+});
+
+designed("the chat draws its tabs, the talk and the queue, and Chat leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Chat", "/chat/acme-web");
+  await p.find(".panel.chat h2", "Millwright");
+  check("a tab per factory, the first open", texts(p, ".topbar .tabs .tab").join(",") === "acme-web,acme-api" && p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  check("a dot where millwright waits", !!p.d.querySelector('.tab[data-factory="acme-web"] .dot'));
+  check("who is here", p.d.querySelector(".presence").textContent === "1 person here · you have control");
+  check("the lines are drawn, the question with its link", p.all(".stream .msg").length === 4 && !!p.byText(".msg.ask .btn", "Open #3 on GitHub ↗"));
+  check("what waits has a button per choice", texts(p, ".waits .btn").join(",") === "Approve,Hold it");
+  check("the queue is headed Queue", !!p.byText(".queue-panel h2", "Queue"));
+  for (const l of ["Working on now: runs to its end, nothing here stops it", "Priority: goes next, ahead of everything", "Epics", "Bugs and chores (in no epic)"]) {
+    check("the queue has " + l, texts(p, ".queue .label").includes(l));
+  }
+  check("the next line names #2", p.d.querySelector(".queue .next").textContent.startsWith("Next up when a slot frees: #2"));
+  check("the box asks about the factory", p.d.querySelector(".compose textarea").placeholder === "Message millwright about acme-web");
+});
+
+designed("a ticket draws its head, progress, chat and logbook, and Ticket #1 leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Ticket #1", "/f/acme-web/ticket/1");
+  await p.find(".tk-head h1", "Add the snapshot");
+  check("the head names the ticket and its state", p.d.querySelector(".tk-head h1").textContent === "#1 Add the snapshot" && p.d.querySelector(".tk-state").textContent === "In production");
+  check("the progress has six stages, Production now", texts(p, ".tk-st b").join(",") === "Idea,In line,Blueprint,Production,Review,Shipped" && p.d.querySelector(".tk-sn[aria-current=step] b").textContent === "Production");
+  check("the chat is headed for #1", !!p.byText(".tk-chat h2", "Your chat about #1"));
+  check("the logbook has its three entries", !!p.byText(".tk-logbook h2", "Logbook") && p.all(".tk-book > li").length === 3);
+  check("the switch counts the logbook", !!p.byText(".tk-switch button", "Logbook (3)"));
+  await p.press(".tk-hide", "Show status");
+  check("Show status opens the box", !p.d.getElementById("tk-status").hidden && !!p.byText(".tk-hide", "Hide status"));
+  await p.press(".tk-switch button", "Logbook");
+  check("the switch shows the logbook", p.d.querySelector(".tk-grid").dataset.show === "logbook");
+});
+
+designed("a factory's page draws its tokens and achievements, and acme-web leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "acme-web", "/factory/acme-web");
+  await p.find("h1.factory-name", "acme-web");
+  check("the title is its tokens'", p.d.title === "acme-web tokens");
+  check("a managed factory links its Milestones", !!p.byText(".lede a", "Milestones"));
+  check("its panels are Token use and Achievements", texts(p, "#view h2").join(",") === "Token use,Achievements");
+  check("its achievements have no tabs", !p.d.querySelector(".ach-switch"));
+  await p.goto("/factory/acme-api");
+  await p.find("h1.factory-name", "acme-api");
+  check("a factory with no milestones has no link to them", !p.byText(".lede a", "Milestones"));
+});
+
+designed("the milestones draw the releases and the presses, and Milestones leads to them", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Milestones", "/factory/acme-web/milestones");
+  await p.find("h1.factory-name", "Milestones");
+  check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 first"));
+  check("Current and Next name their milestones", p.d.querySelector("#ms-current .panel-head span").textContent === "0.9 Ripeä Ilves" && p.d.querySelector("#ms-next .panel-head span").textContent === "0.10 Rohkea Karhu");
+  check("a patch can be released", !!p.byText("#ms-current button.btn", "Release a patch (0.9.2)"));
+  const minor = p.byText("#ms-next button.btn", "Release the minor (0.10.0)");
+  check("the minor waits on its open issues", !!minor && minor.disabled && minor.title === "2 issues are still open");
+  check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: Backlog"));
+  check("an epic in no release can be pulled in", !!p.byText("#ms-epics button", "Pull in"));
+  await p.press("#ms-current button.btn", "Release a patch");
+  check("a press says what happened", !p.d.getElementById("ms-note").hidden);
+});
+
+designed("the releases are read only, and Releases leads to them", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Releases", "/factory/acme-web/releases");
+  await p.find("h1.factory-name", "Releases");
+  check("it is headed acme-web · Releases", p.d.querySelector("h1.factory-name").textContent === "acme-web · Releases");
+  check("it links the full view", !!p.byText("main p a", "Open the full view to plan and move work"));
+  check("it has no presses", p.all("#view button").length === 0);
+});
+
+designed("the wizard draws its dock, and New ticket leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "New ticket", "/wizard/acme-web");
+  await p.find("#wizard #title", "New ticket");
+  check("it greets with the drafts", !!p.byText("#log .b.bot", "Hi snap-person. You have 1 draft here."));
+  check("the drafts are listed", !!p.byText("#log h2.sub", "Your drafts") && !!p.byText("#log .card-head b", "Dark mode for the dashboard"));
+  check("a draft can be carried on or discarded", !!p.byText("#log button", "Carry on") && !!p.byText("#log button", "Discard"));
+  check("the file bar waits for a review", p.d.getElementById("filebar").hidden);
+  await p.press("#close", "Close");
+  check("Close with no ticket asks nothing to keep", !!p.byText("#modal h2", "No ticket is open"));
+});
+
+designed("the room's stub names Obeya's room, and Room leads to it", BUILT, async (p, check) => {
+  await byNav(p, check, "/", "Room", "/room");
+  await p.find("#view h2", "Obeya's room");
+  const a = p.byText("#view a", "Open Obeya's prototype");
+  check("it links Obeya's prototype", !!a && a.href === "https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html");
+  check("it holds nothing of the room", p.all("#view button, #view form, #view textarea").length === 0);
+});
+
+designed("walk: the landing page, a factory, its milestones, and back", BUILT, async (p, check) => {
+  await p.find("#view h2", "Pool main");
+  await p.press("td a", "tokens");
+  await p.find("h1.factory-name", "acme-web");
+  check("tokens opens the factory's page", p.route() === "/factory/acme-web");
+  await p.press(".lede a", "Milestones");
+  await p.find("h1.factory-name", "Milestones");
+  check("Milestones opens its milestones", p.route() === "/factory/acme-web/milestones");
+  await p.press("h1.factory-name a", "acme-web");
+  await p.find("h1.factory-name", "acme-web");
+  check("the heading leads back to the factory", p.route() === "/factory/acme-web");
+  await traverse(p, () => p.back());
+  check("back shows the milestones again", !!(await p.find("h1.factory-name", "Milestones")) && p.route() === "/factory/acme-web/milestones");
+  await traverse(p, () => p.back());
+  await traverse(p, () => p.back());
+  check("back again returns to the landing page", !!(await p.find("#view h2", "Pool main")) && p.route() === "/");
+});
+
+designed("walk: the chat, another tab, then a ticket at work", BUILT, async (p, check) => {
+  await p.goto("/chat");
+  await p.find(".panel.chat h2", "Millwright");
+  check("the chat's address names its open tab", p.route() === "/chat/acme-web");
+  await p.press(".topbar .tabs .tab", "acme-api");
+  check("a tab is an address of its own", p.route() === "/chat/acme-api");
+  check("its queue is empty", !!p.byText(".now .empty", "Nothing is running."));
+  await traverse(p, () => p.back());
+  check("back returns to the first tab", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  await p.press(".work a.num", "#1");
+  await p.find(".tk-head h1", "Add the snapshot");
+  check("the issue at work opens its ticket page", p.route() === "/f/acme-web/ticket/1");
+});
+
+designed("walk: signed out, every page is sign-in until you sign in", BUILT, async (p, check) => {
+  await p.goto("/", "signed-out");
+  await p.one(".signin-card");
+  check("the landing page's address shows sign-in", p.route() === "/" && p.d.title === "Sign in · tehas industry");
+  check("the top bar names no one", p.d.getElementById("shell-user").textContent === "");
+  await p.goto("/chat", "signed-out");
+  check("the chat's address shows sign-in too", !!(await p.one(".signin-card")));
+  await p.press(".signin-button", "Sign in with GitHub");
+  await p.find(".panel.chat h2", "Millwright");
+  check("signing in carries on to the chat", p.route() === "/chat/acme-web");
+  await p.press(".topbar .signout button", "Sign out");
+  await p.one(".signin-card");
+  check("signing out shows sign-in", p.route() === "/");
+});
+
+designed("walk: the landing page's Obeya link reaches the room's stub", BUILT, async (p, check) => {
+  await p.find("#view h2", "Pool main");
+  await p.press("td a", "Obeya ↗");
+  await p.find("#view h2", "Obeya's room");
+  check("the room's link leads to the stub", p.route() === "/room");
+  await traverse(p, () => p.back());
+  check("back returns to the landing page", !!(await p.find("#view h2", "Pool main")) && p.route() === "/");
+});
+
+designed("walk: an empty chat says so", BUILT, async (p, check) => {
+  await p.goto("/chat", "empty-chat");
+  await p.find(".panel.chat h2", "Millwright");
+  check("no line is drawn", p.all(".stream .msg").length === 0);
+  check("nothing waits", p.d.querySelector(".waits-panel").hidden);
+  for (const t of ["Nothing is running.", "No open epics.", "No open bugs or chores."]) check("the queue says " + t, !!p.byText(".queue .empty", t));
+  check("nothing is marked to go next", p.d.querySelector(".queue .next").textContent === "Nothing is marked to go next: every lane is busy, or nothing can start.");
+});
+
+designed("walk: industry's status not read yet", BUILT, async (p, check) => {
+  await p.goto("/", "unread");
+  await p.find("#view h2", "Factories");
+  check("the landing page says it waits for the status", !!p.byText(".lede", "Industry's status has not been read yet. It is read every 30 seconds."));
+  check("the activity says it waits", !!p.byText(".activity .lede", "Millwright's memory has not been read yet."));
+  check("the achievements say they wait", !!p.byText(".achievements .lede", "The achievements have not been read yet."));
+});
+
+designed("walk: a new ticket in the wizard, from the kind to filed", BUILT, async (p, check) => {
+  await p.goto("/wizard/acme-web");
+  await p.press("#log button", "Start a new ticket");
+  await p.press("#log .chip", "Something new or better");
+  check("the talk asks the first question", !!(await p.find("#log .b.bot", "What would you like it to do?")) && p.d.getElementById("pill").textContent === "Draft saved");
+  p.type("#text", "Export the queue as CSV");
+  await p.press("#send", "Send");
+  check("the card names the ticket", !!(await p.find("#log .card-title", "Export the queue as CSV")));
+  await p.press("#log .chip", "Review ticket");
+  check("the review shows what would be filed", !!(await p.find("#log .b.bot", "This is exactly what would be filed.")) && !p.d.getElementById("filebar").hidden);
+  await p.press("#file", "File it on GitHub");
+  check("filed, it names the issue", !!(await p.find("#log .b.bot", "Filed as #42. Nothing is being worked on yet.")));
+});
