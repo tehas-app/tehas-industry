@@ -1,0 +1,312 @@
+openapi: 3.1.0
+info:
+  title: tehas industry
+  version: 2.0.0
+  description: The external routes of the industry workshop, and the JSON
+    Schemas in api/ as its answer documents. The routes are those the
+    surface's ROUTES table lists as public (crates/xtask/src/surface/mod.rs);
+    the test in crates/xtask/tests/it/openapi.rs fails when this document
+    and the router disagree either way.
+paths:
+  /api/{factory}/messages:
+    post:
+      operationId: postApiFactoryMessages
+      summary: Relay one event of the factory, as the workshop's stream raises it.
+      responses:
+        "200":
+          description: The event is kept.
+  /api/{factory}/messages/{id}:
+    get:
+      operationId: getApiFactoryMessagesId
+      summary: One event by id.
+      responses:
+        "200":
+          description: The event.
+  /auth/frame:
+    get:
+      operationId: getAuthFrame
+      summary: The signing-in frame, which posts the code back to one named origin.
+      responses:
+        "200":
+          description: The frame page.
+  /health:
+    get:
+      operationId: getHealth
+      summary: The liveness answer.
+      responses:
+        "200":
+          description: ok, plain text.
+  /host/bridge.json:
+    get:
+      operationId: getHostBridgeJson
+      summary: The host bridge's menu.
+      responses:
+        "200":
+          description: The menu.
+  /host/obeya/ticket/{n}:
+    get:
+      operationId: getHostObeyaTicketN
+      summary: One ticket as the host's Obeya page reads it.
+      responses:
+        "200":
+          description: The ticket.
+  /host/ticket/{n}:
+    get:
+      operationId: getHostTicketN
+      summary: One ticket as the host reads it.
+      responses:
+        "200":
+          description: The ticket.
+  /obeya/f/{factory}/activity:
+    get:
+      operationId: getObeyaFactoryActivity
+      summary: The factory's activity for the tab.
+      responses:
+        "200":
+          description: The activity.
+  /obeya/f/{factory}/events:
+    get:
+      operationId: getObeyaFactoryEvents
+      summary: The factory's newest events, oldest last of them.
+      responses:
+        "200":
+          description: The events.
+  /obeya/f/{factory}/queue:
+    get:
+      operationId: getObeyaFactoryQueue
+      summary: The millwright queue of the factory.
+      responses:
+        "200":
+          description: The queue.
+    post:
+      operationId: postObeyaFactoryQueue
+      summary: Press the queue's one button.
+      responses:
+        "200":
+          description: The queue, after the press.
+  /obeya/f/{factory}/releases:
+    get:
+      operationId: getObeyaFactoryReleases
+      summary: The release view of the factory.
+      responses:
+        "200":
+          description: The releases.
+  /obeya/f/{factory}/releases/apply:
+    post:
+      operationId: postObeyaFactoryReleasesApply
+      summary: Apply a release.
+      responses:
+        "200":
+          description: The release, after the press.
+  /obeya/f/{factory}/releases/move:
+    post:
+      operationId: postObeyaFactoryReleasesMove
+      summary: Move a release along.
+      responses:
+        "200":
+          description: The release, after the press.
+  /obeya/f/{factory}/releases/plan:
+    post:
+      operationId: postObeyaFactoryReleasesPlan
+      summary: Make a release plan.
+      responses:
+        "200":
+          description: The plan.
+  /obeya/f/{factory}/releases/prepare:
+    post:
+      operationId: postObeyaFactoryReleasesPrepare
+      summary: Prepare a release.
+      responses:
+        "200":
+          description: The release, after the press.
+  /obeya/f/{factory}/releases/release:
+    post:
+      operationId: postObeyaFactoryReleasesRelease
+      summary: Release a prepared release.
+      responses:
+        "200":
+          description: The release, after the press.
+  /obeya/f/{factory}/report:
+    get:
+      operationId: getObeyaFactoryReport
+      summary: The report tab of the factory.
+      responses:
+        "200":
+          description: The report.
+    post:
+      operationId: postObeyaFactoryReport
+      summary: Press on the report tab.
+      responses:
+        "200":
+          description: The report, after the press.
+  /obeya/f/{factory}/skills:
+    get:
+      operationId: getObeyaFactorySkills
+      summary: The skills of the factory.
+      responses:
+        "200":
+          description: The skills.
+  /obeya/f/{factory}/ticket/{n}:
+    get:
+      operationId: getObeyaFactoryTicketN
+      summary: One ticket as the tab reads it.
+      responses:
+        "200":
+          description: The ticket.
+  /obeya/f/{factory}/ticket/{n}/act:
+    post:
+      operationId: postObeyaFactoryTicketNAct
+      summary: Press a decision word on the ticket.
+      responses:
+        "200":
+          description: The ticket, after the press.
+  /obeya/f/{factory}/ticket/{n}/change:
+    post:
+      operationId: postObeyaFactoryTicketNChange
+      summary: Change a field of the ticket.
+      responses:
+        "200":
+          description: The ticket, after the change.
+  /obeya/f/{factory}/ticket/{n}/comment:
+    post:
+      operationId: postObeyaFactoryTicketNComment
+      summary: Comment on the ticket.
+      responses:
+        "200":
+          description: The ticket, after the comment.
+  /obeya/f/{factory}/ticket/{n}/debug:
+    get:
+      operationId: getObeyaFactoryTicketNDebug
+      summary: The ticket's debug view.
+      responses:
+        "200":
+          description: The debug view.
+  /obeya/f/{factory}/ticket/{n}/entry/{id}:
+    get:
+      operationId: getObeyaFactoryTicketNEntryId
+      summary: One entry of the ticket by id.
+      responses:
+        "200":
+          description: The entry.
+  /obeya/f/{factory}/ticket/{n}/session:
+    get:
+      operationId: getObeyaFactoryTicketNSession
+      summary: The ticket's session.
+      responses:
+        "200":
+          description: The session.
+  /obeya/f/{factory}/ticket/{n}/text:
+    post:
+      operationId: postObeyaFactoryTicketNText
+      summary: Save text on the ticket.
+      responses:
+        "200":
+          description: The ticket, after the save.
+  /obeya/f/{factory}/ticket/{n}/withdraw:
+    post:
+      operationId: postObeyaFactoryTicketNWithdraw
+      summary: Withdraw the ticket.
+      responses:
+        "200":
+          description: The ticket, after the withdrawal.
+  /obeya/f/{factory}/tickets:
+    get:
+      operationId: getObeyaFactoryTickets
+      summary: The tickets index of the factory.
+      responses:
+        "200":
+          description: The tickets.
+  /obeya/f/{factory}/file:
+    post:
+      operationId: postObeyaFactoryFile
+      summary: Attach a file to the factory's work.
+      responses:
+        "200":
+          description: The file, kept.
+  /obeya/serves:
+    get:
+      operationId: getObeyaServes
+      summary: What this host serves for Obeya.
+      responses:
+        "200":
+          description: The served list.
+  /obeya/signout:
+    post:
+      operationId: postObeyaSignout
+      summary: End the Obeya session.
+      responses:
+        "200":
+          description: Signed out.
+  /obeya/take:
+    post:
+      operationId: postObeyaTake
+      summary: Trade the frame's code for the Obeya session.
+      responses:
+        "200":
+          description: Signed in.
+  /obeya/who:
+    get:
+      operationId: getObeyaWho
+      summary: Whose Obeya session is this.
+      responses:
+        "200":
+          description: The login.
+  /wizard/change:
+    post:
+      operationId: postWizardChange
+      summary: Change a field of the ticket being drafted.
+      responses:
+        "200":
+          description: The draft, after the change.
+  /wizard/file:
+    post:
+      operationId: postWizardFile
+      summary: Attach a file to the ticket being drafted.
+      responses:
+        "200":
+          description: The file, kept.
+  /wizard/take:
+    post:
+      operationId: postWizardTake
+      summary: Trade the frame's code for the wizard session.
+      responses:
+        "200":
+          description: Signed in.
+  /wizard/token:
+    post:
+      operationId: postWizardToken
+      summary: The wizard's token press.
+      responses:
+        "200":
+          description: The token state.
+  /wizard/withdraw:
+    post:
+      operationId: postWizardWithdraw
+      summary: Withdraw the ticket being drafted.
+      responses:
+        "200":
+          description: The draft, after the withdrawal.
+  /wizard/serves:
+    get:
+      operationId: getWizardServes
+      summary: What this host serves for the wizard.
+      responses:
+        "200":
+          description: The served list.
+  /wizard/who:
+    get:
+      operationId: getWizardWho
+      summary: Whose wizard session is this.
+      responses:
+        "200":
+          description: The login.
+components:
+  schemas:
+    Status:
+      $ref: "status.schema.json"
+    StatusRecords:
+      $ref: "status.records.json"
+    ViewList:
+      $ref: "view-list.schema.json"
+    ChatCatalog:
+      $ref: "chat-catalog.schema.json"
