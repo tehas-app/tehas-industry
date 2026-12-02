@@ -2689,6 +2689,37 @@ async fn a_gap_line_that_missed_the_lock_is_written_at_the_next_tend() {
     writer.await.unwrap();
 }
 
+/// The writer runs on the gateway's async runtime: a held gaps lock never
+/// makes it wait. A gap line that misses the lock waits for the next try,
+/// and the records go on being handled at once (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_gaps_lock_does_not_slow_the_writer() {
+    let dir = records_dir("gaps-lock-no-wait");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    caught_up_with(&mut caught_up, 1).await;
+    let _held = hold_gaps_lock(&path);
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        tx.send(a_record()).unwrap();
+    }
+    until(|| watch.get().held == 3).await;
+    let took = start.elapsed();
+    assert_eq!(watch.get().held, 3, "{:?}", watch.get());
+    assert!(
+        took < Duration::from_millis(1000),
+        "the writer waited on the lock: {took:?}"
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// A reconcile that cannot take the gaps lock within the bound fails; it
 /// does not wait without end (#2170).
 #[test]
