@@ -78,7 +78,11 @@ fn doc_scan(text: &str) -> DocScan {
 
 /// The `{name}` braces of a path key, in order.
 fn templates(path: &str) -> Vec<String> {
-    path.split(['{', '}']).skip(1).step_by(2).map(str::to_owned).collect()
+    path.split(['{', '}'])
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
 }
 
 #[test]
@@ -176,7 +180,10 @@ fn the_document_refs_hold_their_samples() {
                 .map(|r| r.trim_end_matches('"').to_owned())
         })
         .collect();
-    assert!(!refs.is_empty(), "the document refers to the schemas in api/");
+    assert!(
+        !refs.is_empty(),
+        "the document refers to the schemas in api/"
+    );
     for r in &refs {
         assert!(
             r.ends_with(".schema.json"),
