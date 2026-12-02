@@ -2053,7 +2053,7 @@ const VALID_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings va
 
 /// The rules a tehas release prints, cut to what these tests
 /// use: the shape is host/docs/api.md's "Settings rules".
-const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
+const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO"],"roles":["DEVELOPER"],"settings":[
 {"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"},
 {"name":"TEHAS_INDEXING","rule":"one-of","when":"always","default":"0","words":["0","1"],"reason":"expected 0 or 1"}]}"#;
 
@@ -2175,7 +2175,7 @@ fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the
 fn a_setting_the_factorys_rules_require_and_the_file_leaves_out_stops_the_create() {
     let d = Dirs::new();
     let rules = RULES.replace(
-        r#""required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"]"#,
+        r#""required":["TEHAS_REPO"]"#,
         r#""required":["TEHAS_REPO","TEHAS_NEW_REQUIRED"]"#,
     );
     let fake = machine_with_rules(&rules);
