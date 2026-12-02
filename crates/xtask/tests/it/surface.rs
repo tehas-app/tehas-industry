@@ -369,10 +369,7 @@ fn the_authorization_entry_goes_without_a_bearer_read() {
     refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
 "#,
     );
-    assert!(
-        !all.contains(entry),
-        "{entry} with no bearer read: {all:?}"
-    );
+    assert!(!all.contains(entry), "{entry} with no bearer read: {all:?}");
 }
 
 #[test]

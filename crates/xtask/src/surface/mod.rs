@@ -1156,8 +1156,7 @@ fn returns_refusal(body: &Expr) -> bool {
         fn visit_expr_return(&mut self, r: &'a syn::ExprReturn) {
             if let Some(Expr::Call(c)) = r.expr.as_deref()
                 && path_ends_with(&c.func, &["refuse"])
-                && c
-                    .args
+                && c.args
                     .iter()
                     .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
                 && c.args.iter().any(|a| {
