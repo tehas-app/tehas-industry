@@ -31,7 +31,8 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use queue::{Move, View};
 use redact::Secret;
 use serde_json::{Value, json};
@@ -66,6 +67,7 @@ use workshop_sync::progress;
 use workshop_sync::store::{ChatKind, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 
+mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
@@ -123,6 +125,12 @@ pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
 /// between statements.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The client the two Obeya polls ask with ([`ask::Asker`]): one builder,
+/// built once per poll loop.
+fn asker() -> ask::Asker {
+    Client::builder(TokioExecutor::new()).build(net::https())
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
