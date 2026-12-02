@@ -796,6 +796,148 @@ fn the_authorization_entry_stands_with_the_pool_bound_once_by_the_pools_lookup()
     );
 }
 
+/// A `mut pool` reassigned after the lookup replaces the guarded value:
+/// the reassignment is not a binding, so a reader that only counts
+/// bindings still sees one pool and lets a foreign pool keep the header
+/// line (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_reassigned_after_the_lookup() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    pool = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is reassigned after the lookup: {all:?}"
+    );
+}
+
+/// A `.get` on any receiver ending in `pools` is not the pools lookup:
+/// `gw.other_cfg.pools` is another map, so the guard's request-pool side
+/// compares a value the gate never read from its own pools (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_read_from_another_pools() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.other_cfg.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is read from another pools: {all:?}"
+    );
+}
+
+/// A `.get` with a constant key is not the lookup by the name the
+/// request gave: `pools.get("default")` answers for a pool the caller
+/// never named, so the guard stands on the wrong pool (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pools_lookup_key_is_not_the_named_pool() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get("default") else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pools lookup key is not the named pool: {all:?}"
+    );
+}
+
+/// An arm whose body carries a value-bearing labelled `break` before
+/// its top-level refusal forwards a caller out of the arm: the refusal
+/// is not the arm's own answer on that path, so the arm is an accepting
+/// arm without the guard. A reader that only looks for the return lets
+/// it stand (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_refusal_arm_forwards_first() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                Some(c) => 'l: {
+                    if req.has_marker() {
+                        break 'l c.clone();
+                    }
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                },
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when a refusal arm forwards through a labelled break: {all:?}"
+    );
+}
+
 #[test]
 fn a_usage_text_names_its_commands_and_flags() {
     let text = "usage: tool loop --repo DIR [--once]
