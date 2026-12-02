@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
@@ -88,6 +89,10 @@ pub(super) fn shown(limit: &Value) -> Output {
 pub(super) struct Fake {
     machines: Mutex<BTreeMap<String, Machine>>,
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// The seconds each factory's `tehas limit set` takes, on tokio's clock.
+    slow: Mutex<BTreeMap<String, u64>>,
+    /// When each factory's last `tehas limit set` returned, on tokio's clock.
+    landed: Mutex<BTreeMap<String, tokio::time::Instant>>,
 }
 
 impl Fake {
@@ -134,6 +139,16 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .push((factory.to_owned(), args.to_vec()));
+        if args.first().map(String::as_str) == Some("limit")
+            && args.get(1).map(String::as_str) == Some("set")
+        {
+            let slow = self.slow.lock().unwrap().get(factory).copied().unwrap_or(0);
+            tokio::time::sleep(Duration::from_secs(slow)).await;
+            self.landed
+                .lock()
+                .unwrap()
+                .insert(factory.to_owned(), tokio::time::Instant::now());
+        }
         let machines = self.machines.lock().unwrap();
         let Some(m) = machines.get(factory) else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such container"));
@@ -2801,19 +2816,32 @@ struct Real {
 }
 
 impl Real {
+    /// The last limit that had arrived by `t`, and when it arrived.
+    fn landed(&self, t: i64) -> Option<(u32, i64)> {
+        self.arrived.iter().rev().find(|(_, at)| *at <= t).copied()
+    }
+
     /// The limit in force at `t`: the last that arrived, for its 90 s.
     fn limit(&self, t: i64) -> u32 {
-        match self.arrived.last() {
-            Some(&(cycles, at)) if at + 90 > t => cycles,
+        match self.landed(t) {
+            Some((cycles, at)) if at + 90 > t => cycles,
             _ => 0,
+        }
+    }
+
+    /// Start cycles from the issues in line while the limit at `t` has room.
+    fn start(&mut self, t: i64) {
+        while self.running < self.limit(t) && self.waiting > 0 {
+            self.running += 1;
+            self.waiting -= 1;
         }
     }
 
     /// The machine that answers for it at `t`. Its status fails when it is
     /// not `readable`.
     fn machine(&self, t: i64, readable: bool) -> Machine {
-        let limit = match self.arrived.last() {
-            Some(&(cycles, at)) if at + 90 > t => {
+        let limit = match self.landed(t) {
+            Some((cycles, at)) if at + 90 > t => {
                 let until = chrono::DateTime::from_timestamp(at + 90, 0)
                     .unwrap()
                     .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -2870,6 +2898,22 @@ impl Pool {
         unread: &[&str],
         fail: &[&str],
     ) -> Vec<String> {
+        self.turn_inside(s, m, t, unread, fail, &[]).await
+    }
+
+    /// The same, where the factories in `starts` start cycles on the limit
+    /// they hold between their read and the new limit's arrival. A limit
+    /// arrives when its send returned, on tokio's clock, in whole seconds
+    /// after `t`.
+    async fn turn_inside(
+        &mut self,
+        s: &Settings,
+        m: &mut Memory,
+        t: i64,
+        unread: &[&str],
+        fail: &[&str],
+        starts: &[&str],
+    ) -> Vec<String> {
         for (n, r) in &self.real {
             let mut machine = r.machine(t, !unread.contains(&n.as_str()));
             if fail.contains(&n.as_str()) {
@@ -2877,13 +2921,21 @@ impl Pool {
             }
             self.fake.set(n, |x| *x = machine);
         }
+        let began = tokio::time::Instant::now();
         tick(&self.fake, s, None, &UsageDb, m, t).await;
         let calls = self.fake.take();
+        for n in starts {
+            self.real.get_mut(*n).unwrap().start(t);
+        }
+        let landed = self.fake.landed.lock().unwrap().clone();
         for (n, r) in &mut self.real {
             if let Some(cycles) = cycles_set(&calls, n)
                 && !fail.contains(&n.as_str())
             {
-                r.arrived.push((cycles, t));
+                let late = landed
+                    .get(n)
+                    .map_or(0, |at| at.duration_since(began).as_secs());
+                r.arrived.push((cycles, t + i64::try_from(late).unwrap()));
             }
         }
         calls
@@ -2976,29 +3028,51 @@ impl Dice {
     }
 }
 
+/// What a run of [`fuzz`] draws beside demand, failed sends and factories
+/// not read. Each is off at its default, and then draws nothing, so the
+/// sequence of a seed stays the same.
+#[derive(Clone, Copy, Default)]
+struct Draws {
+    /// Each factory's priority, else all Normal.
+    priorities: bool,
+    /// The chance in a hundred that a factory starts cycles inside a turn,
+    /// on the limit it held before.
+    starts: u64,
+    /// The chance in a hundred that a factory's `limit set` takes up to a
+    /// minute; the next turn starts once the turn ends. Needs tokio's clock
+    /// paused.
+    slow: u64,
+}
+
 /// Fixed seeds drive turns of changing demand, failed sends and factories
-/// not read. Between turns cycles end, and start while a factory's limit
-/// has room. What the pool really takes never goes over its ceiling. The
-/// ceiling stays, the clock steps 30 s and a turn takes no time, which
-/// leaves out the cases of #2213.
-#[tokio::test]
-async fn the_pool_never_takes_more_than_its_ceiling() {
-    for seed in 1..=60u64 {
+/// not read, and what `draws` adds. Between turns cycles end, and start
+/// while a factory's limit has room. Returns the first second at which what
+/// the pool really takes goes over its ceiling, if any.
+async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
+    for seed in 1..=seeds {
         let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
         let ceiling = 1 + dice.below(3);
         let names: Vec<String> = (0..2 + dice.below(2)).map(|i| format!("f{i}")).collect();
         let named: Vec<(&str, Priority)> = names
             .iter()
-            .map(|n| (n.as_str(), Priority::Normal))
+            .map(|n| {
+                let p = if draws.priorities {
+                    [Priority::Low, Priority::Normal, Priority::High][dice.below(3) as usize]
+                } else {
+                    Priority::Normal
+                };
+                (n.as_str(), p)
+            })
             .collect();
         let s = settings(ceiling, &named);
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut pool = Pool::new(&refs);
         let mut m = Memory::default();
-        for turn in 0..30 {
-            let t = T + 30 * turn;
+        let mut t = T;
+        for _ in 0..30 {
             let mut unread = Vec::new();
             let mut fail = Vec::new();
+            let mut starts = Vec::new();
             for n in &refs {
                 let r = pool.real.get_mut(*n).unwrap();
                 if dice.chance(30) {
@@ -3010,27 +3084,44 @@ async fn the_pool_never_takes_more_than_its_ceiling() {
                 if dice.chance(15) {
                     fail.push(*n);
                 }
+                if draws.starts > 0 && dice.chance(draws.starts) {
+                    starts.push(*n);
+                }
+                let slow = if draws.slow > 0 && dice.chance(draws.slow) {
+                    u64::from(dice.below(61))
+                } else {
+                    0
+                };
+                pool.fake.slow.lock().unwrap().insert((*n).to_owned(), slow);
             }
-            pool.turn(&s, &mut m, t, &unread, &fail).await;
-            assert!(
-                pool.used(t) <= ceiling,
-                "seed {seed} at T + {}: {:?}",
-                t - T,
-                pool.real
-            );
+            let began = tokio::time::Instant::now();
+            pool.turn_inside(&s, &mut m, t, &unread, &fail, &starts)
+                .await;
+            let took = i64::try_from(began.elapsed().as_secs()).unwrap();
+            let next = t + took.max(30);
+            if let Some(at) = (t..next).find(|at| pool.used(*at) > ceiling) {
+                return Some(format!("seed {seed} at T + {}: {:?}", at - T, pool.real));
+            }
             for r in pool.real.values_mut() {
                 for _ in 0..r.running {
                     if dice.chance(15) {
                         r.running -= 1;
                     }
                 }
-                while r.running < r.limit(t + 30) && r.waiting > 0 {
-                    r.running += 1;
-                    r.waiting -= 1;
-                }
+                r.start(next);
             }
+            t = next;
         }
     }
+    None
+}
+
+/// The ceiling stays, the clock steps 30 s and a turn takes no time, which
+/// leaves out the cases of #2213.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling() {
+    let over = fuzz(60, Draws::default()).await;
+    assert!(over.is_none(), "{over:?}");
 }
 
 #[tokio::test]
