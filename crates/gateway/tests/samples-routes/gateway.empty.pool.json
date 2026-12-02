@@ -1,0 +1,14 @@
+{
+  "status": 503,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "the pool has no model server configured",
+      "type": "gateway"
+    }
+  }
+}

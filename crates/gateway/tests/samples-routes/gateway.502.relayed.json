@@ -1,0 +1,12 @@
+{
+  "status": 502,
+  "headers": {
+    "content-type": "text/plain",
+    "x-upstream": "front",
+    "retry-after": null
+  },
+  "body": {
+    "chars": 48,
+    "starts": "the proxy in front of the model server fell over"
+  }
+}

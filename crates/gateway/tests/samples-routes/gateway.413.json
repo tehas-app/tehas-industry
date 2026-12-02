@@ -1,0 +1,14 @@
+{
+  "status": 413,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "request too large or cut off",
+      "type": "gateway"
+    }
+  }
+}
