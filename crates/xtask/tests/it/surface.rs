@@ -575,6 +575,45 @@ fn route_table_registrations_are_read() {
     );
 }
 
+/// The landing shapes and the workshop's own dispatcher are internal:
+/// neither source lists a public route. A public route or a public entry
+/// added to either source breaks this pin (#2090).
+#[test]
+fn the_landing_and_handle_sources_list_no_public_routes() {
+    let root = root();
+    let mut checked = 0;
+    for r in xtask::surface::ROUTES
+        .iter()
+        .filter(|r| r.func == "landing_router" || r.func == "handle")
+    {
+        let code = xtask::surface::code::Code::load(&root, &[r.file]).unwrap();
+        let found = xtask::surface::routes::routes(&code, r.file, r.func, r.prefix)
+            .unwrap_or_else(|e| panic!("{}: {e}", r.func));
+        assert!(!found.is_empty(), "{} reads no routes", r.func);
+        let public: Vec<&String> = found
+            .iter()
+            .filter(|route| {
+                r.public
+                    .is_none_or(|list| list.iter().any(|p| glob(p, route)))
+            })
+            .collect();
+        assert!(
+            public.is_empty(),
+            "{}: {} of {} routes are public: {public:?}",
+            r.func,
+            public.len(),
+            found.len()
+        );
+        assert!(
+            r.public.is_none_or(<[_]>::is_empty),
+            "{}: its public list is not empty",
+            r.func
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 2, "both sources stay in the table");
+}
+
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
     use xtask::surface::factory_api::{MODULES, lines};
