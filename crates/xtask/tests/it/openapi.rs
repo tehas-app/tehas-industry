@@ -203,8 +203,7 @@ fn a_line_the_scan_cannot_classify_is_reported() {
 #[test]
 fn path_keys_count_the_document_against_the_table() {
     let table = reader_routes();
-    let table_paths: BTreeSet<&str> =
-        table.iter().map(|r| r.split_once(' ').unwrap().1).collect();
+    let table_paths: BTreeSet<&str> = table.iter().map(|r| r.split_once(' ').unwrap().1).collect();
     let got = doc_scan(&doc_text());
     assert_eq!(
         got.path_keys,
