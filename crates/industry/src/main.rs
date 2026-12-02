@@ -1567,8 +1567,10 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
         &s,
         repo,
         secrets,
-        industry::version(),
-        industry::COMPATIBLE_OBEYA,
+        service_containers::obeya::Pair {
+            industry_version: industry::version(),
+            obeya_pin: industry::COMPATIBLE_OBEYA,
+        },
         &mut say,
     ) {
         Ok(()) => {

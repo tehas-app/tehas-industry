@@ -391,8 +391,10 @@ fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
         &w.settings(),
         &w.repo,
         &w.secrets,
-        INDUSTRY_VERSION,
-        obeya_pin,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            obeya_pin,
+        },
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -692,8 +694,10 @@ fn a_bad_setting_stops_create_before_any_machine() {
         &loaded,
         &w.repo,
         &w.secrets,
-        INDUSTRY_VERSION,
-        TAG,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            obeya_pin: TAG,
+        },
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
@@ -880,8 +884,10 @@ fn the_config_has_the_specs_names_and_no_more() {
         &w.settings(),
         &w.repo,
         &w.secrets,
-        "9.8.7",
-        TAG,
+        obeya::Pair {
+            industry_version: "9.8.7",
+            obeya_pin: TAG,
+        },
         &mut |_: &str| {},
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
