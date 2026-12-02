@@ -1104,12 +1104,27 @@ fn chat_router() -> Router<Arc<App>> {
 /// gate's source said.
 fn auth_router() -> Router<Arc<App>> {
     Router::new()
-        .route("/auth/take", get(h_take).fallback(h_auth_other))
+        .route(
+            "/auth/take",
+            get(h_take).head(h_auth_other).fallback(h_auth_other),
+        )
         .route("/auth/signout", post(h_signout).fallback(h_auth_other))
-        .route("/auth/frame", get(h_frame).fallback(h_auth_other))
-        .route("/auth/pass", get(h_pass).fallback(h_auth_other))
-        .route("/auth/signin", get(h_signin).fallback(h_auth_other))
-        .route("/auth/callback", get(h_callback).fallback(h_auth_other))
+        .route(
+            "/auth/frame",
+            get(h_frame).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/pass",
+            get(h_pass).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/signin",
+            get(h_signin).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/callback",
+            get(h_callback).head(h_auth_other).fallback(h_auth_other),
+        )
         .route("/auth", any(h_auth_other))
         .route("/auth/{*rest}", any(h_auth_other))
 }
@@ -2398,8 +2413,10 @@ impl App {
         }
         // The sign-in's routes: `auth_router` answers the registered arms,
         // and every other `/auth` spelling and method reaches its fallback
-        // and the tail below.
-        if path == "/auth" || path.starts_with("/auth/") {
+        // and the tail below. The bare `/auth/` matches no arm (matchit's
+        // `{*rest}` does not take an empty rest), so it goes through the
+        // gate, as it did before the move (read 2 of #2179).
+        if path == "/auth" || (path.starts_with("/auth/") && path.len() > "/auth/".len()) {
             return None;
         }
         self.gate_tail(auth, &site, path, req.headers())

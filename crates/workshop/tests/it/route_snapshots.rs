@@ -1698,7 +1698,14 @@ fn cases() -> Vec<Case> {
         // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
         // page signed out: what the old gate's fall-through answered
         // (read 2 of #2179).
-        case("landing take head", "HEAD", INDUSTRY, "/auth/take", &[], None),
+        case(
+            "landing take head",
+            "HEAD",
+            INDUSTRY,
+            "/auth/take",
+            &[],
+            None,
+        ),
         case("chat take head", "HEAD", CHAT, "/auth/take", &[], None),
         case("host take head", "HEAD", HOST_SITE, "/auth/take", &[], None),
         case(
@@ -1730,7 +1737,14 @@ fn cases() -> Vec<Case> {
         case("chat auth slash", "GET", CHAT, "/auth/", &[], None),
         case("host auth slash", "GET", HOST_SITE, "/auth/", &[], None),
         case("landing auth root", "GET", INDUSTRY, "/auth", &[], None),
-        case("landing signin get", "GET", INDUSTRY, "/auth/signin", &[], None),
+        case(
+            "landing signin get",
+            "GET",
+            INDUSTRY,
+            "/auth/signin",
+            &[],
+            None,
+        ),
     ];
     for (m, rest, body) in [
         ("GET", "tickets", None),
