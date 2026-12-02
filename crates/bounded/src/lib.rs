@@ -441,7 +441,11 @@ fn reader<R: Read + Send + 'static>(pipe: Option<R>) -> Pipe {
 /// says so when the answer passed the cap, and stops reading. What keeps
 /// coming after that is the child's own business, and its end belongs to
 /// the watch loop.
-fn reader_capped<R: Read + Send + 'static>(pipe: Option<R>, cap: usize, past: Arc<AtomicBool>) -> Pipe {
+fn reader_capped<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    cap: usize,
+    past: Arc<AtomicBool>,
+) -> Pipe {
     let bytes: Arc<Mutex<Vec<u8>>> = Arc::default();
     let error: Arc<Mutex<Option<io::Error>>> = Arc::default();
     let (b, e) = (Arc::clone(&bytes), Arc::clone(&error));
