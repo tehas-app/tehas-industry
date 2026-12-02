@@ -1574,7 +1574,7 @@ fn assigns_name(e: &Expr, name: &str) -> bool {
 fn call_writes_pool(c: &syn::ExprCall) -> bool {
     let borrow_pool = |a: &Expr| {
         matches!(a, Expr::Reference(r)
-            if r.mut_token.is_some() && assigns_name(&r.expr, "pool"))
+            if r.mutability.is_some() && assigns_name(&r.expr, "pool"))
     };
     if path_ends_with(&c.func, &["mem", "replace"]) {
         return c.args.first().is_some_and(borrow_pool);
