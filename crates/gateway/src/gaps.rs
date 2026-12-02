@@ -277,9 +277,10 @@ pub(crate) fn append(records: &Path, event: &Event) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Make the gaps file beside `records`, and its lock file, 0600, where they
-/// are missing, so a first gap only appends. The gateway does this before
-/// it listens and refuses to start when it cannot.
+/// Make the gaps file beside `records`, with the mode the umask gives, and
+/// its lock file, 0600, where they are missing, so a first gap only
+/// appends. The gateway does this before it listens and refuses to start
+/// when it cannot. Nothing else makes the lock file.
 pub fn prepare_gaps(records: &Path) -> Result<(), String> {
     let path = path(records);
     std::fs::OpenOptions::new()

@@ -1011,8 +1011,9 @@ it once every held record is written. A gap closed with none lost holds
 nothing. One a stop or a crash left open is closed when the gateway starts
 again, and the message says `(those held when the gateway stopped)`, or
 `(<n> and those held when the gateway stopped)` when it had counted some
-lost: how many were lost is not known. The gateway makes `gaps.jsonl` and
-its lock file `gaps.jsonl.lock` (0600) when it starts, and does not start
+lost: how many were lost is not known. The gateway makes `gaps.jsonl`,
+with the mode its umask gives, and its lock file `gaps.jsonl.lock`, 0600,
+when it starts, and does not start
 when it cannot (`records: cannot make ...`, exit 78), so a first gap only
 appends. Only the gateway makes the lock file: the loop and `usage
 reconcile` open it read only, so a reconcile run as root leaves none the
