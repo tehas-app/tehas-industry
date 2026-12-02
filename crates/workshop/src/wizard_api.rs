@@ -370,7 +370,9 @@ fn is_draft(s: &str) -> bool {
 }
 
 /// The answer to a wizard route past the key and the session, none when the
-/// route is not one of these.
+/// route is not one of these. A POST `body` arrives read by web.rs's
+/// `read_body(` gate, which answers 413; the doors here say the rest with
+/// their own numbers.
 pub async fn serve(
     env: &Env<'_>,
     method: &Method,
