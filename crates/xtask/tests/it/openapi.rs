@@ -1283,6 +1283,48 @@ fn a_borrowed_gate_must_be_called_by_the_door_itself() {
     );
 }
 
+/// The `SHARED` list carries weight: each pair answers some documented
+/// fault on its own, through the gate it names, where the owning text
+/// and the `NAMED` table answer nothing without it. A pair that answers
+/// no documented fault is decorative: take it out of the list, or give
+/// the pair a door that needs it (#2231).
+#[test]
+fn every_shared_gate_carries_weight() {
+    let ops = doc_ops(&doc_text());
+    let owners = route_owners();
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_of = |file: &str| {
+        texts
+            .entry(file.to_owned())
+            .or_insert_with(|| {
+                let raw = std::fs::read_to_string(root().join(file)).unwrap();
+                code_only(&raw)
+            })
+            .clone()
+    };
+    for (token, gate_file, gate) in SHARED.iter() {
+        let load_bearing = ops.iter().any(|(route, op)| {
+            owners.get(route).is_some_and(|own| {
+                op.statuses
+                    .iter()
+                    .filter(|m| **m >= 400 && !AT_INTERFACE.contains(&(route.as_str(), **m)))
+                    .any(|n| {
+                        let through = own.iter().any(|(file, func)| {
+                            fn_texts(&file_of(file), func).iter().any(|b| b.contains(token))
+                                && answers(&file_of(gate_file), gate_file, gate, *n)
+                        });
+                        let without = answer_of(route, *n, own, &NAMED, &[], &mut file_of);
+                        through && !without
+                    })
+            })
+        });
+        assert!(
+            load_bearing,
+            "the shared pair ({token}, {gate_file}, {gate}) answers no documented fault on its own: it is decorative",
+        );
+    }
+}
+
 /// The faults this test does not read because one hop stands in the
 /// way: the wizard's and Obeya's POST doors and the messages door
 /// answer 413 in the gate of `web.rs` that reads their body, a hop the
