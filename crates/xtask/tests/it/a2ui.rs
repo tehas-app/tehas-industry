@@ -1044,3 +1044,18 @@ fn invented_things_are_refused() {
         }
     }
 }
+
+/// The factory's catalog document, bytes through the reader's own
+/// parser: the same bytes the workshop checks the stream against parse
+/// in a2ui, and the reader reports the id the document gives itself
+/// (#2189).
+#[test]
+fn the_reader_parses_the_factory_s_catalog_document() {
+    let text = read(CATALOG);
+    let catalog = a2ui::Catalog::parse(&text).expect("a2ui parses the factory's catalog");
+    assert_eq!(
+        catalog.catalog_id(),
+        read_json(CATALOG)["catalogId"].as_str(),
+        "the reader's catalog reports the document's own id",
+    );
+}

@@ -21,7 +21,7 @@ use tehas_ports::{AccountKind, At, CloseReason, Site, Standing, Write};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::App;
+use workshop::web::{App, BODY_MAX};
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::session::Sink;
@@ -29,7 +29,7 @@ use workshop_sync::board::Known;
 use workshop_sync::store::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
-use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO};
+use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO, padded};
 
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -395,6 +395,38 @@ async fn the_token_route_needs_a_person_s_session() {
         assert!(v.get("token").is_none());
     }
     assert!(r.gh.calls().is_empty(), "{:?}", r.gh.calls());
+}
+
+/// The size gate of web.rs stands before all three POST doors: a body
+/// past the cap answers 413 before it is parsed, and the cap itself
+/// passes. The cap is read from its owner, `BODY_MAX`, not copied, and
+/// each body is padded to exactly its byte count, so the pair pins the
+/// boundary rather than a body comfortably past it. The document's 413
+/// for these doors answers here, in the running App, where the route
+/// reader cannot follow the hop (#2197).
+#[tokio::test]
+async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
+    let r = rig().await;
+    let doors = [
+        (
+            "/wizard/change",
+            json!({"factory": FACTORY, "number": 7, "title": "t"}),
+        ),
+        (
+            "/wizard/file",
+            json!({"factory": FACTORY, "draft": "d", "title": "t"}),
+        ),
+        ("/wizard/withdraw", json!({"factory": FACTORY, "number": 7})),
+    ];
+    for (path, base) in doors {
+        let (status, v) = r
+            .call("POST", path, Some(padded(base.clone(), BODY_MAX + 1)))
+            .await;
+        assert_eq!(status, 413, "{path}: {v}");
+        assert_eq!(v["error"], "the request is too big", "{path}");
+        let (status, v) = r.call("POST", path, Some(padded(base, BODY_MAX))).await;
+        assert_ne!(status, 413, "{path}: the cap itself passes: {v}");
+    }
 }
 
 #[tokio::test]

@@ -165,3 +165,19 @@ fn the_text_status_says_the_view_lists() {
     let text = industry_loop::status::render(&view, view.at, None);
     assert!(!text.contains("view lists:"), "an empty list spoke: {text}");
 }
+
+/// The records sample read from its bytes as the loop left them: the
+/// snapshot the loop keeps types itself from the bytes up, the usage
+/// block is the records' own and not the snapshot's way, and every kept
+/// field comes out as it went in (#2189).
+#[test]
+fn the_records_bytes_read_up_to_a_snapshot() {
+    let snapshot: Snapshot =
+        serde_json::from_slice(RECORDS.as_bytes()).expect("the records bytes read as a snapshot");
+    let mut kept = json(RECORDS);
+    let o = kept.as_object_mut().unwrap();
+    for outside in ["api", "skill_repos", "view_lists", "usage"] {
+        assert!(o.remove(outside).is_some(), "the records carry {outside}");
+    }
+    assert_eq!(serde_json::to_value(&snapshot).unwrap(), kept);
+}
