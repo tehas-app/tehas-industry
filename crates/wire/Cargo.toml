@@ -17,7 +17,7 @@ tehas-ports.workspace = true
 # The one hides check reads Unicode's format characters (Cf) from the
 # tables, so the check is the category, not a hand list. Already built:
 # jsonschema pulls it.
-unicode-general-category = "1.1.0"
+unicode-general-category.workspace = true
 
 [dev-dependencies]
 # The event-names test reads architecture.toml's pattern and matches it.
