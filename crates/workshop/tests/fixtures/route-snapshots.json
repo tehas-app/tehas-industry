@@ -2861,5 +2861,85 @@
    ]
   ],
   "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site obeya ticket percent digits",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket bad percent",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "factory site ticket double slash",
+  "status": 303,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "location",
+    "http://acme-web-host.example.org/ticket/42"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": ""
  }
 ]
