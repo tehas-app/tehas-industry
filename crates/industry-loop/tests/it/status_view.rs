@@ -132,3 +132,33 @@ fn the_two_schemas_hold_one_view_shape() {
         );
     }
 }
+
+/// The text status says the parts' view lists too: one line per entry,
+/// the views it keeps, the second of the last good read, and the fault
+/// while it lasts. An empty list is nothing said: a workshop that kept
+/// no lists prints no heading.
+#[test]
+fn the_text_status_says_the_view_lists() {
+    let (snapshot, repos, _) = snapshot_of_sample();
+    let mut view = View::new(snapshot, repos);
+    let kept = serde_json::from_value::<wire::view_list::Entry>(
+        json(SAMPLE)["view_lists"][0].clone(),
+    )
+    .expect("the sample entry reads");
+    let (part, n) = (kept.part.clone(), kept.views.len());
+    view.view_lists = vec![kept, wire::view_list::unreadable()];
+    let text = industry_loop::status::render(&view, view.at, None);
+    assert!(text.contains("view lists:"), "{text}");
+    let held = if n == 1 { "1 view".to_owned() } else { format!("{n} views") };
+    assert!(
+        text.contains(&format!("  {part}: {held}, last read ")),
+        "{text}"
+    );
+    assert!(
+        text.contains("  workshop: no views, unreadable"),
+        "the fault entry said nothing: {text}"
+    );
+    view.view_lists = Vec::new();
+    let text = industry_loop::status::render(&view, view.at, None);
+    assert!(!text.contains("view lists:"), "an empty list spoke: {text}");
+}
