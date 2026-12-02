@@ -331,8 +331,9 @@ fn a_read_past_the_byte_cap_is_refused_and_a_whole_one_kept() {
 }
 
 /// The byte cap holds the error stream too: a cat that answers a megabyte
-/// and a byte on standard error and nothing on standard out is refused as
-/// a run that does not read, with the end that ran past named.
+/// and a byte on standard error and nothing on standard out is stopped at
+/// the cap, which ends it with a signal, and is refused as a run that does
+/// not read, with the end that ran past named.
 #[test]
 fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
     let m = IncusMachines::new(Replay::new(&[Sample {
@@ -346,7 +347,7 @@ fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
             "/etc/noisy".into(),
         ],
         stdin_len: None,
-        status: Some(0),
+        status: None,
         stdout: String::new(),
         stderr: "e".repeat(1024 * 1024 + 1),
         ms: 0,
@@ -356,6 +357,39 @@ fn a_read_whose_error_goes_past_the_byte_cap_is_refused() {
     let e = m
         .read(&factory("own"), &GuestPath::new("/etc/noisy").unwrap())
         .expect_err("a megabyte and a byte of error is no file");
+    assert!(
+        matches!(e, Fault::Unread { .. }) && e.to_string().contains("standard error"),
+        "{e:?}"
+    );
+    no_misses(&m);
+}
+
+/// The end that ran past is named however the error reads: a guest stopped
+/// with a short first line and a megabyte behind it says standard error,
+/// as one with a long first line does.
+#[test]
+fn a_read_whose_error_runs_past_the_cap_behind_a_short_first_line_is_refused() {
+    let m = IncusMachines::new(Replay::new(&[Sample {
+        from: "written for the error end name".to_owned(),
+        argv: vec![
+            "incus".into(),
+            "exec".into(),
+            "own".into(),
+            "--".into(),
+            "cat".into(),
+            "/etc/two-faced".into(),
+        ],
+        stdin_len: None,
+        status: None,
+        stdout: String::new(),
+        stderr: format!("{}\n{}", "a word", "e".repeat(1024 * 1024 + 1)),
+        ms: 0,
+        timeout: false,
+        spawn: None,
+    }]));
+    let e = m
+        .read(&factory("own"), &GuestPath::new("/etc/two-faced").unwrap())
+        .expect_err("a megabyte of error behind a short line is no file");
     assert!(
         matches!(e, Fault::Unread { .. }) && e.to_string().contains("standard error"),
         "{e:?}"

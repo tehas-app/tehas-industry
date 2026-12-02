@@ -251,6 +251,16 @@ mod replay {
                 stderr,
             })
         }
+
+        fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+            // As the runner of today keeps a capped answer: standard out
+            // whole, standard error cut to its first line. The sample holds
+            // the stream the guest wrote, as a recording of one does.
+            let _ = cap;
+            let mut out = self.call(line, None, How::Ask)?;
+            out.stderr = crate::backend::first_line(out.stderr.as_bytes());
+            Ok(out)
+        }
     }
 }
 
