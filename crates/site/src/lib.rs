@@ -42,6 +42,39 @@ pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
     json(status, &json!({ "error": why }))
 }
 
+/// The one error shape, RFC 9457: `{"type", "title", "status"}` as
+/// `application/problem+json`. `kind` names the refusal, the type being
+/// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence. The
+/// sentence is kept under `error` too while the readers move to `title`
+/// (#2093); dropping it is the contraction. For a route a program reads:
+/// a page a person reads keeps its own answer.
+pub fn problem(status: StatusCode, kind: &str, title: &str) -> Response<Full<Bytes>> {
+    problem_with(status, kind, title, &[])
+}
+
+/// [`problem`] with extension members beside the named ones, as the
+/// wizard's `sign_in` and `version` (#2093). A named member is never
+/// shadowed by an extension.
+pub fn problem_with(
+    status: StatusCode,
+    kind: &str,
+    title: &str,
+    extra: &[(&str, Value)],
+) -> Response<Full<Bytes>> {
+    let mut body = json!({
+        "type": format!("urn:tehas:industry:{kind}"),
+        "title": title,
+        "status": status.as_u16(),
+        "error": title,
+    });
+    if let Some(map) = body.as_object_mut() {
+        for (name, value) in extra {
+            map.entry(*name).or_insert_with(|| value.clone());
+        }
+    }
+    reply(status, "application/problem+json", body.to_string())
+}
+
 /// A plain 404, for a page or a call alike: a client goes by the status.
 pub fn not_found() -> Response<Full<Bytes>> {
     reply(

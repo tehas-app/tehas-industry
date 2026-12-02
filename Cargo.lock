@@ -2038,6 +2038,7 @@ dependencies = [
  "hyper",
  "ring",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

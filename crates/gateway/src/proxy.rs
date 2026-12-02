@@ -155,7 +155,9 @@ impl Gateway {
 fn static_router() -> Router<Arc<Gateway>> {
     Router::new()
         .route("/{pool}/v1/{*rest}", any(h_forward))
-        .fallback(|| async { refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path") })
+        .fallback(|| async {
+            refuse_problem(StatusCode::NOT_FOUND, "not-a-pool-path", "not a pool's /v1 path")
+        })
 }
 
 /// One request on a pool's `/v1` path: the pool, the caller's key, then
@@ -421,7 +423,8 @@ fn unsendable(pool: &str, server: &Server) {
     );
 }
 
-/// The gateway's own answers, in the shape model servers use.
+/// The gateway's own answers under a pool's `/v1` path, in the shape
+/// model servers use: model clients and SDKs read it (#2093).
 fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
     Response::builder()
@@ -429,6 +432,13 @@ fn refuse(status: StatusCode, message: &str) -> Response<Out> {
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::new(Full::new(Bytes::from(body))))
         .expect("a valid response")
+}
+
+/// The one answer that is not part of a pool's model API: the path no
+/// route takes is a call to a program, so it answers the one error
+/// shape (#2093).
+fn refuse_problem(status: StatusCode, kind: &str, title: &str) -> Response<Out> {
+    site::problem(status, kind, title).map(axum::body::Body::new)
 }
 
 #[cfg(test)]

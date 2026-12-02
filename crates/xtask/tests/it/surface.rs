@@ -91,6 +91,7 @@ fn the_list_holds_every_kind() {
         "field",
         "file",
         "flag",
+        "gateway-content-type",
         "gateway-header",
         "gateway-passthrough",
         "gateway-route",

@@ -722,6 +722,8 @@ flag industry wizard create --secrets
 flag industry workshop create --repo
 flag industry workshop create --secrets
 flag industry workshop create --skills
+gateway-content-type application/json
+gateway-content-type application/problem+json
 gateway-header authorization
 gateway-header x-tehas-issue
 gateway-passthrough model-status
