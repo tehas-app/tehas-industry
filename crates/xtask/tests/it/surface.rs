@@ -897,6 +897,109 @@ fn the_authorization_entry_goes_when_the_pools_lookup_key_is_not_the_named_pool(
     );
 }
 
+/// A reassignment through a parenthesized place, `(pool) = x`, replaces
+/// what the one binding looked up just as a plain one does. The place is
+/// still the name `pool`, only wrapped (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_assigned_in_parentheses() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    (pool) = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is assigned in parentheses: {all:?}"
+    );
+}
+
+/// A call that writes through a mutable borrow replaces what the one
+/// binding looked up: `mem::replace(&mut pool, x)` puts another value in
+/// `pool`, so the guard stands on a name the source no longer reads from
+/// the pools map (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_replaced_by_a_call() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    mem::replace(&mut pool, gw.fallback());
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is replaced by a call: {all:?}"
+    );
+}
+
+/// `mem::swap(&mut pool, &mut other)` writes through a mutable borrow of
+/// the same name, so it replaces the binding like an assignment (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_swapped_by_a_call() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let mut other = gw.fallback();
+    mem::swap(&mut pool, &mut other);
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is swapped by a call: {all:?}"
+    );
+}
+
 /// An arm whose body carries a value-bearing labelled `break` before
 /// its top-level refusal forwards a caller out of the arm: the refusal
 /// is not the arm's own answer on that path, so the arm is an accepting
