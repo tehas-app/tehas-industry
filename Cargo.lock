@@ -2327,6 +2327,7 @@ dependencies = [
  "testing",
  "ticket-text",
  "tokio",
+ "tower-service",
  "wire",
 ]
 
