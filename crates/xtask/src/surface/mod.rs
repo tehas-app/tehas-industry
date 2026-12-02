@@ -1452,16 +1452,12 @@ fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
     struct Assigned(usize);
     impl<'a> Visit<'a> for Assigned {
         fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+            // syn parses augmented assignment here too, its operator
+            // carried on the node.
             if assigns_name(&a.left, "pool") {
                 self.0 += 1;
             }
             syn::visit::visit_expr_assign(self, a);
-        }
-        fn visit_expr_assign_op(&mut self, a: &'a syn::ExprAssignOp) {
-            if assigns_name(&a.left, "pool") {
-                self.0 += 1;
-            }
-            syn::visit::visit_expr_assign_op(self, a);
         }
     }
     let mut v = Assigned(0);
