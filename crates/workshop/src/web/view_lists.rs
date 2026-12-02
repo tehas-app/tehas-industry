@@ -379,6 +379,7 @@ async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::asker;
     use hyper_util::rt::TokioIo;
     use std::net::SocketAddr;
     use tokio::net::TcpListener;
@@ -456,10 +457,6 @@ mod tests {
             "test-key".to_owned(),
         )
         .with_door(door)
-    }
-
-    fn asker() -> Asker {
-        Client::builder(TokioExecutor::new()).build(net::https())
     }
 
     #[tokio::test]

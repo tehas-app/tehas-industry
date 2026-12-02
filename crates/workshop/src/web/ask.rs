@@ -24,7 +24,8 @@ use super::lock;
 pub(crate) type Asker = Client<net::Https, Full<Bytes>>;
 
 /// The one name of the key header, so the polls and the door read of
-/// [`crate::web`] share it ([`ObeyaAccess::key`]).
+/// [`crate::web`] will share it: the read still has its own literal, and
+/// the UI layer's work on that file takes it ([`ObeyaAccess::key`]).
 const OBEYA_KEY_HEADER: &str = "x-industry-obeya";
 
 /// How an ask itself went, before any poll reads the body. Every way the
