@@ -335,11 +335,11 @@ impl Rig {
     /// `%OBEYA` and `%OBEYA2` stand for the rig's own sign-in and frame
     /// sessions, `%OUT` and `%OUT2` for the sign-out persons' landing
     /// sessions, `%HOST` and `%HOST3` for its host site's sessions,
-    /// `%HOSTNONCE` and `%CHATNONCE` for a hand-off's nonce cookie,
-    /// `%PASS` for the nonce cookie of the kept sign-in. `%ETAG:<path>`
-    /// stands for the entity tag that asset answers with. A path or body
-    /// naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE`, `%OBEYACODE` or
-    /// `%STATE` carries a one-use value kept for its case alone.
+    /// `%HOSTNONCE` and `%CHATNONCE` for a hand-off's nonce cookie.
+    /// `%ETAG:<path>` stands for the entity tag that asset answers with.
+    /// A path or body naming `%HOSTCODE`, `%CHATCODE`, `%WIZCODE`,
+    /// `%OBEYACODE`, `%STATE` or `%STATE2` carries a one-use value kept
+    /// for its case alone.
     async fn send(&self, c: &Case) -> Response<Incoming> {
         let stream = TcpStream::connect(self.addr).await.unwrap();
         let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -395,8 +395,10 @@ impl Rig {
             .replace("%CHATCODE", &self.chat_code)
             .replace("%WIZCODE", &self.wiz_code)
             .replace("%OBEYACODE", &self.obeya_code)
-            .replace("%STATE", &self.pass_state)
+            // `%STATE2` first: `%STATE` is its prefix, and the shorter
+            // name must not eat the longer one's marker.
             .replace("%STATE2", &self.pass_state_out)
+            .replace("%STATE", &self.pass_state)
     }
 }
 
@@ -821,19 +823,24 @@ fn defuse_state(v: &str) -> String {
 /// asset hash in a path or a short or mixed-case code, stays recorded in
 /// full.
 fn defuse_code(v: &str) -> String {
-    match v.find("code=") {
+    // The parameter by name: `?code=` or `&code=`, never letters that
+    // merely carry those bytes inside another name.
+    let at = match (v.find("?code="), v.find("&code=")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    match at {
         Some(at) => {
-            let token = v[at + "code=".len()..].split('&').next().unwrap_or("");
+            let start = at + "?code=".len();
+            let token = v[start..].split('&').next().unwrap_or("");
             if token.len() == 64
                 && token
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             {
-                format!(
-                    "{}code=<id>{}",
-                    &v[..at],
-                    &v[at + "code=".len() + token.len()..]
-                )
+                format!("{}code=<id>{}", &v[..at + 1], &v[start + token.len()..])
             } else {
                 v.to_owned()
             }
@@ -849,11 +856,20 @@ fn a_location_masks_only_the_one_use_hand_off_code() {
         defuse_code(&format!("{HOST_ORIGIN}/auth/take?code={code}&next=/x")),
         format!("{HOST_ORIGIN}/auth/take?code=<id>&next=/x")
     );
-    // Stable hex is not a hand-off code: the same shape in a path, and a
-    // short or mixed-case code=, stay recorded in full.
+    // The parameter by name, and the one-use shape only: stable hex in a
+    // path, the same shape inside another parameter's name, and a short
+    // or mixed-case code=, all stay recorded in full.
     assert_eq!(
         defuse_code(&format!("{HOST_ORIGIN}/assets/chat-{code}.css")),
         format!("{HOST_ORIGIN}/assets/chat-{code}.css")
+    );
+    assert_eq!(
+        defuse_code(&format!("{HOST_ORIGIN}/p?xcode={code}")),
+        format!("{HOST_ORIGIN}/p?xcode={code}")
+    );
+    assert_eq!(
+        defuse_code(&format!("{HOST_ORIGIN}/auth/take?next=/x&code={code}")),
+        format!("{HOST_ORIGIN}/auth/take?next=/x&code=<id>")
     );
     assert_eq!(defuse_code("/auth/take?code=bad"), "/auth/take?code=bad");
     assert_eq!(
@@ -1085,7 +1101,7 @@ fn cases() -> Vec<Case> {
             Some(json!({"text": "hello"})),
         ),
         case(
-            "chat message answer",
+            "chat message answer no key",
             "GET",
             CHAT,
             "/api/acme-web/messages/gone",
