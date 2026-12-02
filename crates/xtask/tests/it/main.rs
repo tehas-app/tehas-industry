@@ -4,6 +4,7 @@
 
 mod a2ui;
 mod config_check;
+mod openapi;
 mod quick;
 mod renamed;
 mod retired;

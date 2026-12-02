@@ -27,7 +27,7 @@ site = { path = "../site" }
 # nothing, the registry is built from the files on disk and `.offline()`
 # refuses any retrieval.
 jsonschema = { version = "0.64.0", default-features = false }
-testing = { path = "../testing" }
+testing = { path = "../testing", features = ["schema"] }
 
 [lints]
 workspace = true
