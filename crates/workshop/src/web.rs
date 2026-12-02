@@ -21,8 +21,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::{Path as AxumPath, Request as AxumRequest, State};
+use axum::http::request::Parts;
+use axum::routing::any;
 use bytes::Bytes;
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
@@ -34,6 +37,7 @@ use serde_json::{Value, json};
 use tehas_ports::WorkItem;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
+use tower_service::Service;
 
 use crate::achievements_panel;
 use crate::fragment;
@@ -93,7 +97,10 @@ pub const TAIL_MAX: u32 = 10_000;
 /// How often an open stream checks who has control and keeps itself open.
 const STREAM_TICK: Duration = Duration::from_secs(15);
 
-type Out = BoxBody<Bytes, Infallible>;
+/// The body every arm answers with: axum's boxed body, which is what the
+/// route table answers with too, so an answer passes through it unchanged
+/// (#2090). No arm can fail to answer.
+type Out = axum::body::Body;
 
 /// Line `seq` as the chat page takes it. What millwright, the
 /// administrator or a sender wrote is Markdown, so it comes as `html` too,
@@ -288,6 +295,13 @@ pub struct App {
     /// What the App keeps between requests, and the channels its streams
     /// hear on.
     board: Board,
+    /// The route tables the sites answer from (#2090), built once on the
+    /// first ask. The chat and landing sites ask theirs for health and the
+    /// files the pages load, a host site asks its own for the ticket page's
+    /// files, a factory site asks its own for its three answers.
+    site_router: OnceLock<Router<Arc<App>>>,
+    host_router: OnceLock<Router<Arc<App>>>,
+    factory_router: OnceLock<Router<Arc<App>>>,
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
@@ -553,7 +567,7 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
 /// `r` with the workshop's headers: checked before each use, never sniffed.
 /// The reply's shape is site's.
 fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
-    let mut r = r.map(BodyExt::boxed);
+    let mut r = r.map(axum::body::Body::new);
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r.headers_mut().insert(
@@ -654,7 +668,7 @@ fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Respons
     let (mut parts, _) = r.into_parts();
     parts.status = StatusCode::NOT_MODIFIED;
     parts.headers.remove(header::CONTENT_TYPE);
-    Response::from_parts(parts, Full::new(Bytes::new()).boxed())
+    Response::from_parts(parts, axum::body::Body::empty())
 }
 
 /// `s` as a JavaScript string, with nothing that could end the script.
@@ -867,6 +881,111 @@ impl workshop_sync::watch::Hub for App {
     }
 }
 
+/// The factory a factory site's door named, put on the request for the
+/// route table. Never read from the wire (#2090).
+#[derive(Clone)]
+struct FactorySite(String);
+
+/// Whether `n` is a ticket number: digits, and at least one.
+fn digits(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The chat and landing sites' table: health and the files the pages load
+/// (#2090, steps 1-2). Everything else stays on the dispatcher until its
+/// own step. The door asks it only for these paths; its arms check the
+/// method again, as every arm does.
+fn site_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/health", any(h_health))
+        .fallback(h_asset)
+}
+
+/// A host site's table: the ticket page's files, which need no session
+/// (#2090). The door asks it only for a file `pages::ticket_asset` knows,
+/// and the fallback reads it there again.
+fn host_router() -> Router<Arc<App>> {
+    Router::new().fallback(h_ticket_asset)
+}
+
+/// A factory site's table: its three answers, none of which reads or sets
+/// a session (#816, #2090). Which factory the site is rides the request's
+/// extensions, set at the door.
+fn factory_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/host/bridge.json", any(h_bridge))
+        .route("/host/obeya/ticket/{n}", any(h_obeya_link))
+        .route("/host/ticket/{n}", any(h_host_link))
+        .fallback(|| async { not_found() })
+}
+
+async fn h_health(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
+}
+
+async fn h_asset(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    let path = req.uri().path();
+    match pages::asset(path) {
+        Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
+        None => not_found(),
+    }
+}
+
+async fn h_ticket_asset(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    let path = req.uri().path();
+    match pages::ticket_asset(path) {
+        Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
+        None => not_found(),
+    }
+}
+
+async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    match req.extensions().get::<FactorySite>() {
+        Some(FactorySite(f)) => app.bridge_json(f),
+        None => not_found(),
+    }
+}
+
+async fn h_obeya_link(
+    State(app): State<Arc<App>>,
+    AxumPath(n): AxumPath<String>,
+    parts: Parts,
+) -> Response<Out> {
+    if parts.method != Method::GET {
+        return not_found();
+    }
+    match parts.extensions.get::<FactorySite>() {
+        Some(FactorySite(f)) => app.obeya_ticket_link(f, &n),
+        None => not_found(),
+    }
+}
+
+async fn h_host_link(
+    State(app): State<Arc<App>>,
+    AxumPath(n): AxumPath<String>,
+    parts: Parts,
+) -> Response<Out> {
+    if parts.method != Method::GET {
+        return not_found();
+    }
+    match parts.extensions.get::<FactorySite>() {
+        Some(FactorySite(f)) => app.host_ticket_link(f, &n),
+        None => not_found(),
+    }
+}
+
 impl App {
     /// What the App keeps between requests, and the channels its streams
     /// hear on: the passes write it and the routes read it.
@@ -890,6 +1009,9 @@ impl App {
         Arc::new(App {
             store,
             board: Board::new(notify, tabs, book),
+            site_router: OnceLock::new(),
+            host_router: OnceLock::new(),
+            factory_router: OnceLock::new(),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
@@ -2214,6 +2336,47 @@ impl App {
         Some(true)
     }
 
+    /// The factory site's GETs, answered from the route table (#2090).
+    /// `f` rides the request's extensions, set here and never from the
+    /// wire.
+    async fn ask_factory(self: Arc<Self>, req: Request<Incoming>, f: &str) -> Response<Out> {
+        let (mut parts, body) = req.into_parts();
+        parts.extensions.insert(FactorySite(f.to_owned()));
+        self.ask(&self.factory_router, factory_router, parts, body)
+            .await
+    }
+
+    /// A host site's ticket page files, from the route table (#2090).
+    async fn ask_host(self: Arc<Self>, req: Request<Incoming>) -> Response<Out> {
+        let (parts, body) = req.into_parts();
+        self.ask(&self.host_router, host_router, parts, body).await
+    }
+
+    /// Health and the page files of the chat and landing sites, from the
+    /// route table (#2090).
+    async fn ask_site(self: Arc<Self>, req: Request<Incoming>) -> Response<Out> {
+        let (parts, body) = req.into_parts();
+        self.ask(&self.site_router, site_router, parts, body).await
+    }
+
+    /// One ask of one table, built once on the first ask: the table's
+    /// answer is the whole reply, and no table can fail to answer
+    /// (#2090, as the wizard and the gateway do it).
+    async fn ask(
+        self: &Arc<Self>,
+        cell: &OnceLock<Router<Arc<App>>>,
+        build: fn() -> Router<Arc<App>>,
+        parts: Parts,
+        body: Incoming,
+    ) -> Response<Out> {
+        let mut svc = cell.get_or_init(build).clone().with_state(Arc::clone(self));
+        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
+        match svc.call(areq).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        }
+    }
+
     async fn handle(
         self: Arc<Self>,
         req: Request<Incoming>,
@@ -2240,12 +2403,29 @@ impl App {
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
         if let Site::Factory(f) = &site {
+            // The route table answers the site's GETs; every other method
+            // keeps the old path, and the table's fallback is the 404 the
+            // dispatcher would answer anyway (#2090).
+            if method == Method::GET {
+                return Ok(self.ask_factory(req, f).await);
+            }
             return Ok(self.factory_site(f, &method, &path));
         }
         if let Site::Host(f) = &site {
+            // The ticket page's files need no session: the route table
+            // answers them; the rest goes to the old path (#2090).
+            if method == Method::GET && pages::ticket_asset(&path).is_some() {
+                return Ok(self.ask_host(req).await);
+            }
             return Ok(self
                 .host_site(&site, f, &method, &path, &query, req, peer)
                 .await);
+        }
+        // Health and the files both sites load ride the route table now;
+        // the old arms below stay for the other methods until the
+        // contraction (#2090).
+        if method == Method::GET && (path == "/health" || pages::asset(&path).is_some()) {
+            return Ok(self.ask_site(req).await);
         }
         if method == Method::GET && path == "/health" {
             return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
@@ -2360,53 +2540,70 @@ impl App {
 
     /// A factory site of the factory `f`: only `/host/` is the workshop's
     /// there, and none of it reads or sets a session (#816). The bridge's
-    /// answer and the dashboard's ticket link on to the host site.
+    /// answer and the dashboard's ticket link on to the host site. Each
+    /// answer is its own method, so the route table shares one owner with
+    /// this dispatcher (#2090).
     fn factory_site(&self, f: &str, method: &Method, path: &str) -> Response<Out> {
         let Some(rest) = path.strip_prefix("/host/") else {
             return not_found();
         };
-        if *method == Method::GET && rest == "bridge.json" {
-            let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
-            let wizard = self
-                .wizard
-                .get()
-                .filter(|w| w.serves(f))
-                .map(|w| format!("{}/f/{f}", w.origin));
-            let at = now();
-            let answer = bridge_answer(
-                tickets,
-                wizard.as_deref(),
-                self.releases_url(f).as_deref(),
-                at,
-            );
-            let answer = match self.obeya.get().filter(|o| o.serves(f)) {
-                Some(o) => {
-                    let kept = lock(&self.fragments).get(f).cloned();
-                    fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
-                }
-                None => answer,
-            };
-            let mut r = json_answer(StatusCode::OK, &answer);
-            r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return r;
+        if *method != Method::GET {
+            return not_found();
         }
-        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-        // An Obeya note's link: tehas takes a note link only as a path under
-        // /host/ or an https:// address, and Obeya may be on http://.
-        if let (&Method::GET, ["obeya", "ticket", n]) = (method, site::segments(rest).as_slice()) {
-            return match self.obeya.get().filter(|o| o.serves(f)) {
-                Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
-                _ => not_found(),
-            };
+        if rest == "bridge.json" {
+            return self.bridge_json(f);
         }
-        // The dashboard's ticket link (tehas's contract takes a path under
-        // /host/ alone) goes on to the host site.
-        let to = self.auth.get().and_then(|a| a.host_site(f));
-        match (method, site::segments(rest).as_slice(), to) {
-            (&Method::GET, ["ticket", n], Some(to)) if digits(n) => {
-                redirect(&format!("{to}/ticket/{n}"), &[])
+        match site::segments(rest).as_slice() {
+            ["obeya", "ticket", n] => self.obeya_ticket_link(f, n),
+            ["ticket", n] => self.host_ticket_link(f, n),
+            _ => not_found(),
+        }
+    }
+
+    /// `f`'s bridge file, what tehas reads to draw the factory.
+    fn bridge_json(&self, f: &str) -> Response<Out> {
+        let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
+        let wizard = self
+            .wizard
+            .get()
+            .filter(|w| w.serves(f))
+            .map(|w| format!("{}/f/{f}", w.origin));
+        let at = now();
+        let answer = bridge_answer(
+            tickets,
+            wizard.as_deref(),
+            self.releases_url(f).as_deref(),
+            at,
+        );
+        let answer = match self.obeya.get().filter(|o| o.serves(f)) {
+            Some(o) => {
+                let kept = lock(&self.fragments).get(f).cloned();
+                fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
             }
+            None => answer,
+        };
+        let mut r = json_answer(StatusCode::OK, &answer);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    }
+
+    /// An Obeya note's link for ticket `n`: tehas takes a note link only as
+    /// a path under /host/ or an https:// address, and Obeya may be on
+    /// http://.
+    fn obeya_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
+        match self.obeya.get().filter(|o| o.serves(f)) {
+            Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
+            _ => not_found(),
+        }
+    }
+
+    /// The dashboard's ticket link for `n` (tehas's contract takes a path
+    /// under /host/ alone) goes on to the host site.
+    fn host_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
+        let to = self.auth.get().and_then(|a| a.host_site(f));
+        match to {
+            Some(to) if digits(n) => redirect(&format!("{to}/ticket/{n}"), &[]),
             _ => not_found(),
         }
     }
@@ -4267,7 +4464,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -4506,7 +4703,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -5048,7 +5245,7 @@ impl App {
             tx,
         };
         tokio::spawn(stream.run(lines, changes));
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,

@@ -2069,7 +2069,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
