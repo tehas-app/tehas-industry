@@ -1246,6 +1246,11 @@ fn the_wizard_number_needs_a_boundary_after_its_digits() {
         !says(&code_only(far), "wizard_api.rs", 422),
         "fail(4220, does not say 422",
     );
+    let prefixed = "fn keeper() {\n    let s = keeper(http_status:422);\n}";
+    assert!(
+        !says(&code_only(prefixed), "wizard_api.rs", 422),
+        "http_status:422 does not say 422",
+    );
     let said = "fn keeper() {\n    let f = Fault { status: 422, body: none() };\n}";
     assert!(
         says(&code_only(said), "wizard_api.rs", 422),
