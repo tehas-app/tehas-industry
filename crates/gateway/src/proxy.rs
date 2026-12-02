@@ -597,14 +597,20 @@ impl Metered {
         if events.too_big() {
             // Past the event bound: the answer goes to the caller untouched
             // and its usage is not read, as a JSON answer past
-            // `USAGE_READ_MAX` is not.
+            // `USAGE_READ_MAX` is not. A usage read before the bound is a
+            // part of an answer not all read: not trusted.
             self.too_big = true;
+            self.usage = None;
             return data;
         }
         let mut out = Vec::with_capacity(data.len());
         for event in events.push(&data) {
             if events.too_big() {
                 // The flush of the unfinished event: bytes, not an event.
+                // The call that crosses the bound says so itself: a stream
+                // that ends here leaves no later call to set it.
+                self.too_big = true;
+                self.usage = None;
                 out.extend_from_slice(&event);
                 continue;
             }
