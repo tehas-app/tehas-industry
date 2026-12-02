@@ -2933,6 +2933,64 @@ async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim()
     assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
 }
 
+/// A `key` the handler will not take is a bad request before anything
+/// else: empty once trimmed, longer than the cap, or not a word at all.
+/// None of them reaches the claim or GitHub.
+#[tokio::test]
+async fn a_comment_key_said_wrong_is_a_bad_request() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (key, says) in [
+        (json!(""), "the empty key"),
+        (json!("x".repeat(201)), "the key over the cap"),
+        (json!(7), "the key that is not a word"),
+    ] {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "ticket/431/comment",
+                Some(json!({"text": "One word.", "answers_ask": true, "key": key})),
+            )
+            .await;
+        assert_eq!(status, 400, "{says}: {body}");
+    }
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+}
+
+/// The ask's guard is asked of the issue before any claim: a keyed
+/// comment held by the ask leaves no key behind, so the press after it is
+/// held by the ask again, not by a claim that never pressed.
+#[tokio::test]
+async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = json!({"text": "Per account.", "key": "chat-9"});
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked.clone()),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer."
+    );
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked))
+        .await;
+    assert_eq!(status, 409, "the press after the held one: {body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer.",
+        "the ask holds it again: no claim was ever taken"
+    );
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+}
+
 #[tokio::test]
 async fn a_comment_key_from_another_person_is_a_different_entry() {
     let r = rig().await;
