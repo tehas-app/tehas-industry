@@ -900,10 +900,7 @@ impl<M: Model + 'static> App<M> {
     /// has ended builds another; while a holder lives, calls share one
     /// table.
     fn table(self: &Arc<Self>) -> Arc<Router<()>> {
-        let mut slot = self
-            .static_router
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut slot = self.static_router.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(table) = slot.upgrade() {
             return table;
         }

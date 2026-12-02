@@ -637,13 +637,20 @@ async fn an_app_can_end_while_its_table_is_cached() {
     let weak = Arc::downgrade(&app);
     // One call through handle fills the table.
     let res = Arc::clone(&app)
-        .handle(Request::get("/health").body(Full::new(Bytes::new())).unwrap())
+        .handle(
+            Request::get("/health")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
         .await;
     assert_eq!(res.status(), 200);
     drop(res);
     drop(w);
     drop(app);
-    assert!(weak.upgrade().is_none(), "the cached table kept the App alive");
+    assert!(
+        weak.upgrade().is_none(),
+        "the cached table kept the App alive"
+    );
 }
 
 /// The per-draft arms take any method and check it themselves, as the
