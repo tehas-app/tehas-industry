@@ -271,8 +271,8 @@ pattern = '(?<!<!-- )\btehas:[a-z][a-z-]*\b(?! by=)|needs-human-attention'
 files = ["crates/**/src/**/*.rs", "crates/**/assets/**/*.js"]
 allowed = ["crates/queue/src/ticket.rs"]
 comment = "//"
-max = 0
-why = "0 since I2 (19 at e0c2fdae): a usage or a question names a label as {label::NAME}, which queue::fill! fills from queue::ticket::label when it is built; a test names the const."
+max = 1
+why = "the problem type URI namespace urn:tehas:industry:<kind>, spelled once in site::problem (crates/site/src/lib.rs); a URI, not a label word; #2093. Before: 0 since I2 (19 at e0c2fdae): a usage or a question names a label as {label::NAME}, which queue::fill! fills from queue::ticket::label when it is built; a test names the const."
 
 [[check]]
 id = "label-words-prompts"
