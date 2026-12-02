@@ -995,11 +995,14 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         }
     }
     let arm = code.function(PROXY, "h_forward")?;
-    // The pool's server-key call shares the name `bearer`, so the name
-    // alone proves nothing: the entry is the caller-key check, and that
-    // is the lookup of the caller from the key. Without it the handler
-    // answers with no caller and the header line would be a lie.
-    if calls(arm.block, "bearer") && calls(arm.block, "caller") {
+    // The header line stands on the caller-key check itself: one match
+    // that reads the key with `site::bearer`, looks the caller up with
+    // `config.caller`, and refuses the forward with the check's own 401
+    // answer. Names mentioned in the handler prove nothing: the pool's
+    // server-key call shares `bearer`, a lookup whose result goes
+    // nowhere guards nothing, and a refusal that is not the check's
+    // answer answers nothing.
+    if caller_check(arm.block) {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1062,32 +1065,114 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     Ok(())
 }
 
-/// Whether `block` calls something named `name`: the name is the last
-/// segment of a path callee (`site::bearer`) or the method of a call
-/// written on its receiver (`config.caller`), and the reader asks for
-/// either.
-fn calls(block: &syn::Block, name: &str) -> bool {
-    struct V<'n>(&'n str, bool);
-    impl<'a> Visit<'a> for V<'_> {
-        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
-            if let Expr::Path(f) = &*c.func
-                && f.path.segments.last().is_some_and(|s| s.ident == self.0)
+/// The caller check the header line stands on: one `match` whose
+/// scrutinee holds the `site::bearer` read of the key and a `caller`
+/// method call on a receiver ending in `config`, and whose arms return
+/// the check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED` with the
+/// pinned answer. The proxy's caller-key check has this shape: Obeya
+/// copies these files, so the shape and the answer words stay fixed.
+fn caller_check(block: &syn::Block) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+            if !self.0
+                && calls_path(&m.expr, &["site", "bearer"])
+                && calls_config_caller(&m.expr)
+                && m.arms.iter().any(|a| returns_refusal(&a.body))
             {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_match(self, m);
+        }
+    }
+    let mut v = V(false);
+    block.visit_with(&mut v);
+    v.0
+}
+
+/// The caller check's 401 answer in [`PROXY`], pinned: the header line
+/// stands on this refusal, the check's own answer to a key with no caller.
+const CALLER_REFUSAL: &str = "no valid key for this pool";
+
+/// Whether `e` is a path ending in `words`, like `site::bearer` or
+/// `StatusCode::UNAUTHORIZED`.
+fn path_ends_with(e: &Expr, words: &[&str]) -> bool {
+    let Expr::Path(p) = e else {
+        return false;
+    };
+    let n = words.len();
+    p.path.segments.len() >= n
+        && p.path
+            .segments
+            .iter()
+            .skip(p.path.segments.len() - n)
+            .zip(words)
+            .all(|(s, w)| s.ident == *w)
+}
+
+/// Whether the subtree of `e` holds a call to a path ending in `words`.
+fn calls_path(e: &Expr, words: &'static [&'static str]) -> bool {
+    struct V(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if path_ends_with(&c.func, self.0) {
                 self.1 = true;
             }
             syn::visit::visit_expr_call(self, c);
         }
+    }
+    let mut v = V(words, false);
+    v.visit_expr(e);
+    v.1
+}
 
+/// Whether the subtree of `e` calls `.caller` on a receiver ending in
+/// `config`: the pool's own lookup of a caller from a key, not a call
+/// that only shares the name.
+fn calls_config_caller(e: &Expr) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
         fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
-            if c.method == self.0 {
-                self.1 = true;
+            let on_config = match &*c.receiver {
+                Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "config"),
+                other => path_ends_with(other, &["config"]),
+            };
+            if c.method == "caller" && on_config {
+                self.0 = true;
             }
             syn::visit::visit_expr_method_call(self, c);
         }
     }
-    let mut v = V(name, false);
-    block.visit_with(&mut v);
-    v.1
+    let mut v = V(false);
+    v.visit_expr(e);
+    v.0
+}
+
+/// Whether `body` returns the caller check's refusal: a `return` of a
+/// `refuse` call carrying `StatusCode::UNAUTHORIZED` and the pinned answer.
+fn returns_refusal(body: &Expr) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_return(&mut self, r: &'a syn::ExprReturn) {
+            if let Some(Expr::Call(c)) = r.expr.as_deref()
+                && path_ends_with(&c.func, &["refuse"])
+                && c.args
+                    .iter()
+                    .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
+                && c.args.iter().any(|a| {
+                    matches!(a, Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(s), ..
+                    }) if s.value() == CALLER_REFUSAL)
+                })
+            {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_return(self, r);
+        }
+    }
+    let mut v = V(false);
+    v.visit_expr(body);
+    v.0
 }
 
 fn status_number(name: &str) -> Option<u16> {
