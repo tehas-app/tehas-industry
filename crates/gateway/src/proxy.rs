@@ -266,6 +266,7 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
         // A URL the builder refuses, which `Config::parse` admits
         // none of: the 400 the body arm below gives, not a panic.
         let Some(headers) = out.headers_mut() else {
+            gw.record(&caller, &prepared, issue, 400, Tokens::None);
             return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
         };
         copy_headers(&parts.headers, headers);
@@ -282,6 +283,7 @@ async fn h_forward(State(gw): State<Arc<Gateway>>, req: AxumRequest) -> Response
         let out = match out.body(Full::new(body.clone())) {
             Ok(r) => r,
             Err(_) => {
+                gw.record(&caller, &prepared, issue, 400, Tokens::None);
                 return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
             }
         };
@@ -402,8 +404,10 @@ impl Gateway {
             let mut out = Request::builder()
                 .method(Method::GET)
                 .uri(format!("{}/models", server.url));
+            // A URL the builder refuses asks nothing, as a server that
+            // does not answer: the next server's list is the answer.
             let Some(h) = out.headers_mut() else {
-                return refuse(StatusCode::BAD_REQUEST, "cannot forward this request");
+                continue;
             };
             copy_headers(headers, h);
             h.remove(header::ACCEPT_ENCODING);
