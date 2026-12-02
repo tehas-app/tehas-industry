@@ -553,9 +553,17 @@ fn code_only(text: &str) -> String {
 }
 
 /// The number of `#` the raw string at `i` opens with, when one opens
-/// there: an `r` that ends an identifier starts nothing.
+/// there: an `r` that ends an identifier starts nothing, while a `b` or
+/// `c` prefix that begins no identifier is part of the head, so `br"`
+/// and `cr"` open raw strings too (#2231).
 fn raw_head(cs: &[char], i: usize) -> Option<usize> {
-    if i > 0 && (cs[i - 1].is_alphanumeric() || cs[i - 1] == '_') {
+    let mut at = i;
+    if at > 0 && (cs[at - 1] == 'b' || cs[at - 1] == 'c')
+        && !(at > 1 && (cs[at - 2].is_alphanumeric() || cs[at - 2] == '_'))
+    {
+        at -= 1;
+    }
+    if at > 0 && (cs[at - 1].is_alphanumeric() || cs[at - 1] == '_') {
         return None;
     }
     let mut j = i + 1;
