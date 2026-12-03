@@ -617,7 +617,7 @@ fn cut_block_end(text: &str, from: usize) -> usize {
         let line = text[next..line_end].trim();
         let keep = if line.is_empty() {
             let after = text.get(line_end + 1..).unwrap_or("");
-            let after_end = after.find('\n').map_or(after.len(), |j| j);
+            let after_end = after.find('\n').unwrap_or(after.len());
             key_line(after[..after_end].trim())
         } else {
             key_line(line)
