@@ -113,6 +113,9 @@ pub mod label {
     /// know, so such a label is a project's own mark to the ports, and is
     /// shown by its name, never dropped.
     pub const PHASE: &str = "tehas:p-";
+    /// The ticket flow's production phase, spelled as GitHub spells it:
+    /// a [`PHASE`] label of the core, the phase word being `production`.
+    pub const PRODUCTION: &str = "tehas:p-production";
 
     /// The first mark of a plugin's phase among `marks`, in their order, by
     /// its name.
