@@ -56,7 +56,7 @@ allow = [
 confidence-threshold = 0.9
 
 [licenses.private]
-# The workspace's own crates are UNLICENSED and never published.
+# The workspace's own crates are Apache-2.0 and never published.
 ignore = true
 
 [sources]

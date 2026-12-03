@@ -62,5 +62,5 @@ The design as a whole is `docs/specs/2026-10-17-industry.md`.
 
 ## License
 
-Proprietary. Copyright (c) 2026 Jani Tarvainen. All rights reserved.
-See `LICENSE`.
+Apache-2.0. Copyright 2026 Jani Tarvainen, Trail Openers Oy.
+See `LICENSE` and `NOTICE`.
