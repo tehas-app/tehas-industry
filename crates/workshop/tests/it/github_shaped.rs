@@ -19,13 +19,11 @@ use tehas_ports::{
     Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
 
-/// What GitHub did with a press's note when its answer is lost, once.
+/// What GitHub did with a press's note when its answer is lost, once: the
+/// note was posted; the answer of it never came back.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Loss {
-    /// The note was posted; the answer of it never came back.
     Posted,
-    /// The note was not posted; the answer says nothing either way.
-    Gone,
 }
 
 /// What a shaped site and its handles share.
@@ -291,7 +289,6 @@ impl TicketWrites for ShapedWrites {
                 self.inner.apply(key, step);
                 lost_answer()
             }
-            Some(Loss::Gone) if step.note.is_some() => lost_answer(),
             _ => self.inner.apply(key, step),
         }
     }
