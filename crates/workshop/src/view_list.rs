@@ -195,7 +195,7 @@ pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
 mod tests {
     use super::{LIST, Refused, ViewList, read};
     use serde_json::{Value, json};
-    use testing::schema::check;
+    use testing::check;
     use wire::view_list::{Audience, PlaceKind, SourceKind};
 
     const SCHEMA: &str = include_str!("../../../api/view-list.schema.json");
