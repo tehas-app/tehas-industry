@@ -38,6 +38,7 @@ fn settings() -> Settings {
         (
             name.to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: name.to_owned(),
                 dir: PathBuf::from(format!("factories/{name}")),

@@ -721,6 +721,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     )
     .unwrap();
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -841,6 +842,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -1283,6 +1285,7 @@ impl Dirs {
         s.factories = BTreeMap::from([(
             "acme-web".to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: "acme-web".to_owned(),
                 dir: self.repo.join("factories/acme-web"),
@@ -2866,6 +2869,7 @@ const MCP_KEY: &str = "mcpkey0123456789abcdefghijklmnopqrstuv";
 
 fn chat_of(factories: &[&str]) -> settings::Workshop {
     settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
         pass_minutes: 10,

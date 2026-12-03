@@ -910,6 +910,13 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             all.insert(format!("header {lit}"));
         }
     }
+    // Obeya's door reads the annex module's const (#2260), so the header
+    // lives at its path, not in a web.rs literal any more: the reader
+    // follows the module the way it follows the bridge menu items.
+    all.insert(format!(
+        "header {}",
+        code.str_const(settings::ANNEX, "OBEYA_HEADER")?
+    ));
     Ok(())
 }
 

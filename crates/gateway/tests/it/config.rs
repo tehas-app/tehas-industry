@@ -207,6 +207,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         let d = dir.join(name);
         std::fs::create_dir_all(&d).unwrap();
         settings::Factory {
+            annexes: None,
             models: Default::default(),
             name: name.to_owned(),
             dir: d,
@@ -428,6 +429,7 @@ fn chat_alone_is_a_gateway_caller() {
     let dir = scratch();
     let mut s = industry(&dir);
     s.workshop = Some(settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: vec!["acme-web".into()],
         pass_minutes: 15,
