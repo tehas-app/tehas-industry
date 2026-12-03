@@ -67,10 +67,24 @@ fn fetch_answers_from_inside_a_runtime() {
         .build()
         .unwrap();
     let got = rt.block_on(async {
-        let outside = industry::downloads::fetch("https://example.invalid/x", 64, std::time::Duration::from_secs(2));
-        let inside = industry::downloads::fetch("https://example.invalid/x", 64, std::time::Duration::from_secs(2));
+        let outside = industry::downloads::fetch(
+            "https://example.invalid/x",
+            64,
+            std::time::Duration::from_secs(2),
+        );
+        let inside = industry::downloads::fetch(
+            "https://example.invalid/x",
+            64,
+            std::time::Duration::from_secs(2),
+        );
         (outside, inside)
     });
-    assert!(got.0.is_err(), "an unreachable host is an error, not a panic");
-    assert!(got.1.is_err(), "the same fetch from inside the runtime, not a panic");
+    assert!(
+        got.0.is_err(),
+        "an unreachable host is an error, not a panic"
+    );
+    assert!(
+        got.1.is_err(),
+        "the same fetch from inside the runtime, not a panic"
+    );
 }
