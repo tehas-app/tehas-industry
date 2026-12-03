@@ -17,8 +17,9 @@
 //! No credential is kept (AGENTS.md rule 5): no `Authorization` header, no
 //! header but a few that hold none (a `Location` with no query and no
 //! user, scrubbed), and in a body every secret the site
-//! sent or was handed, every token-shaped word, and the value of every key
-//! that names a credential become `<scrubbed>`.
+//! sent or was handed, every token-shaped word, the value of every key
+//! that names a credential, and every shape `redact` finds become
+//! `<scrubbed>`.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -372,8 +373,9 @@ fn kept_headers(headers: &HeaderMap, secrets: &[String]) -> Vec<(String, String)
 }
 
 /// `text` with every credential in it `<scrubbed>`: each of `secrets`,
-/// each token-shaped word, and the string value of each key of
-/// [`SECRET_KEYS`].
+/// each token-shaped word, the string value of each key of
+/// [`SECRET_KEYS`], and after those, what [`redact::find`] finds (G10
+/// A4, #2012).
 pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_owned();
     for s in secrets.iter().filter(|s| !s.is_empty()) {
@@ -385,6 +387,28 @@ pub(crate) fn scrub(text: &str, secrets: &[String]) -> String {
     for key in SECRET_KEYS {
         out = scrub_key(&out, key);
     }
+    scrub_shapes(&out)
+}
+
+/// Each span [`redact::find`] names in `text`, replaced by the sentinel:
+/// what a mask hides becomes what a recording keeps. Replay's own rules
+/// run first and stay stricter where they always were; this pass is what
+/// lets no other shape of redact's pass into a committed fixture (G10
+/// A4, #2012).
+pub(crate) fn scrub_shapes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (shape, r) in redact::find(text) {
+        out.push_str(&text[at..r.start]);
+        // A fixture keeps what GitHub answers: the value of a named key
+        // that is no value at all (`null`, `true`, `false`) is kept, so
+        // a recording still reads as the answer it records.
+        let span = &text[r.start..r.end];
+        let kept = shape == redact::Shape::NamedValue && matches!(span, "null" | "true" | "false");
+        out.push_str(if kept { span } else { SCRUBBED });
+        at = r.end;
+    }
+    out.push_str(&text[at..]);
     out
 }
 
