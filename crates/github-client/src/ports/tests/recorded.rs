@@ -273,6 +273,45 @@ fn a_commits_check_run_and_statuses_play_back_through_the_code_host() {
     all_played(&player);
 }
 
+/// Every text a committed recording holds reads exactly as the current
+/// scrub keeps it, so a fixture recorded under older rules, whose body
+/// carried a shape today's scrub masks, fails here at the gate rather
+/// than reading Unread in a replay (G10, #2303). Kept headers are also
+/// held to the names a live recording could ever keep: a hand-made
+/// header no recorder writes is the same class of drift.
+#[test]
+fn the_committed_recordings_read_as_the_scrub_keeps_them() {
+    use super::super::replay::{KEPT_HEADERS, scrub};
+    for text in [
+        recorded!("facts"),
+        recorded!("file"),
+        recorded!("checks"),
+        recorded!("user_person"),
+        recorded!("user_bot"),
+    ] {
+        let recording: Recording = serde_json::from_str(text).expect("a recording");
+        for step in &recording.steps {
+            let Step::Asked(ex) = step else { continue };
+            let mut texts = vec![ex.path.clone()];
+            texts.extend(ex.body.clone());
+            if let Heard::Answer { headers, body, .. } = &ex.answer {
+                for (name, value) in headers {
+                    assert!(KEPT_HEADERS.contains(&name.as_str()), "kept header {name}");
+                    texts.push(value.clone());
+                }
+                texts.push(body.clone());
+            }
+            for t in &texts {
+                assert_eq!(
+                    scrub(t, &[]),
+                    *t,
+                    "a committed text drifted from the scrub's shape"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_person_plays_back_through_the_identity() {
     let (site, player) = replay(recorded!("user_person"), None);

@@ -16,7 +16,9 @@
 //!
 //! No credential is kept (AGENTS.md rule 5): no `Authorization` header, no
 //! header but a few that hold none (a `Location` with no query and no
-//! user, scrubbed), and in a body every secret the site
+//! user, scrubbed; a `Link` whose URLs take the same cuts and scrub,
+//! their pagination queries kept for the reason at `link`), and in a
+//! body every secret the site
 //! sent or was handed, every token-shaped word, the value of every key
 //! that names a credential, and every shape `redact` finds become
 //! `<scrubbed>`.
@@ -33,8 +35,10 @@ use crate::{Answer, Bytes, HeaderMap, HeaderValue};
 pub(crate) const SCRUBBED: &str = "<scrubbed>";
 
 /// The headers kept: none holds a credential. `location` is kept with no
-/// query, since a redirect to a download can carry a signed one.
-const KEPT_HEADERS: &[&str] = &[
+/// query, since a redirect to a download can carry a signed one; `link`
+/// is kept with its URLs' queries, the reason at `link`. The gate guard
+/// of the committed recordings reads these names (`recorded`).
+pub(crate) const KEPT_HEADERS: &[&str] = &[
     "content-type",
     "etag",
     "link",
@@ -338,11 +342,50 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// and the rest scrubbed as a body is, since a signed path can hold a
 /// credential too.
 fn location(v: &str, secrets: &[String]) -> String {
-    let (v, query) = match v.split_once('?') {
-        Some((before, _)) => (before, true),
-        None => (v, false),
-    };
-    let v = match v.split_once("://") {
+    trim_url(v, secrets, false)
+}
+
+/// A `Link` header as kept: every URL of the comma list takes the same
+/// cuts and the same scrub as a location answer, with one written
+/// difference: the query is kept. `next_page` hands the `rel="next"`
+/// URL's path and query, uncut, to the follow-up request that `kept_path`
+/// matches, so cutting a kept link's query would make every paginated
+/// replay ask a path the recording does not hold. A credential-shaped
+/// value inside a kept query still goes: the scrub below runs the whole
+/// URL, query included, so the key rules, the token-shaped words and
+/// the redact shapes catch it as they catch a body. The residual class,
+/// named where the rule lives: a fully signed non-GitHub Link query
+/// whose signature sits outside [`SECRET_KEYS`] would keep its query;
+/// GitHub answers no such Link on these routes, and the guard of the
+/// committed recordings keeps every fixture's text in scrub shape.
+fn link(v: &str, secrets: &[String]) -> String {
+    let mut out = String::with_capacity(v.len());
+    for (n, part) in v.split(',').enumerate() {
+        if n > 0 {
+            out.push(',');
+        }
+        match part.split_once(';') {
+            Some((url, params)) => {
+                let url = url.trim().trim_start_matches('<').trim_end_matches('>');
+                out.push_str(&format!("<{}>;{}", trim_url(url, secrets, true), params));
+            }
+            // A part with no `;` holds no rel for `next_page` to read,
+            // so no request ever comes from it: scrub it whole, that a
+            // weird part cannot smuggle a credential either.
+            None => out.push_str(&scrub(part, secrets)),
+        }
+    }
+    out
+}
+
+/// The cuts one URL of a kept answer shares: the user and password of
+/// the host cut, the scrub tail, and the query kept or cut to the
+/// sentinel as `keep_query` says. A location cuts (a redirect to a
+/// download can carry a signed one); a link keeps (the reason at
+/// [`link`]). One core for both, so the two channels move together and
+/// never drift.
+fn trim_url(v: &str, secrets: &[String], keep_query: bool) -> String {
+    let cut_user = |v: &str| match v.split_once("://") {
         Some((scheme, rest)) => {
             let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
             let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
@@ -350,8 +393,17 @@ fn location(v: &str, secrets: &[String]) -> String {
         }
         None => v.to_owned(),
     };
-    let v = scrub(&v, secrets);
-    if query { format!("{v}?{SCRUBBED}") } else { v }
+    match v.split_once('?') {
+        Some((before, after)) => {
+            let head = cut_user(before);
+            if keep_query {
+                scrub(&format!("{head}?{after}"), secrets)
+            } else {
+                format!("{}?{SCRUBBED}", scrub(&head, secrets))
+            }
+        }
+        None => scrub(&cut_user(v), secrets),
+    }
 }
 
 fn kept_headers(headers: &HeaderMap, secrets: &[String]) -> Vec<(String, String)> {
@@ -360,10 +412,13 @@ fn kept_headers(headers: &HeaderMap, secrets: &[String]) -> Vec<(String, String)
         .filter(|(k, _)| KEPT_HEADERS.contains(&k.as_str()))
         .filter_map(|(k, v)| {
             let v = v.to_str().ok()?;
-            let v = if k.as_str() == "location" {
-                location(v, secrets)
-            } else {
-                v.to_owned()
+            // The two URL headers share their cuts through `trim_url`;
+            // every other kept header holds numbers and fixed words and
+            // goes as it came.
+            let v = match k.as_str() {
+                "location" => location(v, secrets),
+                "link" => link(v, secrets),
+                _ => v.to_owned(),
             };
             Some((k.as_str().to_owned(), v))
         })
