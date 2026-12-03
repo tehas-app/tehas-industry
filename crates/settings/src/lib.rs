@@ -3467,18 +3467,36 @@ fn expansion_defaults(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Whether `c` can stand in a credential word: a letter, a digit or one of
-/// `_-.+=~`. A `/` is left out, so a path after an expansion is no word of
-/// the file.
+/// `_-.+=~`. A `/` is left out, so a path after an expansion is read by
+/// [`is_address_part`].
 fn is_credential_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '=' | '~')
 }
 
+/// Whether `word`, written after an `@`, a `:` or a `/` that follows an
+/// expansion, is a part of an address: a host name, a port or a path word.
+/// Those are written in lower case, and a long mix of letters and digits
+/// in one is a host's only with a dot (`db1.example`). Anything else is a
+/// word of the file, glued to the expansion.
+fn is_address_part(word: &str) -> bool {
+    let digit = word.bytes().any(|b| b.is_ascii_digit());
+    let letter = word.bytes().any(|b| b.is_ascii_alphabetic());
+    !word.bytes().any(|b| b.is_ascii_uppercase())
+        && (word.len() < ADDRESS_MIXED_MIN || !digit || !letter || word.contains('.'))
+}
+
+/// How long a word of letters and digits after an expansion's `@`, `:` or
+/// `/` is before it reads as a password rather than a path word (`v1`).
+const ADDRESS_MIXED_MIN: usize = 6;
+
 /// Where the span of `text` that redact ends at `end` stops for
 /// [`is_expansion`]: past the `}` of an expansion redact cut, then on
 /// through the characters a credential word holds, stepping over each
-/// closed `$NAME` or `${NAME}` in the run. So a word written straight after
-/// an expansion, or after two, counts, and punctuation after it, such as
-/// a URL's `@host` or a closing quote, does not.
+/// closed `$NAME` or `${NAME}` in the run, and over each `@`, `:` or `/`
+/// with a word after it up to the last such word that is no
+/// [`is_address_part`]. So a word written straight after an expansion, or
+/// after two, counts, and so does `@MadeUpPassw0rd`, while a URL's `@host`,
+/// `:5432` or `/path` and a closing quote do not.
 fn span_end(text: &str, start: usize, end: usize) -> usize {
     let mut end = end;
     let span = &text[start..end];
@@ -3493,6 +3511,21 @@ fn span_end(text: &str, start: usize, end: usize) -> usize {
         end = text[end..]
             .find(|c: char| !is_credential_char(c))
             .map_or(text.len(), |i| end + i);
+        let mut at = end;
+        let mut glued = None;
+        while let Some(rest) = text[at..].strip_prefix(['@', ':', '/']) {
+            let from = text.len() - rest.len();
+            at = rest
+                .find(|c: char| !is_credential_char(c))
+                .map_or(text.len(), |i| from + i);
+            if !is_address_part(&text[from..at]) {
+                glued = Some(at);
+            }
+        }
+        if let Some(glued) = glued {
+            end = glued;
+            continue;
+        }
         let Some(after) = text[end..].strip_prefix('$') else {
             return end;
         };
@@ -3576,9 +3609,12 @@ fn secret_values_in_env(text: &str) -> Vec<(String, redact::Shape)> {
     for (shape, r) in secret_spans(text) {
         let line_start = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
         let before: Vec<(&str, &str)> = names_set_in(&text[line_start..r.start]).collect();
-        // The nearest `NAME=` before the span whose value, as the shell
-        // reads it, holds the span, outside a comment.
-        let holder = before.into_iter().rev().find_map(|(name, after)| {
+        // The `NAME=` before the span whose value, as the shell reads it,
+        // holds the span, outside a comment. Two words never share a value,
+        // so a second `NAME=` that seems to hold it stands inside the first
+        // one's value, a copy of another line: the first from the left is
+        // the assignment.
+        let holder = before.into_iter().find_map(|(name, after)| {
             let value_at = r.start - after.len();
             let written = &text[value_at..];
             let holds = set.iter().any(|(n, v)| {
@@ -3604,6 +3640,73 @@ enum Kind {
     Env,
 }
 
+/// A JSON or TOML document as the value check reads it: each key with each
+/// value it was written with. serde_json keeps the last value of a key
+/// written twice, and the file is committed as written, so every one is
+/// kept here.
+enum Written {
+    Object(Vec<(String, Written)>),
+    Array(Vec<Written>),
+    String(String),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Written {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Written, D::Error> {
+        d.deserialize_any(WrittenVisitor)
+    }
+}
+
+struct WrittenVisitor;
+
+impl<'de> serde::de::Visitor<'de> for WrittenVisitor {
+    type Value = Written;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON or TOML value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Written, E> {
+        Ok(Written::Other)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Written, E> {
+        Ok(Written::Other)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Written, E> {
+        Ok(Written::Other)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Written, E> {
+        Ok(Written::Other)
+    }
+
+    fn visit_unit<E>(self) -> Result<Written, E> {
+        Ok(Written::Other)
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Written, E> {
+        Ok(Written::String(s.to_owned()))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Written, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Written::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Written, A::Error> {
+        let mut fields = Vec::new();
+        while let Some(field) = map.next_entry()? {
+            fields.push(field);
+        }
+        Ok(Written::Object(fields))
+    }
+}
+
 /// The problems of the values in `text`, the file `file` of the settings
 /// repository, that look like a secret. TOML that does not parse has none
 /// here: its own reader says why, masked ([`parse_error`]). JSON that does
@@ -3615,8 +3718,9 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
         Kind::Toml => text
             .parse::<toml::Table>()
             .ok()
-            .and_then(|t| serde_json::to_value(t).ok()),
-        Kind::Json => match serde_json::from_str(text) {
+            .and_then(|t| serde_json::to_value(t).ok())
+            .and_then(|v| Written::deserialize(&v).ok()),
+        Kind::Json => match serde_json::from_str::<Written>(text) {
             Ok(tree) => Some(tree),
             Err(e) => return vec![parse_error(file, e)],
         },
@@ -3628,13 +3732,13 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
     // Each key and string of the tree, by the path [`credentials`] names it
     // with: a JSON file's in its order, a TOML file's by key. A key that
     // looks secret is named by where it stands, and is masked in the paths
-    // under it, so the problem never holds it.
-    let mut stack: Vec<(String, &serde_json::Value)> =
-        tree.iter().map(|v| (String::new(), v)).collect();
+    // under it, so the problem never holds it. A key written twice is read
+    // at each value.
+    let mut stack: Vec<(String, &Written)> = tree.iter().map(|v| (String::new(), v)).collect();
     while let Some((path, v)) = stack.pop() {
         let mut under = Vec::new();
         match v {
-            serde_json::Value::Object(fields) => {
+            Written::Object(fields) => {
                 for (key, value) in fields {
                     let shape = redact::holds_secret(key);
                     let key = match shape {
@@ -3657,7 +3761,7 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
                     under.push((at, value));
                 }
             }
-            serde_json::Value::Array(items) => {
+            Written::Array(items) => {
                 under.extend(
                     items
                         .iter()
@@ -3665,12 +3769,12 @@ fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
                         .map(|(i, item)| (format!("{path}[{i}]"), item)),
                 );
             }
-            serde_json::Value::String(s) => {
+            Written::String(s) => {
                 if let Some(shape) = redact::holds_secret(s) {
                     found_at(&mut found, path, shape);
                 }
             }
-            _ => {}
+            Written::Other => {}
         }
         stack.extend(under.into_iter().rev());
     }
