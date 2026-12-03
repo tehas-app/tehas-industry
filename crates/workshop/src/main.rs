@@ -565,7 +565,12 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // Obeya's container is does not start either.
     let obeya = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
         let door = settings::bridge::obeya_door(&settings)
-            .map_err(|e| problems.push(format!("[obeya]: Obeya's address on the bridge: {e}")))
+            .map_err(|e| {
+                problems.push(format!(
+                    "{}: Obeya's address on the bridge: {e}",
+                    settings::annex::OBEYA_SECTION
+                ))
+            })
             .ok();
         let key = secret(settings::OBEYA_KEY, &mut problems);
         Some(

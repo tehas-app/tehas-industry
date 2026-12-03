@@ -50,7 +50,10 @@ pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
 /// bridge. An error where there is no `[obeya]` or no IPv4 bridge.
 pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
     if !s.obeya_on() {
-        return Err("industry.toml has no [obeya]".to_owned());
+        return Err(format!(
+            "industry.toml has no {}",
+            crate::annex::OBEYA_SECTION
+        ));
     }
     let (b, _) = bridge(s)?;
     Ok(SocketAddr::new(IpAddr::V4(b), CADDY_PORT))

@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 /// The fragment's own version, not tehas's `bridge`.
 pub const VERSION: u64 = 1;
 /// The id of Obeya's menu item, the one item it may add.
-pub const ITEM: &str = "obeya";
+pub const ITEM: &str = settings::annex::NAME;
 /// Where a ticket note's link goes: the workshop answers it with a 303 to
 /// the ticket's chat in Obeya, since tehas takes a note link only as a path
 /// under `/host/` or an `https://` address.

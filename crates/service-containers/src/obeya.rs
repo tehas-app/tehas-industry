@@ -43,7 +43,7 @@ use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
 pub const CONTAINER: &str = settings::view::obeya::NAME;
-pub const USER: &str = "obeya";
+pub const USER: &str = settings::annex::NAME;
 /// The service's state: the shared store and each person's.
 pub const STATE: &str = "/var/lib/tehas-obeya";
 /// What the service reads and cannot write: root's, read through its group.
@@ -105,7 +105,7 @@ fn recipe() -> Recipe<'static> {
         no_sandbox_words: "Obeya did not run under its sandbox (NoNewPrivs and no capabilities), so it is stopped, will not start at boot, and nothing is recorded as applied",
         applied_words: "Obeya's files and program: already applied",
         served_route: "/obeya/serves",
-        header: "x-industry-obeya",
+        header: settings::annex::OBEYA_HEADER,
         workshop_calls_words: "Obeya's calls would not reach it",
         workshop_needed_words: "Obeya",
     }
@@ -146,10 +146,12 @@ pub fn page(o: &Obeya, factory: &str) -> String {
 /// industry runs, the binary's, passed in.
 pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
-    let f = o
-        .workshop
-        .as_ref()
-        .ok_or_else(|| setting("industry.toml: [obeya] needs a [workshop]"))?;
+    let f = o.workshop.as_ref().ok_or_else(|| {
+        setting(&format!(
+            "industry.toml: {} needs a [workshop]",
+            settings::annex::OBEYA_SECTION
+        ))
+    })?;
     let landing = f.url.as_deref().ok_or_else(|| {
         setting(
             "industry.toml: [workshop] url is needed for Obeya: it is the landing site \
@@ -171,13 +173,19 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
             (name.clone(), json!({ "dashboard": dashboard }))
         })
         .collect();
-    let v = json!({
-        "obeya": o.section,
-        "gateway_url": g.url,
-        "workshop": {"url": format!("http://{bridge}"), "landing": landing},
-        "industry_version": industry_version,
-        "factories": factories,
-    });
+    // The map is built by hand, not with the json! macro, so the annex's
+    // key can come from the annex module (#2259). The insertion order is
+    // the file's order: serde_json keeps it (preserve_order).
+    let mut object = serde_json::Map::new();
+    object.insert(settings::annex::NAME.to_owned(), json!(o.section));
+    object.insert("gateway_url".to_owned(), json!(g.url));
+    object.insert(
+        "workshop".to_owned(),
+        json!({"url": format!("http://{bridge}"), "landing": landing}),
+    );
+    object.insert("industry_version".to_owned(), json!(industry_version));
+    object.insert("factories".to_owned(), json!(factories));
+    let v = serde_json::Value::Object(object);
     let mut text =
         serde_json::to_string_pretty(&v).map_err(|e| Stop::Failed(format!("config.json: {e}")))?;
     text.push('\n');
@@ -220,11 +228,12 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
 /// read from the settings repository `repo` and checked to be a key.
 fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
     let r = o.section.release.as_ref().ok_or_else(|| {
-        Stop::Settings(
-            "industry.toml: [obeya.release] is needed for obeya create: the tag of tehas-obeya \
-             to run and the file of its public key (deploy/README.md, \"Obeya\")"
-                .to_owned(),
-        )
+        Stop::Settings(format!(
+            "industry.toml: {} is needed for {} create: the tag of tehas-obeya \
+             to run and the file of its public key (deploy/README.md, \"Obeya\")",
+            settings::annex::OBEYA_RELEASE,
+            settings::annex::NAME
+        ))
     })?;
     let path = repo.join(&r.key);
     let key = std::fs::read_to_string(&path)
@@ -241,7 +250,7 @@ fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), S
 
 /// Where Obeya's releases are kept on the host, a directory per tag.
 pub fn releases(l: &Layout) -> PathBuf {
-    l.home().join("obeya")
+    l.home().join(settings::annex::NAME)
 }
 
 /// The tarball of `tag` for `arch` in `dir`, once two checks hold, each on
@@ -572,10 +581,13 @@ pub fn create<R: Runner>(
             let (rel, release_key) = release_key(o, repo)?;
             if rel.tag != pair.obeya_pin {
                 return Err(Stop::Settings(format!(
-                    "industry.toml: [obeya.release] tag {} is not the Obeya release this \
+                    "industry.toml: {} tag {} is not the Obeya release this \
                      industry runs, {}: set the tag to {} \
                      (deploy/README.md, \"Obeya\")",
-                    rel.tag, pair.obeya_pin, pair.obeya_pin
+                    settings::annex::OBEYA_RELEASE,
+                    rel.tag,
+                    pair.obeya_pin,
+                    pair.obeya_pin
                 )));
             }
             let tokens =

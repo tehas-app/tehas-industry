@@ -2266,7 +2266,7 @@ impl App {
         };
         let key = req
             .headers()
-            .get("x-industry-obeya")
+            .get(settings::annex::OBEYA_HEADER)
             .and_then(|v| v.to_str().ok());
         if !o.admits(key) {
             return unknown();
@@ -3126,7 +3126,7 @@ impl App {
             return self.bridge_json(f);
         }
         match (method, site::segments(rest).as_slice()) {
-            (&Method::GET, ["obeya", "ticket", n]) => self.obeya_ticket_link(f, n),
+            (&Method::GET, [settings::annex::NAME, "ticket", n]) => self.obeya_ticket_link(f, n),
             (&Method::GET, ["ticket", n]) => self.host_ticket_link(f, n),
             _ => not_found(),
         }

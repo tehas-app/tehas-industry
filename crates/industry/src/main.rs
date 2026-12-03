@@ -574,7 +574,7 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
             });
         }
-        "obeya" if it.next().as_deref() == Some("create") => {
+        settings::annex::NAME if it.next().as_deref() == Some("create") => {
             let (mut repo, mut secrets) = (None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {

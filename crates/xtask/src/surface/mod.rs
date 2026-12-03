@@ -644,6 +644,8 @@ fn values(
         ),
     ];
     found.push((
+        // The frozen 2.0 surface names this line verbatim (#2259): the
+        // annex module's section name, spelled as the surface file has it.
         vec!["industry.toml [obeya] memory"],
         lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
     ));

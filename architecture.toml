@@ -696,6 +696,17 @@ comment = "//"
 max = 0
 why = "Since I7 step 9 the module is workshop_sync::obeya::says, at crates/workshop-sync/src/obeya/says.rs, moved with obeya.rs; the count is the same. Added by #1552 at 0: the four sentences tehas-obeya matches are consts of workshop::obeya::says (crates/workshop/src/obeya/says.rs), public from industry 2.0.0 (docs/contract.md, Obeya's answers). The copies in src are at 0. Tests are outside the check's files: the new sentence test names the consts, and older tests (obeya_routes.rs, obeya_api.rs) still write the literal text, which guards the public wording against a change of the const."
 
+[[check]]
+id = "annex-names"
+rule = "R1"
+what = "annex names, their key and header, and their settings sections are written only in the annex module settings::annex (crates/settings/src/annex.rs); every other crate asks it (#2259, epic #2155 item 1)"
+pattern = '"obeya"|"obeya\.|\[obeya|"INDUSTRY_OBEYA_KEY"|"x-industry-obeya"|workshop obeya'
+files = ["crates/**/src/**/*.rs"]
+allowed = ["crates/settings/src/annex.rs"]
+comment = "//"
+max = 9
+why = "Added by #2259 at 9, the written floor: the registry, the key, the header and the section names are consts of settings::annex and everything else asks it, so a name outside it is a second place that can drift from the registry. The 9 are a floor with a named owner each. factory-api 3 (src/lib.rs the ChatHost's own wire word, and its two plugin-skills tests): factory-api depends on no settings, and the chat-host word is tehas's answer shape, not industry's registry; it goes when #2260's registry or the plugin platform names hosts. wire 3 (src/view_list.rs tests): wire is dependency-free by design, and its tests name a part the way any third party's document does. industry 1 and workshop 1 (each program's help text, read by a person, as the two `--github-api` floors of github-rest-paths): they go when #2260's item 3 renames `industry obeya create` to `annex apply`. xtask 1 (src/surface/mod.rs): the frozen 2.0 surface names the line verbatim (api/surface-2.0.txt); it goes when the epic's item 10 deletes the frozen names. Not counted, deliberately: the routes (`/obeya/...`) and the `tehas-obeya` project name are not annex names in the registry sense; item 10 moves the routes behind `/annex/obeya` through #2260 and #2261. The aim: the count falls as #2260, #2261 and item 10 land, and never rises."
+
 # Step I7's first pull request: the checks of the carve (docs/plans/2026-11-21-coding-standard-v2.md, I7), at the counts before the first crate moves.
 
 [[check]]
