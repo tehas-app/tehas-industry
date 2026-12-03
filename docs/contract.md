@@ -2764,9 +2764,8 @@ move in the parts of #2263 that follow.
 `cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
 is industry 2.0's list as v2.0.2 released it, and the stability test
 holds it in three rules ("How the list is kept"). The departures file
-also lists, apart from #2263's, the six names of `industry usage
-reconcile` (#2170): 2.0.0 released them and 2.1 does not have them yet.
-Readers: a pull request that adds or removes a public name, which now
+lists #2263's names alone: `industry usage reconcile` (#2170), which 2.0.0
+released, is on 2.1 as in 2.0. Readers: a pull request that adds or removes a public name, which now
 runs the generator onto the 2.1 list.
 
 ## Contract changes by date

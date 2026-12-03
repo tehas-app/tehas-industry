@@ -23,14 +23,3 @@ setting industry.toml [obeya] url	#2263
 setting industry.toml [workshop] obeya	#2263
 value industry.toml [obeya] memory local	#2263
 value industry.toml [obeya] memory vipune	#2263
-
-# On the 2.0 line only. Industry 2.0.0 released these with #2170, which
-# landed after 2.1 began and is not on 2.1 yet. They are listed here so
-# the rule above holds while that is so; they leave this file when 2.1
-# has them again, and stay only if the owner decides 2.1 removes them.
-command industry usage	#2170
-command industry usage reconcile	#2170
-flag industry usage reconcile --from	#2170
-flag industry usage reconcile --repo	#2170
-flag industry usage reconcile --state	#2170
-flag industry usage reconcile --tokens	#2170
