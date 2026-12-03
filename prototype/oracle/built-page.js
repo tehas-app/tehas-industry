@@ -1,0 +1,174 @@
+// Copyright 2026 Jani Tarvainen
+// SPDX-License-Identifier: Apache-2.0
+
+// The boot glue for the built pages, for kit/driver-built.js. The server's
+// own HTML arrives in jsdom with its scripts not run; this module boots
+// the workshop's served scripts against it, as the page's own script tags
+// would in a browser: the chat's islands on #app[data-start], the ticket
+// on #ticket[data-factory], the milestones' loader on main.milestones, the
+// landing's panels on #usage. The scripts are the very files the build
+// serves: the ones named by the served page, imported from the tree the
+// pages' hashed names are written from (`cargo xtask web`), never copies.
+//
+// The pages have no client-side router: a link is a link. So this glue
+// gives the window what a browser gives it: a click on an anchor fetches
+// that address and replaces the document, the way a page load would, and
+// re-boots the islands on it; the back and forward buttons re-render the
+// address in the history. What the islands fetch goes through the
+// driver's fetch, so the waits count the calls; a cross-site link
+// (a factory's own origin in a queue row) is taken by its path, which is
+// where the fixture serves it.
+
+const ASSETS = new URL("../../crates/workshop/assets/", import.meta.url).href;
+
+/**
+ * Start the islands of the served document, and keep the page moving:
+ * clicks on links load their address, back and forward redraw the one in
+ * the history. Returns a member the driver calls when it closes the page.
+ * @param {{ window: any, document: any, fetch: typeof fetch }} o
+ */
+export function start(o) {
+  const w = o.window;
+  const doc = o.document;
+  const baseFetch = o.fetch;
+  const ctrl = new AbortController();
+  const timers = new Set();
+
+  // The fetch the islands use: the driver's, which resolves paths against
+  // the fixture and counts the calls, plus this page's abort on close. A
+  // link out to a factory's own site is fetched by its path: the fixture
+  // serves the whole world on one address and names the site itself.
+  const fetchPage = (url, init = {}) => {
+    let at;
+    try {
+      at = new URL(url, w.location.href);
+    } catch (_) {
+      at = new URL(url, w.location.origin);
+    }
+    if (at.origin !== w.location.origin) at = new URL(at.pathname + (at.search || ""), w.location.origin);
+    const i = { ...(init || {}) };
+    if (!i.signal) i.signal = ctrl.signal;
+    return baseFetch(at.href, i).catch((e) => {
+      // The page ended: the calls still out simply never come back. The
+      // islands then draw nothing further, and nothing throws behind us.
+      if (ctrl.signal.aborted) return new Promise(() => {});
+      throw e;
+    });
+  };
+
+  w.fetch = fetchPage;
+  globalThis.fetch = fetchPage;
+  globalThis.location = w.location;
+  globalThis.confirm = () => true;
+  globalThis.alert = () => {};
+  // The landing and the milestones poll on their own clocks; the page
+  // keeps every handle so it can stop them all when the driver closes it.
+  const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
+  const track = (set) => (f, ms, ...a) => {
+    const t = set(f, ms, ...a);
+    timers.add(t);
+    return t;
+  };
+  globalThis.setInterval = track(real.setInterval);
+  globalThis.setTimeout = track(real.setTimeout);
+  // The same clocks on the window's side: an island reading them off the
+  // window gets the handles tracked too.
+  w.setInterval = track(w.setInterval.bind(w));
+  w.setTimeout = track(w.setTimeout.bind(w));
+
+  const has = (sel) => !!doc.querySelector(sel);
+  const loaded = new Set();
+  const once = async (name) => {
+    if (loaded.has(name)) return;
+    loaded.add(name);
+    await import(ASSETS + name);
+  };
+
+  /** Boot the islands the served document asks for, as its script tags would. */
+  async function boot() {
+    const app = doc.querySelector("#app");
+    if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
+      // chat.js boots itself on this mark, reading `fetch`, storage, the
+      // location and the clocks from the window: hand it those first.
+      w.sessionStorage || (w.sessionStorage = memoryStore());
+      loaded.add("chat.js");
+      await import(ASSETS + "chat.js");
+    }
+    if (has("#ticket[data-factory]")) await once("ticket.js");
+    if (has("main.milestones")) await once("milestones.js");
+    else if (has("#usage")) await once("landing.js");
+  }
+
+  /** A document, whole, from the server's answer for `url`. */
+  async function render(url, push) {
+    try {
+      const r = await fetchPage(url.href);
+      const html = await r.text();
+      const fresh = new w.DOMParser().parseFromString(html, "text/html");
+      const old = doc.documentElement;
+      doc.replaceChild(fresh.documentElement, old);
+      // The address that goes into the history is the fixture's own:
+      // a link's site names its factory, and one origin here stands
+      // for every site the fixture serves.
+      if (push) {
+        const at = url.pathname + (url.search || "");
+        try {
+          w.history.pushState({}, "", at);
+        } catch (_) {
+          // A history the page cannot write changes nothing else.
+        }
+      }
+      await boot();
+    } catch (e) {
+      w.__renderErrors = (w.__renderErrors || []).concat([String(e && e.stack || e)]);
+    }
+  }
+
+  doc.addEventListener("click", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a) return;
+    const href = a.getAttribute("href");
+    if (!href || href.startsWith("#") || href.startsWith("javascript:")) return;
+    let at;
+    try {
+      at = new URL(href, w.location.href);
+    } catch (_) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    void render(at, true);
+  });
+  w.addEventListener("popstate", () => {
+    void render(new URL(w.location.href), false);
+  });
+
+  const started = boot();
+  return {
+    ready: started,
+    stop() {
+      for (const t of timers) {
+        // Node's clocks and the window's: a handle of one kind given to
+        // the other must not throw the stop away.
+        try {
+          clearInterval(t);
+          clearTimeout(t);
+        } catch (_) {
+          /* a clock of the other kind */
+        }
+      }
+      timers.clear();
+      ctrl.abort();
+    },
+  };
+}
+
+/** A stand-in for storage jsdom's window lacks: nothing here needs more. */
+function memoryStore() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+  };
+}
