@@ -935,4 +935,62 @@ mod tests {
             "the waited event meters as the server said"
         );
     }
+
+    /// Two usage chunks share one stream: the caller receives neither, and
+    /// the meter keeps the last usage the server reported.
+    #[test]
+    fn two_usage_chunks_strip_and_the_last_one_meters() {
+        let (mut m, mut received) = metered(true);
+        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+        let second = b"data: {\"id\":\"second\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":3,\"completion_tokens\":4}}\n\n";
+        let mut v = first.to_vec();
+        v.extend_from_slice(second);
+        let out = m.pass(Bytes::from(v));
+        assert!(
+            out.is_empty(),
+            "the caller receives neither usage chunk of the stream"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::Counted(Usage {
+                input: 3,
+                output: 4,
+                cached: None
+            }),
+            "the meter keeps the last usage the server reported"
+        );
+    }
+
+    /// A usage chunk in a crossing call beside another one: both whole
+    /// events strip, only the flush passes, and the flush keeps its
+    /// `too_big` semantics whatever was read whole before it.
+    #[test]
+    fn usage_chunks_strip_inside_a_crossing_call_and_the_flush_keeps_too_big() {
+        let (mut m, mut received) = metered(true);
+        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+        let second = usage_event("second");
+        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
+        let mut v = first.to_vec();
+        v.extend_from_slice(&second);
+        v.extend_from_slice(&flush);
+        let out = m.pass(Bytes::from(v));
+        assert_eq!(
+            &out[..],
+            &flush[..],
+            "both whole events of the crossing call strip, and only the \
+             flush of the unfinished event passes as it is"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::unknown(Unread::TooBig),
+            "the flush says too big whatever whole events were read first"
+        );
+    }
 }
