@@ -331,7 +331,7 @@ pub fn create<R: Runner>(
     let container = match (&s.wizard, on.is_empty()) {
         (Some(w), false) => {
             let config = config_json(s)?;
-            let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
+            let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
                 if !problems.is_empty() {

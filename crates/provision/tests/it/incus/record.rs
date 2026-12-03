@@ -35,7 +35,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use factory_api::factory::quote;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{Runner, System};
 use provision::{
     Force, GuestCommand, GuestPath, How, Image, IncusMachines, Kind, Line, MachineHost,

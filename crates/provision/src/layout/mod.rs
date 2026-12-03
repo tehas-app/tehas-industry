@@ -8,9 +8,19 @@
 //! release names, and keeps no copy. The services' addresses on the bridge
 //! are `settings::bridge`'s, since the workshop reads them too.
 
-pub mod answers;
-pub mod release;
-pub mod units;
+mod answers;
+mod release;
+mod units;
+
+/// The answers `init` keeps, the names of a release's files and the
+/// system units: their modules are this one's own, and the items their
+/// readers name are named here.
+pub use answers::{Answers, load, parse, save};
+pub use release::{
+    OBEYA_PROGRAM, OBEYA_REPO, ROOT, arch, download, files, is_key, latest, obeya_files,
+    obeya_tarball, read_latest, sum_matches, tarball, url, verify_industry, verify_obeya,
+};
+pub use units::{ENABLE, units};
 
 use std::path::{Path, PathBuf};
 

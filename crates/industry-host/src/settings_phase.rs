@@ -14,7 +14,7 @@ use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use provision::create::Runner;
-use provision::layout::answers::Answers;
+use provision::layout::Answers;
 use provision::layout::{Layout, USER};
 use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
 

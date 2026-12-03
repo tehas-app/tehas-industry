@@ -16,7 +16,7 @@ use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,

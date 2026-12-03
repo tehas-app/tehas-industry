@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
-use provision::backend::Output;
+use provision::Output;
 use settings::{Decides, Millwright};
 use tehas_ports::Site;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
@@ -214,7 +214,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 /// `HOME`, as the refresh ask does.
 #[test]
 fn incus_runs_tehas_start_as_the_factory_s_user() {
-    let i = provision::backend::Incus {
+    let i = provision::Incus {
         user: "tehas".to_owned(),
         project: None,
     };

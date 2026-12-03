@@ -14,8 +14,8 @@ use super::prompt::Prompt;
 use super::release;
 use super::settings_phase::{self, Needs};
 use provision::create::{Runner, Step, run_steps};
+use provision::layout::Answers;
 use provision::layout::Layout;
-use provision::layout::answers::{self, Answers};
 use service_containers::names;
 
 /// The loop's unit, which reads the App's key and ID from the shared layer.
@@ -41,7 +41,7 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
     if let Some(a) = preseed {
         return Ok(a);
     }
-    if let Some(a) = answers::load(l).map_err(Stop::Settings)? {
+    if let Some(a) = provision::layout::load(l).map_err(Stop::Settings)? {
         return Ok(a);
     }
     let url = p
@@ -62,7 +62,7 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
             format!("settings_dir = {}\n", toml_string(dir.trim()))
         }
     );
-    answers::parse(&text).map_err(Stop::Settings)
+    provision::layout::parse(&text).map_err(Stop::Settings)
 }
 
 fn strs(a: &[&str]) -> Vec<String> {
@@ -87,7 +87,7 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// a release whose program list cannot be read, the list the removal of a
 /// left-behind program is decided from. True when a unit changed.
 pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
-    let a = answers::load(l)
+    let a = provision::layout::load(l)
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
     let dir = settings_phase::settings_dir(l, &a);
@@ -177,8 +177,8 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Err(Stop::Settings(report.problems.join("\n")));
     }
     let a = answers(l, preseed, p)?;
-    if answers::load(l).map_err(Stop::Settings)?.as_ref() != Some(&a) {
-        answers::save(l, &a).map_err(Stop::Failed)?;
+    if provision::layout::load(l).map_err(Stop::Settings)?.as_ref() != Some(&a) {
+        provision::layout::save(l, &a).map_err(Stop::Failed)?;
     }
     let dir = settings_phase::settings_dir(l, &a);
     let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;

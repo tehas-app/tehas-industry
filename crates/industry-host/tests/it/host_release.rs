@@ -7,7 +7,7 @@ use std::path::Path;
 
 use industry_host::{PUBLIC_KEY, verify};
 use industry_host::{bootstrap_install_steps as install_steps, init_command};
-use provision::layout::release::{arch, files, is_key, obeya_files};
+use provision::layout::{arch, files, is_key, obeya_files};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 

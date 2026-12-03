@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::Mutex;
 
-use provision::backend::{Backend, Output, read_disk};
+use provision::{Backend, Output, read_disk};
 
 /// tehas's own sample: a factory that lists every feature industry needs.
 const API: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");

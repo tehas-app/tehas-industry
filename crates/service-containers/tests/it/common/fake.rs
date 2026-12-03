@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::{
     Call, Ended, FakeMachines, GuestPath, How, IncusMachines, Keep, Line as Sent, MachineState,

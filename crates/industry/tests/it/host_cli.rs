@@ -12,10 +12,10 @@ use industry::host::cli::{
     factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
 };
 use industry_host::Op;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
+use provision::layout::Answers;
 use provision::layout::Layout;
-use provision::layout::answers::{self, Answers};
 use provision::{FakeMachines, Machines, Presence, Target};
 use testing::TestDir;
 use testing::fake_host::{self, Reply};
@@ -230,7 +230,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     assert!(!f.ran("uname"), "upgrade::run was reached");
     let d = TestDir::new("industry-concierge-unanswered");
     let l = Layout::under(&d);
-    answers::save(
+    provision::layout::save(
         &l,
         &Answers {
             settings_url: "git@github.com:acme/settings.git".into(),
@@ -254,7 +254,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
 fn the_root_settings_check_refuses_with_the_concierge_container() {
     let d = TestDir::new("industry-concierge-check");
     let l = Layout::under(&d);
-    answers::save(
+    provision::layout::save(
         &l,
         &Answers {
             settings_url: "git@github.com:acme/settings.git".into(),

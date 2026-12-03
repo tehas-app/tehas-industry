@@ -11,8 +11,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{TimeZone, Utc};
-use provision::backend::{Backend, Output, first_line};
-use provision::history::{self, KEEP, Kept, Read, answer_of, lines_cursor_path, lines_path};
+use provision::{Backend, Output, first_line};
+use provision::{KEEP, Kept, Read, history_answer_of, lines_cursor_path, lines_path};
 use serde_json::{Value, json};
 use testing::TestDir;
 
@@ -137,7 +137,7 @@ fn dir() -> TestDir {
 
 /// A read of `acme-web` into `dir`, at a clock `now`.
 async fn read(f: &Fake, dir: &Path, now: chrono::DateTime<Utc>) -> Result<Kept, String> {
-    provision::history::read(f, "acme-web", dir, now)
+    provision::history_read(f, "acme-web", dir, now)
         .await
         .map_err(|e| e.to_string())
 }
@@ -241,7 +241,7 @@ async fn the_first_read_starts_at_the_export_start() {
     assert_eq!(kept_len(&kept), 1);
     assert!(
         f.asked()
-            .contains(&format!("--after {}", provision::archive::FIRST_CURSOR)),
+            .contains(&format!("--after {}", provision::FIRST_CURSOR)),
         "the whole history once: {}",
         f.asked()
     );
@@ -507,7 +507,7 @@ async fn the_history_directory_is_not_readable_by_others() {
     let e = dir();
     // The same: a directory whose mode is the answer, not a script run.
     std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    provision::history::lock(e.path(), "acme-web").unwrap();
+    provision::history_lock(e.path(), "acme-web").unwrap();
     let mode = std::fs::metadata(e.path().join("history/acme-web"))
         .unwrap()
         .permissions()
@@ -737,7 +737,7 @@ fn an_answer_is_read_whichever_way_tehas_exited() {
                 stderr_bytes: 0,
             }
         };
-        match answer_of(&a) {
+        match history_answer_of(&a) {
             Read::Lines { lines: got, next } => {
                 assert_eq!(got, lines, "status {status}");
                 assert_eq!(next.unwrap().to_string(), "1-1-1");
@@ -758,7 +758,7 @@ fn an_answer_must_be_one_object_at_api_1() {
         r#"{"api":"1","runs":[]}"#,
     ];
     for bad in bad {
-        match answer_of(&out(0, bad, "")) {
+        match history_answer_of(&out(0, bad, "")) {
             Read::NoAnswer(_) => {}
             other => panic!("{bad}: {other:?}"),
         }
@@ -769,7 +769,7 @@ fn an_answer_must_be_one_object_at_api_1() {
 fn an_answer_with_no_cycles_has_no_lines_rather_than_none_to_read() {
     // A factory with nothing finished prints the empty list: that is a window
     // with nothing in it, which the panel shows as it is.
-    match answer_of(&out(0, r#"{"api":1,"runs":[]}"#, "")) {
+    match history_answer_of(&out(0, r#"{"api":1,"runs":[]}"#, "")) {
         Read::Lines { lines, next } => {
             assert!(lines.is_empty());
             assert!(next.is_none());
@@ -790,7 +790,7 @@ fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
         r#"{"api":1,"runs":{"issue":1}}"#,
     ] {
         assert!(
-            matches!(answer_of(&out(0, bad, "")), Read::NoAnswer(_)),
+            matches!(history_answer_of(&out(0, bad, "")), Read::NoAnswer(_)),
             "{bad}"
         );
     }
@@ -800,8 +800,14 @@ fn an_answer_whose_cycles_are_not_a_list_is_no_answer() {
 fn an_answer_of_nothing_at_all_is_no_answer() {
     // Exit 0 with no object: tehas always prints one, so this read keeps its
     // cursor rather than believing it read the history.
-    assert!(matches!(answer_of(&out(0, "", "")), Read::NoAnswer(_)));
-    assert!(matches!(answer_of(&out(0, "  \n", "")), Read::NoAnswer(_)));
+    assert!(matches!(
+        history_answer_of(&out(0, "", "")),
+        Read::NoAnswer(_)
+    ));
+    assert!(matches!(
+        history_answer_of(&out(0, "  \n", "")),
+        Read::NoAnswer(_)
+    ));
 }
 
 #[test]
@@ -812,7 +818,7 @@ fn an_answer_that_is_not_text_is_no_answer() {
         stderr: String::new(),
         stderr_bytes: 0,
     };
-    match answer_of(&a) {
+    match history_answer_of(&a) {
         Read::NoAnswer(why) => assert!(why.contains("UTF-8"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -826,12 +832,15 @@ fn an_answer_far_too_long_is_no_answer() {
         r#"{{"api":1,"runs":[],"filler":"{}"}}"#,
         "x".repeat(9 << 20)
     );
-    assert!(matches!(answer_of(&out(0, &big, "")), Read::NoAnswer(_)));
+    assert!(matches!(
+        history_answer_of(&out(0, &big, "")),
+        Read::NoAnswer(_)
+    ));
 }
 
 #[test]
 fn a_refusal_names_the_factorys_own_words() {
-    match answer_of(&out(
+    match history_answer_of(&out(
         70,
         "",
         "tehas: history is not a command of this release",
@@ -846,7 +855,7 @@ fn a_refusal_names_the_factorys_own_words() {
 
 #[test]
 fn a_refusal_shows_one_line_of_what_tehas_printed() {
-    match answer_of(&out(2, "first line\nsecond line\n", "")) {
+    match history_answer_of(&out(2, "first line\nsecond line\n", "")) {
         Read::NoAnswer(why) => {
             assert!(why.contains("first line"), "{why}");
             assert!(!why.contains("second line"), "{why}");
@@ -869,7 +878,7 @@ fn a_refusal_shows_a_bounded_answer_even_when_the_backend_kept_it_whole() {
         stderr: first_line("one tehas said this\ntwo it did not".as_bytes()),
         stderr_bytes: 0,
     };
-    match answer_of(&a) {
+    match history_answer_of(&a) {
         Read::NoAnswer(why) => {
             assert_eq!(why.lines().count(), 1, "{} lines", why.lines().count());
             assert!(why.contains("one tehas said this"), "{why}");
@@ -893,7 +902,7 @@ fn a_refusal_shows_one_bounded_line_of_the_factorys_error() {
         stderr: first_line("tehas: no state database\nand a second line".as_bytes()),
         stderr_bytes: 0,
     };
-    match answer_of(&a) {
+    match history_answer_of(&a) {
         Read::NoAnswer(why) => {
             assert_eq!(why.lines().count(), 1, "{why}");
             assert!(why.contains("no state database"), "{why}");
@@ -908,7 +917,7 @@ fn a_refusal_shows_a_bounded_line_of_what_tehas_printed() {
     // The gate prints one line per request, so neither half of a refusal
     // reaches it whole however much tehas printed.
     let long = "x".repeat(2_000);
-    match answer_of(&out(2, &long, &long)) {
+    match history_answer_of(&out(2, &long, &long)) {
         Read::NoAnswer(why) => {
             assert!(why.lines().count() <= 1, "{why}");
             assert!(why.chars().count() < 900, "{} chars", why.chars().count());
@@ -942,7 +951,7 @@ fn every_refusal_is_no_answer_and_keeps_what_tehas_said() {
             stderr: stderr.to_owned(),
             stderr_bytes: 0,
         };
-        match answer_of(&a) {
+        match history_answer_of(&a) {
             Read::NoAnswer(why) => assert!(why.contains(kept), "{why}"),
             other => panic!("{stdout} / {stderr}: {other:?}"),
         }
@@ -955,8 +964,8 @@ fn every_refusal_is_no_answer_and_keeps_what_tehas_said() {
 fn one_read_of_a_project_holds_the_lock() {
     let d = dir();
     std::fs::create_dir_all(d.path().join("history/acme-web")).unwrap();
-    let held = history::lock(d.path(), "acme-web").unwrap();
-    let e = match history::lock(d.path(), "acme-web") {
+    let held = provision::history_lock(d.path(), "acme-web").unwrap();
+    let e = match provision::history_lock(d.path(), "acme-web") {
         Ok(_) => panic!("a second read took the lock"),
         Err(settings::Locked::Held(path)) => path,
         Err(settings::Locked::Failed(e)) => panic!("{e}"),
@@ -968,5 +977,5 @@ fn one_read_of_a_project_holds_the_lock() {
     // reader of its own cursor and neither waits for the other.
     assert!(e.contains("history/acme-web"), "{e}");
     drop(held);
-    assert!(history::lock(d.path(), "acme-web").is_ok());
+    assert!(provision::history_lock(d.path(), "acme-web").is_ok());
 }

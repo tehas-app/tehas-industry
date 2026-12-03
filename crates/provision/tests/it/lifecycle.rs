@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use provision::backend::{Backend, Output, RUN_TIMEOUT};
+use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
-use provision::hold::{self, Hold};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
     machine, start, stop, undrain, undrain_held, upgrade,
 };
+use provision::{Backend, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
@@ -99,7 +99,7 @@ impl Fake {
     }
 
     fn held(&self, machine: &str) -> Option<Hold> {
-        hold::read(self, machine).unwrap()
+        provision::hold_read(self, machine).unwrap()
     }
 
     fn keep(&self, line: String) {
@@ -472,7 +472,7 @@ async fn an_odd_state_changes_nothing() {
 fn a_name_incus_refuses_has_no_machine() {
     let f = Fake::default();
     assert_eq!(machine(&f, "1a"), Ok(Machine::Missing));
-    assert_eq!(hold::read(&f, "1a"), Ok(None));
+    assert_eq!(provision::hold_read(&f, "1a"), Ok(None));
     assert!(f.calls().is_empty(), "{:?}", f.calls());
 }
 
@@ -826,7 +826,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
     .unwrap();
     let held = f.held("a").expect("a note");
     assert_eq!(
-        hold::shown(Some(&held)),
+        provision::shown(Some(&held)),
         "held drained since 2026-11-01T10:00:00Z by tehas: the owner keeps it down for the move"
     );
     assert!(said.iter().all(|l| !l.contains("hold note")), "{said:?}");
@@ -837,7 +837,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
         .await
         .unwrap();
     assert_eq!(f.held("a"), None, "undrain clears the note");
-    assert_eq!(hold::shown(None), "not held");
+    assert_eq!(provision::shown(None), "not held");
     assert_eq!(said.last().unwrap(), "the hold note is cleared");
 }
 
@@ -983,35 +983,39 @@ async fn a_stop_with_a_reason_replaces_the_drains() {
 fn a_note_that_does_not_read_is_an_error() {
     let f = Fake::default();
     f.port().set_note(&name(), Note::Hold, "{not json").unwrap();
-    let e = hold::read(&f, "a").unwrap_err();
+    let e = provision::hold_read(&f, "a").unwrap_err();
     assert!(e.starts_with("the hold note on a does not read: "), "{e}");
     f.port().fail(
         Op::Note,
         Times::Once,
         Fault::Unreachable(Said::new("permission denied")),
     );
-    assert!(hold::read(&f, "a").is_err());
+    assert!(provision::hold_read(&f, "a").is_err());
     f.at(Presence::Missing);
-    assert_eq!(hold::read(&f, "a"), Ok(None), "no machine holds no note");
+    assert_eq!(
+        provision::hold_read(&f, "a"),
+        Ok(None),
+        "no machine holds no note"
+    );
 }
 
 #[test]
 fn a_reason_stays_one_line_of_a_report() {
-    assert!(hold::check_reason("down for the move").is_ok());
-    assert!(hold::check_reason("  ").is_err());
-    assert!(hold::check_reason("one\ntwo").is_err());
-    assert!(hold::check_reason("one\ttwo").is_err());
-    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX + 1)).is_err());
-    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX)).is_ok());
+    assert!(provision::check_reason("down for the move").is_ok());
+    assert!(provision::check_reason("  ").is_err());
+    assert!(provision::check_reason("one\ntwo").is_err());
+    assert!(provision::check_reason("one\ttwo").is_err());
+    assert!(provision::check_reason(&"x".repeat(provision::HOLD_REASON_MAX + 1)).is_err());
+    assert!(provision::check_reason(&"x".repeat(provision::HOLD_REASON_MAX)).is_ok());
 }
 
 #[test]
 fn a_note_names_a_login_or_unknown() {
-    assert_eq!(hold::who(Some("tehas")), "tehas");
-    assert_eq!(hold::who(Some("")), "unknown");
-    assert_eq!(hold::who(Some("a b")), "unknown");
-    assert_eq!(hold::who(Some("x\n")), "unknown");
-    assert_eq!(hold::who(None), "unknown");
+    assert_eq!(provision::who(Some("tehas")), "tehas");
+    assert_eq!(provision::who(Some("")), "unknown");
+    assert_eq!(provision::who(Some("a b")), "unknown");
+    assert_eq!(provision::who(Some("x\n")), "unknown");
+    assert_eq!(provision::who(None), "unknown");
 }
 
 // --- Start ------------------------------------------------------------------
@@ -2765,7 +2769,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
         ],
     );
     assert_eq!(
-        std::fs::read_to_string(provision::archive::cursor_path(&dir, "a")).unwrap(),
+        std::fs::read_to_string(provision::cursor_path(&dir, "a")).unwrap(),
         "5-1-1\n"
     );
     assert!(
@@ -2836,13 +2840,13 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     assert_eq!(wrote.load(Ordering::SeqCst), 1, "one run writes the copy");
     assert_eq!(reads.len(), 1, "{reads:#?}");
     let at = u64::try_from(NOW).unwrap();
-    let copies: Vec<u64> = provision::analytics::pending(&dir, "a")
+    let copies: Vec<u64> = provision::pending(&dir, "a")
         .unwrap()
         .into_iter()
         .map(|(at, _)| at)
         .collect();
     assert_eq!(copies, [at], "the copy is named by the clock's time");
-    let state = provision::analytics::read_state(&dir, "a").unwrap();
+    let state = provision::read_state(&dir, "a").unwrap();
     assert_eq!(state.fetched, Some(at), "the fetch is kept at it");
 }
 
@@ -2934,9 +2938,9 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
     // A copy an earlier run left: this fake gives no standard input, so its
     // post does not reach the warehouse.
-    let pending = provision::analytics::pending_dir(&dir);
+    let pending = provision::pending_dir(&dir);
     std::fs::create_dir_all(&pending).unwrap();
-    let copy = pending.join(provision::analytics::pending_name("a", 1_792_000_000));
+    let copy = pending.join(provision::pending_name("a", 1_792_000_000));
     std::fs::write(&copy, b"SQLite format 3\0").unwrap();
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -2979,7 +2983,7 @@ async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     let dir = archived(&mut d, &f);
-    let _held = provision::archive::lock(&dir, "a").unwrap();
+    let _held = provision::archive_lock(&dir, "a").unwrap();
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -3033,8 +3037,8 @@ fn the_archive_lock_makes_the_history_directory() {
     let d = Dirs::release("v2.31.0");
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
-    let _lock = provision::archive::lock(&dir, "a").unwrap();
-    let history = provision::archive::history_dir(&dir, "a");
+    let _lock = provision::archive_lock(&dir, "a").unwrap();
+    let history = provision::history_dir(&dir, "a");
     let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, provision::archive::HISTORY_DIR_MODE);
+    assert_eq!(mode, provision::HISTORY_DIR_MODE);
 }

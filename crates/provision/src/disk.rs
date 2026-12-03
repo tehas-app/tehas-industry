@@ -78,7 +78,7 @@ pub use wire::disk::{Fs, Hold, State, human};
 
 use factory_api::{Api, CAP_DISK, CycleKind, Cycles, DiskCycles, History};
 
-use crate::backend::{Incus, Output};
+use crate::incus::factory::{Incus, Output};
 // The bound on the call that carries one action is the step bound of
 // create's install steps: past STEP_TIMEOUT and STEP_KILL_AFTER, with room
 // for the transport, so the clock in the machine ends the command first.

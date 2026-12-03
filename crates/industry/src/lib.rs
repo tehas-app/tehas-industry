@@ -33,14 +33,14 @@ pub const COMPATIBLE_OBEYA: &str = "v1.0.0-rc.1";
 /// The workshop's container on Incus, as the loop's liveness check and line
 /// read it: the container and its state directory are the host's names
 /// (`service_containers::workshop`), which the loop does not depend on.
-pub struct WorkshopProbe<'a>(pub &'a provision::backend::Incus);
+pub struct WorkshopProbe<'a>(pub &'a provision::Incus);
 
 impl industry_loop::Probe for WorkshopProbe<'_> {
     fn state(&self) -> &str {
         service_containers::workshop::STATE
     }
 
-    async fn exec(&self, args: &[String]) -> io::Result<provision::backend::Output> {
+    async fn exec(&self, args: &[String]) -> io::Result<provision::Output> {
         self.0
             .exec_in(service_containers::workshop::CONTAINER, args)
             .await
