@@ -20,7 +20,7 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::WizardAccess;
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::store::Store;
 

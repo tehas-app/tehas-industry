@@ -11,7 +11,7 @@ use wire::View;
 use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::session::{Keep, Sink};
+use workshop_sessions::{Keep, Sink};
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
 

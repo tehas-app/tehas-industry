@@ -8,7 +8,7 @@ use std::sync::Arc;
 use queue::View;
 use tokio::sync::broadcast;
 use wire::View as Status;
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::achievements::Lines;
 use workshop_sync::board::{Board, Change, Usage};
 use workshop_sync::milestones;

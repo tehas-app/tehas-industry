@@ -27,9 +27,7 @@ use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
 use redact::Known;
-use workshop_sessions::pacer::Input;
-use workshop_sessions::scratch::{self, Reading};
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Reading, Sink};
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -1057,10 +1055,10 @@ pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
 
 /// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
 /// under `root` every `SCRATCH_EVERY`, off the async threads. When `/tmp`
-/// passes `scratch::TMP_WARN`, and when it is back under, the log and every
+/// passes `workshop_sessions::TMP_WARN`, and when it is back under, the log and every
 /// factory's chat hear it once: any session may have filled it.
 pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
-    let mut watch = scratch::Watch::default();
+    let mut watch = workshop_sessions::Watch::default();
     loop {
         let (t, r) = (tmp.clone(), root.clone());
         if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await

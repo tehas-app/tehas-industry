@@ -27,7 +27,7 @@ use workshop::pages;
 use workshop::ticket_parts;
 use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
 use workshop_sync::ports::Floor;
 
