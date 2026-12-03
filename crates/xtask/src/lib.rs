@@ -804,51 +804,8 @@ fn fetch_file(path: &Path) -> Result<(), String> {
 
 /// The TLS floor of every release download: https only, TLS 1.2 or newer.
 /// [`fetch_args`] keeps it, and so does every download in the release
-/// workflows and the installer ([`floor_gaps`]).
+/// workflows and the installer (the test `floor_gaps`).
 const TLS_FLOOR: [&str; 3] = ["--proto", "=https", "--tlsv1.2"];
-
-/// The curl commands in the shell `text` that download and do not keep
-/// [`TLS_FLOOR`], and how many downloads there are. A download is a curl
-/// that follows redirects (`-L`, as a fetch does), or with `every` any
-/// curl at all; comment lines are skipped and continued lines joined.
-fn floor_gaps(text: &str, every: bool) -> (usize, Vec<String>) {
-    let joined = text.replace("\\\n", " ");
-    let mut downloads = 0;
-    let mut gaps = Vec::new();
-    for line in joined.lines().filter(|l| !l.trim_start().starts_with('#')) {
-        let words: Vec<&str> = line
-            .split_whitespace()
-            .map(|w| w.trim_start_matches(['$', '(']).trim_matches(['\'', '"']))
-            .collect();
-        for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "curl") {
-            let args: Vec<&str> = words[at + 1..]
-                .iter()
-                .take_while(|w| !matches!(**w, "|" | "||" | "&&" | ";"))
-                .copied()
-                .collect();
-            if !args.first().is_some_and(|a| a.starts_with('-')) {
-                continue;
-            }
-            let follows = args.iter().any(|a| {
-                *a == "--location"
-                    || (a.len() > 1
-                        && !a.starts_with("--")
-                        && a.starts_with('-')
-                        && a.contains('L'))
-            });
-            if !(every || follows) {
-                continue;
-            }
-            downloads += 1;
-            let kept =
-                args.windows(2).any(|w| w == &TLS_FLOOR[..2]) && args.contains(&TLS_FLOOR[2]);
-            if !kept {
-                gaps.push(line.trim().to_owned());
-            }
-        }
-    }
-    (downloads, gaps)
-}
 
 /// The curl flags of a release download. A transient network failure
 /// must not fail a check or a release, so every error is retried; `-o`
@@ -857,9 +814,9 @@ fn floor_gaps(text: &str, every: bool) -> (usize, Vec<String>) {
 fn fetch_args<'a>(url: &'a str, tmp: &'a str) -> [&'a str; 10] {
     [
         "-fsSL",
-        "--proto",
-        "=https",
-        "--tlsv1.2",
+        TLS_FLOOR[0],
+        TLS_FLOOR[1],
+        TLS_FLOOR[2],
         "--retry",
         "3",
         "--retry-all-errors",
@@ -1070,6 +1027,49 @@ mod tests {
                 "u",
             ]
         );
+    }
+
+    /// The curl commands in the shell `text` that download and do not keep
+    /// [`TLS_FLOOR`], and how many downloads there are. A download is a curl
+    /// that follows redirects (`-L`, as a fetch does), or with `every` any
+    /// curl at all; comment lines are skipped and continued lines joined.
+    fn floor_gaps(text: &str, every: bool) -> (usize, Vec<String>) {
+        let joined = text.replace("\\\n", " ");
+        let mut downloads = 0;
+        let mut gaps = Vec::new();
+        for line in joined.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let words: Vec<&str> = line
+                .split_whitespace()
+                .map(|w| w.trim_start_matches(['$', '(']).trim_matches(['\'', '"']))
+                .collect();
+            for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "curl") {
+                let args: Vec<&str> = words[at + 1..]
+                    .iter()
+                    .take_while(|w| !matches!(**w, "|" | "||" | "&&" | ";"))
+                    .copied()
+                    .collect();
+                if !args.first().is_some_and(|a| a.starts_with('-')) {
+                    continue;
+                }
+                let follows = args.iter().any(|a| {
+                    *a == "--location"
+                        || (a.len() > 1
+                            && !a.starts_with("--")
+                            && a.starts_with('-')
+                            && a.contains('L'))
+                });
+                if !(every || follows) {
+                    continue;
+                }
+                downloads += 1;
+                let kept =
+                    args.windows(2).any(|w| w == &TLS_FLOOR[..2]) && args.contains(&TLS_FLOOR[2]);
+                if !kept {
+                    gaps.push(line.trim().to_owned());
+                }
+            }
+        }
+        (downloads, gaps)
     }
 
     #[test]
