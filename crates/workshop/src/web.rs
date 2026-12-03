@@ -76,8 +76,7 @@ mod obeya;
 pub use obeya::KEY_ON_WAY;
 /// What a press of a cut another press has taken is answered with: one
 /// press is ended by one press, and nothing is posted twice.
-pub const CUT_TAKEN: &str =
-    "That press is being finished by another one. Nothing is posted twice.";
+pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
