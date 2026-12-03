@@ -6,9 +6,9 @@ use crate::common;
 use std::path::Path;
 
 use common::{Host, Script};
+use industry_host::Never;
 use industry_host::preflight::Facts;
-use industry_host::prompt::Never;
-use industry_host::settings_phase::run;
+use industry_host::settings_phase_run as run;
 use provision::layout::Layout;
 use provision::layout::answers::{Answers, parse};
 use provision::{Bridge, BridgeSpec, Call, NameSuffix, Op, Times, times_out};

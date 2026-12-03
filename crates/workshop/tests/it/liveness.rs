@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use wire::View;
-use workshop::liveness_panel::panel;
+use workshop::panel;
 use workshop_sessions::{Beat, carried};
 use workshop_sync::due;
 

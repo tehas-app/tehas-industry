@@ -3,7 +3,7 @@
 //! say the two agree), so the list must say each name once and parse it
 //! back.
 
-use industry_host::ops::Op;
+use industry_host::Op;
 
 #[test]
 fn every_name_of_the_list_parses_back_to_its_command() {

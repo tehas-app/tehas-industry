@@ -15,8 +15,8 @@ use tehas_ports::fake::World;
 use tehas_ports::{AccountKind, Standing};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
+use workshop::{KIT_JS, MILESTONES_JS};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::Store;
 

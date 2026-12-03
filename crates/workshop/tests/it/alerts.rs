@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use wire::View;
-use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;
 use workshop_sessions::{Keep, Sink};
@@ -95,14 +94,14 @@ fn no_alerts_no_banner() {
         let html = landing(&s);
         assert!(!html.contains("class=\"panel alerts\""), "{html}");
     }
-    assert_eq!(alerts::banners(None, NOW), "");
+    assert_eq!(workshop::banners(None, NOW), "");
 }
 
 #[test]
 fn a_link_that_is_not_https_is_not_drawn() {
     let mut a = held();
     a["link"] = json!("javascript:alert(1)");
-    let html = alerts::banners(Some(&status(json!([a]), json!([]))), NOW);
+    let html = workshop::banners(Some(&status(json!([a]), json!([]))), NOW);
     assert!(!html.contains("javascript:"), "{html}");
     assert!(html.contains("Held by one ticket"));
 }
@@ -112,10 +111,10 @@ fn the_chat_is_told_once_when_an_alert_starts_and_when_it_ends() {
     let none = status(json!([]), json!([]));
     let one = status(json!([paused()]), json!([]));
     assert!(
-        alerts::said(None, &one).is_empty(),
+        workshop::said(None, &one).is_empty(),
         "the first read is not news"
     );
-    let started = alerts::said(Some(&none), &one);
+    let started = workshop::said(Some(&none), &one);
     assert_eq!(
         started,
         [(
@@ -127,14 +126,14 @@ fn the_chat_is_told_once_when_an_alert_starts_and_when_it_ends() {
     // The same alert with a new text is not a new one.
     let mut again = one.clone();
     again.pools[0].factories[0].alerts[0].text = "changed".to_owned();
-    assert!(alerts::said(Some(&one), &again).is_empty());
+    assert!(workshop::said(Some(&one), &again).is_empty());
     assert_eq!(
-        alerts::said(Some(&one), &none),
+        workshop::said(Some(&one), &none),
         [("acme-web".to_owned(), "Alert ended, Paused.".to_owned())]
     );
     let h = status(json!([]), json!([held()]));
     assert_eq!(
-        alerts::said(Some(&h), &none),
+        workshop::said(Some(&h), &none),
         [(
             "acme-api".to_owned(),
             "Alert ended, Held by one ticket (https://github.com/acme/web/issues/9).".to_owned()

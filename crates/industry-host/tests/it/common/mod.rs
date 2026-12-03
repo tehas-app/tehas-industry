@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use industry_host::HostRunner;
-use industry_host::prompt::Prompt;
+use industry_host::Prompt;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;

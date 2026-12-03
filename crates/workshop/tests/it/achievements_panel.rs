@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
-use workshop::achievements_panel::{self, GROUP_MAX, Panel};
 use workshop::pages::TicketLinks;
+use workshop::{AchievementsPanel, GROUP_MAX};
 use workshop_sync::{
     AchievementsKept as Kept, AchievementsLines as Lines, Card, Cards, Closed, MIN_ACTIVE_SECONDS,
     Mark, Tokens,
@@ -144,7 +144,7 @@ fn fixture_kept() -> Kept {
 /// The landing page's panel of the fixture's cards.
 fn landing(cards: &Cards, kept: &Kept) -> String {
     let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
-    achievements_panel::section(&Panel::Read {
+    workshop::achievements_section(&AchievementsPanel::Read {
         cards,
         kept,
         links: TicketLinks {
@@ -159,7 +159,7 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
 
 /// A factory's own panel: one factory, no tabs.
 fn factory_page(cards: &Cards, kept: &Kept, name: &str) -> String {
-    achievements_panel::section(&Panel::Read {
+    workshop::achievements_section(&AchievementsPanel::Read {
         cards,
         kept,
         links: TicketLinks {
@@ -450,7 +450,7 @@ fn a_factory_the_page_has_never_read_says_so() {
     kept.set_closed(WEB, Closed::read(Vec::new(), now()), now());
     // The tab exists but the read holds nothing of it.
     let repos = BTreeMap::new();
-    let html = achievements_panel::section(&Panel::Read {
+    let html = workshop::achievements_section(&AchievementsPanel::Read {
         cards: &cards,
         kept: &kept,
         links: TicketLinks {
@@ -849,7 +849,7 @@ fn with_the_history_off_each_tab_says_history_is_not_set_up() {
 
 #[test]
 fn before_the_first_read_the_panel_says_so_and_shows_no_tabs() {
-    let html = achievements_panel::section(&Panel::Unread);
+    let html = workshop::achievements_section(&AchievementsPanel::Unread);
     assert!(html.contains("have not been read yet"), "{html}");
     assert!(html.contains("every 10 minutes"), "{html}");
     assert!(!html.contains("ach-switch"), "{html}");
@@ -1579,7 +1579,7 @@ fn a_repository_the_settings_got_wrong_draws_no_link() {
 fn landed_with_repo(repo: &str) -> String {
     let cards = cards_of(vec![card(1, WEB)]);
     let repos = BTreeMap::from([(WEB.to_owned(), repo.to_owned())]);
-    achievements_panel::section(&Panel::Read {
+    workshop::achievements_section(&AchievementsPanel::Read {
         cards: &cards,
         kept: &Kept::default(),
         links: TicketLinks {
@@ -1634,7 +1634,7 @@ fn run(n: u64, s: i64) -> Value {
 fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
     let cards = cards_of(vec![card(1, WEB)]);
     let repos = BTreeMap::from([(WEB.to_owned(), "acme/web".to_owned())]);
-    let html = achievements_panel::section(&Panel::Read {
+    let html = workshop::achievements_section(&AchievementsPanel::Read {
         cards: &cards,
         kept: &Kept::default(),
         links: TicketLinks {
