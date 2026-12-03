@@ -494,6 +494,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         0
     });
     let scrub = redact::Known::default();
+    // The annex's own key, read at boot (epic #2155 item 4, #2261),
+    // before the secret closure so the known-values guard is free. The
+    // 2.0 variable stays the fallback until the epic contracts: the
+    // door takes the new one when both are there, and the workshop's
+    // own asks keep the old while it is, so an adopter holding only
+    // the 2.0 file changes nothing. Read whether or not the annex is
+    // on; the demand for one comes with its section, below.
+    let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
+    let annex_new = config::secret(&s.secrets.join(&fresh)).ok();
+    let annex_old = config::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
+    for v in annex_new.iter().chain(annex_old.iter()) {
+        scrub.add(v);
+    }
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
@@ -563,6 +576,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // Obeya's the same way, with its own key. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
     // Obeya's container is does not start either.
+    let mut annex_keys = workshop_sync::obeya::AnnexKeys::new();
     let obeya = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
         let door = settings::bridge::obeya_door(&settings)
             .map_err(|e| {
@@ -572,12 +586,33 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 ))
             })
             .ok();
-        let key = secret(settings::OBEYA_KEY, &mut problems);
-        Some(
-            workshop_sync::obeya::ObeyaAccess::new(o.section.url, key?)
+        // The annex's own key, read at boot (epic #2155 item 4, #2261).
+        // The 2.0 variable stays the fallback until the epic contracts:
+        // the door takes the new one when both are there and the
+        // workshop's own asks keep the old while it is, so an adopter
+        // holding only the 2.0 file changes nothing. Neither is a
+        // problem named by the new variable.
+        let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
+        let new_key = config::secret(&s.secrets.join(&fresh)).ok();
+        let old_key = config::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
+        for v in new_key.iter().chain(old_key.iter()) {
+            scrub.add(v);
+        }
+        let door_key = new_key.clone().or_else(|| old_key.clone());
+        if door_key.is_none() {
+            problems.push(format!(
+                "{fresh}: the annex needs its key in {} (or the 2.0 {})",
+                s.secrets.display(),
+                settings::OBEYA_KEY
+            ));
+        }
+        let out_key = old_key.or_else(|| new_key);
+        let access =
+            workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
                 .with_door(door?)
-                .with_factories(o.factories),
-        )
+                .with_factories(o.factories);
+        annex_keys = annex_keys.with_key(settings::view::annex::NAME.to_owned(), door_key?);
+        Some(access)
     });
     let listen = config::loopback(workshop.listen).to_string();
 
@@ -1027,6 +1062,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
+        app.annex_keys_with(annex_keys);
         app.view_lists_dir(s.state.clone());
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());

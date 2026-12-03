@@ -139,6 +139,24 @@ pub(crate) const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
 /// edge, next to its key.
 pub const OBEYA_HEADER: &str = "x-industry-obeya";
 
+/// The header an annex's request names itself with at the workshop's
+/// door (epic #2155 item 4, #2261): which annex is calling. Its key,
+/// [key_env]'s variable, rides with it and opens only this annex's
+/// routes; a name the workshop's door is not serving is refused alike.
+pub const ANNEX_HEADER: &str = "x-industry-annex";
+
+/// The variable in industry's secrets holding the key of the annex named
+/// [NAME]: what [key_env] gives for it. `INDUSTRY_OBEYA_KEY` stays the
+/// 2.0 path (its const above) until the epic's contraction.
+pub const ANNEX_OBEYA_KEY: &str = "INDUSTRY_ANNEX_OBEYA_KEY";
+
+/// The variable in industry's secrets holding annex `name`'s key: the
+/// epic's one key per annex (item 4), the name in its caps. A name
+/// outside [KNOWN] has no key to read: the door asks the registry first.
+pub fn key_env(name: &str) -> String {
+    format!("INDUSTRY_ANNEX_{}_KEY", name.to_ascii_uppercase().replace('-', "_"))
+}
+
 /// Obeya's section in `industry.toml`, as a person writes it. Sentences
 /// that name the section build it from this, never from a literal.
 pub const OBEYA_SECTION: &str = "[obeya]";
@@ -154,7 +172,21 @@ pub(crate) const OBEYA_FLAG: &str = "obeya";
 
 #[cfg(test)]
 mod tests {
-    use super::{GRANTS, NAME, OBEYA_HEADER, OBEYA_RELEASE, OBEYA_SECTION, name_refused};
+    use super::{
+        ANNEX_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA_HEADER, OBEYA_RELEASE, OBEYA_SECTION,
+        key_env, name_refused,
+    };
+
+    #[test]
+    fn the_annex_key_variable_is_the_name_in_its_caps() {
+        // One key per annex (epic item 4): the name, in caps, with dashes
+        // for underscores, inside the fixed dress. The one registered
+        // name's variable is spelled by its own const, so a reader who
+        // knows the name knows the file to write.
+        assert_eq!(key_env(NAME), ANNEX_OBEYA_KEY);
+        assert_eq!(key_env("my-plant"), "INDUSTRY_ANNEX_MY_PLANT_KEY");
+        assert_eq!(ANNEX_HEADER, "x-industry-annex");
+    }
 
     #[test]
     fn the_section_names_are_the_annex_name_in_its_dress() {

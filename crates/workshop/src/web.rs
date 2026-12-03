@@ -340,6 +340,9 @@ pub struct App {
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
+    /// The door's key table, once `serve` sets it (#2261). Without it
+    /// every annex route is refused like a wrong key.
+    annex_keys: OnceLock<workshop_sync::obeya::AnnexKeys>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -1550,6 +1553,7 @@ impl App {
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
+            annex_keys: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
@@ -2009,6 +2013,12 @@ impl App {
         let _ = self.obeya.set(obeya);
     }
 
+    /// From now on the annex whose name the module holds may call its
+    /// routes with the key read for it at boot (#2261).
+    pub fn annex_keys_with(&self, keys: workshop_sync::obeya::AnnexKeys) {
+        let _ = self.annex_keys.set(keys);
+    }
+
     /// The list poll's file goes under `dir`, the workshop's own state:
     /// the poll's entries reach the status view through it, read on the
     /// host read-only through the machine port as the file
@@ -2264,11 +2274,22 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
+        // The annex names itself at the door and its key opens only its
+        // own routes (epic #2155 item 4, #2261): these are the routes of
+        // the annex the module names. A name that is not its own, a name
+        // missing, a key header missing and a wrong key all answer the
+        // one refusal alike, so the door says nothing of what it holds.
+        let name = req
+            .headers()
+            .get(settings::view::annex::ANNEX_HEADER)
+            .and_then(|v| v.to_str().ok());
         let key = req
             .headers()
             .get(ask::OBEYA_KEY_HEADER)
             .and_then(|v| v.to_str().ok());
-        if !o.admits(key) {
+        if name != Some(settings::view::annex::NAME)
+            || !self.annex_keys.get().is_some_and(|k| k.admits(name, key))
+        {
             return unknown();
         }
         if method == Method::POST && path == "/obeya/take" {

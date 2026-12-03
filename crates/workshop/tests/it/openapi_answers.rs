@@ -21,7 +21,7 @@ use workshop::web::App;
 use workshop_auth::WizardAccess;
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::session::Sink;
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::store::Store;
 
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, WIZARD, WIZARD_KEY};
@@ -78,6 +78,7 @@ async fn rig() -> Rig {
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
+    app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(app.serve(listener));
@@ -162,7 +163,11 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
         .await;
     assert_eq!(status, 200, "the wizard's serves with its key");
     let status = r
-        .ask("GET", "/obeya/serves", &[("x-industry-obeya", OBEYA_KEY)])
+        .ask(
+            "GET",
+            "/obeya/serves",
+            &[("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
+        )
         .await;
     assert_eq!(status, 200, "Obeya's serves with its key");
 }

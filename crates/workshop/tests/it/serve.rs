@@ -1039,6 +1039,9 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
+    // #2261: the demand names the annex's own variable too, so a person
+    // told about one file finds the right one either way.
+    assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 

@@ -38,7 +38,7 @@ use workshop_sessions::session::Sink;
 use workshop_sync::board::Change;
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
 use workshop_sync::ports::Floor;
@@ -1206,6 +1206,7 @@ async fn rig_kept(
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
+    app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),
         repos: BTreeMap::from([
