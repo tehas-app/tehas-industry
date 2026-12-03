@@ -19,6 +19,8 @@
 // (a factory's own origin in a queue row) is taken by its path, which is
 // where the fixture serves it.
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 const ASSETS = new URL("../../crates/workshop/assets/", import.meta.url).href;
 
 // The boot epochs count across the whole run, never per page. The module
@@ -66,9 +68,12 @@ export function start(o) {
     if (!i.signal) i.signal = ctrl.signal;
     // Sign-in is a chain of redirects whose last hops carry the session:
     // the walk goes hop by hop, each one through the fixture, which keeps
-    // the cookies it sees as the world's jar (the fixture's book).
+    // the cookies it sees as the world's jar (the fixture's book). Each
+    // ask is made with `redirect: "manual"`, so the hop comes back here and
+    // a Location on another site is taken by its path, as above; fetch's
+    // own follow would ask that site itself.
     const walk = async (href, opts) => {
-      let r = await baseFetch(href, opts);
+      let r = await baseFetch(href, { ...opts, redirect: "manual" });
       for (let hop = 0; hop < 8; hop++) {
         if (r.status < 300 || r.status >= 400) break;
         const loc = r.headers.get("location");
@@ -82,7 +87,7 @@ export function start(o) {
         if (next.origin !== w.location.origin) {
           next = new URL(next.pathname + (next.search || ""), w.location.origin);
         }
-        r = await baseFetch(next.href, { method: "GET", signal: opts.signal });
+        r = await baseFetch(next.href, { method: "GET", signal: opts.signal, redirect: "manual" });
       }
       return r;
     };
@@ -100,15 +105,19 @@ export function start(o) {
   globalThis.confirm = () => true;
   globalThis.alert = () => {};
   // The landing and the milestones poll on their own clocks; the page
-  // keeps the handles created while an island boot is in flight, so it can
-  // stop them when the driver closes it. Only those: the oracle paces its
-  // own waits with setTimeout on this same global, and a stopPage that
-  // cleared one of those timers would end the wait that was in flight.
+  // keeps the handles its islands create, so it can stop them when the
+  // driver closes it or a render loads another page. Only those: the
+  // oracle paces its own waits with setTimeout on this same global, and a
+  // stopPage that cleared one of those timers would end the wait that was
+  // in flight. So a clock is the page's by the async context it is set in:
+  // an island's boot runs in this page's context, and so does everything
+  // it goes on to start (its later clocks, its fetches' answers), while
+  // the oracle's waits run in the scenario's, even during a boot.
   const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
-  let booting = false;
+  const island = new AsyncLocalStorage();
   const track = (set) => (f, ms, ...a) => {
     const t = set(f, ms, ...a);
-    if (booting) timers.add(t);
+    if (island.getStore() === island) timers.add(t);
     return t;
   };
   globalThis.setInterval = track(real.setInterval);
@@ -145,22 +154,17 @@ export function start(o) {
 
   /** Boot the islands the served document asks for, as its script tags would. */
   async function boot() {
-    booting = true;
-    try {
-      const app = doc.querySelector("#app");
-      if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
-        // chat.js boots itself on this mark, reading `fetch`, storage, the
-        // location and the clocks from the window: hand it those first.
-        w.sessionStorage || (w.sessionStorage = memoryStore());
-        loaded.add("chat.js");
-        await import(freshly("chat.js", bootNo));
-      }
-      if (has("#ticket[data-factory]")) await once("ticket.js");
-      if (has("main.milestones")) await once("milestones.js");
-      else if (has("#usage")) await once("landing.js");
-    } finally {
-      booting = false;
+    const app = doc.querySelector("#app");
+    if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
+      // chat.js boots itself on this mark, reading `fetch`, storage, the
+      // location and the clocks from the window: hand it those first.
+      w.sessionStorage || (w.sessionStorage = memoryStore());
+      loaded.add("chat.js");
+      await import(freshly("chat.js", bootNo));
     }
+    if (has("#ticket[data-factory]")) await once("ticket.js");
+    if (has("main.milestones")) await once("milestones.js");
+    else if (has("#usage")) await once("landing.js");
   }
 
   // A boot that fails is a defect with a name, never a silence. The reason
@@ -168,7 +172,7 @@ export function start(o) {
   // rejection still goes on, unawaited, to the kit, which fails the
   // scenario that started it (kit/run.js, its unhandledRejection).
   const booted = () =>
-    boot().catch((e) => {
+    island.run(island, boot).catch((e) => {
       const why = String((e && (e.stack || e.message)) || e);
       (w.__bootErrors = w.__bootErrors || []).push(why);
       throw e;
