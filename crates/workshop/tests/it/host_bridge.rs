@@ -625,6 +625,9 @@ async fn server_obeya_at(
         access = access.with_door(door);
     }
     app.obeya_with(access);
+    app.annex_keys_with(
+        workshop_sync::obeya::AnnexKeys::new().with_key("obeya".into(), key.to_owned()),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));

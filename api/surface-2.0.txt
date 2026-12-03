@@ -736,6 +736,7 @@ gateway-status 404
 gateway-status 413
 gateway-status 502
 gateway-status 503
+header x-industry-annex
 header x-industry-obeya
 header x-industry-session
 header x-industry-wizard
@@ -1197,6 +1198,7 @@ route POST /wizard/file
 route POST /wizard/take
 route POST /wizard/token
 route POST /wizard/withdraw
+secret INDUSTRY_ANNEX_OBEYA_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>
 secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>

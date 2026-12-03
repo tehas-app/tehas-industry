@@ -42,7 +42,7 @@ use workshop::web::{App, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::board::Known;
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::store::Store;
 
 use crate::support::{
@@ -198,6 +198,7 @@ impl Rig {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
+        app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
         app.set_known(Known {
             factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
             repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
@@ -512,12 +513,17 @@ async fn frame_session(
     key: &str,
 ) -> Option<String> {
     let code = frame_page_code(addr, cookie, origin).await?;
+    // An annex names itself at the door beside its key (#2261).
+    let mut hs = vec![(header, key)];
+    if header == "x-industry-obeya" {
+        hs.push(("x-industry-annex", "obeya"));
+    }
     let (status, _, body) = raw(
         addr,
         "POST",
         INDUSTRY,
         take,
-        &[(header, key)],
+        &hs,
         Some(json!({"code": code, "verifier": VERIFIER})),
     )
     .await;
@@ -992,8 +998,12 @@ fn cases() -> Vec<Case> {
         ("x-industry-wizard", WIZARD_KEY),
         ("x-industry-session", "%WIZARD"),
     ];
-    const OB: &[(&str, &str)] = &[("x-industry-obeya", OBEYA_KEY)];
+    const OB: &[(&str, &str)] = &[
+        ("x-industry-annex", "obeya"),
+        ("x-industry-obeya", OBEYA_KEY),
+    ];
     const OBS: &[(&str, &str)] = &[
+        ("x-industry-annex", "obeya"),
         ("x-industry-obeya", OBEYA_KEY),
         ("x-industry-session", "%OBEYA"),
     ];
@@ -1804,6 +1814,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             "/obeya/signout",
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", "%OBEYA2"),
             ],

@@ -714,6 +714,11 @@ fn the_schemes_name_the_doors_the_code_reads() {
             ][..],
         ),
         ("x-industry-session", &["\"x-industry-session\""][..]),
+        // The door's name header (#2261) is read through the module const.
+        (
+            "x-industry-annex",
+            &["settings::view::annex::ANNEX_HEADER", "annex::ANNEX_HEADER"][..],
+        ),
     ] {
         assert!(
             spellings.iter().any(|s| web.contains(s)),
