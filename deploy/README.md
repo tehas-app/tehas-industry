@@ -1036,8 +1036,9 @@ when it starts, and does not start
 when it cannot (`records: cannot make ...`, exit 78), so a first gap only
 appends. Only the gateway makes the lock file: the loop and `usage
 reconcile` open it read only, so a reconcile run as root leaves none the
-gateway cannot open. With the lock file missing they fail, and the budgets
-hold, until the gateway starts again and makes it. The loop reads
+gateway cannot open. A lock that is there and held by another makes them
+fail, and the budgets hold; with no lock file there is nothing to hold,
+and they read and write the file as it stands, making nothing. The loop reads
 `gaps.jsonl` itself, and `live.json` names the gaps too. The loop also
 keeps each closed gap it has seen waiting in its own state (`loop.json`),
 until the file shows it reconciled: a gap the file loses, deleted or mended
