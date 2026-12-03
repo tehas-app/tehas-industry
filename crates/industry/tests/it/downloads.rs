@@ -54,3 +54,37 @@ fn the_installer_downloads_from_the_root() {
         "deploy/install's ROOT is not {ROOT}"
     );
 }
+
+#[test]
+fn fetch_answers_from_inside_a_runtime() {
+    // `industry upgrade` runs under the CLI's `#[tokio::main]` runtime, and
+    // 1.0.2 built a runtime of its own there: "Cannot start a runtime from
+    // within a runtime" stopped the upgrade at its download step. From
+    // inside a runtime it must answer, not panic. An unreachable host is
+    // enough: the call ends with an error either way.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let got = rt.block_on(async {
+        let outside = industry::downloads::fetch(
+            "https://example.invalid/x",
+            64,
+            std::time::Duration::from_secs(2),
+        );
+        let inside = industry::downloads::fetch(
+            "https://example.invalid/x",
+            64,
+            std::time::Duration::from_secs(2),
+        );
+        (outside, inside)
+    });
+    assert!(
+        got.0.is_err(),
+        "an unreachable host is an error, not a panic"
+    );
+    assert!(
+        got.1.is_err(),
+        "the same fetch from inside the runtime, not a panic"
+    );
+}
