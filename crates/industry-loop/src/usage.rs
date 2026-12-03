@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use gateway::records::{Gap, Key, Record, Span, Tokens, Total, span_at};
+use gateway::records::{Gap, Health, Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
 pub use wire::usage::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds,
@@ -662,24 +662,10 @@ struct LiveFile {
     /// after an upgrade, has none.
     #[serde(default)]
     seconds: Option<FileSeconds>,
-    /// How the gateway's records writer is doing. Default, as `seconds`.
+    /// How the gateway's records writer is doing, in the gateway's own
+    /// type. Default, as `seconds`.
     #[serde(default)]
-    records: Option<FileRecords>,
-}
-
-#[derive(Deserialize)]
-struct FileRecords {
-    #[serde(default)]
-    failing: Option<String>,
-    #[serde(default)]
-    since: Option<String>,
-    #[serde(default)]
-    held: u64,
-    #[serde(default)]
-    lost: u64,
-    /// The gaps not yet reconciled. Default, as `seconds`.
-    #[serde(default)]
-    gaps: Vec<Gap>,
+    records: Option<Health>,
 }
 
 /// Whether `gap` reaches into the period from `start`. One whose end does
@@ -701,25 +687,85 @@ fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
 /// says nothing either way.
 ///
 /// A gap in the records waiting to be reconciled, from `gaps` as
-/// `gaps.jsonl` holds them or from `live.json`, that reaches into the
+/// `gaps.jsonl` holds them (each with the tokens a person reconciled it
+/// with, or none while it waits) or from `live.json`, that reaches into the
 /// period from `from` holds it too, until a person reconciles the gap
 /// (`industry usage reconcile`, issue #2170). One wholly before `from` does
 /// not.
+///
+/// `seen` is the loop's own copy of the closed gaps waiting, kept in its
+/// state: one the file no longer holds, deleted or mended away, or never
+/// written, holds until the file shows it reconciled (issue #2211). An open
+/// one in `seen` is the loop's latch: `live.json` said the records failed,
+/// or went stale, from then, and a gap the gateway kept in memory only may
+/// have gone with a restart. It holds until `live.json` is fresh and
+/// trusts the records again and either `gaps` holds a gap that covers its
+/// start, or the gateway that saw it still runs (it started no later) and has
+/// written every gap line. A person reconciles it otherwise ([`latch`]).
+///
+/// `gaps` is None when there is no gaps file. Beside a `live.json` that
+/// names its gateway's start that is a doubt: that gateway made the file
+/// when it started, so it was deleted since. Otherwise it is no gaps, as
+/// an older gateway made none.
 pub fn records_trusted(
     text: Option<&str>,
     path: &Path,
-    gaps: &[Gap],
+    gaps: Option<&[(Gap, Option<u64>)]>,
+    seen: &mut Vec<Gap>,
     from: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    let mut gaps = gaps.to_vec();
-    if let Some(text) = text {
-        for g in live_gaps(text, path, now)? {
-            if !gaps.iter().any(|h| h.from == g.from && h.to == g.to) {
-                gaps.push(g);
-            }
-        }
+    let missing = gaps.is_none();
+    let gaps = gaps.unwrap_or_default();
+    let parsed = text
+        .map(|text| {
+            serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose();
+    let file = parsed.as_ref().ok().and_then(Option::as_ref);
+    if let Some(file) = file {
+        latch(seen, file, gaps, now);
     }
+    let live = file.map(|file| live_gaps(file, path, now)).transpose();
+    let mut waiting: Vec<Gap> = gaps
+        .iter()
+        .filter(|(_, tokens)| tokens.is_none())
+        .map(|(g, _)| g.clone())
+        .collect();
+    let add = |waiting: &mut Vec<Gap>, g: &Gap| {
+        if !waiting.iter().any(|h| h.from == g.from && h.to == g.to) {
+            waiting.push(g.clone());
+        }
+    };
+    for g in live.as_ref().ok().into_iter().flatten().flatten() {
+        add(&mut waiting, g);
+    }
+    // Kept before a live.json that does not trust the records is said, so
+    // a gap seen then is not lost with it.
+    keep_seen(seen, gaps, &waiting, from);
+    if let Err(e) = &parsed {
+        return Err(e.clone());
+    }
+    live?;
+    if missing && file.is_some_and(|f| f.records.as_ref().is_some_and(|h| h.started.is_some())) {
+        return Err(format!(
+            "gaps.jsonl beside {} is missing, though the gateway made it when it started: \
+             the budget is held until it is back",
+            path.parent().unwrap_or(Path::new(".")).display()
+        ));
+    }
+    if let Some(open) = seen.iter().find(|g| g.to.is_none()) {
+        return Err(format!(
+            "the gateway's records may miss requests from {from}, and gaps.jsonl holds no gap \
+             for it: the budget is held until a person reconciles it (industry usage \
+             reconcile --from {from} --tokens <n>)",
+            from = open.from
+        ));
+    }
+    for g in seen.iter() {
+        add(&mut waiting, g);
+    }
+    let gaps = waiting;
     let held: Vec<String> = gaps
         .iter()
         .filter(|g| overlaps(g, from))
@@ -749,11 +795,40 @@ pub fn records_trusted(
     }
 }
 
+/// Keep in `seen` each closed gap of `waiting` that reaches into the period
+/// from `start`, and let go of each that ended before it or that `file`
+/// shows reconciled. An open gap is not kept: it may close with nothing
+/// lost, which holds nothing.
+fn keep_seen(
+    seen: &mut Vec<Gap>,
+    file: &[(Gap, Option<u64>)],
+    waiting: &[Gap],
+    start: DateTime<Utc>,
+) {
+    seen.retain(|g| {
+        g.to.is_none()
+            || overlaps(g, start)
+                && !file
+                    .iter()
+                    .any(|(f, tokens)| tokens.is_some() && f.from == g.from)
+    });
+    for g in waiting {
+        let reconciled = file
+            .iter()
+            .any(|(f, tokens)| tokens.is_some() && f.from == g.from && f.to == g.to);
+        if g.to.is_some()
+            && !reconciled
+            && overlaps(g, start)
+            && !seen.iter().any(|h| h.from == g.from && h.to == g.to)
+        {
+            seen.push(g.clone());
+        }
+    }
+}
+
 /// The gaps `live.json`'s `text` names, once it says the records can be
 /// trusted otherwise.
-fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
-    let file =
-        serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
+fn live_gaps(file: &LiveFile, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
     let age = (now - file.at).num_seconds();
     if age.abs() > LIVE_MAX_AGE_SECONDS {
         return Err(format!(
@@ -762,10 +837,10 @@ fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, St
             path.display()
         ));
     }
-    let Some(records) = file.records else {
+    let Some(records) = &file.records else {
         return Ok(Vec::new());
     };
-    if let Some(failing) = records.failing {
+    if let Some(failing) = &records.failing {
         return Err(format!(
             "the gateway cannot write its records since {}: {failing}; {} held and {} lost",
             records.since.as_deref().unwrap_or("an unknown time"),
@@ -773,7 +848,71 @@ fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, St
             records.lost
         ));
     }
-    Ok(records.gaps)
+    Ok(records.gaps.clone())
+}
+
+/// Set or lift the loop's latch in `seen` by `live.json` (`file`) and the
+/// gaps file (`gaps`) at `now`. It is set while the file says the records
+/// fail, from their `since`, or while it is stale, from the earlier of its
+/// `at` and that `since`: the gateway's own stamps, so its start compares
+/// on one clock. One set keeps its start. It lifts once the file is fresh
+/// and does not say they fail, and either a gap of `gaps`, waiting or
+/// reconciled, covers its start (began by then and did not end before), or
+/// the gateway's writer started no later than it and has no gap line left
+/// to write. A gap that began later is another failure, and says nothing
+/// of the records from the latch's start to it. A stale latch starts at
+/// the file's `at`, before any gap the next gateway closes for the old one,
+/// so it waits for a person. A gap that closed with none
+/// lost is not among `gaps`, and the gateway that wrote it vouches for it.
+fn latch(seen: &mut Vec<Gap>, file: &LiveFile, gaps: &[(Gap, Option<u64>)], now: DateTime<Utc>) {
+    let health = file.records.as_ref();
+    let fresh = (now - file.at).num_seconds().abs() <= LIVE_MAX_AGE_SECONDS;
+    let failing = health.and_then(|h| h.failing.as_ref().and(h.since.as_deref()));
+    let open = seen.iter().position(|g| g.to.is_none());
+    if !fresh || health.is_some_and(|h| h.failing.is_some()) {
+        if open.is_none() {
+            let at = file.at;
+            let since = failing.and_then(utc_of);
+            let from = match since {
+                Some(since) if fresh => since,
+                Some(since) => since.min(at),
+                None => at,
+            };
+            seen.push(Gap {
+                from: stamp(from),
+                to: None,
+                lost: 0,
+                stopped: false,
+            });
+        }
+        return;
+    }
+    let Some(i) = open else {
+        return;
+    };
+    let Some(from) = utc_of(&seen[i].from) else {
+        return;
+    };
+    let in_file = gaps
+        .iter()
+        .any(|(g, _)| utc_of(&g.from).is_some_and(|f| f <= from) && overlaps(g, from));
+    let same_run = health.is_some_and(|h| {
+        h.unsaved == 0
+            && h.started
+                .as_deref()
+                .and_then(utc_of)
+                .is_some_and(|s| s <= from)
+    });
+    if in_file || same_run {
+        seen.remove(i);
+    }
+}
+
+/// A stamp of the gateway's, read.
+fn utc_of(stamp: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(stamp)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
 }
 
 #[derive(Deserialize)]

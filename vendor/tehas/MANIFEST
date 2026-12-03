@@ -2,9 +2,9 @@
 # `cargo xtask tehas pull <tag>`. Never edit this folder by hand:
 # run the step with the new tag. `cargo xtask tehas check` pulls
 # the tag again and compares.
-tag v2.0.0-rc.1
-commit 3bf8d5425d3c3ef60921c1de1ca55b2f6467aedc
-release tehas-v2.0.0-rc.1-linux-x86_64.tar.gz 820df97843e9b44a73c6e8988103b5450f1c88ee0334637c6fc1bff4ffbb3ca5
+tag v2.0.0
+commit 38037ee7aadc5cba82b849111c52dabb1923e5ca
+release tehas-v2.0.0-linux-x86_64.tar.gz 283c524161a7449df321c1705d4d18a28781b02bd001ac61082b1e634a87f345
 file c0e69c21a78b60c7163402ee00848dab851eaad9eb21d67e04f56e1feae08f72 LICENSE
 file 3b3e4fbb91a6f6d370cfa5997962790851f2fe1c68931aacbba1ed6a9bc1231e NOTICE
 file a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 api/LICENSE
@@ -169,7 +169,7 @@ file ca1114a6bf1430be6a4eb94157ba18790c530282a2839bbbfe4bac0a7ba62d09 console/po
 file e937bbdec7a1b5aa354e1ee87bffcf7b5a14e4acf1f5b84918757e8b3edd7c4e console/ports/src/blueprints.rs
 file 18eba701de583945756eb199dc82202ff2c99a661bc7d92d1c689f9a02245643 console/ports/src/board.rs
 file d486db91dffabf4f2ebfa81544895b512e893dce343db1781c9fd06fe8fdedf1 console/ports/src/body.rs
-file e2870ad95a04273adf404550f3912a88207e8632f0ca8963f70ee4259266b9ed console/ports/src/bound.rs
+file 3a041eab11d3a7fba6540796eaf42be4e48fbb8b3883d2a5b13923dfc54abedd console/ports/src/bound.rs
 file 0e27ec785e8adeb719b6415936c389bc50aa6e92f4e2888fcd265809f430e5aa console/ports/src/code_host.rs
 file 7e7a151c7247c8c8b4a953276592007424f146a78c684b48fd4016f94335d21c console/ports/src/events/dispatch.rs
 file 0a09a7285b7f8db3934d9eba6526912bfa84a73cc87b1ca5658d063a0ae127ac console/ports/src/events/gate.rs
