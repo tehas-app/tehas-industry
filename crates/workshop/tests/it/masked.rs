@@ -5,7 +5,6 @@
 //! with no new test.
 
 use redact::{HIDDEN, plain_lines, secret_samples};
-use workshop::console;
 use workshop::report::{self, Report};
 
 fn report_of(text: &str) -> Report {
@@ -54,7 +53,7 @@ fn a_filed_report_keeps_every_plain_line() {
 fn a_console_hides_every_sample() {
     for s in secret_samples() {
         let text = format!("step one\n{}\nstep two\n", s.text);
-        let shown = console::clean(&text);
+        let shown = workshop::clean(&text);
         assert!(!shown.contains(&s.value), "{:?}: {shown}", s.shape);
         assert!(shown.contains(HIDDEN), "{:?}: {shown}", s.shape);
         assert!(shown.starts_with("step one\n"), "{shown}");
@@ -65,8 +64,8 @@ fn a_console_hides_every_sample() {
 #[test]
 fn a_console_keeps_every_plain_line() {
     for line in plain_lines() {
-        assert_eq!(console::clean(&line), line);
+        assert_eq!(workshop::clean(&line), line);
     }
     let all = plain_lines().join("\n");
-    assert_eq!(console::clean(&all), all);
+    assert_eq!(workshop::clean(&all), all);
 }

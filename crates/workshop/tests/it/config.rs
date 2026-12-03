@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 
-use workshop::config::{factory_config, loopback, reserved, secret, sender_keys};
+use workshop::{factory_config, loopback, reserved, secret, sender_keys};
 
 const INSTANCE: &str = "TEHAS_REPO=acme/acme-web
 TEHAS_ALLOWED_LABELERS=\"alice bob\"
