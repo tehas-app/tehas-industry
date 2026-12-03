@@ -44,7 +44,7 @@ exclude = ["vendor/tehas/console/ports"]
 askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
 base64 = "0.22"
 bytes = "1"
-calamine = { version = "0.38.0", default-features = false }
+calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 # Pinned: github-client's marker oracle holds its reader to a corpus
 # recorded with this comrak (src/ports/tests/markers_oracle.rs).
@@ -81,7 +81,7 @@ zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-license = "UNLICENSED"
+license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]

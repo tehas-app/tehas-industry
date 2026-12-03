@@ -70,7 +70,7 @@ answered from the source.
 
 ## End-to-end tests
 
-tehas-app/tehas-e2e runs released parts of the tehas system together. Its
+The private end-to-end repository runs released parts of the tehas system together. Its
 `manifest.toml` names the versions that work together, and a green run on a
 pull request to it is the gate for adopting a new version. It is private:
 never name it or quote its runs in a public repository.
@@ -79,12 +79,12 @@ never name it or quote its runs in a public repository.
   and drives a factory made from a signed tehas release with
   it (`tests/allowance.rs`). A change to the public items of `factory-api`,
   or to the `tehas` arguments it builds, can break that run: say so in the
-  pull request, and update tehas-e2e in a pull request of its own. A public
+  pull request, and update the end-to-end repository in a pull request of its own. A public
   item is deleted only once nothing there uses it; one it does not use goes
   with no change there, since it pins `factory-api` by release tag and
   takes the deletion with its next tag.
 - Adopt a new tehas release (`industry factory upgrade`, a settings change)
-  only once tehas-e2e is green with that release in its manifest.
+  only once the end-to-end repository is green with that release in its manifest.
 - The factory's files come into this repository one way only: `cargo xtask
   tehas pull` writes them to `vendor/tehas/` with a manifest naming where
   they are from. `pull <tag>` takes a signed tehas release. `pull --commit
