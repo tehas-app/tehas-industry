@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use wire::status::View;
+use wire::View;
 use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;

@@ -451,7 +451,7 @@ const T: i64 = 1_763_000_000;
 fn a_held_factory_shows_its_note_under_its_line() {
     let mut snap = snapshot();
     snap.set_holds(|name| {
-        (name == "beta").then(|| wire::hold::Hold {
+        (name == "beta").then(|| wire::Hold {
             since: "2026-11-01T10:00:00Z".to_owned(),
             by: "tehas".to_owned(),
             reason: Some("down for the move".to_owned()),

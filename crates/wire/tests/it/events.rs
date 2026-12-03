@@ -100,7 +100,7 @@ fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
     let other = Envelope::new(started()).from(api);
     let bare = Envelope::new(ended());
     let view = |events: Vec<Envelope>| {
-        let mut v: wire::status::View = serde_json::from_value(serde_json::json!({
+        let mut v: wire::View = serde_json::from_value(serde_json::json!({
             "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
             "features": [], "lines": [], "disk": null, "skill_repos": [],
         }))
@@ -135,7 +135,7 @@ fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
         "features": ["workshop"], "lines": [], "disk": null, "skill_repos": [],
         "events": [malformed, good.clone(), unknown, "not an object"],
     });
-    let view: wire::status::View = serde_json::from_value(text).expect("the view reads");
+    let view: wire::View = serde_json::from_value(text).expect("the view reads");
     assert_eq!(view.at, 42);
     assert_eq!(view.features, ["workshop"]);
     assert_eq!(view.events.len(), 1);
@@ -202,10 +202,7 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
     let history = factory_api::History::parse(text).unwrap();
     let mut raised = 0;
     for line in &history.cycles {
-        for e in wire::events::witness::line_events(line)
-            .into_iter()
-            .flatten()
-        {
+        for e in wire::events::line_events(line).into_iter().flatten() {
             let env = wire::events::envelope(e).unwrap();
             let v = serde_json::to_value(&env).unwrap();
             fits(&v["data"], &schema(env.event.name()))

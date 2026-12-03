@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use decision::{Priority, Seconds};
 use settings::Settings;
+use wire::EVENTS_KEPT;
 use wire::events::{Builder, Envelope, Heard};
-use wire::status::EVENTS_KEPT;
-pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
+pub use wire::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 
 use crate::control::refresh::{self, Outcome};
 use crate::line;

@@ -207,7 +207,7 @@ impl Rig {
         });
         app.keep_milestones(vec![managed()], Default::default());
         app.milestones_read(FACTORY, Ok(milestone_view()));
-        let status: wire::status::View = serde_json::from_value(fixture("status.json")).unwrap();
+        let status: wire::View = serde_json::from_value(fixture("status.json")).unwrap();
         app.set_status(status);
         app.set_usage(
             serde_json::from_value(fixture("usage.json")).unwrap(),

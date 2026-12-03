@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use queue::line::{Column, Record};
 use tokio::sync::mpsc;
-use wire::status::View;
+use wire::View;
 
 use crate::pages::escape;
 use crate::web::App;
