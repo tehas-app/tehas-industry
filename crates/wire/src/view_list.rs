@@ -125,8 +125,9 @@ pub struct Entry {
     /// The kind of the part's last failed ask, while it lasts: `timeout`,
     /// `refused`, `status <n>`, `broken body`, `cannot ask`, `no door`,
     /// `not served`, `version <n>`, `malformed`, `too large`, `aged out`,
-    /// and `unreadable` for a list whose kept text hides, as the
-    /// sentinel's `unreadable` is for a file that does not read. The kind
+    /// and `unreadable` for a list whose kept text hides or an annex
+    /// with no readable registered url, as the sentinel's `unreadable`
+    /// is for a file that does not read. The kind
     /// only, never a body. None while the asks answer.
     #[serde(deserialize_with = "crate::present")]
     pub fault: Option<String>,

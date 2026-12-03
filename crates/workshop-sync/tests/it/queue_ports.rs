@@ -19,9 +19,8 @@ use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{At, Happened, Mark, OpenWork, Outcome, Refusal, Site, TicketKey, Unread, Whole};
 use testing::fake_mcp;
+use workshop_sync::Store;
 use workshop_sync::github::{self, QueueSite, Speaker};
-use workshop_sync::store::Store;
-use workshop_sync::tickets;
 
 use crate::support::{REPO, queue_item};
 
@@ -33,7 +32,7 @@ struct Orders {
     asked: Mutex<Vec<String>>,
 }
 
-impl workshop_sync::ports::Orders for Orders {
+impl workshop_sync::Orders for Orders {
     fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         Box::pin(async move {
             let json = json!({"api": 1, "repo": REPO, "features": ["start-order"]}).to_string();
@@ -171,20 +170,20 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     let read = report.tickets.iter().find(|r| r.issue == 7).unwrap();
     assert!(!read.cut.is_empty());
     let unknown =
-        tickets::record(&store, "acme", &report.tickets, &BTreeSet::new(), 2_000).unwrap();
+        workshop_sync::record(&store, "acme", &report.tickets, &BTreeSet::new(), 2_000).unwrap();
     assert_eq!(unknown, [7]);
     let (state, rows) = store.ticket("acme", 7).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "the kept state stands");
     assert!(rows.is_empty(), "no transition is written: {rows:?}");
     // Said once: the next sync's line is the same, so the log says nothing
     // more of it.
-    let unsure = tickets::unsure(&report.unread, &unknown);
+    let unsure = workshop_sync::unsure(&report.unread, &unknown);
     let mut said = Default::default();
     assert_eq!(
-        workshop_sync::watch::unsure_lines("acme", &mut said, &unsure).len(),
+        workshop_sync::unsure_lines("acme", &mut said, &unsure).len(),
         1
     );
-    assert!(workshop_sync::watch::unsure_lines("acme", &mut said, &unsure).is_empty());
+    assert!(workshop_sync::unsure_lines("acme", &mut said, &unsure).is_empty());
 }
 
 /// Ruling 3: with what was kept inside the window, the events since are
@@ -277,7 +276,7 @@ async fn a_ticket_that_does_not_read_is_never_closed() {
         .set_ticket("acme", 4, &Ticket::Queued, Some(50), &[], 40)
         .unwrap();
     let unread: BTreeSet<u64> = report.unread.keys().copied().collect();
-    tickets::record(&store, "acme", &report.tickets, &unread, 2_000).unwrap();
+    workshop_sync::record(&store, "acme", &report.tickets, &unread, 2_000).unwrap();
     let (state, _) = store.ticket("acme", 4).unwrap().unwrap();
     assert_eq!(state, Ticket::Queued, "not closed");
 }

@@ -2278,7 +2278,7 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
 #[tokio::test]
 async fn the_answer_backend_follows_the_factorys_features() {
     use std::sync::Arc;
-    use workshop_sync::watch::{Features, Ordering};
+    use workshop_sync::{Features, Ordering};
     let two = Ordering::new(Arc::new(FakeOrders {
         features: factory_api::NEEDED.to_vec(),
         ..Default::default()
@@ -2548,7 +2548,7 @@ impl FakeOrders {
     }
 }
 
-impl workshop_sync::ports::Orders for FakeOrders {
+impl workshop_sync::Orders for FakeOrders {
     fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         let features = self.features.clone();
         Box::pin(async move {

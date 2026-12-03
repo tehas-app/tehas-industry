@@ -13,7 +13,7 @@ use tokio::sync::broadcast;
 use wire::View;
 use workshop::web::App;
 use workshop_sessions::Sink;
-use workshop_sync::store::Store;
+use workshop_sync::Store;
 
 use crate::support::Quiet;
 

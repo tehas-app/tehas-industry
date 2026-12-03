@@ -6,11 +6,11 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use workshop_sync::achievements::{self, Cards, History, IssueTokens, Lines, Mark, Tokens};
+use workshop_sync::{AchievementsLines as Lines, Cards, History, IssueTokens, Mark, Tokens};
 
 /// The fixture's window: 2026-11-03T12:00:00Z.
 fn at(text: &str) -> i64 {
-    achievements::time(text).unwrap()
+    workshop_sync::time(text).unwrap()
 }
 
 fn now() -> i64 {
@@ -54,7 +54,7 @@ fn fixture_reads() -> Reads {
         }
     });
     let tokens: IssueTokensByFactory = object(&f["tokens"], |v| {
-        achievements::read_tokens(
+        workshop_sync::read_tokens(
             &serde_json::from_value(v.clone()).expect("the fixture's by_issue reads"),
         )
     });
@@ -88,7 +88,7 @@ fn object_value(v: &Value) -> &serde_json::Map<String, Value> {
     v.as_object().expect("an object")
 }
 
-/// `achievements::cards` of the closed issues `issues`, 1.x nodes, as the
+/// `workshop_sync::cards` of the closed issues `issues`, 1.x nodes, as the
 /// board reads them ([`crate::support::closed_items`]).
 fn cards_of(
     issues: &BTreeMap<String, Vec<Value>>,
@@ -96,7 +96,7 @@ fn cards_of(
     tokens: &IssueTokensByFactory,
     now: i64,
 ) -> Cards {
-    achievements::cards(
+    workshop_sync::cards(
         &crate::support::closed_by_factory(issues),
         lines,
         tokens,
@@ -609,7 +609,7 @@ fn the_window_is_seven_days_of_closed_at_inclusive_of_its_first_second() {
         numbers(&cards),
         (vec![], vec![1]),
         "the 7 days begin at the first second of {}",
-        now() - achievements::DAYS * 86_400
+        now() - workshop_sync::DAYS * 86_400
     );
 }
 
@@ -1263,7 +1263,7 @@ fn read_tokens_takes_the_rows_and_the_type_refuses_a_row_that_half_reads() {
     let good: Rows =
         serde_json::from_value(json!({"101": {"input": 1200, "output": 300}})).unwrap();
     assert_eq!(
-        achievements::read_tokens(&good)[&101],
+        workshop_sync::read_tokens(&good)[&101],
         Tokens {
             input: 1200,
             output: 300

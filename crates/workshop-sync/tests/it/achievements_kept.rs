@@ -4,7 +4,7 @@
 //! those readers bring back and hold.
 
 use serde_json::{Value, json};
-use workshop_sync::achievements::{self, Closed, Kept};
+use workshop_sync::{AchievementsKept as Kept, Closed};
 
 fn history_fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
@@ -43,15 +43,15 @@ fn the_gate_answer_of_a_factory_with_history_is_its_lines() {
 fn the_window_reaches_the_day_the_cards_do_not() {
     // The cards cover 7 days; the read reaches a day further so a pull or a
     // history line beside the edge is in hand.
-    assert_eq!(achievements::since(1_000_000), 1_000_000 - 8 * 86_400);
+    assert_eq!(workshop_sync::since(1_000_000), 1_000_000 - 8 * 86_400);
     // A clock before the epoch names no window, and the read is refused rather
     // than widened to every issue GitHub has (see `github.rs`).
-    assert!(achievements::since(0) < 0);
-    assert_eq!(achievements::KEEP_DAYS, 8);
-    assert_eq!(achievements::DAYS, 7);
+    assert!(workshop_sync::since(0) < 0);
+    assert_eq!(workshop_sync::KEEP_DAYS, 8);
+    assert_eq!(workshop_sync::DAYS, 7);
     assert_eq!(
-        achievements::KEEP_DAYS,
-        achievements::READ_DAYS,
+        workshop_sync::KEEP_DAYS,
+        workshop_sync::READ_DAYS,
         "the read reaches one day beyond the card window"
     );
 }

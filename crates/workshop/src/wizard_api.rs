@@ -32,7 +32,7 @@ use workshop_sync::ticket_chat;
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
 use workshop_sync::github::{Speaker, outcome_clause, split_repo};
-use workshop_sync::store::{Filed, Store};
+use workshop_sync::{Filed, Store};
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";

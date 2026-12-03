@@ -13,8 +13,8 @@ use testing::TestDir;
 use testing::fake_mcp;
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop_sync::store::Store;
-use workshop_sync::watch::{self, Gate, Watched};
+use workshop_sync::Store;
+use workshop_sync::{Gate, Watched};
 
 use crate::support::FACTORY;
 
@@ -29,7 +29,7 @@ struct FakeOrders {
     asked: Arc<Mutex<Vec<Vec<u64>>>>,
 }
 
-impl workshop_sync::ports::Orders for FakeOrders {
+impl workshop_sync::Orders for FakeOrders {
     fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         let json = json!({"api": 1, "repo": "acme/acme-web", "features": self.features});
         Box::pin(
@@ -57,13 +57,13 @@ impl workshop_sync::ports::Orders for FakeOrders {
 }
 
 /// The start order of a factory with `features`, and what it was sent.
-fn ordering(features: Vec<&'static str>) -> (watch::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
+fn ordering(features: Vec<&'static str>) -> (workshop_sync::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let orders = FakeOrders {
         features,
         asked: Arc::clone(&asked),
     };
-    (watch::Ordering::new(Arc::new(orders)), asked)
+    (workshop_sync::Ordering::new(Arc::new(orders)), asked)
 }
 
 struct Setup {
@@ -99,7 +99,11 @@ fn gate_running(script: &str) -> Gate {
 }
 
 async fn panel_says(s: &Setup, gate: Gate, words: &'static str) {
-    let task = tokio::spawn(watch::keep_usage(s.app.clone(), gate, FACTORY.to_owned()));
+    let task = tokio::spawn(workshop_sync::keep_usage(
+        s.app.clone(),
+        gate,
+        FACTORY.to_owned(),
+    ));
     let app = s.app.clone();
     until(words, move || {
         app.usage_json()["panel"]
@@ -191,5 +195,7 @@ pub(crate) async fn pass_over(
         index: 0,
         of: 1,
     };
-    watch::queue_pass(app, store, &watched).await.map(|_| ())
+    workshop_sync::queue_pass(app, store, &watched)
+        .await
+        .map(|_| ())
 }

@@ -13,7 +13,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use millwright::mem::{self, subject};
+use millwright::mem;
 use rusqlite::Connection;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Act, Actor, At, ChangeState, CloseReason, Mark, Site, State};
@@ -131,15 +131,15 @@ struct Github {
     asked: Asked,
 }
 
-impl subject::Subjects for Github {
-    fn subjects(&self, repo: &str, numbers: &[u64]) -> subject::Read {
+impl mem::Subjects for Github {
+    fn subjects(&self, repo: &str, numbers: &[u64]) -> mem::Read {
         self.asked
             .lock()
             .unwrap()
             .push((repo.to_owned(), numbers.to_vec()));
         let down = self.down.load(Ordering::SeqCst);
         let w = world_of(&self.says.lock().unwrap(), numbers);
-        subject::SiteSubjects::new(Actor::Operator, move |r| {
+        mem::SiteSubjects::new(Actor::Operator, move |r| {
             if down {
                 return Err("GitHub could not be reached".to_owned());
             }
@@ -1404,7 +1404,7 @@ fn node(kind: &str, state: &'static str, updated: &'static str, marks: &[Mark]) 
 /// number with its own answer, so one that failed fails alone.
 #[test]
 fn the_subjects_keep_each_numbers_own_answer() {
-    use subject::{Is, SiteSubjects, Subject, Subjects};
+    use millwright::mem::{Is, SiteSubjects, Subject, Subjects};
     use tehas_ports::fake::{CodeHostOp, Fault, Faulty, Op, TicketsOp};
     let w = World::new().named("o/r");
     w.set_now(at("2026-11-05T10:00:00Z"));
