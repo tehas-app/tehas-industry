@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use xtask::root;
-use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
+use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage_commands};
 
 use super::retired;
 
@@ -120,7 +120,7 @@ fn the_list_holds_every_kind() {
 /// puts the line back.
 #[test]
 fn the_pass_through_needs_a_relayed_sample() {
-    let code = xtask::surface::code::Code::load(
+    let code = xtask::surface::Code::load(
         &root(),
         &[
             xtask::surface::PROXY,
@@ -209,7 +209,7 @@ fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
         "// the limit fixture: no status the gateway does not answer\n",
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(
+    let code = xtask::surface::Code::load(
         &dir,
         &[
             xtask::surface::PROXY,
@@ -1139,7 +1139,7 @@ fn a_usage_text_names_its_commands_and_flags() {
 
   loop     the description, with --not-a-flag
 ";
-    let found = usage::commands("tool", text);
+    let found = usage_commands("tool", text);
     let flags = |c: &str| -> Vec<&str> { found[c].iter().map(String::as_str).collect() };
     assert_eq!(
         found.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -1191,7 +1191,7 @@ fn a_star_matches_any_text() {
 
 #[test]
 fn a_template_is_filled_from_consts_and_names() {
-    use xtask::surface::code::fill;
+    use xtask::surface::fill;
     let consts = [("MARK".to_owned(), "<!-- x".to_owned())]
         .into_iter()
         .collect();
@@ -1235,8 +1235,8 @@ fn serve(method: &Method, path: &str, parts: &[&str], get: bool) {
 "#,
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/p/").unwrap();
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    let found = xtask::surface::routes(&code, "web.rs", "serve", "/p/").unwrap();
     assert_eq!(
         found.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -1256,8 +1256,8 @@ fn serve(method: &Method, path: &str, parts: &[&str], get: bool) {
 fn route_read_err(body: &str) -> String {
     let dir = testing::TestDir::new("xtask-surface-unreadable");
     std::fs::write(dir.join("web.rs"), body).unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    xtask::surface::routes::routes(&code, "web.rs", "serve", "/")
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    xtask::surface::routes(&code, "web.rs", "serve", "/")
         .err()
         .unwrap_or_else(|| panic!("read what it must not: {body}"))
 }
@@ -1328,8 +1328,8 @@ fn route_table_registrations_are_read() {
          }\n",
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/").unwrap();
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    let found = xtask::surface::routes(&code, "web.rs", "serve", "/").unwrap();
     assert_eq!(
         found.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -1353,8 +1353,8 @@ fn the_landing_and_handle_sources_list_no_public_routes() {
         .iter()
         .filter(|r| r.func == "landing_router" || r.func == "dispatch")
     {
-        let code = xtask::surface::code::Code::load(&root, &[r.file]).unwrap();
-        let found = xtask::surface::routes::routes(&code, r.file, r.func, r.prefix)
+        let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
+        let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
             .unwrap_or_else(|e| panic!("{}: {e}", r.func));
         assert!(!found.is_empty(), "{} reads no routes", r.func);
         let public: Vec<&String> = found
@@ -1383,7 +1383,7 @@ fn the_landing_and_handle_sources_list_no_public_routes() {
 
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
-    use xtask::surface::factory_api::{MODULES, lines};
+    use xtask::surface::{MODULES, lines};
     let dir = testing::TestDir::new("xtask-surface-api");
     std::fs::create_dir_all(dir.join("crates/factory-api/src")).unwrap();
     let files: Vec<&str> = MODULES.iter().map(|(f, _)| *f).collect();
@@ -1392,7 +1392,7 @@ fn a_factory_api_module_it_does_not_read_stops_it() {
             std::fs::write(dir.join(f), "pub const A: u8 = 1;\n").unwrap();
         }
         std::fs::write(dir.join(files[0]), lib).unwrap();
-        xtask::surface::code::Code::load(&dir, &files).unwrap()
+        xtask::surface::Code::load(&dir, &files).unwrap()
     };
     let read = "pub mod disk;\npub mod mcp;\npub mod settings_rules;\npub const A: u8 = 1;\n";
     assert!(lines(&write(read)).is_ok());
