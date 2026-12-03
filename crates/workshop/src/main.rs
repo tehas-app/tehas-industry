@@ -23,11 +23,10 @@ use workshop::config::{self, FactoryConfig};
 use workshop::record;
 use workshop::web::{self, App};
 use workshop_auth as auth;
-use workshop_sessions::relay::{self, Relay};
-use workshop_sessions::scratch;
-use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
-use workshop_sessions::shell::{self as pi_shell, PiShell};
-use workshop_sessions::shift::{self, Shift};
+use workshop_sessions::PiShell;
+use workshop_sessions::Relay;
+use workshop_sessions::Shift;
+use workshop_sessions::{Passed, Reach, Session, Sink, Spec};
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
@@ -238,7 +237,7 @@ async fn main() -> ExitCode {
         Command::Queue { factory, m } => queue_command(&factory, m).await,
         Command::Serve(s) => serve(s).await,
         Command::Relay(r) => relay_command(r).await,
-        Command::Shell(c) => ExitCode::from(workshop_sessions::shell::run(&c)),
+        Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
     }
 }
 
@@ -254,8 +253,8 @@ fn relay_url(url: &str) -> bool {
 }
 
 async fn relay_command(a: RelayArgs) -> ExitCode {
-    let checked = relay::listen_addr(&a.listen).and_then(|at| {
-        let key = relay::key(&a.key_file)?;
+    let checked = workshop_sessions::listen_addr(&a.listen).and_then(|at| {
+        let key = workshop_sessions::key(&a.key_file)?;
         Ok((at, Relay::new(&a.gateway, &key)?))
     });
     let (at, relay) = match checked {
@@ -444,6 +443,8 @@ struct Ready {
     web_flow: WebFlow,
     wizard: Option<auth::WizardAccess>,
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
+    /// The door's key table for the annex routes (#2261), read at boot.
+    annex_keys: workshop_sync::obeya::AnnexKeys,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -494,6 +495,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         0
     });
     let scrub = redact::Known::default();
+    // The annex's own key, read at boot (epic #2155 item 4, #2261),
+    // before the secret closure so the known-values guard is free. The
+    // 2.0 variable stays the fallback until the epic contracts: the
+    // door takes the new one when both are there, and the workshop's
+    // own asks keep the old while it is, so an adopter holding only
+    // the 2.0 file changes nothing. Read whether or not the annex is
+    // on; the demand for one comes with its section, below.
+    let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
+    let annex_new = config::secret(&s.secrets.join(&fresh)).ok();
+    let annex_old = config::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
+    for v in annex_new.iter().chain(annex_old.iter()) {
+        scrub.add(v);
+    }
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = config::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
@@ -563,17 +577,42 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // Obeya's the same way, with its own key. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
     // Obeya's container is does not start either.
-    let obeya = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
+    let obeya_and_key = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
         let door = settings::bridge::obeya_door(&settings)
-            .map_err(|e| problems.push(format!("[obeya]: Obeya's address on the bridge: {e}")))
+            .map_err(|e| {
+                problems.push(format!(
+                    "{}: Obeya's address on the bridge: {e}",
+                    settings::view::annex::OBEYA_SECTION
+                ))
+            })
             .ok();
-        let key = secret(settings::OBEYA_KEY, &mut problems);
-        Some(
-            workshop_sync::obeya::ObeyaAccess::new(o.section.url, key?)
-                .with_door(door?)
-                .with_factories(o.factories),
-        )
+        // The keys were read above (#2261): the door takes the annex's
+        // own variable when both are there and the workshop's asks keep
+        // the 2.0 one while it is, so an adopter holding only the 2.0
+        // file changes nothing. Neither is a problem named by the new
+        // variable.
+        let door_key = annex_new.clone().or_else(|| annex_old.clone());
+        if door_key.is_none() {
+            problems.push(format!(
+                "{fresh}: the annex needs its key in {} (or the 2.0 {})",
+                s.secrets.display(),
+                settings::OBEYA_KEY
+            ));
+        }
+        let out_key = annex_old.clone().or_else(|| annex_new.clone());
+        let access = workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
+            .with_door(door?)
+            .with_factories(o.factories);
+        Some((access, door_key?))
     });
+    let (obeya, annex_keys) = match obeya_and_key {
+        Some((access, key)) => (
+            Some(access),
+            workshop_sync::obeya::AnnexKeys::new()
+                .with_key(settings::view::annex::NAME.to_owned(), key),
+        ),
+        None => (None, workshop_sync::obeya::AnnexKeys::new()),
+    };
     let listen = config::loopback(workshop.listen).to_string();
 
     let mut known = Known {
@@ -592,7 +631,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // workshop that cannot name itself runs no pi without that bound.
     let shell = match std::env::current_exe() {
         Ok(program) => Some(PiShell {
-            settings: session::pi_settings(&pi_home),
+            settings: workshop_sessions::pi_settings(&pi_home),
             program,
         }),
         Err(e) => {
@@ -673,20 +712,23 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 lanes,
             },
         );
-        let mut env = session::pi_env(name, &reach);
+        let mut env = workshop_sessions::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
         env.push((
             "MW_CHAT_DB".to_owned(),
             s.state.join("chat.db").display().to_string(),
         ));
-        env.push((pi_shell::BOUND_ENV.to_owned(), command_timeout.to_string()));
+        env.push((
+            workshop_sessions::BOUND_ENV.to_owned(),
+            command_timeout.to_string(),
+        ));
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
-            args: session::pi_args(&s.state, &workshop.model),
+            args: workshop_sessions::pi_args(&s.state, &workshop.model),
             env,
             state: s.state.clone(),
-            skills: session::skills_dir(&pi_home),
+            skills: workshop_sessions::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
             shell: shell.clone(),
@@ -711,7 +753,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         id: app_id,
         pem: pem.unwrap_or_default(),
     };
-    let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
+    let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
         client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
@@ -730,6 +772,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         web_flow,
         wizard,
         obeya,
+        annex_keys,
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -768,7 +811,7 @@ async fn serve(s: Serve) -> ExitCode {
     // No pi runs yet, so scratch of a factory no longer here is no one's.
     // Each session empties its own as it starts.
     let live: Vec<String> = r.factories.iter().map(|f| f.spec.factory.clone()).collect();
-    for removed in scratch::clear_stale(&scratch::root(&s.state), &live) {
+    for removed in workshop_sessions::clear_stale(&workshop_sessions::root(&s.state), &live) {
         match removed {
             Ok(p) => eprintln!("industry-workshop: removed stale scratch {}", p.display()),
             Err(e) => eprintln!("industry-workshop: stale scratch: {e}"),
@@ -883,7 +926,7 @@ async fn serve(s: Serve) -> ExitCode {
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
-    let kept_env = session::KeptEnv::read(|k| std::env::var(k).ok());
+    let kept_env = workshop_sessions::KeptEnv::read(|k| std::env::var(k).ok());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -899,7 +942,7 @@ async fn serve(s: Serve) -> ExitCode {
         // The App's own touches do not keep a ticket from going stale, and
         // the factory's bot is the same app unless it has one of its own,
         // whose touches do not either.
-        spec.env.extend(session::app_logins(
+        spec.env.extend(workshop_sessions::app_logins(
             &login,
             own_login.as_deref().unwrap_or(&login),
         ));
@@ -1022,6 +1065,7 @@ async fn serve(s: Serve) -> ExitCode {
     }
     if let Some(o) = r.obeya {
         app.obeya_with(o);
+        app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
@@ -1186,8 +1230,8 @@ async fn serve(s: Serve) -> ExitCode {
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
     tokio::spawn(watch::keep_scratch(
         Arc::clone(&app),
-        PathBuf::from(scratch::MEMORY_TMP),
-        scratch::root(&s.state),
+        PathBuf::from(workshop_sessions::MEMORY_TMP),
+        workshop_sessions::root(&s.state),
     ));
     // The gate answers for one factory's settings, so the landing page's
     // token use is read of the first of [workshop] factories: the verb names

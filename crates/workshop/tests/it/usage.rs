@@ -2,7 +2,7 @@
 //! every state of the design's table, what is never shown, and colours.
 
 use serde_json::{Value, json};
-use wire::usage::LiveLine;
+use wire::LiveLine;
 use workshop::usage::{self, Panel};
 use workshop_sync::board::{Book, Usage};
 
@@ -872,7 +872,7 @@ fn live(rows: &[(&str, &str, u64)]) -> Value {
         .iter()
         .map(|(factory, model, n)| {
             json!({"factory": factory, "person": "-", "pool": "main", "model": model,
-                   "tokens": vec![*n; wire::usage::LIVE_SECONDS]})
+                   "tokens": vec![*n; wire::LIVE_SECONDS]})
         })
         .collect();
     json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
@@ -943,7 +943,7 @@ fn the_graph_has_the_line_and_the_mean_with_their_unit() {
     let points = attr(line, "points");
     assert_eq!(
         points.split(' ').count(),
-        wire::usage::LIVE_SECONDS,
+        wire::LIVE_SECONDS,
         "a point a second"
     );
     assert!(block.contains("<span>peak 42</span>"), "{block}");

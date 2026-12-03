@@ -11,9 +11,7 @@ use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Pool, Site};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use workshop_sessions::line::Kind;
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Kind, Sink};
 use workshop_sync::achievements;
 use workshop_sync::github::{self, QueueSite};
 use workshop_sync::store::Store;
@@ -1309,7 +1307,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
 fn refreshes_asked_are_the_pending_asks_of_the_factory() {
     let now = 1_800_000_000;
     let ask = |pr: u64, at: i64, outcome: &str| json!({"pr": pr, "head_sha": "abc1234", "since": at, "at": at, "outcome": outcome});
-    let status: wire::status::View = serde_json::from_value(json!({
+    let status: wire::View = serde_json::from_value(json!({
         "api": 2,
         "at": now,
         "pools": [{"name": "main", "ceiling": 4, "max_wait": 86400, "factories": [

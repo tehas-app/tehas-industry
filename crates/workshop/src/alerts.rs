@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use wire::View;
 use wire::alerts::{Alert, Kind};
-use wire::status::View;
 
 use crate::pages::{escape, when};
 

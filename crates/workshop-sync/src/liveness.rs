@@ -10,7 +10,7 @@
 //! its clock belong to the watch shell that puts the notes in the chat
 //! (`watch::keep_status`). The panel is drawn by `liveness_panel`.
 
-use wire::status::View;
+use wire::View;
 
 /// The changes in `status` after `mark` to put in the chat: each as the
 /// factory's chat and its text. A change about no one factory goes to every

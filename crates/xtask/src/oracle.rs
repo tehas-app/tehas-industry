@@ -36,8 +36,7 @@ use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, At, Caller, Scope, Site};
 use workshop::web::App;
 use workshop_auth::{Auth, COOKIE, Person, Sites};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Sink};
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{self, Milestone, Setup as MilestoneSetup};
 use workshop_sync::obeya::{Machine, ObeyaAccess};
@@ -122,7 +121,7 @@ fn put_issue(world: &World) {
 
 /// The status the landing page draws its Pool main panel and the factory
 /// rows from, as `industry status --json` would print it.
-fn status() -> wire::status::View {
+fn status() -> wire::View {
     let at = now();
     serde_json::from_value(json!({
         "api": 2,

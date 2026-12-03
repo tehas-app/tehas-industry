@@ -577,6 +577,9 @@ pub struct Settings {
     /// reader asks [`Settings::obeya_on`]. Private: the view is the only
     /// way in.
     pub(crate) obeya: Option<view::obeya::Section>,
+    /// The registered annexes by name, as `[annex.<name>]` entries say
+    /// (epic #2155 item 2). The annex module's view reads them.
+    pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
@@ -672,7 +675,7 @@ impl Settings {
             ("millwright", self.millwright.is_some()),
             ("workshop", self.workshop.is_some()),
             ("wizard", self.wizard.is_some()),
-            ("obeya", self.obeya_on()),
+            (crate::view::annex::NAME, self.obeya_on()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
             ("om", self.factories.values().any(|f| f.om_outbox.is_some())),
@@ -884,6 +887,9 @@ pub struct Workshop {
     pub wizard: bool,
     /// Whether every factory has Obeya unless it sets its own.
     pub obeya: bool,
+    /// Which annexes every factory is on unless it sets its own
+    /// (epic #2155 item 2). Empty unless written.
+    pub annexes: Vec<String>,
     /// The programs that may message a factory's session, by name.
     pub senders: BTreeMap<String, Sender>,
 }
@@ -1167,8 +1173,8 @@ impl Default for WizardLimits {
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 
 /// The variable in industry's secrets that holds the key Obeya sends the
-/// workshop with each request.
-pub const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
+/// workshop with each request. The name is the annex module's (#2259).
+pub const OBEYA_KEY: &str = crate::view::annex::OBEYA_KEY;
 
 /// The 1.x concierge's name, under the domain and of its container. No
 /// project or developer may take it while a 1.x host may still hold it.
@@ -1847,6 +1853,8 @@ pub struct Factory {
     pub wizard: Option<bool>,
     /// Its own `[workshop] obeya`, which wins over industry's.
     pub obeya: Option<bool>,
+    /// Its own `[workshop] annexes`, which win over industry's.
+    pub annexes: Option<Vec<String>>,
     /// Its own `[workshop] milestones`. None: the default of
     /// [`Settings::milestones`].
     pub milestones: Option<Milestones>,
@@ -2156,6 +2164,10 @@ struct IndustryFile {
     gone_concierge: Gone,
     wizard: Option<WizardFile>,
     obeya: Option<ObeyaFile>,
+    /// The annex registry, `[annex.<name>]` (epic #2155 item 2), keyed by
+    /// the written name; `annex_registry` reads and checks it.
+    #[serde(default)]
+    annex: BTreeMap<String, AnnexFile>,
     #[serde(rename = "developer", default)]
     developers: Vec<DeveloperFile>,
     archive: Option<ArchiveFile>,
@@ -2283,6 +2295,10 @@ struct WorkshopFile {
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
+    /// Which annexes every factory is on, unless it writes its own
+    /// (epic #2155 item 2). Empty unless written.
+    #[serde(default)]
+    annexes: Vec<String>,
     #[serde(default)]
     senders: BTreeMap<String, SenderFile>,
     /// The host site's label end, fixed as `-host` (#1401, #1723).
@@ -2325,7 +2341,7 @@ struct ObeyaFile {
     url: String,
     model: String,
     pool: String,
-    limits: Option<ObeyaLimitsFile>,
+    limits: Option<LimitsFile>,
     attachments: Option<bool>,
     memory: Option<view::obeya::Memory>,
     release: Option<ObeyaReleaseFile>,
@@ -2338,11 +2354,32 @@ struct ObeyaReleaseFile {
     key: String,
 }
 
+/// The file shape of a limits table: `[obeya.limits]` and every
+/// `[annex.<name>.limits]` write these fields.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ObeyaLimitsFile {
+struct LimitsFile {
     messages_per_10_minutes: Option<u32>,
     tokens_per_person_per_day: Option<u64>,
+}
+
+/// One `[annex.<name>]` entry (epic #2155 item 2). The name is the map
+/// key; `annex_registry` puts it through the annex module's word.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnexFile {
+    url: String,
+    #[serde(default)]
+    grants: Vec<String>,
+    limits: Option<LimitsFile>,
+    release: Option<AnnexReleaseFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnexReleaseFile {
+    tag: String,
+    key: String,
 }
 
 #[derive(Deserialize)]
@@ -2480,6 +2517,9 @@ struct FactoryWorkshopFile {
     tickets: Option<String>,
     wizard: Option<bool>,
     obeya: Option<bool>,
+    /// Which annexes this factory is on, winning over industry's list
+    /// (epic #2155 item 2).
+    annexes: Option<Vec<String>>,
     milestones: Option<String>,
     /// The hold-off of the app's link retraction (#1622).
     #[serde(rename = "retract_links")]
@@ -4042,13 +4082,29 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             for name in factories.keys() {
                 if obeya_for(factories.get(name), workshop.as_ref()) {
                     problems.push(format!(
-                        "factories/{name}: workshop obeya is on for {name}, and industry.toml has no [obeya]"
+                        "factories/{name}: workshop {} is on for {name}, and industry.toml has no {}",
+                        crate::view::annex::OBEYA_FLAG,
+                        crate::view::annex::OBEYA_SECTION
                     ));
                 }
             }
             None
         }
     };
+    let annexes = annex_registry(file.annex, root, &mut problems);
+    // An annex only on someone's list, with no entry, is a typo rather
+    // than a plant: refused, fail closed (epic #2155 item 2).
+    for name in workshop
+        .iter()
+        .flat_map(|w| w.annexes.iter())
+        .chain(factories.values().flat_map(|f| f.annexes.iter().flatten()))
+    {
+        if !annexes.contains_key(name.as_str()) {
+            problems.push(format!(
+                "industry.toml: annex {name:?} is listed for factories with no [annex.{name}] to register it"
+            ));
+        }
+    }
     // Obeya uses millwright's gateway key, as the wizard does.
     if let (Some(o), Some(m)) = (&obeya, &millwright)
         && o.pool != m.pool
@@ -4150,6 +4206,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             workshop,
             wizard,
             obeya,
+            annexes,
             archive,
             warehouse,
             fleet,
@@ -4736,6 +4793,7 @@ fn factory(
         tickets,
         wizard: own.as_ref().and_then(|f| f.wizard),
         obeya: own.as_ref().and_then(|f| f.obeya),
+        annexes: own.as_ref().and_then(|f| f.annexes.clone()),
         milestones,
         release,
         alerts,
@@ -5234,6 +5292,7 @@ fn workshop(
         tickets,
         wizard: c.wizard.unwrap_or(false),
         obeya: c.obeya.unwrap_or(false),
+        annexes: c.annexes,
         senders,
     })
 }
@@ -5723,6 +5782,93 @@ fn wizard(
 }
 
 /// `[obeya]`, checked as [`wizard`] checks `[wizard]`.
+/// The annex registry (epic #2155 item 2): every `[annex.<name>]` entry,
+/// checked as it is read. The name goes through the annex module's word;
+/// the url must be an origin; every grant comes from the module's list;
+/// a pin holds a release tag and a key that is a file in the settings
+/// repository. A bad entry is refused with the whole load. The entry is
+/// still built when it is otherwise well formed: the problems refuse the
+/// load, and one bad field must not hide the rest.
+fn annex_registry(
+    file: BTreeMap<String, AnnexFile>,
+    root: &Path,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, view::annex::Annex> {
+    let mut out = BTreeMap::new();
+    for (name, a) in file {
+        if let Some(why) = view::annex::name_refused(&name) {
+            problems.push(format!("industry.toml: {why}"));
+            continue;
+        }
+        if !is_origin(&a.url) {
+            problems.push(format!(
+                "industry.toml: annex {name:?} url {:?} is not an origin: http(s), a host, a port if any, nothing after",
+                a.url
+            ));
+        }
+        for g in &a.grants {
+            if !view::annex::GRANTS.contains(&g.as_str()) {
+                problems.push(format!(
+                    "industry.toml: annex {name:?} grant {g:?} is not one an annex may hold: {}",
+                    view::annex::GRANTS.join(", ")
+                ));
+            }
+        }
+        let release = a.release.map(|r| {
+            if !is_tag(&r.tag) || Tag::parse(&r.tag).is_none() {
+                problems.push(format!(
+                    "industry.toml: annex {name:?} release tag {:?} is not a release tag, vX.Y.Z",
+                    r.tag
+                ));
+            }
+            let inside = !r.key.is_empty()
+                && Path::new(&r.key)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if !inside {
+                problems.push(format!(
+                    "industry.toml: annex {name:?} release key {:?} is not a path inside the settings repository",
+                    r.key
+                ));
+            } else if !root.join(&r.key).is_file() {
+                problems.push(format!(
+                    "industry.toml: annex {name:?} release key {:?} is not a file in the settings repository",
+                    r.key
+                ));
+            }
+            view::annex::Release {
+                tag: r.tag,
+                key: r.key,
+            }
+        });
+        out.insert(
+            name,
+            view::annex::Annex {
+                url: a.url,
+                grants: a.grants,
+                release,
+                limits: annex_limits(a.limits),
+            },
+        );
+    }
+    out
+}
+
+/// A `[annex.<name>.limits]` over the defaults, as `obeya_limits` does
+/// for `[obeya.limits]`: the same two fields, the same defaults.
+fn annex_limits(l: Option<LimitsFile>) -> view::annex::Limits {
+    let d = view::annex::Limits::default();
+    let Some(l) = l else { return d };
+    view::annex::Limits {
+        messages_per_10_minutes: l
+            .messages_per_10_minutes
+            .unwrap_or(d.messages_per_10_minutes),
+        tokens_per_person_per_day: l
+            .tokens_per_person_per_day
+            .unwrap_or(d.tokens_per_person_per_day),
+    }
+}
+
 fn obeya(
     o: ObeyaFile,
     root: &Path,
@@ -5732,10 +5878,10 @@ fn obeya(
 ) -> Option<view::obeya::Section> {
     let start = problems.len();
     if !workshop {
-        problems.push(
-            "industry.toml: [obeya] needs a [workshop]: the workshop holds the sign-ins it uses"
-                .to_owned(),
-        );
+        problems.push(format!(
+            "industry.toml: {} needs a [workshop]: the workshop holds the sign-ins it uses",
+            crate::view::annex::OBEYA_SECTION
+        ));
     }
     let listen = o
         .listen
@@ -5760,9 +5906,10 @@ fn obeya(
         ));
     }
     match gateway {
-        None => problems.push(
-            "industry.toml: [obeya] needs a [gateway]: its model calls go through it".to_owned(),
-        ),
+        None => problems.push(format!(
+            "industry.toml: {} needs a [gateway]: its model calls go through it",
+            crate::view::annex::OBEYA_SECTION
+        )),
         Some(g) => {
             if !g.has_servers(&o.pool) {
                 problems.push(format!(
@@ -5818,13 +5965,15 @@ fn obeya_release(
         // unit test in this crate's tests.
         (Some(tag), Some(lowest), true) if tag >= lowest => {}
         (Some(_), Some(_), true) => problems.push(format!(
-            "industry.toml: [obeya.release] tag {:?} is below {lowest}, the lowest \
+            "industry.toml: {} tag {:?} is below {lowest}, the lowest \
              release of tehas-obeya industry 2.0 runs; set it to {lowest} or later",
+            crate::view::annex::OBEYA_RELEASE,
             r.tag,
             lowest = OBEYA_LOWEST
         )),
         _ => problems.push(format!(
-            "industry.toml: [obeya.release] tag {:?} is not a release tag, vX.Y.Z",
+            "industry.toml: {} tag {:?} is not a release tag, vX.Y.Z",
+            crate::view::annex::OBEYA_RELEASE,
             r.tag
         )),
     }
@@ -5849,7 +5998,7 @@ fn obeya_release(
     }
 }
 
-fn obeya_limits(l: Option<ObeyaLimitsFile>, problems: &mut Vec<String>) -> view::obeya::Limits {
+fn obeya_limits(l: Option<LimitsFile>, problems: &mut Vec<String>) -> view::obeya::Limits {
     let d = view::obeya::Limits::default();
     let Some(l) = l else { return d };
     let limits = view::obeya::Limits {

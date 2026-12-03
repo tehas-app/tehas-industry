@@ -4,8 +4,8 @@
 
 use factory_api::{History, Limit, LimitSet};
 use serde_json::{Value, json};
-use wire::events::witness::{Gap, LimitSource, Witness, line_events};
 use wire::events::{Event, How, Name};
+use wire::events::{Gap, LimitSource, Witness, line_events};
 
 const HISTORY: &str = include_str!("../../../../vendor/tehas/api/history.sample.json");
 

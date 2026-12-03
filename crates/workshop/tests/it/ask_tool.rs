@@ -2,7 +2,7 @@
 //! for real, read back by the chat's own reader. Here, beside the workshop,
 //! because it runs millwright, which the sessions do not depend on.
 
-use workshop_sessions::ask::{deck, parse_row};
+use workshop_sessions::{deck, parse_row};
 
 /// A stamp as `ask open` prints it: to the minute, which is what the tool
 /// keeps, so the tests say what the deck really receives.

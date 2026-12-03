@@ -14,7 +14,7 @@ use queue::View;
 use serde_json::Value;
 use tehas_ports::Site;
 use tokio::sync::Notify;
-use wire::status::View as Status;
+use wire::View as Status;
 
 use crate::achievements;
 use crate::activity;
@@ -27,9 +27,7 @@ use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
 use redact::Known;
-use workshop_sessions::pacer::Input;
-use workshop_sessions::scratch::{self, Reading};
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Reading, Sink};
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -165,7 +163,7 @@ pub trait Hub: Send + Sync {
     /// What `industry status --json` printed last.
     fn set_status(&self, status: Status);
     /// What the gate's `usage --json` printed, read at `at`.
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String>;
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String>;
     /// What wakes `factory`'s milestones pass, when it has one.
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>>;
     /// What `factory`'s milestones pass read last.
@@ -524,11 +522,7 @@ pub fn held_says(
 /// factory took, as `status` (the loop's last snapshot) says at `now`
 /// (`wire::refreshes::Ask::pending`). None without a snapshot: then only a
 /// pull request's `tehas:refreshing` holds an issue.
-pub fn refreshes_asked(
-    status: Option<&wire::status::View>,
-    factory: &str,
-    now: i64,
-) -> BTreeSet<u64> {
+pub fn refreshes_asked(status: Option<&wire::View>, factory: &str, now: i64) -> BTreeSet<u64> {
     status
         .into_iter()
         .flat_map(|s| &s.pools)
@@ -1061,10 +1055,10 @@ pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
 
 /// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
 /// under `root` every `SCRATCH_EVERY`, off the async threads. When `/tmp`
-/// passes `scratch::TMP_WARN`, and when it is back under, the log and every
+/// passes `workshop_sessions::TMP_WARN`, and when it is back under, the log and every
 /// factory's chat hear it once: any session may have filled it.
 pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
-    let mut watch = scratch::Watch::default();
+    let mut watch = workshop_sessions::Watch::default();
     loop {
         let (t, r) = (tmp.clone(), root.clone());
         if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await

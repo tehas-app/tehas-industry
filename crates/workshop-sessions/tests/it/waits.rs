@@ -4,7 +4,7 @@
 //! only the server knows, which is that a row was pressed and for how long a
 //! row is kept.
 
-use workshop_sessions::ask::{WAITS_HOLD_SECONDS, WaitRow, Waits, waits_of};
+use workshop_sessions::{WAITS_HOLD_SECONDS, WaitRow, Waits, waits_of};
 
 /// A report that names two waits, as the skill teaches the model to write it.
 fn report() -> &'static str {

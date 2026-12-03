@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 use askama::Template;
 
 use wire::disk::human;
-use wire::status::{Factory, Pool, View};
+use wire::{Factory, Pool, View};
 use workshop_sync::board::Known;
 
 /// The release this binary belongs to: the industry crate's version, which

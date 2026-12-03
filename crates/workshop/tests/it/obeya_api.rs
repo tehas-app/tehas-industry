@@ -19,9 +19,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::board::Known;
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::store::Store;
 
 use crate::support::{
@@ -61,6 +61,9 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
         );
+        // The door's table, as the boot reads it (#2261): the one annex
+        // the rig serves, with the key it sends.
+        app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
     }
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),
@@ -157,6 +160,7 @@ impl Rig {
                 method,
                 path,
                 &[
+                    ("x-industry-annex", "obeya"),
                     ("x-industry-obeya", OBEYA_KEY),
                     ("x-industry-session", session),
                 ],
@@ -187,7 +191,10 @@ impl Rig {
             .send(
                 "POST",
                 "/obeya/take",
-                &[("x-industry-obeya", OBEYA_KEY)],
+                &[
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-obeya", OBEYA_KEY),
+                ],
                 Some(json!({"code": code, "verifier": VERIFIER})),
             )
             .await;
@@ -374,12 +381,17 @@ async fn obeya_routes_without_its_key_are_401() {
     }
     // The key without a live session is 401 too, and a cookie is no session.
     for headers in [
-        vec![("x-industry-obeya", OBEYA_KEY)],
         vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-obeya", OBEYA_KEY),
+        ],
+        vec![
+            ("x-industry-annex", "obeya"),
             ("x-industry-obeya", OBEYA_KEY),
             ("x-industry-session", "nope"),
         ],
         vec![
+            ("x-industry-annex", "obeya"),
             ("x-industry-obeya", OBEYA_KEY),
             ("cookie", r.cookie.as_str()),
         ],
@@ -402,7 +414,10 @@ async fn obeya_serves_the_factories_it_is_on_for() {
         .send(
             "GET",
             "/obeya/serves",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
             None,
         )
         .await;
@@ -553,4 +568,65 @@ async fn obeya_signs_in_without_the_wizard() {
         )
         .await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn the_door_answers_one_refusal_to_all_four_causes() {
+    // #2261, epic #2155 item 4: the annex header names the annex and the
+    // key opens only its own routes. A name missing, a name that is not
+    // this annex's, a key missing and a key wrong all answer 401 and the
+    // one sentence, byte-identical: the door says nothing of what it
+    // holds. The right pair answers 200, so the refusals refuse for the
+    // door and not for the rig.
+    let r = rig().await;
+    let (status, _) = r
+        .send(
+            "GET",
+            "/obeya/serves",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "the annex names itself and carries its key");
+    let mut bodies = Vec::new();
+    for headers in [
+        vec![("x-industry-obeya", OBEYA_KEY)],
+        vec![("x-industry-annex", "obeya")],
+        vec![
+            ("x-industry-annex", "yokoten"),
+            ("x-industry-obeya", OBEYA_KEY),
+        ],
+        vec![("x-industry-annex", "obeya"), ("x-industry-obeya", "wrong")],
+    ] {
+        let (status, body) = r.send("GET", "/obeya/serves", &headers, None).await;
+        assert_eq!(status, 401, "{headers:?}: {body}");
+        assert!(
+            body.contains("Obeya's key is missing or wrong"),
+            "{headers:?}: {body}"
+        );
+        bodies.push(body);
+    }
+    assert!(
+        bodies.windows(2).all(|w| w[0] == w[1]),
+        "the four answers differ: {bodies:?}"
+    );
+}
+
+#[test]
+fn a_key_opens_only_the_annex_it_was_read_for() {
+    // The door's table (unit): a name with no entry, an empty key and a
+    // header for no name all answer false alike.
+    let keys = AnnexKeys::new()
+        .with_key("obeya".into(), OBEYA_KEY.into())
+        .with_key("empty".into(), String::new());
+    assert!(keys.admits(Some("obeya"), Some(OBEYA_KEY)));
+    assert!(!keys.admits(Some("obeya"), Some("wrong")));
+    assert!(!keys.admits(Some("obeya"), None));
+    assert!(!keys.admits(None, Some(OBEYA_KEY)));
+    assert!(!keys.admits(Some("yokoten"), Some(OBEYA_KEY)));
+    assert!(!keys.admits(Some("empty"), Some("")));
+    assert!(!keys.admits(Some("empty"), None));
 }

@@ -17,9 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::{Keep, Sink};
+use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::store::Store;
 
 use crate::support::{
@@ -352,7 +350,7 @@ fn feed(s: &Server, text: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let mut held = s.store.waits(FACTORY).unwrap();
-    held.record(workshop_sessions::ask::waits_of(text, at));
+    held.record(workshop_sessions::waits_of(text, at));
     s.store.set_waits(FACTORY, &held).unwrap();
 }
 
@@ -899,7 +897,7 @@ async fn the_queue_says_what_the_overlap_hold_keeps_out() {
 /// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
 /// gives this factory's #31 1200 tokens in and 300 out, and no other row of
 /// this factory.
-fn usage() -> wire::usage::Answer {
+fn usage() -> wire::Answer {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

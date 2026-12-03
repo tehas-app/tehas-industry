@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use testing::schema::check;
+use testing::check;
 use xtask::root;
 use xtask::surface::ROUTES;
 use xtask::surface::code::Code;
@@ -284,15 +284,9 @@ fn every_templated_path_declares_its_parameters() {
     assert!(checked > 0, "the document has templated paths to check");
 }
 
-/// Every `$ref` names a schema document in `api/` (a sample read as a
-/// schema accepts everything), and the samples pass the schemas: the
-/// document names the shapes the code keeps, not another contract.
-#[test]
-fn the_document_refs_hold_their_samples() {
-    let root = root();
-    let text = doc_text();
-    let refs: Vec<String> = text
-        .lines()
+/// The targets of every `$ref:` line of the document.
+fn doc_refs(text: &str) -> Vec<String> {
+    text.lines()
         .filter_map(|l| {
             let v = l.trim().strip_prefix("$ref:")?.trim();
             for q in ['"', '\''] {
@@ -302,7 +296,17 @@ fn the_document_refs_hold_their_samples() {
             }
             Some(v.to_owned())
         })
-        .collect();
+        .collect()
+}
+
+/// Every `$ref` names a schema document in `api/` (a sample read as a
+/// schema accepts everything), and the samples pass the schemas: the
+/// document names the shapes the code keeps, not another contract.
+#[test]
+fn the_document_refs_hold_their_samples() {
+    let root = root();
+    let text = doc_text();
+    let refs = doc_refs(&text);
     assert!(
         !refs.is_empty(),
         "the document refers to the schemas in api/"
@@ -697,13 +701,27 @@ fn the_schemes_name_the_doors_the_code_reads() {
     }
     let web = std::fs::read_to_string(root().join("crates/workshop/src/web.rs"))
         .expect("web.rs is there");
-    for header in [
-        "x-industry-wizard",
-        "x-industry-obeya",
-        "x-industry-session",
+    // Obeya's header is read through the annex module's const (#2260):
+    // the door may name the literal or the const that holds it.
+    for (header, spellings) in [
+        ("x-industry-wizard", &["\"x-industry-wizard\""][..]),
+        (
+            "x-industry-obeya",
+            &[
+                "\"x-industry-obeya\"",
+                "annex::OBEYA_HEADER",
+                "ask::OBEYA_KEY_HEADER",
+            ][..],
+        ),
+        ("x-industry-session", &["\"x-industry-session\""][..]),
+        // The door's name header (#2261) is read through the module const.
+        (
+            "x-industry-annex",
+            &["settings::view::annex::ANNEX_HEADER", "annex::ANNEX_HEADER"][..],
+        ),
     ] {
         assert!(
-            web.contains(&format!("\"{header}\"")),
+            spellings.iter().any(|s| web.contains(s)),
             "the document's header {header} is not read in web.rs",
         );
     }
@@ -1385,4 +1403,34 @@ fn the_documented_faults_answer_in_the_code() {
         }
     }
     assert!(checked > 40, "the faults checked: {checked}");
+}
+
+/// The other way of the refs above: no schema published in `api/` may be
+/// left out of the document. A schema that joins `api/` and names nothing
+/// there parts the contract from its one listing unseen. Each schema's
+/// samples are walked through the code that answers them, not here: the
+/// status document through the command in
+/// `crates/industry/tests/it/status_view_command.rs`, the view list
+/// through the keeper in `crates/workshop/src/web/view_lists.rs`.
+#[test]
+fn every_schema_of_api_is_named_by_the_document() {
+    let mut schemas: Vec<String> = std::fs::read_dir(root().join("api"))
+        .expect("api/")
+        .map(|e| {
+            e.expect("an entry of api/")
+                .file_name()
+                .into_string()
+                .unwrap()
+        })
+        .filter(|n| n.ends_with(".schema.json"))
+        .collect();
+    schemas.sort();
+    assert!(!schemas.is_empty(), "api publishes schemas to name");
+    let refs = doc_refs(&doc_text());
+    for s in &schemas {
+        assert!(
+            refs.iter().any(|r| r == s),
+            "the document leaves out api/{s}"
+        );
+    }
 }

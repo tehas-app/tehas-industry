@@ -10,6 +10,7 @@
 //! ([`Settings::obeya_on`](crate::Settings::obeya_on)), which stays when the
 //! fields close.
 
+pub mod annex;
 pub mod archive;
 pub mod disk;
 pub mod fleet;

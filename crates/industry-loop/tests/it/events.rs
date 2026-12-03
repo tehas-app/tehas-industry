@@ -9,8 +9,8 @@ use factory_api::{History, LimitShow};
 use industry_loop::tick::{Memory, raise_events, tick};
 use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
-use wire::events::witness::{LimitSource, Witness, line_events};
 use wire::events::{Builder, Dispatcher, Envelope, Heard, Name, rfc3339};
+use wire::events::{LimitSource, Witness, line_events};
 
 use super::r#loop::{Fake, Machine, T, machine, ok, settings, shown, status};
 
@@ -395,7 +395,7 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
 #[tokio::test]
 async fn the_snapshot_keeps_the_newest_events_raised() {
     use industry_loop::status::Recent;
-    use wire::status::EVENTS_KEPT;
+    use wire::EVENTS_KEPT;
     let fake = Fake::default().with(
         "a",
         Machine {

@@ -15,8 +15,11 @@ use serde::{Deserialize, Serialize};
 use crate::{Backend, Github, Settings};
 
 /// Obeya's name, `obeya.<domain>`, and its container's. No project may take
-/// it.
-pub const NAME: &str = "obeya";
+/// it. The name is the annex module's (#2259); this is its old path. The
+/// pin and the limits are the annex module's too (#2260): Obeya's
+/// `[obeya.release]` and `[obeya.limits]` are an annex pin and annex
+/// limits, and the epic's other annexes write the same fields.
+pub use crate::view::annex::{Limits, NAME, Release};
 
 /// `[obeya]` in industry.toml, as loaded. Industry writes it into Obeya's
 /// `config.json` as it is.
@@ -39,34 +42,6 @@ pub struct Section {
     /// `config.json` never carries it, so it is never serialized.
     #[serde(default, skip_serializing)]
     pub release: Option<Release>,
-}
-
-/// `[obeya.release]`: the tag of tehas-obeya industry runs, and the file in
-/// the settings repository that holds the minisign public key its files are
-/// signed with.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Release {
-    pub tag: String,
-    /// Relative to the settings repository.
-    pub key: String,
-}
-
-/// What Obeya lets one person use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    pub messages_per_10_minutes: u32,
-    pub tokens_per_person_per_day: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Limits {
-        Limits {
-            messages_per_10_minutes: 30,
-            tokens_per_person_per_day: 2_000_000,
-        }
-    }
 }
 
 /// Where Obeya keeps each person's memory: its own store, or vipune with a

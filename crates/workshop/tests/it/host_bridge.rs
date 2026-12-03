@@ -19,7 +19,7 @@ use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::store::Store;
 
 use crate::support::{FACTORY, Quiet, seconds};
@@ -625,6 +625,9 @@ async fn server_obeya_at(
         access = access.with_door(door);
     }
     app.obeya_with(access);
+    app.annex_keys_with(
+        workshop_sync::obeya::AnnexKeys::new().with_key("obeya".into(), key.to_owned()),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));

@@ -23,7 +23,7 @@ use ticket_text::{BODY_CHARS, TITLE_CHARS};
 pub use crate::checkout::{Busy, Checkout};
 use crate::decide::Kind;
 pub use crate::issues::Issues;
-pub use crate::memory::{Memory, search_with};
+pub use crate::memory::{Memory, search_with, search_with_env};
 pub use crate::read::{Hit, NotHere, file, search};
 use crate::store::{Offer, Store};
 use crate::{Secret, Token, memory};

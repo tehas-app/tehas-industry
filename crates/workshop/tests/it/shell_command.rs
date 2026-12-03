@@ -7,8 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use testing::{TestDir, unique_mark};
-use workshop_sessions::leftovers::{self, MARK_ENV};
-use workshop_sessions::shell::BOUND_ENV;
+use workshop_sessions::{BOUND_ENV, MARK_ENV};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")
@@ -36,7 +35,7 @@ fn shell_command(home: &Path, command: &str, bound: Option<&str>, mark: &str) ->
 fn until_none_marked(mark: &str) {
     let by = Instant::now() + Duration::from_secs(10);
     loop {
-        let left = leftovers::marked(Path::new("/proc"), mark, std::process::id());
+        let left = workshop_sessions::marked(Path::new("/proc"), mark, std::process::id());
         if left.is_empty() {
             return;
         }

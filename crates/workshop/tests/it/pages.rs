@@ -19,7 +19,7 @@ use workshop::assets::{
 };
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::achievements;
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
@@ -62,7 +62,7 @@ impl Feed for App {
     }
 }
 
-fn snapshot(v: &Value) -> wire::status::View {
+fn snapshot(v: &Value) -> wire::View {
     serde_json::from_value(v.clone()).expect("a status")
 }
 
@@ -1909,7 +1909,7 @@ fn a_partial_disk_hold_is_no_status() {
     let reads = |d: Value| {
         let mut s = status();
         s["disk"] = d;
-        serde_json::from_value::<wire::status::View>(s).is_ok()
+        serde_json::from_value::<wire::View>(s).is_ok()
     };
     assert!(reads(hold(true)));
     for key in ["holding", "why", "host", "stale", "fs"] {

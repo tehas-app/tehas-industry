@@ -1,0 +1,243 @@
+//! One module owns what industry knows about annexes: the names, the key,
+//! the header and the pins (#2259, epic #2155 item 1).
+//!
+//! An annex is one of our plants that industry includes: Obeya today, and
+//! only Obeya until a second one comes (#2260). Every other crate asks
+//! this module rather than naming an annex itself: the architecture check
+//! `annex-names` counts the names outside this file, at a floor with a
+//! written owner each, and the count can only fall.
+//!
+//! What lives here is the knowledge, not the settings: the `[obeya]`
+//! section type is [`obeya`](super::obeya) as ever, and the container's
+//! recipe is service-containers' own; both read their names from here.
+//! Routes (`/obeya/...`), the `tehas-obeya` project name and the frozen
+//! 2.0 names are not annex names in the sense of this module: they move
+//! when the epic's items 5 and 10 land, through #2261. The registry is
+//! this file's list: [KNOWN] names what industry knows, [GRANTS] is the
+//! grant words a `[annex.<name>]` entry may hold, and [name_refused] is
+//! the word on a name. The per-annex key comes with #2261.
+
+use serde::{Deserialize, Serialize};
+
+/// The annexes industry knows: every `[annex.<name>]` must name one of
+/// these, and every `[workshop] annexes` entry must be registered under
+/// one. Fail closed: a name outside this list is refused, not guessed.
+pub const KNOWN: [&str; 1] = [NAME];
+
+/// The grant words an `[annex.<name>]` entry may hold (epic #2155 item
+/// 5): what the annex may ask of a person's factory. An entry's `grants`
+/// is empty unless written; anything outside this list is refused.
+pub const GRANTS: [&str; 9] = [
+    "person",
+    "tickets.read",
+    "tickets.write",
+    "queue.read",
+    "queue.write",
+    "releases.read",
+    "releases.write",
+    "events",
+    "factory.read",
+];
+
+/// Why `name` may not be an annex's name, or None when it may. A name is
+/// kebab-case, is not one of industry's own names, and names an annex in
+/// [KNOWN]. Sentences for the load build on this.
+pub fn name_refused(name: &str) -> Option<String> {
+    if !crate::is_name(name) {
+        return Some(format!(
+            "annex {name:?} is not a name (lowercase letters, digits and -)"
+        ));
+    }
+    if KNOWN.contains(&name) {
+        return None;
+    }
+    if let Some(why) = crate::reserved_factory_name(name) {
+        return Some(why);
+    }
+    Some(format!(
+        "annex {name} is not an annex industry knows; the registry holds {}",
+        KNOWN.join(", ")
+    ))
+}
+
+/// The registered annex `name`, as its `[annex.<name>]` entry says
+/// (epic #2155 item 2). None when nothing registers it; being on a list
+/// without an entry is refused by the load.
+pub fn registered<'a>(s: &'a crate::Settings, name: &str) -> Option<&'a Annex> {
+    s.annexes.get(name)
+}
+
+/// Which annexes `factory` is on: its own `[workshop] annexes`, else
+/// industry's, else none. Every name here is registered: the load refuses
+/// a list that names one that is not.
+pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
+    s.factories
+        .get(factory)
+        .and_then(|f| f.annexes.clone())
+        .or_else(|| s.workshop.as_ref().map(|w| w.annexes.clone()))
+        .unwrap_or_default()
+}
+
+/// What one `[annex.<name>]` entry says: where the plant is, what it may
+/// ask of a factory, the release industry runs of it when it runs one,
+/// and what one person may use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Annex {
+    /// `[annex.<name>] url`: the origin the workshop reaches the plant at.
+    pub url: String,
+    /// `[annex.<name>] grants`: empty unless written; every word from [GRANTS].
+    pub grants: Vec<String>,
+    /// The pin, present when industry runs the plant.
+    pub release: Option<Release>,
+    /// What one person may use.
+    pub limits: Limits,
+}
+
+/// `[annex.<name>.release]`: the tag of the plant's release industry runs,
+/// and the file in the settings repository that holds the minisign public
+/// key its files are signed with. Obeya's pin is one of these; the
+/// section's old name in 2.0 prose stays at [`obeya`](super::obeya).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub tag: String,
+    /// Relative to the settings repository.
+    pub key: String,
+}
+
+/// What one person may use of an annex. Obeya's limits are these, and a
+/// `[annex.<name>.limits]` writes the same fields (epic item 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub messages_per_10_minutes: u32,
+    pub tokens_per_person_per_day: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            messages_per_10_minutes: 30,
+            tokens_per_person_per_day: 2_000_000,
+        }
+    }
+}
+
+/// Obeya's name: the annex name, the container's name and the user that
+/// runs its service. No project may take it. It is also the verb
+/// `industry obeya create` answers to, until the epic's item 3 renames
+/// that verb to `annex apply`.
+pub const NAME: &str = "obeya";
+
+/// The variable in industry's secrets that holds the key Obeya sends the
+/// workshop with each request. One key per annex (the epic's item 4 gives
+/// every annex such a variable); this is Obeya's. It reaches the root as
+/// `settings::OBEYA_KEY`, its 2.0 path.
+pub(crate) const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
+
+/// The header an annex's request names itself with at the workshop's
+/// edge, next to its key.
+pub const OBEYA_HEADER: &str = "x-industry-obeya";
+
+/// The header an annex's request names itself with at the workshop's
+/// door (epic #2155 item 4, #2261): which annex is calling. Its key,
+/// [key_env]'s variable, rides with it and opens only this annex's
+/// routes; a name the workshop's door is not serving is refused alike.
+pub const ANNEX_HEADER: &str = "x-industry-annex";
+
+/// The variable in industry's secrets holding the key of the annex named
+/// [NAME]: what [key_env] gives for it. `INDUSTRY_OBEYA_KEY` stays the
+/// 2.0 path (its const above) until the epic's contraction.
+pub const ANNEX_OBEYA_KEY: &str = "INDUSTRY_ANNEX_OBEYA_KEY";
+
+/// The variable in industry's secrets holding annex `name`'s key: the
+/// epic's one key per annex (item 4), the name in its caps. A name
+/// outside [KNOWN] has no key to read: the door asks the registry first.
+pub fn key_env(name: &str) -> String {
+    format!(
+        "INDUSTRY_ANNEX_{}_KEY",
+        name.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+/// Obeya's section in `industry.toml`, as a person writes it. Sentences
+/// that name the section build it from this, never from a literal.
+pub const OBEYA_SECTION: &str = "[obeya]";
+
+/// The release pin section: the tag of the plant to run and the file of
+/// its public key, present when industry runs the plant (epic item 2).
+/// Sentences name it from here.
+pub const OBEYA_RELEASE: &str = "[obeya.release]";
+
+/// Obeya's flag under `[workshop]`: the per-factory switch, whose
+/// factory's own value wins, as every `[workshop]` flag does.
+pub(crate) const OBEYA_FLAG: &str = "obeya";
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ANNEX_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA_HEADER, OBEYA_RELEASE, OBEYA_SECTION,
+        key_env, name_refused,
+    };
+
+    #[test]
+    fn the_annex_key_variable_is_the_name_in_its_caps() {
+        // One key per annex (epic item 4): the name, in caps, with hyphens
+        // for underscores, inside the fixed dress. The one registered
+        // name's variable is spelled by its own const, so a reader who
+        // knows the name knows the file to write.
+        assert_eq!(key_env(NAME), ANNEX_OBEYA_KEY);
+        assert_eq!(key_env("my-plant"), "INDUSTRY_ANNEX_MY_PLANT_KEY");
+        // The header is the same dress over the fixed word, pinned the
+        // way the section test pins the others.
+        assert_eq!(ANNEX_HEADER, format!("x-industry-{}", "annex"));
+    }
+
+    #[test]
+    fn the_section_names_are_the_annex_name_in_its_dress() {
+        // The section and the pin are the annex's name in their brackets;
+        // a reader that knows the name knows where to look, and a rename
+        // of the annex cannot leave a section behind.
+        assert_eq!(OBEYA_SECTION, format!("[{}]", NAME));
+        assert_eq!(OBEYA_RELEASE, format!("[{}.release]", NAME));
+        assert_eq!(OBEYA_HEADER, format!("x-industry-{}", NAME));
+    }
+
+    #[test]
+    fn the_name_word_takes_known_names_and_refuses_the_rest() {
+        assert_eq!(name_refused(NAME), None);
+        assert!(
+            name_refused("Obeya").is_some_and(|why| why.contains("is not a name")),
+            "uppercase is no name"
+        );
+        assert!(
+            name_refused("gateway").is_some_and(|why| why.contains("industry's own name")),
+            "a name industry runs itself is refused before the registry is asked"
+        );
+        assert!(
+            name_refused("yokoten")
+                .is_some_and(|why| why.contains("is not an annex industry knows")),
+            "an unknown annex is refused, not guessed"
+        );
+    }
+
+    #[test]
+    fn the_grant_words_are_the_epics_list() {
+        // The nine words of epic #2155 item 5, in its order. A change here
+        // is a change to the epic, not to a mood.
+        assert_eq!(
+            GRANTS,
+            [
+                "person",
+                "tickets.read",
+                "tickets.write",
+                "queue.read",
+                "queue.write",
+                "releases.read",
+                "releases.write",
+                "events",
+                "factory.read",
+            ]
+        );
+    }
+}

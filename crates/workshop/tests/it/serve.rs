@@ -275,6 +275,30 @@ impl Setup {
         (status, headers, String::from_utf8_lossy(&body).into_owned())
     }
 
+    /// Asks an annex route at the door, naming the annex and giving one
+    /// key (#2261). The status and the body, as the door answered.
+    async fn door_ask(&self, key: &str) -> (u16, String) {
+        let stream = TcpStream::connect(("127.0.0.1", self.port()))
+            .await
+            .unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method("GET")
+            .uri("/obeya/serves")
+            .header("host", "industry.tehas")
+            .header("x-industry-annex", "obeya")
+            .header("x-industry-obeya", key)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
     /// Signs in on the chat's site as GitHub's web flow does: the button,
     /// which sets the nonce, GitHub's answer with the state workshop gave,
     /// and the session cookie workshop sets. Returns the status and the
@@ -1039,7 +1063,102 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
+    // #2261: the demand names the annex's own variable too, so a person
+    // told about one file finds the right one either way.
+    assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// Serves a workshop with an `[obeya]` section whose annex key files are
+/// written as `new` and `old` name them, and asks the door with each key
+/// in `asks`. The answers come back; the boot itself is the test.
+async fn obeya_boot_door(
+    new: Option<&str>,
+    old: Option<&str>,
+    asks: &[&str],
+) -> Vec<(u16, String)> {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "\n[obeya]\nlisten = \"127.0.0.1:{}\"\nurl = \"http://obeya.tehas\"\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    for (name, value) in [
+        ("INDUSTRY_ANNEX_OBEYA_KEY", new),
+        ("INDUSTRY_OBEYA_KEY", old),
+    ] {
+        if let Some(v) = value {
+            write_mode(&secrets.join(name), v, 0o600);
+        }
+    }
+    let served = s.serve(&secrets, &gh.url).await;
+    s.up().await;
+    let mut out = Vec::new();
+    for key in asks {
+        out.push(s.door_ask(key).await);
+    }
+    served.stop().await;
+    out
+}
+
+#[tokio::test]
+async fn the_boot_gives_the_door_the_new_key_when_both_are_read() {
+    // #2261 R9: with both variables present the door opens on the new one
+    // alone; the 2.0 file keeps the out-bound asks. Flipping the door's
+    // order breaks the first answer and the second.
+    let answers = obeya_boot_door(
+        Some("annex-new-key"),
+        Some("legacy-old-key"),
+        &["annex-new-key", "legacy-old-key"],
+    )
+    .await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the new key at the door: {}",
+        answers[0].1
+    );
+    assert_eq!(
+        answers[1].0, 401,
+        "the 2.0 key must not open the door: {}",
+        answers[1].1
+    );
+    assert!(
+        answers[1].1.contains("Obeya's key is missing or wrong"),
+        "{}",
+        answers[1].1
+    );
+}
+
+#[tokio::test]
+async fn the_boot_opens_the_door_with_the_2_0_key_alone() {
+    // R9 fallback: with only the 2.0 file present it opens the door; if
+    // the boot stopped reading it, this boot would answer 78 and the
+    // first ask would never be heard.
+    let answers = obeya_boot_door(None, Some("legacy-old-key"), &["legacy-old-key"]).await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the 2.0 key alone at the door: {}",
+        answers[0].1
+    );
+}
+
+#[tokio::test]
+async fn the_boot_opens_the_door_with_the_new_key_alone() {
+    // The third way of the three the review names: the annex's own file
+    // is the only one present. The boot must read it, fail closed
+    // without it, and open the door with it.
+    let answers = obeya_boot_door(Some("annex-new-key"), None, &["annex-new-key"]).await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the new key alone at the door: {}",
+        answers[0].1
+    );
 }
 
 /// The redirect's target and the cookies it sets, as `name=value`.

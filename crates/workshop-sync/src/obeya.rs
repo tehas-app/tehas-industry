@@ -937,3 +937,39 @@ impl fmt::Debug for ObeyaAccess {
             .finish_non_exhaustive()
     }
 }
+
+/// The door's key table (epic #2155 item 4, #2261): each annex the boot
+/// served, with the key read for it at boot. One key opens one annex's
+/// routes: a name with no entry and a wrong key answer alike, so nothing
+/// here says which names the table holds. Its `Debug` shows no key.
+#[derive(Debug, Default)]
+pub struct AnnexKeys {
+    keys: BTreeMap<String, Secret>,
+}
+
+impl AnnexKeys {
+    pub fn new() -> AnnexKeys {
+        AnnexKeys {
+            keys: BTreeMap::new(),
+        }
+    }
+
+    /// The same table with annex `name`'s key read.
+    pub fn with_key(mut self, name: String, key: String) -> AnnexKeys {
+        self.keys.insert(name, Secret::new(key));
+        self
+    }
+
+    /// Whether `header` holds the key of annex `name`, in a time that
+    /// says neither where the keys differ nor how long either is
+    /// ([`same`]). A name with no entry, an empty key, a missing header
+    /// and a wrong key all answer false alike.
+    pub fn admits(&self, name: Option<&str>, header: Option<&str>) -> bool {
+        let (Some(name), Some(header)) = (name, header) else {
+            return false;
+        };
+        self.keys.get(name).is_some_and(|k| {
+            !k.expose().is_empty() && same(header.as_bytes(), k.expose().as_bytes())
+        })
+    }
+}

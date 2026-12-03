@@ -33,12 +33,11 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Sink};
 use workshop_sync::board::Change;
 use workshop_sync::board::Known;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop_sync::obeya::ObeyaAccess;
+use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
 use workshop_sync::ports::AnswerFault;
 use workshop_sync::ports::Answering;
 use workshop_sync::ports::Floor;
@@ -1206,6 +1205,7 @@ async fn rig_kept(
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
+    app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),
         repos: BTreeMap::from([
@@ -1352,6 +1352,7 @@ impl Rig {
             method,
             &format!("/obeya/f/{FACTORY}/{rest}"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", session),
             ],
@@ -1390,7 +1391,10 @@ impl Rig {
             .send(
                 "POST",
                 "/obeya/take",
-                &[("x-industry-obeya", OBEYA_KEY)],
+                &[
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-obeya", OBEYA_KEY),
+                ],
                 Some(json!({"code": code, "verifier": VERIFIER})),
             )
             .await;
@@ -1440,7 +1444,15 @@ async fn every_route_wants_the_key_then_the_session() {
     assert_eq!(status, 401);
     assert_eq!(body["error"], "Obeya's key is missing or wrong");
     let (status, body) = r
-        .send("GET", &path, &[("x-industry-obeya", OBEYA_KEY)], None)
+        .send(
+            "GET",
+            &path,
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
+            None,
+        )
         .await;
     assert_eq!(status, 401);
     assert_eq!(body["error"], "sign in first");
@@ -1451,7 +1463,11 @@ async fn every_route_wants_the_key_then_the_session() {
         .send(
             "GET",
             &path,
-            &[("x-industry-obeya", OBEYA_KEY), ("cookie", &r.cookie)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+                ("cookie", &r.cookie),
+            ],
             None,
         )
         .await;
@@ -1481,6 +1497,7 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
                 method,
                 &format!("/obeya/f/{OFF}/{rest}"),
                 &[
+                    ("x-industry-annex", "obeya"),
                     ("x-industry-obeya", OBEYA_KEY),
                     ("x-industry-session", &session),
                 ],
@@ -1586,6 +1603,7 @@ async fn the_list_reads_the_previews_behind_and_says_when_they_change() {
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -1968,6 +1986,7 @@ async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_onc
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -3676,6 +3695,7 @@ async fn the_stream_sends_the_queue_then_hints_of_what_changed() {
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -3729,6 +3749,7 @@ async fn a_milestones_read_that_changes_the_releases_hints_releases_alone() {
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -3801,6 +3822,7 @@ async fn the_stream_ends_when_the_session_does() {
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -3815,6 +3837,7 @@ async fn the_stream_ends_when_the_session_does() {
             "POST",
             "/obeya/signout",
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -4371,6 +4394,7 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
             "GET",
             &format!("/obeya/f/{FACTORY}/events"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -4950,7 +4974,12 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     samples::check("error.key.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[key], None)
+        .send(
+            "GET",
+            &format!("/obeya/f/{FACTORY}/tickets"),
+            &[("x-industry-annex", "obeya"), key],
+            None,
+        )
         .await;
     samples::check("error.session.json", answer(status, body));
 
@@ -4968,7 +4997,7 @@ async fn the_samples_are_what_the_routes_answer() {
         .send(
             "POST",
             "/obeya/take",
-            &[key],
+            &[("x-industry-annex", "obeya"), key],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
@@ -4978,12 +5007,16 @@ async fn the_samples_are_what_the_routes_answer() {
         .send(
             "POST",
             "/obeya/take",
-            &[key],
+            &[("x-industry-annex", "obeya"), key],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
     samples::check("take.refused.json", answer(status, body));
-    let person = [key, ("x-industry-session", session.as_str())];
+    let person = [
+        ("x-industry-annex", "obeya"),
+        key,
+        ("x-industry-session", session.as_str()),
+    ];
     let (status, body) = r.send("GET", "/obeya/who", &person, None).await;
     samples::check("who.json", answer(status, body));
     let (status, body) = r
@@ -4999,7 +5032,14 @@ async fn the_samples_are_what_the_routes_answer() {
         .send("GET", &format!("/obeya/who?factory={OFF}"), &person, None)
         .await;
     samples::check("who.not-on.json", answer(status, body));
-    let (status, body) = r.send("GET", "/obeya/serves", &[key], None).await;
+    let (status, body) = r
+        .send(
+            "GET",
+            "/obeya/serves",
+            &[("x-industry-annex", "obeya"), key],
+            None,
+        )
+        .await;
     samples::check("serves.json", answer(status, body));
     let (status, body) = r
         .send("GET", &format!("/obeya/f/{OFF}/tickets"), &person, None)
@@ -6222,6 +6262,7 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
             "GET",
             &format!("/obeya/f/{FACTORY}/ticket/431/debug"),
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
@@ -6486,7 +6527,10 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .send(
             "POST",
             "/obeya/take",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
             Some(padded(json!({}), BODY_MAX + 1)),
         )
         .await;
@@ -6496,7 +6540,10 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .send(
             "POST",
             "/obeya/take",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
             Some(padded(json!({}), BODY_MAX)),
         )
         .await;
@@ -6556,6 +6603,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
             vec![],
             vec![("x-industry-session", session.as_str())],
             vec![
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", "not-obeya-s-key"),
                 ("x-industry-session", session.as_str()),
             ],
@@ -6569,6 +6617,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         }
     }
     let person = [
+        ("x-industry-annex", "obeya"),
         ("x-industry-obeya", OBEYA_KEY),
         ("x-industry-session", session.as_str()),
     ];
@@ -6914,7 +6963,7 @@ fn envelope(source: &str, event: &str, key: &str, at: &str, data: Value) -> Valu
 }
 
 /// A status view holding `events`, as the gate passes it to the workshop.
-fn status_with(events: &[Value]) -> wire::status::View {
+fn status_with(events: &[Value]) -> wire::View {
     serde_json::from_value(json!({
         "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
         "features": [], "lines": [], "disk": null, "skill_repos": [],
@@ -6982,6 +7031,7 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
     let r = rig().await;
     let session = r.session().await;
     let person = [
+        ("x-industry-annex", "obeya"),
         ("x-industry-obeya", OBEYA_KEY),
         ("x-industry-session", session.as_str()),
     ];

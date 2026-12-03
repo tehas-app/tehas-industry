@@ -1259,7 +1259,7 @@ fn tokens_that_would_wrap_are_saturated_not_wrapped_or_lost() {
 
 #[test]
 fn read_tokens_takes_the_rows_and_the_type_refuses_a_row_that_half_reads() {
-    type Rows = BTreeMap<u64, wire::usage::IssueTokens>;
+    type Rows = BTreeMap<u64, wire::IssueTokens>;
     let good: Rows =
         serde_json::from_value(json!({"101": {"input": 1200, "output": 300}})).unwrap();
     assert_eq!(

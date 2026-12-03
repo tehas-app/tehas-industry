@@ -7,11 +7,11 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use wire::status::View;
+use wire::View;
 use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::session::{Keep, Sink};
+use workshop_sessions::{Keep, Sink};
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
 

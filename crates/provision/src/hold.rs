@@ -5,7 +5,7 @@
 //! drain's mark is: industry's own record of the machine, never a factory
 //! file (AGENTS.md rule 1), and kept while the machine is stopped.
 
-pub use wire::hold::Hold;
+pub use wire::Hold;
 
 use crate::create::Runner;
 use crate::machines::{Fault, MachineName, Machines, Note};

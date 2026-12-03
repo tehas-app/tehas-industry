@@ -7,10 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use testing::TestDir;
-use workshop_sessions::ask::Waits;
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::session::Keep;
-use workshop_sessions::shift::{self, Shift, ShiftEnd};
+use workshop_sessions::{Keep, Kind, Line, Shift, ShiftEnd, Waits};
 
 pub const FACTORY: &str = "acme-web";
 pub const REPLY: &str = "It printed `hello-from-shell`.";
@@ -30,7 +27,7 @@ pub fn fake_pi() -> PathBuf {
 
 /// A shift that never falls due in a test.
 pub fn long_shift() -> Shift {
-    shift::millwright(8, 56000)
+    workshop_sessions::millwright(8, 56000)
 }
 
 pub fn line(kind: Kind, text: &str) -> Line {
@@ -313,7 +310,7 @@ impl testing::Keeper for Kept {
 /// A deck of two waits, from the report the waits tests read.
 pub fn some_waits() -> Waits {
     let mut w = Waits::default();
-    w.record(workshop_sessions::ask::waits_of(
+    w.record(workshop_sessions::waits_of(
         include_str!("../fixtures/waits-report.md"),
         1000,
     ));

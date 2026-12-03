@@ -22,15 +22,26 @@
 pub mod alerts;
 pub mod disk;
 pub mod events;
-pub mod hold;
-pub mod line;
-pub mod liveness;
+mod hold;
+mod line;
+mod liveness;
 pub mod refreshes;
-pub mod status;
-pub mod usage;
+mod status;
+mod usage;
 pub mod view_list;
 mod wizard;
 
+pub use hold::Hold;
+pub use line::Line;
+pub use liveness::{Alert, Part};
+pub use status::{API, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
+// The usage rows keep their declared name in usage.rs. The root names the
+// struct UsageSeconds, because the root has long held the Seconds alias of
+// seconds; consumers keep the name they use through their own re-export.
+pub use usage::{
+    Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON,
+    Seconds as UsageSeconds, SecondsRow,
+};
 pub use wizard::Visibility;
 
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.

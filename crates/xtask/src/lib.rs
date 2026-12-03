@@ -773,19 +773,34 @@ fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    run("curl", &fetch_args(url))
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "tehas-xtask-fetch-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let tmp_name = tmp.to_string_lossy().into_owned();
+    let got = run("curl", &fetch_args(url, &tmp_name))
+        .and_then(|_| std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display())));
+    let _ = std::fs::remove_file(&tmp);
+    got
 }
 
 /// The curl flags of a release download. A transient network failure
-/// must not fail a check or a release, so every error is retried.
-fn fetch_args(url: &str) -> [&str; 7] {
+/// must not fail a check or a release, so every error is retried; `-o`
+/// gives a retry a whole file to replace, so a retried body is never
+/// appended to a partial one; the TLS floor is the release workflow's.
+fn fetch_args<'a>(url: &'a str, tmp: &'a str) -> [&'a str; 10] {
     [
         "-fsSL",
         "--proto",
         "=https",
+        "--tlsv1.2",
         "--retry",
         "3",
         "--retry-all-errors",
+        "-o",
+        tmp,
         url,
     ]
 }
@@ -815,6 +830,18 @@ fn check_release_files(
     Ok(())
 }
 
+/// The source's files a tag pull takes: `api/`, the ports crate and the
+/// legal files of tehas at `tag`, checked by the same `check_source` the
+/// commit path uses. A test hands it a fake source, as `take_commit` can.
+fn take_tag_source(source: &[u8], tag: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let api = untar(source, from_source)?;
+    if !api.keys().any(|p| p.starts_with("api/")) {
+        return Err(format!("{REPO} has no api/ at {tag}"));
+    }
+    check_source(&api, &format!("{REPO} at {tag}"))?;
+    Ok(api)
+}
+
 /// Take the factory's files at `tag`, trusting `key` alone: the release's
 /// tarball must be signed with it and must carry it, so a new key is never
 /// taken from the download.
@@ -839,11 +866,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     )?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
-    let api = untar(&source, from_source)?;
-    if !api.keys().any(|p| p.starts_with("api/")) {
-        return Err(format!("{REPO} has no api/ at {tag}"));
-    }
-    check_source(&api, &format!("{REPO} at {tag}"))?;
+    let api = take_tag_source(&source, tag)?;
     files.extend(api);
     let pin = Pin::Tag {
         tag: tag.to_owned(),
@@ -969,16 +992,67 @@ mod tests {
     #[test]
     fn fetch_retries_every_curl_error() {
         assert_eq!(
-            fetch_args("u"),
+            fetch_args("u", "t"),
             [
                 "-fsSL",
                 "--proto",
                 "=https",
+                "--tlsv1.2",
                 "--retry",
                 "3",
                 "--retry-all-errors",
-                "u"
+                "-o",
+                "t",
+                "u",
             ]
         );
+    }
+
+    /// The gzipped source of a tag holding `api/`, the ports crate and the
+    /// legal files named by `legal`, as codeload gives it: one top folder.
+    fn tag_source(legal: &[&str]) -> Vec<u8> {
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("api/status.busy.json", b"{}".as_slice()),
+            ("console/ports/Cargo.toml", b"[package]".as_slice()),
+            ("console/ports/src/lib.rs", b"//! ports".as_slice()),
+        ];
+        for name in legal {
+            files.push((name, b"tehas".as_slice()));
+        }
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            builder
+                .append_data(&mut h, format!("tehas-src/{path}"), data)
+                .unwrap();
+        }
+        let raw = builder.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &raw).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_tag_source_with_every_file_is_taken() {
+        let api = take_tag_source(&tag_source(&["LICENSE", "NOTICE"]), "v9.9.9").unwrap();
+        assert_eq!(api["LICENSE"], b"tehas");
+        assert_eq!(api["NOTICE"], b"tehas");
+        assert!(api.contains_key("api/status.busy.json"));
+        assert!(api.contains_key(&format!("{PORTS}src/lib.rs")));
+    }
+
+    #[test]
+    fn a_tag_source_with_no_licence_is_refused() {
+        let err = take_tag_source(&tag_source(&["NOTICE"]), "v9.9.9").unwrap_err();
+        assert_eq!(err, format!("{REPO} at v9.9.9 has no LICENSE"));
+    }
+
+    #[test]
+    fn a_tag_source_with_no_notice_is_refused() {
+        let err = take_tag_source(&tag_source(&["LICENSE"]), "v9.9.9").unwrap_err();
+        assert_eq!(err, format!("{REPO} at v9.9.9 has no NOTICE"));
     }
 }

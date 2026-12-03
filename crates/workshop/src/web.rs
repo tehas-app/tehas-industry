@@ -51,12 +51,10 @@ use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
-use wire::status::View as Status;
+use wire::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::{Keep, Sink};
+use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::achievements;
 use workshop_sync::activity;
 use workshop_sync::assistant::{self, Ask, Runs};
@@ -340,6 +338,9 @@ pub struct App {
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
     /// no frame page and every `/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
+    /// The door's key table, once `serve` sets it (#2261). Without it
+    /// every annex route is refused like a wrong key.
+    annex_keys: OnceLock<workshop_sync::obeya::AnnexKeys>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -894,7 +895,7 @@ impl workshop_sync::watch::Hub for App {
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
     }
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         App::set_usage(self, answer, at)
     }
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
@@ -1596,6 +1597,7 @@ impl App {
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
+            annex_keys: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
@@ -2056,6 +2058,12 @@ impl App {
         let _ = self.obeya.set(obeya);
     }
 
+    /// From now on the annex whose name the module holds may call its
+    /// routes with the key read for it at boot (#2261).
+    pub fn annex_keys_with(&self, keys: workshop_sync::obeya::AnnexKeys) {
+        let _ = self.annex_keys.set(keys);
+    }
+
     /// The list poll's file goes under `dir`, the workshop's own state:
     /// the poll's entries reach the status view through it, read on the
     /// host read-only through the machine port as the file
@@ -2371,11 +2379,22 @@ impl App {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
+        // The annex names itself at the door and its key opens only its
+        // own routes (epic #2155 item 4, #2261): these are the routes of
+        // the annex the module names. A name that is not its own, a name
+        // missing, a key header missing and a wrong key all answer the
+        // one refusal alike, so the door says nothing of what it holds.
+        let name = req
+            .headers()
+            .get(settings::view::annex::ANNEX_HEADER)
+            .and_then(|v| v.to_str().ok());
         let key = req
             .headers()
-            .get("x-industry-obeya")
+            .get(ask::OBEYA_KEY_HEADER)
             .and_then(|v| v.to_str().ok());
-        if !o.admits(key) {
+        if name != Some(settings::view::annex::NAME)
+            || !self.annex_keys.get().is_some_and(|k| k.admits(name, key))
+        {
             return unknown();
         }
         if method == Method::POST && path == "/obeya/take" {
@@ -2772,7 +2791,7 @@ impl App {
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
-    pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();

@@ -24,9 +24,9 @@ use super::lock;
 pub(crate) type Asker = Client<net::Https, Full<Bytes>>;
 
 /// The one name of the key header, so the polls and the door read of
-/// [`crate::web`] will share it: the read still has its own literal, and
-/// the UI layer's work on that file takes it ([`ObeyaAccess::key`]).
-const OBEYA_KEY_HEADER: &str = "x-industry-obeya";
+/// [`crate::web`] share it ([`ObeyaAccess::key`]): the door read took it
+/// with #2260, and the name itself is the annex module's.
+pub(crate) const OBEYA_KEY_HEADER: &str = settings::view::annex::OBEYA_HEADER;
 
 /// How an ask itself went, before any poll reads the body. Every way the
 /// ask fails carries its kind here; what a body means is the poll's.
@@ -337,24 +337,46 @@ mod tests {
         let faults: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
         let said = |s: &str, k: &str| format!("{s}: {k}");
         let back = |s: &str| format!("{s} is read again");
-        fault_said(&faults, "obeya", Some("timeout".to_owned()), said, back);
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("timeout".to_owned()),
+            said,
+            back,
+        );
         assert_eq!(
-            lock(&faults).get("obeya").map(String::as_str),
+            lock(&faults)
+                .get(settings::view::annex::NAME)
+                .map(String::as_str),
             Some("timeout")
         );
         // The same kind again changes nothing; a new kind replaces it.
-        fault_said(&faults, "obeya", Some("timeout".to_owned()), said, back);
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("timeout".to_owned()),
+            said,
+            back,
+        );
         assert_eq!(lock(&faults).len(), 1);
-        fault_said(&faults, "obeya", Some("refused".to_owned()), said, back);
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("refused".to_owned()),
+            said,
+            back,
+        );
         assert_eq!(
-            lock(&faults).get("obeya").map(String::as_str),
+            lock(&faults)
+                .get(settings::view::annex::NAME)
+                .map(String::as_str),
             Some("refused")
         );
         // The ending empties it, and an ending with nothing to end does
         // not keep an entry.
-        fault_said(&faults, "obeya", None, said, back);
+        fault_said(&faults, settings::view::annex::NAME, None, said, back);
         assert!(lock(&faults).is_empty());
-        fault_said(&faults, "obeya", None, said, back);
+        fault_said(&faults, settings::view::annex::NAME, None, said, back);
         assert!(lock(&faults).is_empty());
     }
 }
