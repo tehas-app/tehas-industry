@@ -414,7 +414,7 @@ async fn obeya_serves_the_factories_it_is_on_for() {
         .send(
             "GET",
             "/obeya/serves",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            &[("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
             None,
         )
         .await;

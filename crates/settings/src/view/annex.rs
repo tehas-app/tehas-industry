@@ -188,7 +188,9 @@ mod tests {
         // knows the name knows the file to write.
         assert_eq!(key_env(NAME), ANNEX_OBEYA_KEY);
         assert_eq!(key_env("my-plant"), "INDUSTRY_ANNEX_MY_PLANT_KEY");
-        assert_eq!(ANNEX_HEADER, "x-industry-annex");
+        // The header is the same dress over the fixed word, pinned the
+        // way the section test pins the others.
+        assert_eq!(ANNEX_HEADER, format!("x-industry-{}", "annex"));
     }
 
     #[test]
