@@ -13,8 +13,8 @@ use provision::{Op, Service, Times};
 use serde_json::json;
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
-use settings::view::names::{ObeyaNames, Sites};
-use settings::view::obeya::Obeya;
+use settings::view::Obeya;
+use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
 use tehas_ports::{Actor, Scope};
 

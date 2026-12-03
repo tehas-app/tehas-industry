@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use decision::Priority;
 use settings::view::annex;
-use settings::view::fleet::Fleet;
-use settings::view::obeya::{self, Obeya};
-use settings::view::push::model_key_env;
+use settings::view::{Fleet, Memory, Obeya, ObeyaSection, Workshop, model_key_env};
 use settings::{
     Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
 };
@@ -1145,9 +1143,9 @@ fn slice_containers_are_industrys_with_cycles() {
 
 #[test]
 fn the_pushed_env_carries_the_slice_containers_of_cycles() {
-    let with = settings::view::push::instance_env(
+    let with = settings::view::instance_env(
         "TEHAS_REPO=a/b\n",
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models: &[],
             app_id: 5,
             millwright: None,
@@ -3147,7 +3145,7 @@ fn archive_loads_an_absolute_dir() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
     assert_eq!(
         repo.load().unwrap().archive,
-        Some(settings::view::archive::Section {
+        Some(settings::view::ArchiveSection {
             dir: PathBuf::from("/var/lib/industry/archive")
         })
     );
@@ -3612,7 +3610,7 @@ fn no_factory_may_be_called_gateway() {
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     let repo = workshop_repo();
     assert!(
-        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
     );
     with_developer(
@@ -3620,7 +3618,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
     );
     assert!(
-        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::endpoints(&repo.load().unwrap()).is_empty(),
         "no [workshop] url"
     );
     rewrite_industry(
@@ -3628,11 +3626,11 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "model = \"qwen3.8-flash-next\"\n",
         "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
-    let e = settings::view::workshop::endpoints(&repo.load().unwrap());
+    let e = settings::view::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
     assert_eq!(
         e[0],
-        settings::view::workshop::Endpoint {
+        settings::view::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.tehas/main/v1".to_owned(),
             models: vec!["qwen3.8-flash-next".to_owned()],
@@ -3914,17 +3912,17 @@ fn obeya_loads_with_the_defaults() {
     assert!(s.features().contains(&"obeya"));
     assert_eq!(
         Obeya::of(&s).unwrap().section,
-        obeya::Section {
+        ObeyaSection {
             listen: "0.0.0.0:8493".parse().unwrap(),
             url: "http://obeya.tehas".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            limits: obeya::Limits {
+            limits: annex::Limits {
                 messages_per_10_minutes: 30,
                 tokens_per_person_per_day: 2_000_000,
             },
             attachments: false,
-            memory: obeya::Memory::Local,
+            memory: Memory::Local,
             release: None,
         }
     );
@@ -3946,7 +3944,7 @@ fn obeyas_view_holds_what_its_container_reads() {
     assert_eq!(o.factories, ["acme-api"]);
     assert_eq!(
         o.workshop,
-        Some(obeya::Workshop {
+        Some(Workshop {
             url: None,
             port: 8490
         })
@@ -3987,7 +3985,7 @@ fn obeya_serializes_as_its_config_names_it() {
     assert_eq!(v["memory"], "local");
     assert_eq!(v["attachments"], false);
     assert_eq!(v["limits"]["messages_per_10_minutes"], 30);
-    let back: obeya::Section = serde_json::from_value(v).unwrap();
+    let back: ObeyaSection = serde_json::from_value(v).unwrap();
     assert_eq!(back, o);
 }
 
@@ -4006,7 +4004,7 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
     assert_eq!(o.limits.messages_per_10_minutes, 12);
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
-    assert_eq!(o.memory, obeya::Memory::Vipune);
+    assert_eq!(o.memory, Memory::Vipune);
 }
 
 /// `obeya_repo` with `[obeya.release]` and its key file.
@@ -4035,7 +4033,7 @@ fn obeya_release_is_optional_and_read_when_there() {
     );
     assert_eq!(
         o.release,
-        Some(obeya::Release {
+        Some(annex::Release {
             tag: "v1.0.0".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
@@ -4899,7 +4897,7 @@ fn warehouse_loads_its_url() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
     assert_eq!(
         repo.load().unwrap().warehouse,
-        Some(settings::view::archive::Warehouse {
+        Some(settings::view::Warehouse {
             url: "http://192.0.2.1:7480".to_owned()
         })
     );
@@ -5010,10 +5008,7 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(
-        Fleet::of(&s),
-        Err(settings::view::fleet::NO_FLEET.to_owned())
-    );
+    assert_eq!(Fleet::of(&s), Err(settings::view::NO_FLEET.to_owned()));
 }
 
 #[test]
@@ -5023,7 +5018,7 @@ fn a_fleet_loads() {
         fleet.industries,
         std::collections::BTreeMap::from([(
             "acme".to_owned(),
-            settings::view::fleet::Industry {
+            settings::view::Industry {
                 factories: vec!["acme-web".to_owned()],
                 tag: Some("v0.10.2".to_owned()),
             }
@@ -5183,7 +5178,7 @@ fn every_disk_line_has_its_default() {
     for (line, above, undo, free) in lines {
         assert_eq!(
             line,
-            settings::view::disk::Line {
+            settings::view::Line {
                 above,
                 undo,
                 free_bytes: free
@@ -5191,7 +5186,7 @@ fn every_disk_line_has_its_default() {
         );
         assert_eq!(line.above - line.undo, 5, "{line:?}");
     }
-    assert_eq!(disk, settings::view::disk::Section::default());
+    assert_eq!(disk, settings::view::DiskSection::default());
 }
 
 /// Each key moves its own line and leaves the rest at the default.
@@ -5209,13 +5204,13 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.pool, "big");
     assert_eq!(
         disk.hold,
-        settings::view::disk::Line {
+        settings::view::Line {
             above: 88,
             undo: 84,
             free_bytes: 20_000_000_000
         }
     );
-    assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
+    assert_eq!(disk.prune, settings::view::DiskSection::default().prune);
 }
 
 /// Every key 1.0 accepted and 2.0 removes, in one 1.0.x tree: it loads,
@@ -5361,7 +5356,7 @@ fn the_pause_keys_are_ignored_with_a_note() {
             "{:#?}",
             s.notes
         );
-        assert_eq!(s.disk, settings::view::disk::Section::default());
+        assert_eq!(s.disk, settings::view::DiskSection::default());
     }
 }
 
@@ -6182,9 +6177,9 @@ fn pushed(
     millwright: Option<&str>,
     concurrency: u32,
 ) -> String {
-    settings::view::push::instance_env(
+    settings::view::instance_env(
         text,
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models,
             app_id,
             millwright,
@@ -6270,10 +6265,10 @@ fn industrys_models_point_at_the_gateway_for_the_factorys_pool() {
     repo.remove("factories/acme-api/models.json");
     let s = repo.load().unwrap();
     assert_eq!(
-        settings::view::push::models(&s, &s.factories["acme-web"]).unwrap(),
+        settings::view::models(&s, &s.factories["acme-web"]).unwrap(),
         None
     );
-    let text = settings::view::push::models(&s, &s.factories["acme-api"])
+    let text = settings::view::models(&s, &s.factories["acme-api"])
         .unwrap()
         .expect("industry's copy");
     let out: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -6299,14 +6294,14 @@ fn a_factory_without_models_needs_a_gateway() {
     std::fs::remove_file(f.dir.join("models.json")).unwrap();
     let f = s.factories["acme-web"].clone();
     s.gateway = None;
-    let e = settings::view::push::models(&s, &f).unwrap_err();
+    let e = settings::view::models(&s, &f).unwrap_err();
     assert!(e.contains("no [gateway]"), "{e}");
 }
 
 #[test]
 fn the_relay_gets_industrys_models_with_a_word_for_a_key() {
     let out: serde_json::Value = serde_json::from_str(
-        &settings::view::push::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
+        &settings::view::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -6328,22 +6323,22 @@ fn the_pushed_files_are_the_regular_instance_files_and_the_gateway_copy() {
     let web = &s.factories["acme-web"];
     let api = &s.factories["acme-api"];
     assert_eq!(
-        settings::view::push::files(web, true),
+        settings::view::files(web, true),
         ["instance.env", "models.json", "sandbox.Dockerfile"],
         "the millwright's files never reach an instance"
     );
     assert_eq!(
-        settings::view::push::files(api, true),
+        settings::view::files(api, true),
         ["instance.env", "models.json"]
     );
     assert_eq!(
-        settings::view::push::files(api, false),
+        settings::view::files(api, false),
         ["instance.env"],
         "without industry's copy"
     );
     // A link is no regular file: a host file never reaches an instance.
     std::os::unix::fs::symlink("/etc/hostname", web.dir.join("settings.json")).unwrap();
-    assert!(!settings::view::push::files(web, true).contains(&"settings.json".to_owned()));
+    assert!(!settings::view::files(web, true).contains(&"settings.json".to_owned()));
 }
 
 #[test]
@@ -6352,16 +6347,16 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     repo.factory("acme-web");
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
-    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(1));
+    assert_eq!(settings::view::acting_app_id(&s, &f), Ok(1));
     f.app = Some(settings::FactoryGithub {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
-    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(77));
+    assert_eq!(settings::view::acting_app_id(&s, &f), Ok(77));
     f.app = None;
     s.github = None;
     assert_eq!(
-        settings::view::push::acting_app_id(&s, &f),
+        settings::view::acting_app_id(&s, &f),
         Err(settings::NO_GITHUB.to_owned())
     );
 }

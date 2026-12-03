@@ -60,7 +60,7 @@ use std::path::Path;
 use crate::workshop::CONTAINER;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
-use settings::view::names::Sites;
+use settings::view::Sites;
 
 /// The MCP server's port on a factory's machine.
 const MCP_PORT: u16 = 8082;
@@ -240,9 +240,9 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
     if let Some(o) = obeya {
         out.push_str(&format!(
             "\nhttp://{}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
-            settings::view::obeya::NAME,
+            settings::view::annex::NAME,
             others(OBEYA_GUARD),
-            proxy(settings::view::obeya::NAME, o.port, ip, 4)
+            proxy(settings::view::annex::NAME, o.port, ip, 4)
         ));
     }
     let chat_factories = chat.map_or(&[][..], |c| &c.factories);

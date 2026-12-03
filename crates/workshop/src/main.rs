@@ -579,7 +579,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // Obeya's the same way, with its own key. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
     // Obeya's container is does not start either.
-    let obeya_and_key = settings::view::obeya::Obeya::of(&settings).and_then(|o| {
+    let obeya_and_key = settings::view::Obeya::of(&settings).and_then(|o| {
         let door = settings::bridge::obeya_door(&settings)
             .map_err(|e| {
                 problems.push(format!(
@@ -620,7 +620,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
         repos: BTreeMap::new(),
-        endpoints: settings::view::workshop::endpoints(&settings),
+        endpoints: settings::view::endpoints(&settings),
     };
     let mut factories = Vec::new();
     let mut milestones = Vec::new();

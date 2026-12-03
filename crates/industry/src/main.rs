@@ -368,7 +368,7 @@ enum Args {
     Edit {
         edit: Edit,
         repo: PathBuf,
-        change: settings::edit::FactoryChange,
+        change: settings::FactoryChange,
     },
     Loop {
         repo: PathBuf,
@@ -716,7 +716,7 @@ fn edit_args(
     name: String,
     mut it: impl Iterator<Item = String>,
 ) -> Option<Args> {
-    let mut change = settings::edit::FactoryChange::default();
+    let mut change = settings::FactoryChange::default();
     let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
     // A budget, as the flags gave it: `Some(..)` means the person asked for
     // one to be set or cleared. `none` says it was cleared.
@@ -772,7 +772,7 @@ fn edit_args(
         (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
         _ => return None,
     };
-    let change = settings::edit::FactoryChange {
+    let change = settings::FactoryChange {
         budget,
         app,
         ..change
@@ -2112,29 +2112,27 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
-fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChange) -> ExitCode {
+fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> ExitCode {
     let done = match edit {
-        Edit::Add { name, instance } => {
-            settings::edit::add(repo, name, instance, change).map(|left| {
-                for file in left {
-                    log(&format!(
-                        "{name}: not copied: {file}, not a file a factory has"
-                    ));
-                }
+        Edit::Add { name, instance } => settings::add(repo, name, instance, change).map(|left| {
+            for file in left {
                 log(&format!(
-                    "{name}: added in {}/factories/{name}",
-                    repo.display()
+                    "{name}: not copied: {file}, not a file a factory has"
                 ));
-            })
-        }
-        Edit::Set { name } => settings::edit::set(repo, name, change)
+            }
+            log(&format!(
+                "{name}: added in {}/factories/{name}",
+                repo.display()
+            ));
+        }),
+        Edit::Set { name } => settings::set(repo, name, change)
             .map(|path| log(&format!("{name}: changed {}", path.display()))),
         Edit::Pool {
             name,
             ceiling,
             max_wait,
             budget,
-        } => settings::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
+        } => settings::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
     };
     match done {

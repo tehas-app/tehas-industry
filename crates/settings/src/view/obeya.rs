@@ -14,12 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Backend, Github, Settings};
 
-/// Obeya's name, `obeya.<domain>`, and its container's. No project may take
-/// it. The name is the annex module's (#2259); this is its old path. The
-/// pin and the limits are the annex module's too (#2260): Obeya's
-/// `[obeya.release]` and `[obeya.limits]` are an annex pin and annex
-/// limits, and the epic's other annexes write the same fields.
-pub use crate::view::annex::{Limits, NAME, Release};
+// Obeya's name, `obeya.<domain>`, and its container's. No project may take
+// it. The name is the annex module's (#2259), and its readers name it
+// there. The pin and the limits are the annex module's too (#2260): Obeya's
+// `[obeya.release]` and `[obeya.limits]` are an annex pin and annex
+// limits, and the epic's other annexes write the same fields.
+use crate::view::annex::{Limits, Release};
 
 /// `[obeya]` in industry.toml, as loaded. Industry writes it into Obeya's
 /// `config.json` as it is.

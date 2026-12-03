@@ -107,7 +107,7 @@ names and the names of building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, `Roll` (`[release] roll`) |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::Memory`, `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `gateway-route` | A route of the gateway | Its handlers |
@@ -1466,7 +1466,7 @@ app_id`, and `industry github setup` no longer writes the secret.
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
 `secrets` argument of `settings::app_id`, of
-`settings::view::push::acting_app_id` and of the engineer's and Obeya's
+`settings::view::acting_app_id` and of the engineer's and Obeya's
 views' `app_id`, the `Settings` argument of `settings::obsolete` (the
 function went later, with its warning that `GH_CYCLE_TOKEN` was set), the
 workshop's `config::app_id` and the upgrade's `old_app_id`. No

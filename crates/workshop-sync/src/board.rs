@@ -512,7 +512,7 @@ pub struct Known {
     pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
     /// The gateway's pools as a person on the tailnet calls them.
-    pub endpoints: Vec<settings::view::workshop::Endpoint>,
+    pub endpoints: Vec<settings::view::Endpoint>,
 }
 
 /// How many models hold a colour. The theme's stage colours carry no more

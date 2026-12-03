@@ -19,7 +19,7 @@ use provision::{
     Bound, Call, Ended, MachineName, Op, Presence, Ran, Refusal, RootUsage, Target, Times, refuses,
 };
 use settings::Settings;
-use settings::view::disk::Section as Disk;
+use settings::view::DiskSection as Disk;
 
 const SOURCE: &str = "/srv/pool";
 const GIB: u64 = 1024 * 1024 * 1024;

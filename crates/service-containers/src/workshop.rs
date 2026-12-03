@@ -1335,12 +1335,9 @@ pub fn create<R: Runner>(
         .find(|(n, _)| n == settings::GITHUB_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
-    let models = settings::view::push::relay_models(
-        &g.models,
-        &format!("http://{RELAY_LISTEN}"),
-        &chat.pool,
-    )
-    .map_err(Stop::Settings)?;
+    let models =
+        settings::view::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
+            .map_err(Stop::Settings)?;
 
     let bin = l.bin();
     for p in PROGRAMS {
@@ -1526,7 +1523,7 @@ pub(crate) fn names_again<R: Runner>(
         return Ok(());
     };
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let sites = settings::view::names::Sites::of(s, bridge.0);
+    let sites = settings::view::Sites::of(s, bridge.0);
     crate::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)

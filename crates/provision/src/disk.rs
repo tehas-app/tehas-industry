@@ -73,7 +73,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use settings::Settings;
-use settings::view::disk::{Line as DiskLine, Section as Disk};
+use settings::view::{DiskSection as Disk, Line as DiskLine};
 pub use wire::disk::{Fs, Hold, State, human};
 
 use factory_api::{Api, CAP_DISK, CycleKind, Cycles, DiskCycles, History};

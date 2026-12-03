@@ -17,7 +17,7 @@ use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
     Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
 };
-use settings::edit::{self, FactoryChange};
+use settings::FactoryChange;
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
 /// the whole call, and while a cycle runs tehas waits all of this, so what is
@@ -441,7 +441,7 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
     Ok(())
 }
 
-/// `--tag`: write the new tag into the factory's `factory.toml`. `edit::set`
+/// `--tag`: write the new tag into the factory's `factory.toml`. `settings::set`
 /// loads the settings again, so a change that leaves them malformed is put
 /// back and the machine is never touched for it.
 fn bump_tag<R: Runner>(
@@ -458,7 +458,7 @@ fn bump_tag<R: Runner>(
     }
     let file = settings::factory_file(name);
     checkout_is_clean(runner, repo, &file)?;
-    edit::set(
+    settings::set(
         repo,
         name,
         &FactoryChange {
@@ -614,7 +614,7 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("{at}: {e}")],
     };
-    let values = settings::envfile::parse(&settings::view::push::with_lines(&text, &lines));
+    let values = settings::envfile::parse(&settings::view::with_lines(&text, &lines));
     rules
         .unset_required(&values)
         .into_iter()

@@ -144,7 +144,7 @@ fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 
@@ -2484,7 +2484,7 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     );
 
     s.gateway = Some(gateway(&d.join("records.jsonl")));
-    s.archive = Some(settings::view::archive::Section {
+    s.archive = Some(settings::view::ArchiveSection {
         dir: d.join("archive"),
     });
     let snap = industry_loop::status::snapshot(&s, &m, T);
