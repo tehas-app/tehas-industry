@@ -29,10 +29,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use crate::backend::{Output, first_line};
 use crate::bounds::guest_limit;
 use crate::bounds::{APT_BOUND, BOOTSTRAP_BOUND, INSTALL_BOUND, SETUP_BOUND, STEP_BOUND};
 use crate::incus::IncusMachines;
+use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
 use crate::machines::{
     Boot as MachineBoot, Bound, CpuLimit, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,

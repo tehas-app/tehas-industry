@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
+use provision::Output;
 use provision::Service;
-use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;

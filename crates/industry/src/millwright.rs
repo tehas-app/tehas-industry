@@ -26,9 +26,9 @@ use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
 use settings::Settings;
 use tehas_ports::Site;
 
-use provision::backend::{Backend, Incus, Output};
 use provision::create;
 use provision::github::App;
+use provision::{Backend, Incus, Output};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -142,11 +142,7 @@ pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
 /// Ask factory `project` whether millwright may start work there, by its
 /// `tehas api --json`.
 pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(), String> {
-    can_start(
-        provision::backend::Factory::new(backend, project)
-            .api()
-            .await,
-    )
+    can_start(provision::Factory::new(backend, project).api().await)
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
@@ -163,7 +159,7 @@ pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        let factory = provision::backend::Factory::new(self.0, project);
+        let factory = provision::Factory::new(self.0, project);
         started(factory.start(issue).await, issue)
     }
 }

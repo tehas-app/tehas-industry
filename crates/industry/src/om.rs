@@ -161,7 +161,7 @@ pub fn state_path(state: &Path, factory: &str) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<State, String> {
-    Ok(provision::analytics::read_json(path)?.unwrap_or_default())
+    Ok(provision::read_json(path)?.unwrap_or_default())
 }
 
 /// Written whole, so a crash leaves the old state or the new.

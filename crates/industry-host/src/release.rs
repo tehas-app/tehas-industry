@@ -4,11 +4,11 @@
 //! program's version is the binary's (`industry::version`), passed in
 //! where it is compared. The names of the releases and their
 //! files, and the check of a signature with a given key, are the layout's
-//! ([`provision::layout::release`]), which Obeya's container asks too.
+//! (`provision::layout`), which Obeya's container asks too.
 
 use std::path::Path;
 
-use provision::layout::release::{files, sum_matches, verify_industry};
+use provision::layout::{files, sum_matches, verify_industry};
 
 /// The key every release is signed with.
 pub const PUBLIC_KEY: &str = include_str!("../../../deploy/minisign.pub");

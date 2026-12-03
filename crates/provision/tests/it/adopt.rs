@@ -6,11 +6,9 @@ use crate::common::{OnPort, step_line, words};
 
 use std::process;
 
-use provision::adopt::{
-    adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
-};
 use provision::create::{Act, Ids, Machine, MachineAct, Step};
 use provision::{Call, Ended, MachineName, Presence, Ran, Target, UserName};
+use provision::{adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source};
 use testing::write_exe;
 
 fn machine() -> Machine<'static> {
@@ -265,7 +263,7 @@ fn the_stop_step_names_no_glob_that_matches_a_cycle() {
             .split_whitespace()
             .any(|w| w == "tehas-*" || w == "'tehas-*'")
     );
-    for unit in provision::adopt::STOPPED {
+    for unit in provision::STOPPED {
         assert!(!unit.contains('*') || unit.ends_with(".timer") || unit.ends_with(".path"));
         assert!(stop.contains(unit), "{unit} in {stop}");
     }

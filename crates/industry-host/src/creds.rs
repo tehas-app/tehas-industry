@@ -402,7 +402,7 @@ fn restart_readers<R: Runner>(
 /// Whether a failed `systemctl` said the unit hit its start limit. systemctl
 /// says so in words only: "start of the service was attempted too often",
 /// or "start-limit-hit" from the unit's result.
-fn start_limit_hit(out: &provision::backend::Output) -> bool {
+fn start_limit_hit(out: &provision::Output) -> bool {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     text.contains("attempted too often") || text.contains("start-limit-hit")
 }

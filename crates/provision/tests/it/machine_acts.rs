@@ -6,7 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::{
     Call, FakeMachines, Image, Kind, MachineSpec, Machines, Mode, Nic, Owner, Presence,

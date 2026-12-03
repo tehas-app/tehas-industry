@@ -14,7 +14,7 @@ use industry_host::{
     Fetched, clashes, fetch, installed, pending, resolve,
     skill_repos_install_steps as install_steps, skills_dir, skills_in,
 };
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::{App, Reach};
 use settings::{InstalledSkillRepo, SkillRepo};

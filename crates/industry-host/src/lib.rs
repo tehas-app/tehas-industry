@@ -49,7 +49,7 @@ pub use skill_repos::{
 
 use std::io;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{Runner, System};
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,

@@ -23,7 +23,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{Runner, Step, run_steps};
 use provision::{
     Bound, Call, Ended, FakeMachines, Keep, Machines, Presence, Ran, Run, Service, Target,

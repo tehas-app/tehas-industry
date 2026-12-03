@@ -9,9 +9,9 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use provision::backend::Output;
+use provision::Hold;
+use provision::Output;
 use provision::create::{self, Machine, Runner};
-use provision::hold::{self, Hold};
 use provision::lifecycle;
 use provision::{
     Bound, Bridge, BridgeProbe, BridgeSpec, EnvName, Force, GuestCommand, GuestFile, GuestPath,
@@ -223,7 +223,7 @@ fn notes_ask_as_the_hold_did() {
     let r = Rec::default();
     let name = MachineName::new("a").unwrap();
     let today = asked(&["incus config get a user.industry.hold"]);
-    hold::read(&r, "a").unwrap();
+    provision::hold_read(&r, "a").unwrap();
     assert_eq!(r.take(), today);
     over_runner(&r).note(&name, Note::Hold).unwrap();
     assert_eq!(r.take(), today);
@@ -237,13 +237,13 @@ fn notes_ask_as_the_hold_did() {
     let text = serde_json::to_string(&h).unwrap();
     let set = format!("incus config set a user.industry.hold {text}");
     let today = asked(&[&set]);
-    hold::write(&r, "a", &h).unwrap();
+    provision::hold_write(&r, "a", &h).unwrap();
     assert_eq!(r.take(), today);
     over_runner(&r).set_note(&name, Note::Hold, &text).unwrap();
     assert_eq!(r.take(), today);
 
     let today = asked(&["incus config unset a user.industry.hold"]);
-    hold::clear(&r, "a").unwrap();
+    provision::clear(&r, "a").unwrap();
     assert_eq!(r.take(), today);
     over_runner(&r).clear_note(&name, Note::Hold).unwrap();
     assert_eq!(r.take(), today);
@@ -471,15 +471,15 @@ fn the_hold_note_fails_in_the_hold_s_words() {
                 let text = serde_json::to_string(&h).unwrap();
                 let (caller, by_port) = match verb {
                     "get" => (
-                        hold::read(r, "a").unwrap_err(),
+                        provision::hold_read(r, "a").unwrap_err(),
                         port.note(&name, Note::Hold).unwrap_err(),
                     ),
                     "set" => (
-                        hold::write(r, "a", &h).unwrap_err(),
+                        provision::hold_write(r, "a", &h).unwrap_err(),
                         port.set_note(&name, Note::Hold, &text).unwrap_err(),
                     ),
                     _ => (
-                        hold::clear(r, "a").unwrap_err(),
+                        provision::clear(r, "a").unwrap_err(),
                         port.clear_note(&name, Note::Hold).unwrap_err(),
                     ),
                 };
@@ -564,7 +564,7 @@ fn the_size_fails_in_create_s_words() {
 /// line in #1932.
 #[test]
 fn a_factory_s_line_is_fleet_s_of_before() {
-    let incus = provision::backend::Incus {
+    let incus = provision::Incus {
         user: "tehas".to_owned(),
         project: None,
     };

@@ -42,7 +42,7 @@ pub const KEY_ENV: &str = settings::view::archive::WAREHOUSE_ARCHIVE_KEY;
 /// factory keeps ten days, so seven leaves time to act.
 pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;
 /// The most of a warehouse's reason kept, the same bound
-/// [`crate::backend::first_line`] keeps of a command's answer.
+/// [`crate::incus::factory::first_line`] keeps of a command's answer.
 pub const REASON_MAX: usize = 200;
 /// How long one post may take: a copy is at most 256 MB. It is curl's
 /// `--max-time`, and the runner waits [`POST_SLACK`] more, so curl ends the
@@ -198,7 +198,7 @@ pub enum Answer {
 /// The first line of a warehouse's reason, bounded, with no key in it: the
 /// warehouse never echoes one, and this does not trust that it never will.
 fn reason_of(body: &[u8], key: &str) -> String {
-    let line = crate::backend::first_line(body);
+    let line = crate::incus::factory::first_line(body);
     let mut line: String = line.chars().take(REASON_MAX).collect();
     if !key.is_empty() && line.contains(key) {
         line = line.replace(key, "<key>");

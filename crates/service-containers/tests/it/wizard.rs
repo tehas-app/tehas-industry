@@ -445,9 +445,9 @@ fn off_fails_when_the_unit_will_not_turn_off() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    provision::layout::answers::save(
+    provision::layout::save(
         &w.l,
-        &provision::layout::answers::Answers {
+        &provision::layout::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),

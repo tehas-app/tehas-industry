@@ -27,7 +27,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 
 use crate::archive::{self, Cursor};
-use crate::backend::{Backend, Factory};
+use crate::incus::factory::{Backend, Factory};
 use factory_api::factory::ApiOutcome;
 
 /// How long a line is kept: the window the panel asks about is 7 days, and
@@ -46,7 +46,7 @@ const LINES_CURSOR: &str = "lines.cursor";
 const LOCK: &str = "history.lock";
 
 /// The most of a refusal shown in a reason. The same bound
-/// [`crate::backend::first_line`] applies to a command's error — the one line
+/// [`crate::incus::factory::first_line`] applies to a command's error — the one line
 /// of it this module shows — so a reason the gate logs cannot be longer
 /// whatever the factory's tool printed.
 const REFUSAL_MAX: usize = 200;
@@ -160,7 +160,7 @@ async fn ask<B: Backend>(backend: &B, project: &str, cursor: &Cursor, api: ApiOu
 /// not answer is [`Read::NoAnswer`], which prints no lines and exits 1, so
 /// the panel is never shown a 0 that was really a factory industry could not
 /// read.
-pub fn answer_of(out: &crate::backend::Output) -> Read {
+pub fn answer_of(out: &crate::incus::factory::Output) -> Read {
     if out.stdout.len() > ANSWER_MAX {
         return Read::NoAnswer("its answer is longer than this reads".to_owned());
     }
@@ -205,7 +205,7 @@ pub fn answer_of(out: &crate::backend::Output) -> Read {
 
 /// A refusal: what tehas said. Only one bounded line of it reaches the
 /// reason, so a tehas that printed a page still gives the gate one line.
-fn refused(out: &crate::backend::Output, text: &str) -> Read {
+fn refused(out: &crate::incus::factory::Output, text: &str) -> Read {
     // What the backend kept of the error, and one bounded line of the answer,
     // each cut to [`REFUSAL_MAX`] characters before they are joined. Both
     // halves are bounded here rather than trusted to the caller: the gate's log
@@ -229,7 +229,7 @@ fn refused(out: &crate::backend::Output, text: &str) -> Read {
 }
 
 /// `text` as the first line of it that holds something, cut to
-/// [`REFUSAL_MAX`] characters: the rule [`crate::backend::first_line`] applies
+/// [`REFUSAL_MAX`] characters: the rule [`crate::incus::factory::first_line`] applies
 /// to a command's error, for text this module composed from two answers rather
 /// than one command's bytes. The cut is what a reason costs the log; a wider
 /// answer is the module's to read, not the gate's to print.

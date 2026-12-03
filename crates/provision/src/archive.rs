@@ -57,7 +57,7 @@ pub const LOCK: &str = "archive.lock";
 
 /// How long a cursor is allowed to be on its line: a cursor is three groups
 /// of digits, so this is room to spare. The file is the operator's to read,
-/// so it is read narrowly, as `backend::first_line` bounds what it keeps of
+/// so it is read narrowly, as `first_line` bounds what it keeps of
 /// a command's answer. [`read_cursor_at`] and [`write_cursor_at`] hold this
 /// and the directory's mode for every cursor file, the archive's own and
 /// `history`'s lines cursor, which sit in one directory and take the same
@@ -268,7 +268,7 @@ fn export<R: Runner>(
     // tehas's tools are in the factory's home and its env.sh holds the
     // settings a non-login shell does not get; as_user puts the tools on
     // PATH and this reads the rest.
-    let script = crate::backend::tehas_script(
+    let script = crate::incus::factory::tehas_script(
         &m.home(),
         &format!("export --json --after {} {}", cursor.quoted(), quote(tmp)),
     );
@@ -387,7 +387,10 @@ fn fetch_analytics<R: Runner>(
         &[
             "bash",
             "-c",
-            &crate::backend::tehas_script(&m.home(), &factory_api::factory::api_args().join(" ")),
+            &crate::incus::factory::tehas_script(
+                &m.home(),
+                &factory_api::factory::api_args().join(" "),
+            ),
         ],
     )?;
     let api = factory_api::Api::read("tehas api", &api).map_err(|_| {
@@ -406,7 +409,7 @@ fn fetch_analytics<R: Runner>(
             &[
                 "bash",
                 "-c",
-                &crate::backend::tehas_script(
+                &crate::incus::factory::tehas_script(
                     &m.home(),
                     &format!("analytics copy --to {} --json", quote(&on_machine)),
                 ),
