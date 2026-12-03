@@ -1265,7 +1265,7 @@ fn with_millwright(l: &Layout) {
     let text = std::fs::read_to_string(&env).unwrap();
     std::fs::write(&env, text).unwrap();
     let factories = vec!["acme-web".to_owned()];
-    industry_host::machine::write_units(l, &l.settings(), Some(&factories)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&factories)).unwrap();
 }
 
 #[test]
