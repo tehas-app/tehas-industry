@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use millwright::Said;
-use millwright::stale::{self, Ask, Item, Kind, QUESTION, REFRESHING, RUNNING, STOPPED, Touch};
+use millwright::{
+    Ask, Item, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, StaleKind, Touch, asks, hours,
+    stale, stale_read,
+};
 use serde_json::json;
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
 use tehas_ports::{
@@ -56,7 +59,7 @@ fn t(who: &str, at: &str) -> Touch {
 
 fn issue(n: u64, touches: Vec<Touch>) -> Item {
     Item {
-        kind: Kind::Issue,
+        kind: StaleKind::Issue,
         number: n,
         title: format!("issue {n}"),
         opened: t("someone", "2026-10-01T00:00:00Z"),
@@ -75,7 +78,7 @@ fn issue(n: u64, touches: Vec<Touch>) -> Item {
 
 fn pull(n: u64, draft: bool, conflicting: bool, marks: &[Mark]) -> Item {
     Item {
-        kind: Kind::Pull,
+        kind: StaleKind::Pull,
         issue: Some(n - 100),
         head: HEAD.into(),
         draft,
@@ -93,7 +96,7 @@ fn mw() -> Vec<Account> {
 #[test]
 fn now_is_the_time_the_tests_say() {
     assert_eq!(
-        stale::stale(
+        stale(
             &[issue(1, vec![t("a", "2026-11-02T00:00:00Z")])],
             &[],
             &[],
@@ -104,7 +107,7 @@ fn now_is_the_time_the_tests_say() {
         1
     );
     assert!(
-        stale::stale(
+        stale(
             &[issue(1, vec![t("a", "2026-11-02T00:00:01Z")])],
             &[],
             &[],
@@ -118,14 +121,14 @@ fn now_is_the_time_the_tests_say() {
 #[test]
 fn a_ticket_touched_within_the_hours_is_not_stale() {
     let fresh = issue(1, vec![t("owner", "2026-11-02T06:00:00Z")]);
-    assert!(stale::stale(&[fresh], &[], &mw(), 12, NOW).is_empty());
+    assert!(stale(&[fresh], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
 fn a_ticket_untouched_for_the_hours_is_stale_with_who_and_how_long() {
     let old = issue(7, vec![t("owner", "2026-11-01T10:00:00Z")]);
     assert_eq!(
-        stale::stale(&[old], &[], &mw(), 12, NOW),
+        stale(&[old], &[], &mw(), 12, NOW),
         ["stale issue #7 last=2026-11-01T10:00:00Z by=owner for=1d2h mw=- issue 7"]
     );
 }
@@ -140,7 +143,7 @@ fn the_millwrights_own_touches_do_not_reset_the_clock() {
             t(MW, "2026-11-02T11:30:00Z"),
         ],
     );
-    let lines = stale::stale(&[touched], &[], &mw(), 12, NOW);
+    let lines = stale(&[touched], &[], &mw(), 12, NOW);
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("by=owner"), "{lines:?}");
     // It has acted since: the line says when, so a pass does not act again.
@@ -161,7 +164,7 @@ fn the_ignored_are_told_by_account_not_by_login() {
     }
     for touch in [namesake, no_id] {
         let it = issue(7, vec![t("owner", "2026-11-01T10:00:00Z"), touch]);
-        assert!(stale::stale(&[it], &[], &mw(), 12, NOW).is_empty());
+        assert!(stale(&[it], &[], &mw(), 12, NOW).is_empty());
     }
 }
 
@@ -174,31 +177,31 @@ fn the_millwrights_touch_before_the_last_other_one_is_not_an_act_since() {
             t("owner", "2026-11-01T10:00:00Z"),
         ],
     );
-    let lines = stale::stale(&[answered], &[], &mw(), 12, NOW);
+    let lines = stale(&[answered], &[], &mw(), 12, NOW);
     assert!(lines[0].contains(" mw=- "), "{lines:?}");
 }
 
 #[test]
 fn a_factorys_or_a_persons_touch_does_reset_it() {
     let run = issue(7, vec![t("tehas-bot", "2026-11-02T11:00:00Z")]);
-    assert!(stale::stale(&[run], &[], &mw(), 12, NOW).is_empty());
+    assert!(stale(&[run], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
 fn a_cut_timeline_of_only_the_millwrights_touches_is_not_known_so_left_out() {
     let mut cut = issue(7, vec![t(MW, "2026-11-02T11:00:00Z")]);
     cut.cut = true;
-    assert!(stale::stale(&[cut.clone()], &[], &mw(), 12, NOW).is_empty());
+    assert!(stale(&[cut.clone()], &[], &mw(), 12, NOW).is_empty());
     // Not cut: the opening is the last touch that counts.
     cut.cut = false;
-    assert_eq!(stale::stale(&[cut], &[], &mw(), 12, NOW).len(), 1);
+    assert_eq!(stale(&[cut], &[], &mw(), 12, NOW).len(), 1);
 }
 
 #[test]
 fn an_issue_a_run_owns_is_never_stale() {
     let mut owned = issue(7, vec![]);
     owned.marks.push(RUNNING);
-    assert!(stale::stale(&[owned], &[], &mw(), 12, NOW).is_empty());
+    assert!(stale(&[owned], &[], &mw(), 12, NOW).is_empty());
 }
 
 #[test]
@@ -221,7 +224,7 @@ fn takeover_for_a_conflict_the_refresh_did_not_resolve_draft_or_not() {
         .map(|n| ask(n, HEAD, "asked", 12 * HOUR))
         .collect();
     for (p, want) in cases {
-        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
+        let lines = stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
         assert_eq!(lines.len(), 1, "{}", p.number);
         assert!(lines[0].contains(want), "{}: {}", p.number, lines[0]);
     }
@@ -266,7 +269,7 @@ fn asks_come_from_industry_status_json() {
                                 "outcome": "declined", "why": "its cap"}],
                       "hold": null}}]}]})
         .to_string();
-    let asks = stale::asks(&snapshot, "web").unwrap();
+    let asks = asks(&snapshot, "web").unwrap();
     assert_eq!(asks.len(), 1);
     assert_eq!(asks[0].pr, 201);
     assert_eq!(asks[0].since, NOW - 100);
@@ -277,17 +280,17 @@ fn asks_come_from_industry_status_json() {
     };
     assert!(!failed.answered());
     assert!(
-        stale::asks(&snapshot, "api")
+        millwright::asks(&snapshot, "api")
             .unwrap_err()
             .contains("\"api\"")
     );
-    assert!(stale::asks("", "web").is_err());
-    assert!(stale::asks("{}", "web").is_err());
+    assert!(millwright::asks("", "web").is_err());
+    assert!(millwright::asks("{}", "web").is_err());
 }
 
 #[test]
 fn oldest_first() {
-    let lines = stale::stale(
+    let lines = stale(
         &[
             issue(2, vec![t("a", "2026-11-01T09:00:00Z")]),
             issue(1, vec![t("a", "2026-10-30T09:00:00Z")]),
@@ -302,10 +305,10 @@ fn oldest_first() {
 
 #[test]
 fn hours_are_whole_and_bounded() {
-    assert_eq!(stale::hours("12"), Ok(12));
-    assert_eq!(stale::hours("720"), Ok(720));
+    assert_eq!(hours("12"), Ok(12));
+    assert_eq!(hours("720"), Ok(720));
     for bad in ["0", "721", "012", "-1", "1.5", "", "twelve"] {
-        assert!(stale::hours(bad).is_err(), "{bad}");
+        assert!(hours(bad).is_err(), "{bad}");
     }
 }
 
@@ -325,7 +328,7 @@ fn a_pull_request_whose_issue_is_closed_is_no_takeover() {
             issue_open: open,
             ..pull(201, false, true, &[STOPPED])
         };
-        let lines = stale::stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
+        let lines = stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
         assert!(lines[0].contains(want), "{open:?}: {}", lines[0]);
     }
 }
@@ -356,10 +359,10 @@ fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
 
 async fn read(site: &Arc<dyn Site>, ignore: &[&str]) -> Result<(Vec<Item>, Vec<Account>), String> {
     let ignore: Vec<String> = ignore.iter().map(|l| (*l).to_owned()).collect();
-    stale::read(site, &Said::default(), FACTORY, &ignore).await
+    stale_read(site, &Said::default(), FACTORY, &ignore).await
 }
 
-fn numbers(items: &[Item], kind: Kind) -> Vec<u64> {
+fn numbers(items: &[Item], kind: StaleKind) -> Vec<u64> {
     let mut n: Vec<u64> = items
         .iter()
         .filter(|i| i.kind == kind)
@@ -393,8 +396,8 @@ async fn read_takes_stopped_and_questioned_issues_and_not_one_in_review() {
         // A person's open pull request closes #8: it is in review.
         .change(20, "fix-8", |c| c.author("alice").closes(8));
     let (items, _) = read(&site(&w), &[]).await.unwrap();
-    assert_eq!(numbers(&items, Kind::Issue), [5, 6]);
-    assert!(numbers(&items, Kind::Pull).is_empty(), "{items:?}");
+    assert_eq!(numbers(&items, StaleKind::Issue), [5, 6]);
+    assert!(numbers(&items, StaleKind::Pull).is_empty(), "{items:?}");
     let five = items.iter().find(|i| i.number == 5).unwrap();
     assert_eq!(five.opened.who, "alice");
     assert_eq!(five.marks, [STOPPED]);
@@ -407,7 +410,7 @@ async fn an_issue_in_review_is_not_stale() {
         .ticket(8, |t| t.title("in review").author("alice").mark(STOPPED))
         .change(20, "fix-8", |c| c.author("alice").closes(8));
     let (items, ignore) = read(&site(&w), &[MW]).await.unwrap();
-    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+    assert!(stale(&items, &[], &ignore, 12, NOW).is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -434,7 +437,7 @@ async fn the_millwrights_own_touches_do_not_reset_staleness() {
     assert_eq!(ignore.len(), 1, "a login of no account ignores nothing");
     assert_eq!(ignore[0].login.as_str(), MW);
     assert_eq!(
-        stale::stale(&items, &[], &ignore, 12, NOW),
+        stale(&items, &[], &ignore, 12, NOW),
         [
             "stale issue #5 last=2026-10-30T12:00:00Z by=alice for=3d0h mw=2026-11-02T11:00:00Z parked"
         ]
@@ -442,7 +445,7 @@ async fn the_millwrights_own_touches_do_not_reset_staleness() {
     // Not ignored, the same comment is a touch an hour old.
     let (items, ignore) = read(&s, &[]).await.unwrap();
     assert!(ignore.is_empty());
-    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+    assert!(stale(&items, &[], &ignore, 12, NOW).is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -455,8 +458,8 @@ async fn read_takes_only_the_factorys_cycle_pull_requests() {
         .change(12, "my-branch", |c| c.closes(35));
     let head = w.head("feature/issue-34-x").unwrap();
     let (items, ignore) = read(&site(&w), &[MW]).await.unwrap();
-    assert_eq!(numbers(&items, Kind::Pull), [10]);
-    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    assert_eq!(numbers(&items, StaleKind::Pull), [10]);
+    let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert_eq!(p.issue, Some(34));
     assert_eq!(p.head, head.as_str());
     assert!(p.conflicting && !p.mergeable_unknown);
@@ -470,7 +473,7 @@ async fn read_takes_only_the_factorys_cycle_pull_requests() {
     assert_eq!(p.last(&ignore).unwrap().at, "2026-10-31T12:00:00Z");
     let asks = [ask(10, head.as_str(), "asked", 12 * HOUR)];
     assert!(p.takeover(&asks, 12, NOW));
-    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let lines = stale(&items, &asks, &ignore, 12, NOW);
     assert!(
         lines.contains(
             &"stale pull #10 issue=34 last=2026-10-31T12:00:00Z by=factory for=2d0h mw=- draft=no conflict=yes also=- closed=no takeover=yes t"
@@ -497,32 +500,30 @@ async fn the_millwrights_touch_on_a_pull_request_is_not_activity() {
     w.set_now(At::new(NOW - HOUR));
     let s = site(&w);
     let said = Said::default();
-    let f = millwright::pulls::factorys(&s, &said, FACTORY)
-        .await
-        .unwrap();
-    let wrote = millwright::pulls::keep(&s, &said, &f).await;
+    let f = millwright::factorys(&s, &said, FACTORY).await.unwrap();
+    let wrote = millwright::keep(&s, &said, &f).await;
     assert_eq!(wrote.len(), 2, "{wrote:?}");
     let (items, ignore) = read(&s, &["operator"]).await.unwrap();
     assert_eq!(
-        stale::stale(&items, &[], &ignore, 12, NOW),
+        stale(&items, &[], &ignore, 12, NOW),
         [
             "stale pull #10 issue=34 last=2026-10-31T12:00:00Z by=factory for=2d0h mw=2026-11-02T11:00:00Z draft=no conflict=no also=- closed=no takeover=no t"
         ]
     );
     // Not ignored, the operator's writes are an hour old.
     let (items, ignore) = read(&s, &[]).await.unwrap();
-    assert!(stale::stale(&items, &[], &ignore, 12, NOW).is_empty());
+    assert!(stale(&items, &[], &ignore, 12, NOW).is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn conflict_is_unknown_while_the_host_has_not_worked_it_out() {
     let w = cycle_pull(world(), Mergeable::Unknown);
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
-    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert!(p.mergeable_unknown && !p.conflicting);
     let asks = [ask(10, &p.head, "declined", 12 * HOUR)];
     assert!(!p.takeover(&asks, 12, NOW));
-    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
     assert!(line.contains(" conflict=unknown "), "{line}");
     assert!(line.contains(" takeover=no "), "{line}");
@@ -536,10 +537,10 @@ async fn also_names_the_other_open_pull_requests_of_the_issue() {
         |c| c.author("alice").closes(34),
     );
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
-    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert_eq!(p.others, [41]);
     let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
-    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
     assert!(line.contains(" also=41 closed=no takeover=no "), "{line}");
 }
@@ -549,10 +550,10 @@ async fn closed_says_whether_the_closing_issue_is_closed() {
     let w = cycle_pull(world(), Mergeable::No(NotMergeable::Conflict))
         .ticket(34, |t| t.closed(CloseReason::Done));
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
-    let p = items.iter().find(|i| i.kind == Kind::Pull).unwrap();
+    let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert_eq!(p.issue_open, Some(false));
     let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
-    let lines = stale::stale(&items, &asks, &ignore, 12, NOW);
+    let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
     assert!(line.contains(" closed=yes takeover=no "), "{line}");
 }
@@ -562,7 +563,7 @@ async fn a_factory_login_of_no_account_of_its_kind_fails_the_read() {
     let w = cycle_pull(world(), Mergeable::Yes);
     let s = site(&w);
     for login in ["nobody", "factory", "alice[bot]"] {
-        let got = stale::read(&s, &Said::default(), login, &[]).await;
+        let got = stale_read(&s, &Said::default(), login, &[]).await;
         assert!(got.is_err(), "{login}: {got:?}");
     }
 }
@@ -570,7 +571,7 @@ async fn a_factory_login_of_no_account_of_its_kind_fails_the_read() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_list_past_its_bound_fails_the_read() {
     let mut w = world();
-    for n in 1..=u64::from(stale::LIST_MAX) + 1 {
+    for n in 1..=u64::from(LIST_MAX) + 1 {
         w = w.change(100 + n, &format!("feature/issue-{n}"), |c| c);
     }
     assert!(read(&site(&w), &[]).await.is_err());

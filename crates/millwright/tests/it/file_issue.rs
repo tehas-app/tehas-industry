@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
-use millwright::file_issue::{self, Places, Settings, Verb};
+use millwright::{
+    FileIssuePlaces, FileIssueSettings, Finding, MARKER, TOKEN, Verb, comment, file,
+    file_issue_run, parse, search,
+};
 use tehas_ports::fake::{CodeHostOp, Wrote};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
@@ -322,7 +325,7 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> +
 
 #[test]
 fn settings_read_each_component_and_keep_a_name_given_twice_once() {
-    let s = Settings::read(env(&[
+    let s = FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -338,7 +341,7 @@ fn settings_read_each_component_and_keep_a_name_given_twice_once() {
             ("c".to_owned(), Some("o/c".to_owned())),
         ]
     );
-    let blank = Settings::read(env(&[
+    let blank = FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -352,18 +355,18 @@ fn settings_read_each_component_and_keep_a_name_given_twice_once() {
 fn parse_takes_the_scripts_shapes() {
     let a = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(
-        file_issue::parse(&a(&["search", "two", "words"])),
+        parse(&a(&["search", "two", "words"])),
         Some(Verb::Search("two words".into()))
     );
     assert_eq!(
-        file_issue::parse(&a(&["comment", "12", "b.md"])),
+        parse(&a(&["comment", "12", "b.md"])),
         Some(Verb::Comment {
             issue: 12,
             body: "b.md".into()
         })
     );
     assert_eq!(
-        file_issue::parse(&a(&["new", "c", "low", "t", "b.md", "security"])),
+        parse(&a(&["new", "c", "low", "t", "b.md", "security"])),
         Some(Verb::New {
             component: "c".into(),
             severity: "low".into(),
@@ -378,10 +381,10 @@ fn parse_takes_the_scripts_shapes() {
         &["new", "c", "low", "t", "b.md", "ready"],
         &["new", "c", "low", "t", "b.md", "tehas:ready"],
     ] {
-        assert_eq!(file_issue::parse(&a(bad)), None, "{bad:?}");
+        assert_eq!(parse(&a(bad)), None, "{bad:?}");
     }
-    assert_eq!(file_issue::parse(&a(&["search", ""])), None);
-    assert_eq!(file_issue::parse(&a(&["visibility", "a", "b"])), None);
+    assert_eq!(parse(&a(&["search", ""])), None);
+    assert_eq!(parse(&a(&["visibility", "a", "b"])), None);
 }
 
 #[test]
@@ -459,7 +462,7 @@ impl Sites {
     }
 }
 
-impl Places for Sites {
+impl FileIssuePlaces for Sites {
     fn site(&self, repo: &str) -> Result<Arc<dyn Site>, String> {
         self.asked.lock().unwrap().push(repo.to_owned());
         self.sites
@@ -528,8 +531,8 @@ fn faulty(w: &World, op: Op, fault: Fault) -> Arc<dyn Site> {
     Arc::new(Faulty::new(FakeSite::new(w)).on(op, fault))
 }
 
-fn settings() -> Settings {
-    Settings::read(env(&[
+fn settings() -> FileIssueSettings {
+    FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -556,9 +559,9 @@ async fn run(at: &Sites, dir: &TestDir, args: &[&str]) -> (u8, String, String) {
             a => a.to_owned(),
         })
         .collect();
-    let verb = file_issue::parse(&args).expect("a verb");
+    let verb = parse(&args).expect("a verb");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = file_issue::run(&verb, &settings(), at, &mut out, &mut err).await;
+    let code = file_issue_run(&verb, &settings(), at, &mut out, &mut err).await;
     (
         code,
         String::from_utf8(out).unwrap(),
@@ -788,31 +791,26 @@ async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
         vec!["new", "comp-a", "high", "t", body.as_str()],
         vec!["comment", "42", body.as_str()],
     ] {
-        let verb =
-            file_issue::parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()).unwrap();
+        let verb = parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>()).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = file_issue::run(&verb, &settings(), &at, &mut out, &mut err).await;
+        let code = file_issue_run(&verb, &settings(), &at, &mut out, &mut err).await;
         let err = String::from_utf8(err).unwrap();
-        assert_eq!(code, file_issue::MARKER, "{args:?}: {err}");
+        assert_eq!(code, MARKER, "{args:?}: {err}");
         assert!(err.contains("holds a marker"), "{err}");
     }
     // The library's own route refuses it too.
-    let finding = file_issue::Finding {
+    let finding = Finding {
         component: "comp-a".to_owned(),
         severity: "high".to_owned(),
         title: "t".to_owned(),
         text: format!("a finding\n{marker}"),
         security: false,
     };
-    let stop = file_issue::file(&settings(), &at, &finding)
-        .await
-        .unwrap_err();
-    assert_eq!(stop.code, file_issue::MARKER, "{stop:?}");
+    let stop = file(&settings(), &at, &finding).await.unwrap_err();
+    assert_eq!(stop.code, MARKER, "{stop:?}");
     assert!(stop.why.contains("holds a marker"), "{stop:?}");
-    let stop = file_issue::comment(&settings(), &at, 42, marker)
-        .await
-        .unwrap_err();
-    assert_eq!(stop.code, file_issue::MARKER, "{stop:?}");
+    let stop = comment(&settings(), &at, 42, marker).await.unwrap_err();
+    assert_eq!(stop.code, MARKER, "{stop:?}");
     // Nothing was asked of any site: no search, no label, no write.
     assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
     assert!(writes(&w).is_empty());
@@ -822,7 +820,7 @@ async fn a_body_or_title_with_a_marker_is_refused_before_any_request() {
 async fn a_left_out_component_s_repository_is_not_searched() {
     let dir = TestDir::new("millwright-file-issue-left-out");
     let long = "c".repeat(41);
-    let s = Settings::read(env(&[
+    let s = FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -837,7 +835,7 @@ async fn a_left_out_component_s_repository_is_not_searched() {
         ("o/a", site(&World::new().named("o/a"))),
         ("o/l", site(&l)),
     ]);
-    let (found, failed) = file_issue::search(&s, &at, "old one").await;
+    let (found, failed) = search(&s, &at, "old one").await;
     assert!(failed.is_none() && found.is_empty(), "{found:?} {failed:?}");
     assert_eq!(*at.asked.lock().unwrap(), [BACKLOG, "o/a"]);
     drop(dir);
@@ -945,7 +943,7 @@ fn a_component_s_label_is_a_mark_s_name_or_left_out() {
     let forty = "c".repeat(40);
     let too_long = "c".repeat(41);
     let list = format!("a=o/a {forty}=o/f {too_long}=o/l b!=o/b {too_long}=-");
-    let s = Settings::read(env(&[
+    let s = FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -968,7 +966,7 @@ fn a_component_s_label_is_a_mark_s_name_or_left_out() {
     );
     assert_eq!(settings().left_out_notice(), None);
     // Every one left out is no component at all.
-    let only = Settings::read(env(&[
+    let only = FileIssueSettings::read(env(&[
         ("MW_REPO", "o/r"),
         ("MW_FACTORY", "f1"),
         ("MW_INDUSTRY", "i1"),
@@ -999,11 +997,11 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             vec!["search", text],
         ] {
             let (code, out, err) = run(&at, &dir, &args).await;
-            assert_eq!((code, out.as_str()), (file_issue::TOKEN, ""), "{text:?}");
+            assert_eq!((code, out.as_str()), (TOKEN, ""), "{text:?}");
             assert!(err.contains("looks like a token or key"), "{err}");
             assert!(!err.contains(&sample.value), "{err}");
         }
-        let finding = |title: &str, body: &str| file_issue::Finding {
+        let finding = |title: &str, body: &str| Finding {
             component: "comp-a".to_owned(),
             severity: "high".to_owned(),
             title: title.to_owned(),
@@ -1014,19 +1012,17 @@ async fn every_sample_is_refused_at_each_field_before_any_request() {
             (finding("t", text), "the body"),
             (finding(text, "a finding"), "the title"),
         ] {
-            let stop = file_issue::file(&settings(), &at, &f).await.unwrap_err();
-            assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+            let stop = file(&settings(), &at, &f).await.unwrap_err();
+            assert_eq!(stop.code, TOKEN, "{text:?}");
             assert!(stop.why.starts_with(place), "{stop:?}");
             assert!(!stop.why.contains(&sample.value), "{stop:?}");
         }
-        let stop = file_issue::comment(&settings(), &at, 42, text)
-            .await
-            .unwrap_err();
-        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
-        let (found, failed) = file_issue::search(&settings(), &at, text).await;
+        let stop = comment(&settings(), &at, 42, text).await.unwrap_err();
+        assert_eq!(stop.code, TOKEN, "{text:?}");
+        let (found, failed) = search(&settings(), &at, text).await;
         let stop = failed.expect("refused");
         assert!(found.is_empty());
-        assert_eq!(stop.code, file_issue::TOKEN, "{text:?}");
+        assert_eq!(stop.code, TOKEN, "{text:?}");
         assert!(stop.why.starts_with("the search words"), "{stop:?}");
     }
     assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
@@ -1043,11 +1039,11 @@ async fn a_token_inside_a_word_is_refused_as_before() {
     for p in redact::GITHUB_PREFIXES {
         let words = format!("x{p}{tail}");
         let (code, _, err) = run(&at, &dir, &["search", &words]).await;
-        assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+        assert_eq!(code, TOKEN, "{words}: {err}");
     }
     let words = format!("task-{tail}");
     let (code, _, err) = run(&at, &dir, &["search", &words]).await;
-    assert_eq!(code, file_issue::TOKEN, "{words}: {err}");
+    assert_eq!(code, TOKEN, "{words}: {err}");
     assert!(at.asked.lock().unwrap().is_empty(), "{:?}", at.asked);
 }
 
