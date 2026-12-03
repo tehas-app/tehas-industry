@@ -26,7 +26,7 @@ pub fn tag() -> String {
 /// The one tehas-obeya release this program runs: the pin of the pair.
 /// Private APIs may break within 2.x (tehas-standard v3, contracts,
 /// "Public and private"), so the pair is exact: `obeya create` and its
-/// bring-up-to-date stop on a `[obeya.release]` tag other than this
+/// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
 /// (tehas-industry#2105). tehas-e2e's manifest records the sets.
 pub const COMPATIBLE_OBEYA: &str = "v1.0.0-rc.1";
 

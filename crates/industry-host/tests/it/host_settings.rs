@@ -485,9 +485,9 @@ fn init_generates_obeyas_key() {
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\nobeya = true\n\
-         \n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nannexes = [\"obeya\"]\n\
+         \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
     let factory = dir.join("factories/acme-web");

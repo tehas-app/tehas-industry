@@ -1305,7 +1305,6 @@ impl Dirs {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -2619,7 +2618,6 @@ fn with_workshop(d: &mut Dirs) {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
 }

@@ -1,7 +1,7 @@
 //! The sentences tehas-obeya matches in an answer's `"error"`, each written
 //! here once. Obeya's industry adapter compares them as they are, so they
 //! are public (`docs/contract.md`, "Obeya's answers") and listed in
-//! `api/surface-2.0.txt` as `obeya-sentence`.
+//! `api/surface-2.1.txt` as `obeya-sentence`.
 
 /// 401 on any `/obeya/*` route: Obeya's own key is missing or wrong, so
 /// Obeya does not ask the person to sign in again.

@@ -43,16 +43,16 @@ pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
 }
 
 /// Where the workshop asks Obeya for its bridge fragments: Caddy on the
-/// bridge's own address, port 80, which sends `[obeya] url`'s name on to
+/// bridge's own address, port 80, which sends `[annex.obeya] url`'s name on to
 /// Obeya. The workshop runs in a port-isolated container, as Obeya does, and
 /// isolated ports on the bridge cannot reach each other, so Obeya's own
 /// address is out of its reach. Asked here, Obeya's key stays on the host's
-/// bridge. An error where there is no `[obeya]` or no IPv4 bridge.
+/// bridge. An error where there is no `[annex.obeya]` or no IPv4 bridge.
 pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
     if !s.obeya_on() {
         return Err(format!(
             "industry.toml has no {}",
-            crate::view::annex::OBEYA_SECTION
+            crate::view::annex::section(crate::view::annex::NAME, None)
         ));
     }
     let (b, _) = bridge(s)?;

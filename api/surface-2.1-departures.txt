@@ -1,0 +1,36 @@
+# The public names of industry 2.0 (api/surface-2.0.txt) that 2.1 removes:
+# one per line, the name as that list has it, a tab, the issue that
+# removes it. Written by hand; docs/contract.md, "Changed in 2.1", says
+# each one's readers. crates/xtask/tests/it/surface.rs fails when a 2.0
+# name is gone from the code without its line here, and when a name here
+# is still in the code.
+
+# Obeya becomes annex obeya, with no alias period (#2263): its settings.
+section industry.toml [obeya.limits]	#2263
+section industry.toml [obeya.release]	#2263
+section industry.toml [obeya]	#2263
+setting factory.toml [workshop] obeya	#2263
+setting industry.toml [obeya.limits] messages_per_10_minutes	#2263
+setting industry.toml [obeya.limits] tokens_per_person_per_day	#2263
+setting industry.toml [obeya.release] key	#2263
+setting industry.toml [obeya.release] tag	#2263
+setting industry.toml [obeya] attachments	#2263
+setting industry.toml [obeya] listen	#2263
+setting industry.toml [obeya] memory	#2263
+setting industry.toml [obeya] model	#2263
+setting industry.toml [obeya] pool	#2263
+setting industry.toml [obeya] url	#2263
+setting industry.toml [workshop] obeya	#2263
+value industry.toml [obeya] memory local	#2263
+value industry.toml [obeya] memory vipune	#2263
+
+# On the 2.0 line only. Industry 2.0.0 released these with #2170, which
+# landed after 2.1 began and is not on 2.1 yet. They are listed here so
+# the rule above holds while that is so; they leave this file when 2.1
+# has them again, and stay only if the owner decides 2.1 removes them.
+command industry usage	#2170
+command industry usage reconcile	#2170
+flag industry usage reconcile --from	#2170
+flag industry usage reconcile --repo	#2170
+flag industry usage reconcile --state	#2170
+flag industry usage reconcile --tokens	#2170

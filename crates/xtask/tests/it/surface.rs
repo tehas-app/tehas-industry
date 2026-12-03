@@ -1,10 +1,13 @@
-//! The API stability test: `api/surface-2.0.txt` lists every public name of
-//! industry 2.x, and this fails when one of them is gone from the code. It
-//! also fails when the file is not what `cargo xtask surface` writes, when
-//! a name on it is also in `retired.names`, and when an entry of the
+//! The API stability test, in three rules (#2263). `api/surface-2.0.txt`
+//! is the list industry 2.0 released, never written again; every name on
+//! it is in the code or has its line in `api/surface-2.1-departures.txt`,
+//! which names, by hand, each 2.0 name 2.1 removes and the issue that
+//! removes it; no departure is in the code; and `api/surface-2.1.txt` is
+//! what `cargo xtask surface` writes. The test also fails when a name on
+//! the surface is also in `retired.names`, and when an entry of the
 //! generator's `NOT_PUBLIC` matches nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use xtask::root;
@@ -12,32 +15,124 @@ use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text
 
 use super::retired;
 
+/// The list industry 2.0 released, kept as that release has it.
+const FROZEN: &str = "api/surface-2.0.txt";
+
+/// The 2.0 names 2.1 removes, each with its issue, written by hand.
+const DEPARTURES: &str = "api/surface-2.1-departures.txt";
+
 /// The surface the code has, read once for every test here.
 fn found() -> &'static Surface {
     static FOUND: OnceLock<Surface> = OnceLock::new();
     FOUND.get_or_init(|| generate(&root()).unwrap_or_else(|e| panic!("cargo xtask surface: {e}")))
 }
 
-fn listed() -> String {
-    std::fs::read_to_string(root().join(FILE)).unwrap_or_else(|e| panic!("{FILE}: {e}"))
+fn read(file: &str) -> String {
+    std::fs::read_to_string(root().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
 
+fn listed() -> String {
+    read(FILE)
+}
+
+/// The departures file's lines, each name with its issue: `<name>`, a tab,
+/// `#<number>`. Lines that are empty or start with `#` are its words.
+fn departures(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, issue)) = line.split_once('\t') else {
+            return Err(format!("{DEPARTURES}:{}: no tab: {line:?}", n + 1));
+        };
+        let number = issue.strip_prefix('#').unwrap_or("");
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("{DEPARTURES}:{}: {issue:?} is no issue", n + 1));
+        }
+        if out.insert(name.to_owned(), issue.to_owned()).is_some() {
+            return Err(format!("{DEPARTURES}:{}: {name} twice", n + 1));
+        }
+    }
+    Ok(out)
+}
+
+fn departed() -> BTreeMap<String, String> {
+    departures(&read(DEPARTURES)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Rule 1: every name 2.0 released is in the code, or 2.1 removes it by a
+/// line in the departures file. Nothing else leaves the list.
 #[test]
 fn no_public_name_is_gone() {
-    let gone: Vec<String> = names(&listed())
+    let departed = departed();
+    let gone: Vec<String> = names(&read(FROZEN))
         .difference(&found().names)
+        .filter(|n| !departed.contains_key(*n))
         .cloned()
         .collect();
     assert!(
         gone.is_empty(),
-        "public names gone from the code, a breaking change in 2.x:\n{}\n\
-         A listed name is removed only before v2.0.0-beta.1 or in the next \
-         major release, as docs/contract.md says; such a removal runs cargo \
-         xtask surface and adds the name to retired.names",
+        "public names of 2.0 gone from the code, a breaking change:\n{}\n\
+         A released name leaves only in the next major release, or by its \
+         line in {DEPARTURES} with the issue that removes it, as \
+         docs/contract.md says; such a removal runs cargo xtask surface and \
+         adds the name to retired.names",
         gone.join("\n")
     );
 }
 
+/// Rule 2: a departure is gone from the code. A name listed as removed and
+/// still found is a departure that did not happen, or one that came back.
+#[test]
+fn no_departure_is_in_the_code() {
+    let back: Vec<String> = departed()
+        .into_keys()
+        .filter(|n| found().names.contains(n))
+        .collect();
+    assert!(
+        back.is_empty(),
+        "names in {DEPARTURES} that the code still has: {back:?}"
+    );
+}
+
+/// Each departure is a name 2.0 released: the file cannot list a name that
+/// was never public, which would hide a removal of nothing.
+#[test]
+fn each_departure_is_a_released_name() {
+    let frozen = names(&read(FROZEN));
+    let stray: Vec<String> = departed()
+        .into_keys()
+        .filter(|n| !frozen.contains(n))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "names in {DEPARTURES} that {FROZEN} does not hold: {stray:?}"
+    );
+}
+
+/// The departures file's own form: a line with no tab, an issue that is
+/// not `#<number>`, or a name written twice is refused, not skipped.
+#[test]
+fn a_departure_line_needs_its_tab_and_its_issue() {
+    assert_eq!(
+        departures("# words\n\nsection industry.toml [x]\t#12\n")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [("section industry.toml [x]".to_owned(), "#12".to_owned())]
+    );
+    for bad in [
+        "section industry.toml [x] #12\n",
+        "section industry.toml [x]\t12\n",
+        "section industry.toml [x]\t#\n",
+        "section industry.toml [x]\t#1\nsection industry.toml [x]\t#2\n",
+    ] {
+        assert!(departures(bad).is_err(), "{bad:?} taken");
+    }
+}
+
+/// Rule 3, below: the 2.1 list is what the generator writes.
 #[test]
 fn the_list_is_what_the_generator_writes() {
     assert!(

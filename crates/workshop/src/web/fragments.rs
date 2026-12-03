@@ -8,7 +8,7 @@
 //! ([`settings::bridge::obeya_door`]), with the `Host` its site is served
 //! under: the workshop's container and Obeya's are port isolated and cannot
 //! reach each other directly. The key stays on the host's bridge, whatever
-//! `[obeya] url`'s scheme.
+//! `[annex.obeya] url`'s scheme.
 
 use super::ask::{self, Asker};
 use super::*;

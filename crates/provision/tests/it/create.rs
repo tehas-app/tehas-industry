@@ -741,7 +741,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -862,7 +861,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -1305,7 +1303,6 @@ impl Dirs {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -2881,7 +2878,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     }
 }

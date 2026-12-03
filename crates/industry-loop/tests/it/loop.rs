@@ -196,7 +196,6 @@ fn settings_with(
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
                     wizard: None,
-                    obeya: None,
                     milestones: None,
                     release: None,
                     alerts: settings::Alerts::default(),
