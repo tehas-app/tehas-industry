@@ -2500,8 +2500,10 @@ function go(href) {
 const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
 function drawShell(r) {
   const nav = $("shell-nav");
-  const shown = NAV.filter(([label]) =>
-    !(label === "Sign in" && W.login) && !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
+  // The factories are signed-in content: signed out, the bar names none.
+  const shown = NAV.filter(([label, , view]) =>
+    !(label === "Sign in" && W.login) && !(view === "factory" && !W.login) &&
+    !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
   nav.replaceChildren(...shown.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));

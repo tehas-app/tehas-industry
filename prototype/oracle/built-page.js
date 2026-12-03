@@ -110,9 +110,14 @@ export function start(o) {
   // oracle paces its own waits with setTimeout on this same global, and a
   // stopPage that cleared one of those timers would end the wait that was
   // in flight. So a clock is the page's by the async context it is set in:
-  // an island's boot runs in this page's context, and so does everything
-  // it goes on to start (its later clocks, its fetches' answers), while
-  // the oracle's waits run in the scenario's, even during a boot.
+  // an island's boot runs in this page's context, and so does what its
+  // boot's own async chain goes on to start (its later clocks, its
+  // fetches' answers), while the oracle's waits run in the scenario's,
+  // even during a boot. A handler an island registered runs in the
+  // context of whoever dispatches its event: a scenario's press or the
+  // driver's popstate. A clock set there, or in what that handler awaits,
+  // is not tracked and is not stopped with the page; it can only run late
+  // against an old window, and never cuts a wait short.
   const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
   const island = new AsyncLocalStorage();
   const track = (set) => (f, ms, ...a) => {

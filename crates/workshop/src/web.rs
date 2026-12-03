@@ -1029,7 +1029,7 @@ fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
 
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
 /// order it is drawn: Industry, Sign in while no one is signed in, Chat,
-/// each factory, the kept list's menu views in their order and title, and
+/// each factory once someone is signed in, the kept list's menu views in their order and title, and
 /// the room's entry where spec 7.2's list names it, plain and not
 /// available until #2103. `path` is the page's own path on its site, and
 /// an entry is marked current where its path is that one (Chat for every
@@ -1069,8 +1069,12 @@ fn shell_entries<'a>(
     }
     push("Chat", P_CHAT);
     let factories: Vec<&str> = factories.into_iter().collect();
-    for f in &factories {
-        push(f, &format!("/factory/{f}"));
+    // The factories are signed-in content: a signed-out page, the gate's
+    // sign-in among them, names none of them.
+    if login.is_some() {
+        for f in &factories {
+            push(f, &format!("/factory/{f}"));
+        }
     }
     if login.is_some() && path != P_SIGNIN {
         let mut views: Vec<&wire::view_list::View> = kept
@@ -1096,9 +1100,14 @@ fn shell_entries<'a>(
 
 /// Whether `p` is an absolute path of the site it is drawn on and nothing
 /// more: it starts with one `/`, so it names no scheme and no other host
-/// (`//host`), and holds no backslash, which a browser reads as a slash.
+/// (`//host`), and holds no backslash, which a browser reads as a slash,
+/// and no control character, which a browser strips from a link (so
+/// `/\t/host` would become `//host`).
 fn same_site_path(p: &str) -> bool {
-    p.starts_with('/') && !p.starts_with("//") && !p.contains('\\')
+    p.starts_with('/')
+        && !p.starts_with("//")
+        && !p.contains('\\')
+        && !p.chars().any(char::is_control)
 }
 
 /// Whether the landing table answers `method` and `path`: the page, the
@@ -1645,7 +1654,7 @@ async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respo
     let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
         return not_found();
     };
-    app.releases_page(name, app.login(&req))
+    app.releases_page(name)
 }
 
 /// A factory's releases as JSON, exempt as its page is (#2090).
@@ -2087,7 +2096,7 @@ impl App {
     }
 
     /// The read-only Releases view, framed by the factory's dashboard alone.
-    fn releases_page(&self, name: &str, login: Option<String>) -> Response<Out> {
+    fn releases_page(&self, name: &str) -> Response<Out> {
         let Some((_, dashboard)) = self.releases_frame(name) else {
             return not_found();
         };
@@ -2101,10 +2110,11 @@ impl App {
                 "the page's policy is not a header",
             );
         }
-        let shell = self.shell_bar(&format!("/factory/{name}/releases"), login.as_deref(), "");
+        // The view is always framed by the dashboard, which has no sign-in
+        // and its own dock: a frame passes no shell and draws no bar.
         page_under(
             &policy,
-            pages::releases(name, self.factory_origin(name).as_deref(), Some(&shell)),
+            pages::releases(name, self.factory_origin(name).as_deref(), None),
         )
     }
 
@@ -6493,8 +6503,8 @@ mod tests {
                 ("Room", "/room", false),
             ]
         );
-        // Signed out, Sign in stands after Industry, and on its page it
-        // is the one marked.
+        // Signed out, Sign in stands after Industry, on its page it is
+        // the one marked, and no factory is named.
         let got = shell_entries("/signin", None, "", ["acme-web"], &[]);
         assert_eq!(
             drawn(&got),
@@ -6502,7 +6512,6 @@ mod tests {
                 ("Industry", "/", false),
                 ("Sign in", "/signin", true),
                 ("Chat", "/chat", false),
-                ("acme-web", "/factory/acme-web", false),
                 ("Room", "/room", false),
             ]
         );
@@ -6630,6 +6639,10 @@ mod tests {
             "@elsewhere.example/x",
             "x/y",
             "",
+            "/\t/elsewhere.example/x",
+            "/\r/elsewhere.example/x",
+            "/\n/elsewhere.example/x",
+            "/x\ty",
         ];
         for path in bad {
             assert!(!same_site_path(path), "{path}");

@@ -64,6 +64,7 @@ scenario("sign-in draws its card, and Sign in leads to it", async (p, check) => 
   check("the title is the sign-in's", p.d.title === "Sign in · tehas industry");
   check("it says what signing in is for", !!p.byText(".signin-card p", "Sign in to see the factories and their work."));
   check("it has one button, Sign in with GitHub", p.all(".signin-card a").length === 1 && !!p.byText(".signin-button", "Sign in with GitHub"));
+  check("signed out, the top bar names no factory", !texts(p, ".shell-nav a").some((t) => t.startsWith("acme-")));
 });
 
 scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it", async (p, check) => {
@@ -209,6 +210,7 @@ scenario("walk: signed out, every page is sign-in until you sign in", async (p, 
   await p.one(".signin-card");
   check("the landing page's address shows sign-in", p.route() === "/" && p.d.title === "Sign in · tehas industry");
   check("the top bar names no one", p.d.getElementById("shell-user").textContent === "");
+  check("the top bar names no factory", !texts(p, ".shell-nav a").some((t) => t.startsWith("acme-")));
   await p.goto("/chat", "signed-out");
   check("the chat's address shows sign-in too", !!(await p.one(".signin-card")));
   await p.goto("/", "signed-out");

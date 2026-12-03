@@ -1762,6 +1762,37 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     }
 }
 
+/// The factories are signed-in content: a signed-out visitor, at the
+/// gate's sign-in page, at `/signin`, or at the Releases view the
+/// dashboard frames with no sign-in, is told no factory's name. The
+/// Releases view is a frame and draws no bar at all, cookie or not.
+#[tokio::test]
+async fn signed_out_no_page_names_a_factory() {
+    let (s, _, cookie) = signed_server().await;
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
+    s.app.milestones_read(FACTORY, Ok(pressed_view()));
+    let named = format!("href=\"/factory/{FACTORY}\">{FACTORY}</a>");
+    for path in ["/", "/signin"] {
+        let (status, _, page) = raw(&s, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(page.contains("class=\"signin-card\""), "{path}: {page}");
+        assert!(page.contains("class=\"shell-bar\""), "{path}: {page}");
+        assert!(!page.contains(&named), "{path}: {page}");
+        assert!(!page.contains(">acme-web</a>"), "{path}: {page}");
+    }
+    let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
+    assert!(page.contains(&named), "signed in: {page}");
+    for cookie in ["", cookie.as_str()] {
+        let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", cookie).await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("data-frame=\"1\""), "{page}");
+        assert!(!page.contains("class=\"shell-bar\""), "{page}");
+        assert!(!page.contains(&named), "{page}");
+        assert!(!page.contains("jules"), "{page}");
+    }
+}
+
 #[tokio::test]
 async fn without_a_sign_in_there_is_no_releases_view() {
     // No sign-in names the dashboard's site, so nothing may frame it.

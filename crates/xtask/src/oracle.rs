@@ -312,11 +312,11 @@ async fn build(
     };
     app.sign_in_with(auth);
     // The sign-in roads: the fake's identity answers the link and trades
-    // the one code for the sample's person. The link lands on the fixture's
-    // own `/sign-in` step, which hands it to the callback (fixture book).
-    if sample != "signed-out" {
-        world.sign_in("snap-code", LOGIN);
-    }
+    // the one code for the sample's person, in every world and first of
+    // all in the signed-out one, whose walk is the one that signs in. The
+    // link lands on the fixture's own `/sign-in` step, which hands it to
+    // the callback (fixture book).
+    world.sign_in("snap-code", LOGIN);
     app.sign_in_sites(
         BTreeMap::from([(
             format!("http://{INDUSTRY_LABEL}:{public}"),
