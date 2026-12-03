@@ -2845,7 +2845,7 @@ fn a_read_or_a_reconcile_of_the_gaps_makes_no_lock_file() {
 
     // With the lock file the gateway made, both work.
     gateway::records::prepare_gaps(&path).unwrap();
-    assert_eq!(gateway::records::read_gaps(&path).unwrap().len(), 1);
+    assert_eq!(gateway::records::read_gaps(&path).unwrap().unwrap_or_default().len(), 1);
     gateway::records::reconcile(&path, utc(from), 10, "ann", utc("2026-11-04T09:00:00Z"), &[], None)
         .unwrap();
 }
