@@ -12,14 +12,18 @@ pub(crate) mod ask;
 pub(crate) mod audit;
 pub(crate) mod case;
 pub(crate) mod db;
-pub mod hold;
+pub(crate) mod hold;
 pub(crate) mod lesson;
 pub(crate) mod log;
 pub(crate) mod recall;
 pub(crate) mod stats;
 pub(crate) mod strays;
-pub mod subject;
+pub(crate) mod subject;
 pub(crate) mod triage;
+
+// What a subject is, which the workshop's ask tool and the tests name through
+// the memory.
+pub use subject::{Is, Read, SiteSubjects, Subject, Subjects};
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
