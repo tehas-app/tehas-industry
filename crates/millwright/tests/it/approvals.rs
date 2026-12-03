@@ -10,8 +10,9 @@ use std::process::{Output, Stdio};
 use std::sync::Arc;
 
 use millwright::Said;
-use millwright::approvals::{
-    self, Digest, Kind, NEVER_EDITED, READ_MAX, SHOWN_MAX, Waiting, digest, parse_record, split,
+use millwright::{
+    ApprovalsKind, Digest, NEVER_EDITED, READ_MAX, SHOWN_MAX, Stop, Waiting, approvals_read,
+    digest, parse_record, split, verb,
 };
 use serde_json::json;
 use tehas_ports::fake::{BlueprintsOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
@@ -29,7 +30,7 @@ fn w(number: u64) -> Waiting {
     }
 }
 
-fn shown(d: &Digest) -> Vec<(Kind, u64)> {
+fn shown(d: &Digest) -> Vec<(ApprovalsKind, u64)> {
     d.rows.iter().map(|r| (r.kind, r.number)).collect()
 }
 
@@ -41,7 +42,9 @@ fn ten_waiting_issues_give_one_digest_of_five_in_queue_order() {
     assert_eq!(SHOWN_MAX, 5);
     assert_eq!(
         shown(&d),
-        [17, 3, 42, 8, 11].map(|n| (Kind::Approve, n)).to_vec()
+        [17, 3, 42, 8, 11]
+            .map(|n| (ApprovalsKind::Approve, n))
+            .to_vec()
     );
     assert_eq!(d.waiting, 10);
     assert_eq!(
@@ -67,7 +70,10 @@ fn an_issue_the_owner_approved_or_closed_is_not_asked_again() {
     closed.open = false;
     let asked = BTreeMap::from([(3, NEVER_EDITED.to_owned())]);
     let d = digest(&[w(1), ready, refine, closed, w(6)], &[], &asked);
-    assert_eq!(shown(&d), vec![(Kind::Approve, 1), (Kind::Approve, 6)]);
+    assert_eq!(
+        shown(&d),
+        vec![(ApprovalsKind::Approve, 1), (ApprovalsKind::Approve, 6)]
+    );
     assert_eq!(d.waiting, 2);
     // Approved, it leaves the record too.
     assert!(!d.record.contains_key(&3));
@@ -79,7 +85,10 @@ fn a_body_changed_since_the_ask_gets_no_approval_wording() {
     edited.edited = "2026-11-06T10:00:00Z".into();
     let asked = BTreeMap::from([(1, NEVER_EDITED.to_owned()), (2, NEVER_EDITED.to_owned())]);
     let d = digest(&[w(1), edited.clone()], &[], &asked);
-    assert_eq!(shown(&d), vec![(Kind::Approve, 1), (Kind::Changed, 2)]);
+    assert_eq!(
+        shown(&d),
+        vec![(ApprovalsKind::Approve, 1), (ApprovalsKind::Changed, 2)]
+    );
     assert_eq!(
         d.lines()[1],
         "changed #2 https://github.com/o/r/issues/2 issue 2"
@@ -87,7 +96,10 @@ fn a_body_changed_since_the_ask_gets_no_approval_wording() {
     // The record now holds the body it showed, so once read again the next
     // digest asks for it as it is.
     let next = digest(&[w(1), edited], &[], &d.record);
-    assert_eq!(shown(&next), vec![(Kind::Approve, 1), (Kind::Approve, 2)]);
+    assert_eq!(
+        shown(&next),
+        vec![(ApprovalsKind::Approve, 1), (ApprovalsKind::Approve, 2)]
+    );
 }
 
 #[test]
@@ -95,7 +107,7 @@ fn an_issue_first_listed_is_asked_whatever_its_edits() {
     let mut edited = w(9);
     edited.edited = "2026-11-01T00:00:00Z".into();
     let d = digest(&[edited], &[], &BTreeMap::new());
-    assert_eq!(shown(&d), vec![(Kind::Approve, 9)]);
+    assert_eq!(shown(&d), vec![(ApprovalsKind::Approve, 9)]);
 }
 
 #[test]
@@ -112,7 +124,7 @@ fn an_issue_past_the_five_keeps_the_body_it_was_asked_with() {
     assert!(!d.record.contains_key(&41));
     // When it comes up, the edit made while it waited is seen.
     let later = digest(&[seventh], &[], &d.record);
-    assert_eq!(shown(&later), vec![(Kind::Changed, 7)]);
+    assert_eq!(shown(&later), vec![(ApprovalsKind::Changed, 7)]);
 }
 
 #[test]
@@ -182,7 +194,7 @@ fn site(w: &World) -> Arc<dyn Site> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn read_is_in_queue_order_with_each_issue_as_it_is_now() {
-    let got = approvals::read(&site(&world()), &Said::default(), &[4, 3, 6])
+    let got = approvals_read(&site(&world()), &Said::default(), &[4, 3, 6])
         .await
         .unwrap();
     assert_eq!(got.iter().map(|w| w.number).collect::<Vec<_>>(), [4, 3, 6]);
@@ -197,12 +209,12 @@ async fn read_is_in_queue_order_with_each_issue_as_it_is_now() {
     assert_eq!(got[2].marks, [Mark::Act(Act::Refine)]);
     // Closed or approved, neither is asked.
     let d = digest(&got, &[], &BTreeMap::new());
-    assert_eq!(shown(&d), [(Kind::Approve, 4)]);
+    assert_eq!(shown(&d), [(ApprovalsKind::Approve, 4)]);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_missing_issue_fails_the_read() {
-    let got = approvals::read(&site(&world()), &Said::default(), &[4, 5]).await;
+    let got = approvals_read(&site(&world()), &Said::default(), &[4, 5]).await;
     assert!(got.unwrap_err().contains("5"));
 }
 
@@ -220,7 +232,7 @@ async fn a_read_that_fails_fails_closed() {
         (Op::Tickets(TicketsOp::Several), Fault::Timeout),
     ] {
         let s: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(op, fault));
-        let got = approvals::read(&s, &Said::default(), &[4]).await;
+        let got = approvals_read(&s, &Said::default(), &[4]).await;
         assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }
@@ -249,9 +261,9 @@ fn the_verb_lists_in_queue_order_and_keeps_its_record() {
     let read = |numbers: &[u64]| {
         asked.borrow_mut().push(numbers.to_vec());
         let rt = millwright::site_runtime()?;
-        rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
+        rt.block_on(approvals_read(&site(&w), &Said::default(), numbers))
     };
-    let done = approvals::verb("7 -\n", &queue, read).unwrap();
+    let done = verb("7 -\n", &queue, read).unwrap();
     assert_eq!(*asked.borrow(), [vec![7, 5, 8]], "one read, in queue order");
     let url = |n: u64| format!("https://fake.test/acme/web/b/{n}");
     assert_eq!(
@@ -265,16 +277,16 @@ fn the_verb_lists_in_queue_order_and_keeps_its_record() {
     assert_eq!(done.record, "7 2026-11-06T10:00:00Z\n8 -\n");
     // The same queue against that record: #7 is asked with its body now,
     // so it is an approval, and the record holds.
-    let again = approvals::verb(&done.record, &queue, |numbers| {
+    let again = verb(&done.record, &queue, |numbers| {
         let rt = millwright::site_runtime()?;
-        rt.block_on(approvals::read(&site(&w), &Said::default(), numbers))
+        rt.block_on(approvals_read(&site(&w), &Said::default(), numbers))
     })
     .unwrap();
     assert_eq!(again.lines[0], format!("approve #7 {} seven", url(7)));
     assert_eq!(again.record, done.record);
     // A record that does not read stops it before anything is read.
-    let got = approvals::verb("not a record\n", &queue, |_| panic!("read"));
-    assert!(matches!(got, Err(approvals::Stop::Record(_))), "{got:?}");
+    let got = verb("not a record\n", &queue, |_| panic!("read"));
+    assert!(matches!(got, Err(Stop::Record(_))), "{got:?}");
 }
 
 // The verb, which fails closed before GitHub is read, or exits 2 when it
