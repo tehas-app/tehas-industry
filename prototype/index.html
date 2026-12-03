@@ -60,7 +60,7 @@ html, body { margin: 0; height: 100%; background: var(--field); color: var(--tex
    "obeya-" read as "shell-", and its top bar, mark and foot renamed, so the
    industry's own .topbar, .mark and .foot rules never reach them. */
 body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.shell-bar { grid-row: 1; } .shell-view { grid-row: 2; } body > .shell-foot { grid-row: 3; }
+.shell-bar { grid-row: 1; } .shell-bar[hidden] { display: none; } .shell-view { grid-row: 2; } body > .shell-foot { grid-row: 3; }
 .shell-view { min-height: 0; overflow: auto; }
 :root { --shell-foot-slim: 32px; }
 .shell-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; border-top: var(--edge) solid var(--rule); color: var(--text-faint); font-size: max(var(--type-small), 12px); }
@@ -2499,6 +2499,8 @@ function go(href) {
 // to a person not signed in (#2098).
 const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
 function drawShell(r) {
+  // The Releases view is the dashboard's frame: a frame draws no bar.
+  document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
   const nav = $("shell-nav");
   // The factories are signed-in content: signed out, the bar names none.
   const shown = NAV.filter(([label, , view]) =>

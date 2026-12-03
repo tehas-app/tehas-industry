@@ -137,8 +137,15 @@ scenario("the milestones draw the releases and the presses, and Milestones leads
 });
 
 scenario("the releases are read only, and Releases leads to them", async (p, check) => {
-  await byNav(p, check, "/", "Releases", "/factory/acme-web/releases");
+  // The Releases view is the dashboard's frame: the bar's entry leads to
+  // it, and like every frame it draws no bar of its own (#2098).
+  await p.goto("/");
+  await p.press(".shell-nav a", "Releases");
+  await p.quiet();
+  await p.drawn();
+  check("the top bar's Releases leads to /factory/acme-web/releases", p.route() === "/factory/acme-web/releases");
   await p.find("h1.factory-name", "Releases");
+  check("it is a frame and draws no bar", !p.d.querySelector(".shell-bar:not([hidden])"));
   check("it is headed acme-web · Releases", p.d.querySelector("h1.factory-name").textContent === "acme-web · Releases");
   check("it links the full view", !!p.byText("main p a", "Open the full view to plan and move work"));
   // No presses is a fact about the page the island drew: the release
