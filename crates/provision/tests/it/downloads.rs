@@ -1,6 +1,6 @@
 //! The reading of `latest` and the shape of a download's URL (#1824).
 
-use provision::layout::release::{ROOT, read_latest, url};
+use provision::layout::{ROOT, read_latest, url};
 
 #[test]
 fn latest_is_one_stable_tag_alone() {

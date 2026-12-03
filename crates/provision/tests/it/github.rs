@@ -9,7 +9,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use github_client::ports::HOST;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::{
     App, Reach, Scope, ambient_token, download_release, is_public, mint, mint_read,

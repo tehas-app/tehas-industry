@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use provision::layout::release::{is_key, sum_matches, verify_industry, verify_obeya};
+use provision::{
+    layout::is_key, layout::sum_matches, layout::verify_industry, layout::verify_obeya,
+};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 

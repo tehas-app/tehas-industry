@@ -10,8 +10,7 @@ use std::time::Duration;
 use common::Host;
 use industry_host::upgrade::{container_left, newer, run};
 use provision::layout::Layout;
-use provision::layout::answers::{Answers, save};
-use provision::layout::release;
+use provision::layout::{Answers, save};
 use provision::{
     Call, Fault as MachineFault, Op as MachineOp, Presence, Refusal, Said, Service, Target, Times,
 };
@@ -66,13 +65,13 @@ fn host() -> (testing::TestDir, Layout, Host) {
 /// x86_64: the tarball, its `.sha256` as `sha256sum` writes it, and its
 /// signature.
 fn released(h: &Host, tag: &str) {
-    let [tarball, _, _] = release::files(tag, "x86_64");
+    let [tarball, _, _] = provision::layout::files(tag, "x86_64");
     released_with_sum(h, tag, &sum_line(&tarball, TARBALL));
 }
 
 /// The release `tag` as [`released`] makes it, with `sum` as its `.sha256`.
 fn released_with_sum(h: &Host, tag: &str, sum: &str) {
-    let [tarball, sha, sig] = release::files(tag, "x86_64");
+    let [tarball, sha, sig] = provision::layout::files(tag, "x86_64");
     h.2.release(
         tag,
         &[
@@ -89,7 +88,7 @@ const TARBALL: &str = "a file";
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
     let work = l.home().join("upgrade");
-    release::files(tag, "x86_64")
+    provision::layout::files(tag, "x86_64")
         .into_iter()
         .filter(|f| work.join(f).is_file())
         .collect()
@@ -497,13 +496,13 @@ fn the_release_is_downloaded_with_no_credential() {
         h.1.reaches()
     );
     assert!(!h.calls.borrow().iter().any(|c| c.starts_with("gh ")));
-    let want: Vec<String> = release::files("v9.0.0", "x86_64")
+    let want: Vec<String> = provision::layout::files("v9.0.0", "x86_64")
         .iter()
         .map(|f| format!("{}/v9.0.0/{f}", common::DOWNLOADS))
         .collect();
     assert_eq!(h.2.asked(), want);
     let work = l.home().join("upgrade");
-    let [tarball, sha, sig] = release::files("v9.0.0", "x86_64");
+    let [tarball, sha, sig] = provision::layout::files("v9.0.0", "x86_64");
     let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap();
     assert_eq!(read(&tarball), TARBALL);
     assert_eq!(read(&sha), sum_line(&tarball, TARBALL));
@@ -514,7 +513,7 @@ fn the_release_is_downloaded_with_no_credential() {
 /// stops before the signature is checked or anything is unpacked.
 fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
     let (_r, l, h) = host();
-    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    let [tarball, _, _] = provision::layout::files("v9.1.0", "x86_64");
     released_with_sum(&h, "v9.1.0", &sum(&tarball));
     let verified = std::cell::Cell::new(false);
     let verify = |_: &Path, _: &str, _: &str| {
@@ -531,7 +530,7 @@ fn refused_for_its_sum(sum: impl Fn(&str) -> String) -> String {
 #[test]
 fn a_tarball_whose_sum_is_not_its_own_stops_before_any_install() {
     let e = refused_for_its_sum(|tarball| sum_line(tarball, "another file"));
-    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    let [tarball, _, _] = provision::layout::files("v9.1.0", "x86_64");
     assert_eq!(
         e,
         format!(
@@ -543,7 +542,7 @@ fn a_tarball_whose_sum_is_not_its_own_stops_before_any_install() {
 
 #[test]
 fn a_sum_that_is_not_sha256sums_line_stops_before_any_install() {
-    let [tarball, _, _] = release::files("v9.1.0", "x86_64");
+    let [tarball, _, _] = provision::layout::files("v9.1.0", "x86_64");
     let want = format!(
         "download v9.1.0 for x86_64: {tarball}.sha256 is not the line sha256sum writes for \
          {tarball}"
@@ -572,7 +571,7 @@ fn no_tokens(h: &Host, repo: &str) {
 #[test]
 fn a_release_missing_a_file_stops_before_any_change() {
     let (_r, l, h) = host();
-    let files = release::files("v9.1.0", "x86_64");
+    let files = provision::layout::files("v9.1.0", "x86_64");
     h.2.release("v9.1.0", &[(files[0].as_str(), "a file")]);
     let e = run(&h, &l, CURRENT, Some("v9.1.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(

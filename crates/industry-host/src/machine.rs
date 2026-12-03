@@ -10,7 +10,7 @@ use super::HostRunner;
 use super::preflight::{self, BRIDGE, Fix, Report};
 use provision::MachineHost;
 use provision::create::{Step, already_done, run_steps};
-use provision::layout::units::units;
+use provision::layout::units;
 use provision::layout::{GATE_SHELL, GATE_USER, Layout, SHELL, USER};
 
 const TOOLS: &str = "install -d -m 0755 /etc/apt/keyrings \

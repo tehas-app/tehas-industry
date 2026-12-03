@@ -14,7 +14,6 @@ use industry_host::upgrade;
 use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
-use provision::layout::answers;
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
@@ -147,7 +146,7 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
     }
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let a = answers::load(&l).ok().flatten()?;
+    let a = provision::layout::load(&l).ok().flatten()?;
     if !is_root(&status) {
         return None;
     }
@@ -222,7 +221,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
         }
     }
     if dump {
-        return match answers::load(&l) {
+        return match provision::layout::load(&l) {
             Ok(Some(a)) => {
                 print!("{}", a.to_toml());
                 code(0)
@@ -248,7 +247,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
         Some(path) => {
             let a = match std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|t| answers::parse(&t))
+                .and_then(|t| provision::layout::parse(&t))
             {
                 Ok(a) => a,
                 Err(e) => {
@@ -285,7 +284,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
 /// have in place: `bootstrap` installs the release's skills before the host
 /// has its settings, and `upgrade` is what fetches the others.
 fn skills_waiting(l: &Layout) {
-    let Ok(Some(a)) = answers::load(l) else {
+    let Ok(Some(a)) = provision::layout::load(l) else {
         return;
     };
     let Ok(s) = industry_host::load(&industry_host::settings_dir(l, &a)) else {
@@ -373,7 +372,7 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
     let l = Layout::system();
     // The settings are read before the host is asked: `[backend] project`
     // is what the port carries and what the warning compares against.
-    let loaded = match answers::load(&l) {
+    let loaded = match provision::layout::load(&l) {
         Ok(Some(a)) => Some(industry_host::load(&industry_host::settings_dir(&l, &a))),
         Ok(None) => None,
         Err(e) => Some(Err(e)),
@@ -523,7 +522,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
         return Some(c);
     }
     let (l, r) = (Layout::system(), System);
-    let a = match answers::load(&l) {
+    let a = match provision::layout::load(&l) {
         Ok(Some(a)) => a,
         Ok(None) => {
             say("init has not run on this host");
@@ -626,7 +625,7 @@ fn developer(args: &[String]) -> Option<ExitCode> {
         return Some(c);
     }
     let (l, r) = (Layout::system(), System);
-    let s = match answers::load(&l) {
+    let s = match provision::layout::load(&l) {
         Ok(Some(a)) => industry_host::load(&industry_host::settings_dir(&l, &a)),
         Ok(None) => Err("init has not run on this host".to_owned()),
         Err(e) => Err(e),
@@ -764,7 +763,7 @@ pub fn host_secrets_refused_on<R: Runner>(
     dir: &Path,
     l: &Layout,
 ) -> Vec<String> {
-    if !is_root(status) || !matches!(answers::load(l), Ok(Some(_))) {
+    if !is_root(status) || !matches!(provision::layout::load(l), Ok(Some(_))) {
         return Vec::new();
     }
     let mut out: Vec<String> = match upgrade::container_left(r) {
@@ -808,7 +807,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     }
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let a = answers::load(&l).ok().flatten()?;
+    let a = provision::layout::load(&l).ok().flatten()?;
     if !is_root(&status) {
         return None;
     }
@@ -820,7 +819,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .ok();
     let mut args = vec![format!(
         "--setenv=INDUSTRY_BY={}",
-        provision::hold::who(by.as_deref())
+        provision::who(by.as_deref())
     )];
     args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
@@ -866,12 +865,12 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     if !uname.ok() {
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
-    let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let arch = provision::layout::arch(&String::from_utf8_lossy(&uname.stdout))?;
     let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
         industry_host::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         industry_host::verify(&data, &signature, tag, &tarball)?;
@@ -941,7 +940,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     // container in the named project reads absent and the gate lets the
     // upgrade through.
     let l = Layout::system();
-    let settings = match answers::load(&l) {
+    let settings = match provision::layout::load(&l) {
         Ok(Some(a)) => industry_host::load(&industry_host::settings_dir(&l, &a)).ok(),
         Ok(None) => None,
         // The settings of this host do not read: upgrade::run will say so
@@ -981,7 +980,7 @@ pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) ->
         Ok(None) => {}
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
-        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
         industry_host::verify(&data, &signature, tag, &tarball)

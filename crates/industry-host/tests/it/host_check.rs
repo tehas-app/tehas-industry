@@ -7,7 +7,7 @@ use std::io;
 use std::path::Path;
 
 use industry_host::{extra_milestones, sizes};
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::{
     Call, CpuLimit, Ended, FakeMachines, Fault, GuestCommand, GuestPath, Limits, MachineName,

@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 use industry_host::creds::{layer, names, set, set_value, unset};
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 

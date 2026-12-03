@@ -16,11 +16,11 @@ use industry_host::Never;
 use industry_host::github_setup::{
     self, Clock, Converted, Done, Options, PERMISSIONS, code_of, data_link, form_url, manifest,
 };
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::App;
+use provision::layout::Answers;
 use provision::layout::Layout;
-use provision::layout::answers::Answers;
 use testing::fake_http;
 
 /// A key made for these tests alone.

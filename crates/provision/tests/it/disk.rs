@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{OnPort, told};
-use provision::backend::Incus;
+use provision::Incus;
 use provision::create::Runner;
 use provision::disk::{self, Act, Finding, Fs, Outcome, Owed, State, Steps, Stop, Via};
 use provision::{

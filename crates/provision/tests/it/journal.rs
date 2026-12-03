@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::io;
 
 use chrono::{TimeZone, Utc};
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
-use provision::journal::{GATE, args, line, write};
+use provision::{GATE, args, journal_write, line};
 
 struct Fake {
     status: Option<i32>,
@@ -74,7 +74,7 @@ fn the_line_is_one_argument_after_the_options() {
 #[test]
 fn write_asks_logger_once() {
     let f = Fake::exiting(Some(0));
-    write(&f, GATE, "x: y").unwrap();
+    journal_write(&f, GATE, "x: y").unwrap();
     assert_eq!(
         *f.calls.borrow(),
         [vec!["logger", "-t", GATE, "--", "x: y"]]
@@ -84,7 +84,7 @@ fn write_asks_logger_once() {
 #[test]
 fn a_logger_that_fails_is_an_error_that_says_why() {
     for status in [Some(1), None] {
-        let e = write(&Fake::exiting(status), GATE, "x").unwrap_err();
+        let e = journal_write(&Fake::exiting(status), GATE, "x").unwrap_err();
         assert!(e.contains("the journal"), "{e}");
         assert!(e.contains("/dev/log"), "{e}");
     }

@@ -17,9 +17,6 @@ use std::io;
 use std::path::Path;
 
 use super::parity::{Asked, BOOM, Rec, by, m};
-use provision::adopt;
-use provision::analytics;
-use provision::archive;
 use testing::TestDir;
 
 const NOW: u64 = 1_792_800_000;
@@ -83,11 +80,11 @@ fn pull_cycles(d: &Path) -> String {
 }
 
 fn part(d: &Path) -> std::path::PathBuf {
-    analytics::pending_dir(d).join(format!("{}.part", analytics::pending_name("a", NOW)))
+    provision::pending_dir(d).join(format!("{}.part", provision::pending_name("a", NOW)))
 }
 
 fn whole(d: &Path) -> std::path::PathBuf {
-    analytics::pending_dir(d).join(analytics::pending_name("a", NOW))
+    provision::pending_dir(d).join(provision::pending_name("a", NOW))
 }
 
 fn pull_analytics(d: &Path) -> String {
@@ -125,7 +122,7 @@ fn machine() -> Rec {
             0,
             &format!(
                 r#"{{"api":1,"tehas":"v0.21.0","repo":"acme/web","features":["{}"]}}"#,
-                analytics::FEATURE
+                provision::FEATURE
             ),
             "",
         )
@@ -133,7 +130,7 @@ fn machine() -> Rec {
 
 fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = archive::archive(r, &m(), d, NOW, None, &mut |l: &str| {
+    let done = provision::archive(r, &m(), d, NOW, None, &mut |l: &str| {
         said.push(l.to_owned())
     });
     (done, said)
@@ -141,7 +138,7 @@ fn run(r: &Rec, d: &Path) -> (Result<(), String>, Vec<String>) {
 
 /// The pull of one file the fake runs no `incus` for: what it would make.
 fn pulled(d: &Path) {
-    std::fs::create_dir_all(analytics::pending_dir(d)).unwrap();
+    std::fs::create_dir_all(provision::pending_dir(d)).unwrap();
     std::fs::write(part(d), b"SQLite format 3\0").unwrap();
 }
 
@@ -179,7 +176,7 @@ fn an_archive_asks_and_says_as_at_a5044f55() {
             "cursor 1-2-3".to_owned(),
             format!(
                 "analytics: 1 copy waits in {}; no [warehouse] takes them",
-                analytics::pending_dir(d.path()).display()
+                provision::pending_dir(d.path()).display()
             ),
         ]
     );
@@ -221,7 +218,7 @@ fn the_copy_of_the_cycles_fails_as_at_a5044f55() {
             ("run_env_within 1800s".to_owned(), remove(), None)
         );
         assert_eq!(asked.len(), 6);
-        assert!(!archive::cursor_path(d.path(), "a").exists());
+        assert!(!provision::cursor_path(d.path(), "a").exists());
     }
 }
 
@@ -253,7 +250,7 @@ fn the_copy_of_the_analytics_fails_as_at_a5044f55() {
         assert_eq!(r.take().len(), 9);
     }
     let d = fresh();
-    let off = machine().with(&copy(), analytics::SETTINGS, "", analytics::SAYS_OFF);
+    let off = machine().with(&copy(), provision::SETTINGS, "", provision::SAYS_OFF);
     let (done, said) = run(&off, d.path());
     done.unwrap();
     assert!(said.contains(&"analytics: off on the factory; not copied".to_owned()));
@@ -385,7 +382,7 @@ fn source() -> Rec {
 
 fn adopt_saying(r: &Rec) -> (Result<(), String>, Vec<String>) {
     let mut said = Vec::new();
-    let done = adopt::adopt(r, &m(), TREE, FROM, false, &mut |l: &str| {
+    let done = provision::adopt(r, &m(), TREE, FROM, false, &mut |l: &str| {
         said.push(l.to_owned())
     });
     (done, said)
