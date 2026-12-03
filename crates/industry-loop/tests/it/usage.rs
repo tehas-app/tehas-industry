@@ -895,7 +895,7 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
     ] {
         gateway::records::reconcile(&records, at(from), tokens, "ann", now()).unwrap();
     }
-    let spent = usage_db::spending(&records, now()).unwrap();
+    let spent = spending(&records, now()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 + 5_000);
     assert_eq!(spent.of("beta", false, "2026-10"), 5_000);
@@ -917,7 +917,7 @@ fn the_gaps_file_holds_the_budgets_with_no_live_json() {
     let gaps = d.join("gaps.jsonl");
     let spent = |text: &str| {
         std::fs::write(&gaps, text).unwrap();
-        usage_db::spending(&records, now())
+        spending(&records, now())
     };
 
     let closed = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
@@ -1130,7 +1130,7 @@ fn a_gaps_file_locked_past_the_bound_holds_the_budgets() {
         .unwrap();
     lock.lock().unwrap();
     let start = std::time::Instant::now();
-    let Err(e) = usage_db::spending(&records, now()) else {
+    let Err(e) = spending(&records, now()) else {
         panic!("a locked gaps file holds")
     };
     assert!(e.contains("lock"), "{e}");

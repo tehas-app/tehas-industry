@@ -1075,7 +1075,7 @@ fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) 
     };
     let setting = s.gateway.as_ref().and_then(|g| g.records.as_deref());
     let records = match usage::records_path(setting, Some(state))
-        .and_then(|r| industry_loop::usage_db::check_records(&r, Some(state)).map(|()| r))
+        .and_then(|r| industry_loop::check_records(&r, Some(state)).map(|()| r))
     {
         Ok(records) => records,
         Err(e) => {
