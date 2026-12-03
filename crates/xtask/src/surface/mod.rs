@@ -917,6 +917,11 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         "header {}",
         code.str_const(settings::ANNEX, "OBEYA_HEADER")?
     ));
+    // The door's name header (#2261) is the annex module's const too.
+    all.insert(format!(
+        "header {}",
+        code.str_const(settings::ANNEX, "ANNEX_HEADER")?
+    ));
     Ok(())
 }
 
