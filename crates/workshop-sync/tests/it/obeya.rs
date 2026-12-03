@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use factory_api::Preview;
 use queue::milestone::{self as ms, Version};
 use queue::release::{Slot, Stage};
-use queue::ticket::{Hold, Ticket, label};
+use queue::ticket::{self, Hold, Ticket};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 use workshop_sync::milestones::{Shown, View as Milestones};
@@ -250,7 +250,7 @@ fn who() -> Machine {
 /// An open ticket that waits for a person, as the millwright reads answers
 /// on it.
 fn parked(n: u64, comments: Vec<Value>) -> Value {
-    issue(n, &[label::NEEDS_PERSON], comments)
+    issue(n, &[ticket::NEEDS_PERSON], comments)
 }
 
 #[test]
@@ -393,17 +393,17 @@ fn an_ask_is_open_only_while_the_millwright_reads_answers_on_the_ticket() {
         let i = issue(431, labels, vec![comment(&ask(431))]);
         open_ask(&i, 431, &who(), &BTreeSet::new()).is_some()
     };
-    assert!(open(&[label::NEEDS_PERSON]));
-    assert!(open(&[label::NEEDS_PERSON, "bug"]));
+    assert!(open(&[ticket::NEEDS_PERSON]));
+    assert!(open(&[ticket::NEEDS_PERSON, "bug"]));
     assert!(!open(&[]), "not waiting for a person");
     for busy in [
-        label::RUNNING,
-        label::READY,
-        label::PLAN,
-        label::PLANNING,
-        label::REFINE,
+        ticket::RUNNING,
+        ticket::READY,
+        ticket::PLAN,
+        ticket::PLANNING,
+        ticket::REFINE,
     ] {
-        assert!(!open(&[label::NEEDS_PERSON, busy]), "{busy}");
+        assert!(!open(&[ticket::NEEDS_PERSON, busy]), "{busy}");
     }
     let mut closed = parked(431, vec![comment(&ask(431))]);
     closed["state"] = json!("CLOSED");
@@ -428,7 +428,7 @@ fn preview(number: u64, state: &str, url: Option<&str>) -> Preview {
 
 /// An issue GitHub links pull requests to, as `nodes` lists them.
 fn linked(n: u64, prs: Vec<Value>) -> Value {
-    let mut i = issue(n, &[label::AWAITING_MERGE], vec![]);
+    let mut i = issue(n, &[ticket::AWAITING_MERGE], vec![]);
     i["closedByPullRequestsReferences"] = json!({ "nodes": prs });
     i
 }
@@ -612,7 +612,7 @@ fn a_tickets_row_says_its_state_its_epic_and_what_is_urgent() {
 
     let row = ticket_row(
         407,
-        &issue(407, &[label::NEEDS_PERSON], vec![comment(&ask(407))]),
+        &issue(407, &[ticket::NEEDS_PERSON], vec![comment(&ask(407))]),
         &rows,
     );
     assert_eq!(

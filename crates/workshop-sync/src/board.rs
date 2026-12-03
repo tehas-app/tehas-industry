@@ -93,7 +93,7 @@ impl Board {
     }
 
     /// What the queue's keeper waits on for the factory's events, which ask
-    /// for a sync no sooner than `queue::budget::sync_wait` lets.
+    /// for a sync no sooner than `queue::sync_wait` lets.
     pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
         self.tabs.get(factory).map(|t| Arc::clone(&t.events))
     }
@@ -167,7 +167,7 @@ impl Board {
 
     /// What the last sync of `factory` learnt of the issues the factory
     /// keeps refusing, for the next.
-    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+    pub fn stalls(&self, factory: &str) -> queue::Stalls {
         self.tabs
             .get(factory)
             .map(|tab| lock(&tab.synced).stalls.clone())
@@ -176,7 +176,7 @@ impl Board {
 
     /// Keeps what a sync of `factory` learnt of the issues the factory
     /// keeps refusing ([`Board::stalls`]).
-    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+    pub fn stalls_read(&self, factory: &str, stalls: queue::Stalls) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).stalls = stalls;
         }
@@ -405,7 +405,7 @@ pub struct Synced {
     /// What the queue rule learnt of the issues the factory keeps refusing
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
-    pub stalls: queue::stall::Stalls,
+    pub stalls: queue::Stalls,
     /// What the sync last read of the factory's features: every one
     /// industry needs, `answer` and `question` among them, or the first it
     /// lacks. None until read: an answer press then waits for the read.
@@ -422,7 +422,7 @@ pub struct Tab {
     /// A press asks for a sync through it, which runs at once.
     pub sync: Arc<Notify>,
     /// The factory's events ask for a sync through it, which waits for
-    /// `queue::budget::sync_wait`.
+    /// `queue::sync_wait`.
     pub events: Arc<Notify>,
 }
 

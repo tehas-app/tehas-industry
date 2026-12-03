@@ -9,7 +9,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use chrono::DateTime;
-use queue::pull;
 use tehas_ports::{
     Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
     Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
@@ -343,7 +342,7 @@ fn issue_item(w: &WorkItem) -> Option<Item> {
 /// requests that close that issue.
 fn pull_item(p: &ChangeItem) -> Option<Item> {
     let c = &p.change;
-    let number = pull::issue_of(c.head.as_str())?;
+    let number = queue::issue_of(c.head.as_str())?;
     let activity = p.activity.as_ref()?;
     let mut touches: Vec<Touch> = activity
         .items

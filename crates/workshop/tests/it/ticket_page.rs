@@ -1442,11 +1442,8 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
     asked["url"] = json!("https://github.com/acme/acme-web/issues/398#issuecomment-4002");
     s.fake
         .put(issue(398, &["tehas:question"], vec![asked.clone()]));
-    s.fake.put(issue(
-        399,
-        &[queue::ticket::label::NEEDS_PERSON],
-        vec![asked],
-    ));
+    s.fake
+        .put(issue(399, &[queue::ticket::NEEDS_PERSON], vec![asked]));
     let proposed = json!({"kind": "answer", "choice": "end"});
     s.store
         .chat_turn(
@@ -1610,7 +1607,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
     let s = server().await;
     *s.fake.asks.lock().unwrap() = Some(QUESTION_PARK);
     s.fake
-        .put(issue(398, &[queue::ticket::label::NEEDS_PERSON], vec![]));
+        .put(issue(398, &[queue::ticket::NEEDS_PERSON], vec![]));
     let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(v["question"], Value::Null);
     assert_eq!(

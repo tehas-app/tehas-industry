@@ -1267,9 +1267,8 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
 async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
     s.world.clone().ticket(900, |t| {
-        t.title("An epic").mark(github_client::ports::text::mark_of(
-            queue::ticket::label::EPIC,
-        ))
+        t.title("An epic")
+            .mark(github_client::ports::text::mark_of(queue::ticket::EPIC))
     });
     let sites = workshop_sync::milestones::Sites {
         queue: s.watched.queue.clone(),

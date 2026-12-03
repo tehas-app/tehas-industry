@@ -51,7 +51,7 @@ pub struct Fields {
     /// The type was last set by a person, not by the App.
     pub type_by_person: bool,
     /// Every issue it is linked as blocked by, open or closed, as
-    /// `queue::blocked::link_numbers` reads them, with who added each.
+    /// `queue::link_numbers` reads them, with who added each.
     pub blocked_by: Vec<Link>,
 }
 

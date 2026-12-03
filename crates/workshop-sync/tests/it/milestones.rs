@@ -1606,7 +1606,7 @@ async fn a_pass_places_a_few_strays_and_the_next_read_the_rest() {
     keep_with(&r.sites(), &kept(), &s, 2000, Some(&l))
         .await
         .unwrap();
-    let first: Vec<u64> = (100..100 + queue::budget::WRITES_PER_PASS as u64).collect();
+    let first: Vec<u64> = (100..100 + queue::WRITES_PER_PASS as u64).collect();
     assert_eq!(placed(&r), first);
     // The same read again places nothing: it did not see those writes.
     r.clear();

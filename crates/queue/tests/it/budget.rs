@@ -1,4 +1,4 @@
-use queue::budget::{
+use queue::{
     Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
 };
 

@@ -16,7 +16,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use chrono::DateTime;
-use queue::pull::{self, Mark};
+use queue::Mark;
 use tehas_ports::{
     Account, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, CheckStatus, Conclusion, Depth,
     Got, Happened, HappenedKind, MarkerEdit, Overall, Site, State, TicketDigest, Window,
@@ -69,7 +69,7 @@ pub struct Factorys {
 /// The issue a pull request's branch names, among those it closes, with
 /// its digest. When it is not there the state cannot be read.
 fn linked(p: &ChangeItem) -> Result<(u64, &TicketDigest), String> {
-    let number = pull::issue_of(p.change.head.as_str()).unwrap_or(0);
+    let number = queue::issue_of(p.change.head.as_str()).unwrap_or(0);
     p.closing
         .iter()
         .find(|(b, _)| b.no.get() == number)
@@ -119,7 +119,7 @@ pub async fn factorys(site: &Arc<dyn Site>, said: &Said, login: &str) -> Result<
         .into_items()
         .into_iter()
         .filter(|p| {
-            pull::issue_of(p.change.head.as_str()).is_some()
+            queue::issue_of(p.change.head.as_str()).is_some()
                 && site::same_account(p.change.author.as_ref(), &account)
         })
         .collect();
@@ -149,16 +149,16 @@ pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String
                 continue;
             }
         };
-        let want = pull::wanted_of(&issue.marks, &p.change.marks);
+        let want = queue::wanted_of(&issue.marks, &p.change.marks);
         let has = |m: &tehas_ports::Mark| p.change.marks.contains(m);
-        let marks = pull::STATE_MARKS
+        let marks = queue::STATE_MARKS
             .iter()
             .filter_map(|m| {
                 let on = Some(m) == want.as_ref();
                 (on != has(m)).then(|| (m.clone(), on))
             })
             .collect();
-        let bare = pull::bare(&p.change.title);
+        let bare = queue::bare(&p.change.title);
         let title = if bare == p.change.title {
             None
         } else if bare.is_empty() {
@@ -217,12 +217,12 @@ pub async fn keep(site: &Arc<dyn Site>, said: &Said, f: &Factorys) -> Vec<String
     lines.into_iter().map(|(_, l)| l).collect()
 }
 
-/// A state mark as its label: one of [`pull::STATE_LABELS`].
+/// A state mark as its label: one of [`queue::STATE_LABELS`].
 fn label_of(m: &tehas_ports::Mark) -> &'static str {
-    pull::STATE_MARKS
+    queue::STATE_MARKS
         .iter()
         .position(|s| s == m)
-        .map_or("-", |i| pull::STATE_LABELS[i])
+        .map_or("-", |i| queue::STATE_LABELS[i])
 }
 
 /// The cap in one of the factory's comments on `issue`: pi-rukas's handoff
@@ -337,7 +337,7 @@ pub async fn stuck(site: &Arc<dyn Site>, said: &Said, f: &Factorys, now: i64) ->
                 continue;
             }
         };
-        if pull::mark_of(&issue.marks, &p.change.marks) != Mark::Halt {
+        if queue::mark_of(&issue.marks, &p.change.marks) != Mark::Halt {
             continue;
         }
         let key = issue.key.clone();

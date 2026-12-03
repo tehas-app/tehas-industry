@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use queue::pull::{Mark, STATE_LABELS, bare, issue_of, mark, wanted};
+use queue::{Mark, STATE_LABELS, bare, issue_of, mark, wanted};
 
 fn labels<'a>(names: &[&'a str]) -> BTreeSet<&'a str> {
     names.iter().copied().collect()
@@ -126,7 +126,7 @@ fn the_branch_of_a_cycle_names_its_issue() {
 /// four labels it reads on the issue and on the pull request.
 #[test]
 fn the_rule_on_marks_is_the_rule_on_labels() {
-    use queue::pull::{STATE_MARKS, mark_of, wanted_of};
+    use queue::{STATE_MARKS, mark_of, wanted_of};
     use tehas_ports::{Mark as M, State};
     let words = [
         (RUNNING, M::State(State::Running)),

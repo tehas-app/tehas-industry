@@ -23,8 +23,8 @@ use crate::marker::{self, Action, Park};
 
 /// A person's ask for a refining session: an approval too, of the request as
 /// it reads then (owner decision of 2026-11-01).
-pub use queue::ticket::label::REFINE;
-pub use queue::ticket::label::{ESCALATED, NEEDS_PERSON as PARKED, READY};
+pub use queue::ticket::REFINE;
+pub use queue::ticket::{ESCALATED, NEEDS_PERSON as PARKED, READY};
 
 /// The mark a person's approval is.
 pub const APPROVE: Mark = Mark::Act(Act::Approve);

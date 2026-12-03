@@ -17,7 +17,7 @@ use github_client::ports::text;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
-use queue::ticket::label::{PLAN, PLANNING, READY, REFINE, RUNNING};
+use queue::ticket::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;

@@ -58,7 +58,7 @@ pub struct Closing {
     /// record's [`Open::seen`] keeps, so a record 1.x wrote reads as the
     /// same marks. Only `seen` reads it; the rules read `marks`.
     pub labels: BTreeSet<String>,
-    /// The paths its body names ([`queue::paths::paths`]).
+    /// The paths its body names ([`queue::paths`]).
     pub paths: Vec<String>,
 }
 
@@ -315,7 +315,7 @@ pub fn hold(p: &Open, pulls: &[Open], line: &Line) -> Option<By> {
                 ordered: b.ordered,
             });
         }
-        let shared = queue::paths::shared(&ours, &theirs);
+        let shared = queue::shared(&ours, &theirs);
         if !shared.is_empty() {
             return Some(By::Meets {
                 issue: b.issue,

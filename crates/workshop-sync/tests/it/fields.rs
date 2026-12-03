@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use queue::fields::Refused;
+use queue::Refused;
 use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
@@ -383,7 +383,7 @@ fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
     };
     let w = |t: Option<&str>, links: usize| workshop_sync::Write {
         issue: 1,
-        changes: queue::fields::Changes {
+        changes: queue::Changes {
             issue_type: t.map(str::to_owned),
             add_blocked_by: (0..links as u64).collect(),
             ..Default::default()
@@ -445,7 +445,7 @@ async fn a_refused_link_is_said_once_and_not_tried_again() {
         assert_eq!(tried(&p, before), 0, "tried again");
     }
     // After the hold it is tried once more.
-    let after = NOW + queue::fields::REFUSED_HOLD_SECS;
+    let after = NOW + queue::REFUSED_HOLD_SECS;
     let before = p.faulty.requests();
     let r = p.keep(&mut refused, after).await.unwrap();
     assert_eq!(tried(&p, before), 1);
