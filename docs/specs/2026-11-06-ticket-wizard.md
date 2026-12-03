@@ -108,7 +108,7 @@ ticket" (see "With Obeya on").
   rule 2).
 - **`factory-api` gains the panel command.** Nothing in industry runs `tehas
   panel` yet. Adding it changes the public items of `factory-api`, so the pull
-  request says it can break the tehas-e2e run, and tehas-e2e is updated in a
+  request says it can break the the end-to-end repository run, and the end-to-end repository is updated in a
   pull request of its own (AGENTS.md, "End-to-end tests"). The samples under
   `crates/factory-api/tests/fixtures/tehas/` gain the panel's output.
 

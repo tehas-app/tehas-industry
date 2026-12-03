@@ -14,7 +14,7 @@ step guard (that is #2225, for 2.1).
 **Where:** `crates/industry-loop/src/tick.rs` (the turn, the fit), its tests
 in `crates/industry-loop/tests/it/loop.rs`, the spec's "The loop" and the
 manual's entry on a slot given back. No other crate, no tehas change, no change to
-`factory-api` (AGENTS.md rule 1, and tehas-e2e is not touched).
+`factory-api` (AGENTS.md rule 1, and the end-to-end repository is not touched).
 
 ## What was measured
 
@@ -241,7 +241,7 @@ change.
 - A factory whose first issue arrives during the turn (case 4, left open).
 - Factories on another host's clock: no backend has them yet.
 - Case 2 step 2 and the case 3 step guard (#2225), as ruled.
-- tehas, `factory-api` and tehas-e2e.
+- tehas, `factory-api` and the end-to-end repository.
 
 ## Count impact
 
