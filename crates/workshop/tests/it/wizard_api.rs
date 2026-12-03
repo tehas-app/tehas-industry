@@ -25,8 +25,8 @@ use workshop::web::{App, BODY_MAX};
 use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::Sink;
-use workshop_sync::board::Known;
-use workshop_sync::store::{Filed, Store};
+use workshop_sync::Known;
+use workshop_sync::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
 use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO, padded};

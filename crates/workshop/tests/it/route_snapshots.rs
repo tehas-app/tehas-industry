@@ -41,9 +41,9 @@ use tokio::sync::broadcast;
 use workshop::web::{App, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
 use workshop_sessions::{Relay, Sink};
-use workshop_sync::board::Known;
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
-use workshop_sync::store::Store;
 
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
