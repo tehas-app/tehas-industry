@@ -213,7 +213,7 @@ pub fn written(d: &millwright::check::Decision, repo: &str, model: &str, by: &st
     let mut text = format!(
         "{}\n{}",
         line(d.issue, d.action),
-        millwright::comment::render(d, repo, model, by)
+        millwright::render(d, repo, model, by)
     );
     if let Some(key) = d.asked {
         text.push_str(&format!("\n<!-- tehas:millwright asked={key} -->"));

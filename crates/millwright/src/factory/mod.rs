@@ -34,9 +34,9 @@
 
 mod backend;
 mod board;
-pub mod read;
+pub(crate) mod read;
 
-pub use board::{Chain, Park, READY_MAX, STOPS_MAX, Sites, chain, park, queued, stops};
+pub use board::{Chain, Park, Sites, chain, park, queued, stops};
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};

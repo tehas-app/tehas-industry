@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use millwright::Said;
 use millwright::facts::Factory;
-use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
+use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
 use settings::Settings;
 use tehas_ports::Site;
 
@@ -211,7 +211,7 @@ pub async fn once(
     let host = ByBackend(&backend);
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
-    let model = run::gateway(&g.url, &b.pool, key, &b.model);
+    let model = gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &mut factories {
         if let Some(line) = skipped(s, &f.project) {
@@ -228,7 +228,7 @@ pub async fn once(
         }
         let site = site_of(&app, &f.repo)?;
         let said = Said::default();
-        let synced = run::sync(&site, &said, &mut index, &f.project, run::DELTA_MAX).await;
+        let synced = sync(&site, &said, &mut index, &f.project, DELTA_MAX).await;
         let ran = match synced {
             Ok(n) => {
                 let more = if n.more { "; more next run" } else { "" };
@@ -236,7 +236,7 @@ pub async fn once(
                     "{}: index: {} tickets, {} comments new or changed{more}",
                     f.project, n.tickets, n.comments
                 ));
-                Some(run::run(&site, &said, &model, &index, f, &host).await)
+                Some(run(&site, &said, &model, &index, f, &host).await)
             }
             Err(e) => {
                 say(&format!("{}: failed: the index: {e}", f.project));
