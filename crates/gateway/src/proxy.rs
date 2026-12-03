@@ -895,4 +895,44 @@ mod tests {
         let rec = received.try_recv().expect("the record on drop");
         assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
     }
+
+    /// The bound is strict: an unfinished event of exactly
+    /// `EVENT_READ_MAX` bytes is buffered, not flushed, and the same event
+    /// completed in the next call strips and meters as any whole one.
+    /// A `>` to `>=` edit in `push_pieces` would flush these bytes to the
+    /// caller here and say too big, and both asserts below would fail.
+    #[test]
+    fn the_unfinished_event_of_exactly_the_bound_waits_and_strips_when_whole() {
+        let (mut m, mut received) = metered(true);
+        let head = b"data: {\"id\":\"";
+        let tail = b"\",\"choices\":[],\"usage\":\
+                     {\"prompt_tokens\":5,\"completion_tokens\":6}}\n\n";
+        let mut full = head.to_vec();
+        full.extend_from_slice(&vec![b'a'; usage::EVENT_READ_MAX + 64]);
+        full.extend_from_slice(tail);
+        let cut = usage::EVENT_READ_MAX;
+        let out = m.pass(Bytes::from(full[..cut].to_vec()));
+        assert!(
+            out.is_empty(),
+            "the unfinished event of exactly EVENT_READ_MAX bytes stays \
+             buffered: no flush escapes it and its usage is not yet lost"
+        );
+        let out = m.pass(Bytes::from(full[cut..].to_vec()));
+        assert!(
+            out.is_empty(),
+            "the same event, whole in the next call, strips and is read \
+             as any other usage event"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::Counted(Usage {
+                input: 5,
+                output: 6,
+                cached: None
+            }),
+            "the waited event meters as the server said"
+        );
+    }
 }
