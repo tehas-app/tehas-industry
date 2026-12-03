@@ -19,7 +19,7 @@ use std::io;
 use decision::Seconds;
 use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
-use queue::ticket::label::PAUSE;
+use queue::ticket::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 

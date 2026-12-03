@@ -19,7 +19,7 @@ use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
-use queue::ticket::label;
+use queue::ticket;
 use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
@@ -682,7 +682,7 @@ fn planning() -> Value {
     let old = PLAN_Q.replace("turn=2", "turn=1");
     issue(
         434,
-        &[label::QUESTION],
+        &[ticket::QUESTION],
         vec![
             comment_on_434("acme-bot", &old),
             comment_on_434("acme-bot", PLAN_Q),
@@ -820,11 +820,11 @@ fn view() -> View {
 
 fn issues() -> BTreeMap<u64, Value> {
     BTreeMap::from([
-        (431, issue(431, &[label::NEEDS_PERSON], vec![comment(ASK)])),
+        (431, issue(431, &[ticket::NEEDS_PERSON], vec![comment(ASK)])),
         (432, issue(432, &["bug"], vec![])),
-        (405, issue(405, &[label::EPIC], vec![])),
-        (406, issue(406, &[label::READY, label::RUNNING], vec![])),
-        (407, issue(407, &[label::READY], vec![])),
+        (405, issue(405, &[ticket::EPIC], vec![])),
+        (406, issue(406, &[ticket::READY, ticket::RUNNING], vec![])),
+        (407, issue(407, &[ticket::READY], vec![])),
         (433, ready_to_merge()),
     ])
 }
@@ -832,7 +832,7 @@ fn issues() -> BTreeMap<u64, Value> {
 /// 433, built: its pull request #512 waits for review and merge, and its
 /// preview is up.
 fn ready_to_merge() -> Value {
-    let mut i = issue(433, &[label::AWAITING_MERGE], vec![]);
+    let mut i = issue(433, &[ticket::AWAITING_MERGE], vec![]);
     i["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 512}]});
     i
 }
@@ -1864,7 +1864,7 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
 /// A World where #3 is ready, and #4, ready, has `closers` open pull
 /// requests closing it.
 fn closed_by(closers: u64) -> World {
-    let ready = text::mark_of(label::READY);
+    let ready = text::mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -1932,7 +1932,7 @@ async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_o
 
 /// Tickets 3 and 4, ready, for the passes of IND-B82.
 fn two_tickets() -> World {
-    let ready = text::mark_of(label::READY);
+    let ready = text::mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -2366,7 +2366,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
     let writes = r.tracker.writes();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 432);
-    assert_eq!(writes[0].1.add, vec![label::READY]);
+    assert_eq!(writes[0].1.add, vec![ticket::READY]);
     assert_eq!(writes[0].2, "jules", "written as the person");
     // The same refusals as the ticket page's.
     let (status, body) = r
@@ -3117,8 +3117,8 @@ async fn a_comment_key_that_posted_answers_its_url_after_the_ticket_locks() {
     let first = body["url"].as_str().unwrap().to_owned();
     // A cycle begins on the ticket: it is locked now.
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(text::mark_of(label::READY))
-            .mark(text::mark_of(label::RUNNING))
+        t.mark(text::mark_of(ticket::READY))
+            .mark(text::mark_of(ticket::RUNNING))
     });
     // The press whose 200 was lost comes back: the comment is on GitHub,
     // so the key answers its url and nothing is posted again.
@@ -4173,8 +4173,8 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     // sync refuses too.
     r.tracker.track("jules");
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(text::mark_of(label::READY))
-            .mark(text::mark_of(label::RUNNING))
+        t.mark(text::mark_of(ticket::READY))
+            .mark(text::mark_of(ticket::RUNNING))
     });
     let (status, body) = r
         .obeya(
@@ -4464,7 +4464,8 @@ async fn the_old_answer_press_is_no_press() {
 async fn the_answers_are_the_choices_tehas_question_gives() {
     let r = rig().await;
     r.plan_434();
-    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.tracker
+        .insert(issue(435, &[ticket::NEEDS_PERSON], vec![]));
     let session = r.session().await;
     let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
     assert_eq!(status, 200, "{v}");
@@ -4845,7 +4846,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::QUESTION], vec![])],
+        &[read(&[ticket::QUESTION], vec![])],
         &BTreeSet::new(),
         at - 5,
     )
@@ -4853,7 +4854,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     // The person's own label change is not the factory acting.
     let own = workshop_sync::LabelEvent {
         at: at + 1,
-        label: label::LEAN.to_owned(),
+        label: ticket::LEAN.to_owned(),
         added: true,
         actor: Some(tehas_ports::Account::new(
             tehas_ports::Realm::Tickets,
@@ -4864,7 +4865,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
+        &[read(&[ticket::QUESTION, ticket::LEAN], vec![own.clone()])],
         &BTreeSet::new(),
         at + 1,
     )
@@ -4872,7 +4873,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     assert!(r.store.pending(FACTORY, 434).unwrap().is_some());
     let gone = workshop_sync::LabelEvent {
         at: at + 2,
-        label: label::QUESTION.to_owned(),
+        label: ticket::QUESTION.to_owned(),
         added: false,
         actor: Some(tehas_ports::Account::new(
             tehas_ports::Realm::Tickets,
@@ -4883,7 +4884,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::LEAN], vec![own, gone])],
+        &[read(&[ticket::LEAN], vec![own, gone])],
         &BTreeSet::new(),
         at + 2,
     )
@@ -5343,7 +5344,8 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("act.answer.not-yours.json", answer(status, body));
     // A stopped ticket, with the choices its stop offers.
     let r = rig().await;
-    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.tracker
+        .insert(issue(435, &[ticket::NEEDS_PERSON], vec![]));
     r.floor.will_ask(QUESTION_PARK);
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
@@ -5351,7 +5353,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // A ticket closed by more open pull requests than the view reads (a
     // fork's can add them): none read, so none is drawn, and it says so.
     let r = rig().await;
-    let mut many = issue(437, &[label::READY], vec![]);
+    let mut many = issue(437, &[ticket::READY], vec![]);
     many["closedByPullRequestsReferences"] = json!({"nodes": (520..526)
         .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
         .collect::<Vec<_>>()});

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use queue::stall::{Decided, Said, Seen, Stalls};
+use queue::{Decided, Said, Seen, Stalls};
 
 fn decided(rows: &[(u64, i64, Said)]) -> Option<BTreeMap<u64, Decided>> {
     Some(

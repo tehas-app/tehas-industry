@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::ticket::label::{AWAITING_MERGE, NEEDS_PERSON, REFRESHING, RUNNING};
+use crate::ticket::{AWAITING_MERGE, NEEDS_PERSON, REFRESHING, RUNNING};
 
 /// The prefixes titles carried before the labels; they come off and are
 /// never written.

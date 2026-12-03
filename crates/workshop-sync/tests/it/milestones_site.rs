@@ -660,9 +660,7 @@ impl Repo {
         }
         let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
         self.ticket_with(n, title, m, None, |mut t| {
-            t = t.mark(github_client::ports::text::mark_of(
-                queue::ticket::label::EPIC,
-            ));
+            t = t.mark(github_client::ports::text::mark_of(queue::ticket::EPIC));
             for p in parts {
                 t = t.part(key(*p));
             }

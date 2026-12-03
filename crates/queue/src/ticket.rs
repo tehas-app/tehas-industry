@@ -7,14 +7,20 @@
 //! tehas-ports' `Mark` and `Marker`; how GitHub spells each is the
 //! adapter's words table. tehas reads the same marks, so nothing here may
 //! give one of its marks a meaning tehas does not. The labels industry owns
-//! are in [`industry`].
+//! are named here beside tehas's: [`INDUSTRY_OM`], [`FROM_MILLWRIGHT`],
+//! [`UNTRIAGED`] and [`SECURITY`], with [`om`], [`component`], [`severity`]
+//! and [`mark`].
 
 use serde::{Deserialize, Serialize};
 use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State};
 
+pub use industry::{
+    FROM_MILLWRIGHT, OM as INDUSTRY_OM, SECURITY, UNTRIAGED, component, mark, om, severity,
+};
 pub use label::{
-    AWAITING_MERGE, BLOCKED, NEEDS_PERSON, PLAN, PLANNING, QUESTION, READY, REFINE, REFRESHING,
-    RUNNING, SHIPPED,
+    AWAITING_MERGE, BLOCKED, CLASSIC, CYCLE, EPIC, ESCALATED, FINISH, FLOWS, IMPROVEMENT, LEAN,
+    NEEDS_PERSON, PAUSE, PHASE, PLAN, PLANNING, PRODUCTION, QUESTION, READY, REFINE, REFINED,
+    REFRESHING, REPLACED, RUNNING, SHIPPED, filled, filled_len, phase, starts,
 };
 
 /// tehas's labels as GitHub spells them, each named once: the words
@@ -22,7 +28,7 @@ pub use label::{
 /// ports send by name. What each means is its `Mark`, which the rules below
 /// read. The adapter's words table, built from tehas's vendored table, maps
 /// a label to its mark, and its tests hold each const here to that table.
-pub mod label {
+mod label {
     use tehas_ports::{Act, Mark, State};
 
     pub const READY: &str = "tehas:ready";
@@ -190,7 +196,7 @@ pub mod label {
             }
             i += 1;
         }
-        panic!("a label placeholder names no const of queue::ticket::label");
+        panic!("a label placeholder names no label const of queue::ticket");
     }
 
     /// The length of `text` filled, for [`crate::fill`].
@@ -243,12 +249,12 @@ pub mod label {
 }
 
 /// Labels industry owns, apart from tehas's: each is a project's own mark
-/// to the ports ([`industry::mark`]), never one of tehas's, which the
+/// to the ports ([`mark`]), never one of tehas's, which the
 /// adapter's tests hold (plan `docs/plans/2026-11-09-refactoring.md`, part
 /// 7). Each is named once here. The writers that file with them move onto
 /// `ensure_mark` and `mark` with their own slices of I4 (12 for the
 /// millwright's findings, 21 for om).
-pub mod industry {
+mod industry {
     use tehas_ports::{Mark, MarkName};
 
     /// A field report of tehas-om. Its priority goes beside it, as [`om`].
@@ -722,7 +728,7 @@ pub struct Closed {
 
 /// The labels a close takes off, so the ticket does not start again on its
 /// own if someone reopens it: the ones a press puts on to send it down the
-/// line ([`label::starts`] reads a lone `tehas:blocked` as ready).
+/// line ([`starts`] reads a lone `tehas:blocked` as ready).
 pub const CLOSE_REMOVES: [&str; 4] = [READY, BLOCKED, PLAN, REFINE];
 
 /// What closing ticket `c.number` as `reason` by `by` does, or the sentence

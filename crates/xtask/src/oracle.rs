@@ -109,10 +109,7 @@ fn put_issue(world: &World) {
         .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-oracle"))
         .expect("the fixture may write its own sample");
     let key = world.key(1);
-    for label in [
-        queue::ticket::label::READY,
-        queue::ticket::label::PRODUCTION,
-    ] {
+    for label in [queue::ticket::READY, queue::ticket::PRODUCTION] {
         writes
             .mark(&key, &github_client::ports::text::mark_of(label))
             .expect("the sample's marks stand");
