@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 
-use millwright::release::{self, Io, Memory, TagFacts, TagState, Tracker, tag_reading};
+use millwright::{Io, Memory, TagFacts, TagState, Tracker, release_run, tag_reading};
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     Act, Actor, At, BlueprintWrites, Blueprints, Board, Body, Caller, ChangeState, CloseReason,
@@ -61,7 +61,7 @@ fn run_on(site: Arc<dyn Site>, mem: &Mem, now: At, args: &[&str]) -> Ran {
             today: TODAY.to_owned(),
             now: now.secs(),
         };
-        release::run(&args, &gh, mem, &mut io)
+        release_run(&args, &gh, mem, &mut io)
     };
     Ran {
         code,
@@ -165,7 +165,7 @@ fn patch() -> World {
 }
 
 fn stamp(at: At) -> String {
-    release::stamp(at)
+    millwright::stamp(at)
 }
 
 #[test]
@@ -294,14 +294,14 @@ fn the_part_states_read_from_the_ports() {
 
 #[test]
 fn a_draft_and_its_closer_read_as_drafts() {
-    use millwright::release::{Closer, Part, Stands, state_line};
-    let pull = Part::Pull {
+    use millwright::{Closer, ReleasePart, Stands, state_line};
+    let pull = ReleasePart::Pull {
         title: "p".into(),
         stands: Stands::Open,
         draft: true,
     };
     assert_eq!(state_line(3, &pull), "3 draft-pr p");
-    let issue = Part::Issue {
+    let issue = ReleasePart::Issue {
         title: "t".into(),
         open: true,
         closer: Some(Closer {
@@ -312,7 +312,7 @@ fn a_draft_and_its_closer_read_as_drafts() {
         marks: vec![],
     };
     assert_eq!(state_line(4, &issue), "4 in-review:#50(draft) t");
-    let queued = Part::Issue {
+    let queued = ReleasePart::Issue {
         title: "q".repeat(70),
         open: true,
         closer: None,

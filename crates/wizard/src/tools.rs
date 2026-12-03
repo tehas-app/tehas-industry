@@ -410,16 +410,25 @@ pub async fn run(
     match call.name.as_str() {
         "search_memory" => match topic(args) {
             Some(topic) => {
-                let found = memory::search_with(&tools.memory_bin, &tools.project, topic).await;
+                let found = memory::search_pinned(&tools.memory_bin, &tools.project, topic).await;
                 if store.mark_searched(draft).is_err() {
                     return error(UNREAD);
                 }
-                data(
-                    found
-                        .into_iter()
-                        .map(|m| json!({"text": m.text, "similarity": m.similarity}))
-                        .collect(),
-                )
+                match found {
+                    memory::Search::Found(found) => data(
+                        found
+                            .into_iter()
+                            .map(|m| json!({"text": m.text, "similarity": m.similarity}))
+                            .collect(),
+                    ),
+                    // Memory being off is not the call's fault: the turn
+                    // goes on, and the model says so if it matters.
+                    memory::Search::Off(why) => {
+                        let mut v = data(Value::Array(Vec::new()));
+                        v["off"] = json!(why);
+                        v
+                    }
+                }
             }
             None => error(BAD_TOPIC),
         },

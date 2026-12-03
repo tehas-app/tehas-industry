@@ -801,18 +801,20 @@ async fn a_round_that_cannot_read_the_ledger_ends_the_turn() {
     let dir = testing::TestDir::new("wizard-turn-ledger-fails");
     let github = fake::start();
     let (t, _) = common::tools(&dir, &github.url);
-    // The memory bin of the first round drops the uses table, after the
-    // answer's tokens are counted. The reads of the loop's head that name
-    // uses fail from then on. The note is written to lines, which stands.
+    // The memory bin of the first round, at the pinned version, drops the
+    // uses table when it searches, after the answer's tokens are counted.
+    // The reads of the loop's head that name uses fail from then on. The
+    // note is written to lines, which stands.
     let db = dir.join("wizard.db");
     let bin = dir.join("vipune-drops-uses");
     common::write_script(
         &bin,
         &format!(
-            "#!/bin/sh\npython3 -c 'import sqlite3,sys;\
+            "#!/bin/sh\n{}\npython3 -c 'import sqlite3,sys;\
 c=sqlite3.connect(sys.argv[1],timeout=10);c.execute(\"DROP TABLE uses\");\
 c.commit();c.close()' '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"a memory\", \
 \"similarity\": 0.8}}]}}\nEOF\n",
+            common::vipune_version(&common::vipune_pin()),
             db.display()
         ),
     );
