@@ -95,7 +95,10 @@ fn put_issue(world: &World) {
         .ticket_writes(&Actor::Ours(Scope::Full), Caller::new("industry-oracle"))
         .expect("the fixture may write its own sample");
     let key = world.key(1);
-    for label in [queue::ticket::label::READY, "tehas:p-production"] {
+    for label in [
+        queue::ticket::label::READY,
+        queue::ticket::label::PRODUCTION,
+    ] {
         writes
             .mark(&key, &github_client::ports::text::mark_of(label))
             .expect("the sample's marks stand");
@@ -407,7 +410,10 @@ async fn serve(dir: &Path) -> Result<(), String> {
                                 if let Ok(mut guard) = app.write() {
                                     *guard = next;
                                 }
-                                Ok(answer(json_answer(StatusCode::OK, &json!({"ok": sample}))))
+                                Ok(answer(json_answer(
+                                    StatusCode::OK,
+                                    &json!({"ok": sample}).to_string(),
+                                )))
                             }
                             Err(e) => Ok(answer(error(StatusCode::INTERNAL_SERVER_ERROR, &e))),
                         };
@@ -518,10 +524,10 @@ fn error(code: StatusCode, why: &str) -> Response<Full<Bytes>> {
         .unwrap()
 }
 
-fn json_answer(code: StatusCode, v: &Value) -> Response<Full<Bytes>> {
+fn json_answer(code: StatusCode, body: &str) -> Response<Full<Bytes>> {
     Response::builder()
         .status(code)
         .header(hyper::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(v.to_string())))
+        .body(Full::new(Bytes::from(body.to_owned())))
         .unwrap()
 }
