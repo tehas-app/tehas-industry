@@ -18,6 +18,28 @@ async function byNav(p, check, from, label, route) {
   check("the top bar's " + label + " leads to " + route, p.route() === route);
   const on = p.d.querySelector(".shell-nav a[aria-current=page]");
   check("the top bar marks " + label, !!on && on.textContent === label);
+  if (route === "/") {
+    // The home page's panels come from a read taken every half minute, so
+    // a page still holding the server's cold note has simply not been
+    // drawn yet. Give that draw its bounded chance; if it never comes,
+    // say what the page holds rather than let the checks read a silence
+    // as a verdict. The deadline is fixed and enforced: no absence waits
+    // its way to a pass.
+    const COLD = "has not been read yet";
+    const FIRST_DRAW_MS = 80000;
+    const region = () => p.d.querySelector("#usage-body");
+    const notDrawn = () => {
+      const e = region();
+      if (!e) return true;
+      return (e.textContent || "").includes(COLD);
+    };
+    await p.until(() => !notDrawn(), FIRST_DRAW_MS);
+    const e = region();
+    const seen = e ? (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200) : "no #usage-body on the page";
+    const boot = ((p.w && p.w.__bootErrors) || []).join(" | ") || "none";
+    check("the usage panel is drawn by " + FIRST_DRAW_MS + " ms", !notDrawn());
+    if (notDrawn()) check("the usage panel still holds: " + seen + " (boot errors: " + boot + ")", false);
+  }
 }
 
 scenario("the landing page draws its panels, and Industry leads to it", async (p, check) => {
@@ -92,7 +114,7 @@ scenario("a factory's page draws its tokens and achievements, and acme-web leads
   check("its panels are Token use and Achievements", texts(p, "main h2").join(",") === "Token use,Achievements");
   check("its achievements have no tabs", !p.d.querySelector(".ach-switch"));
   await p.goto("/factory/acme-api");
-  await p.find("h1.factory-name", "acme-api");
+  check("the factory acme-api is drawn", !!(await p.find("h1.factory-name", "acme-api")));
   check("a factory with no milestones has no link to them", !p.byText(".lede a", "Milestones"));
 });
 
@@ -116,6 +138,10 @@ scenario("the releases are read only, and Releases leads to them", async (p, che
   await p.find("h1.factory-name", "Releases");
   check("it is headed acme-web · Releases", p.d.querySelector("h1.factory-name").textContent === "acme-web · Releases");
   check("it links the full view", !!p.byText("main p a", "Open the full view to plan and move work"));
+  // No presses is a fact about the page the island drew: the release
+  // progress comes from the same draw, so it must be on the page first, or
+  // a page whose island never ran would pass with nothing on it.
+  check("its releases are drawn", !!(await p.one(".ms-progress")));
   check("it has no presses", p.all("main button").length === 0);
 });
 
@@ -200,6 +226,9 @@ designed("walk: the landing page links Obeya on its own site", "Obeya is another
 scenario("walk: an empty chat says so", async (p, check) => {
   await p.goto("/chat", "empty-chat");
   await p.find(".panel.chat h2", "Millwright");
+  // The talk panel draws the stream and the waits together: its waits box
+  // must be on the page before an empty stream means an empty chat.
+  check("the talk panel is drawn", !!(await p.one(".waits-panel")));
   check("no line is drawn", p.all(".stream .msg").length === 0);
   check("nothing waits", p.d.querySelector(".waits-panel").hidden);
   // The queue island fills its lists when the queue arrives, a beat
