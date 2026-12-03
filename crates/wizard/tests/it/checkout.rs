@@ -306,6 +306,59 @@ fn the_named_names_are_the_only_ones_a_child_is_given() {
     assert_eq!(given, want);
 }
 
+#[test]
+fn the_all_purpose_proxy_reaches_a_child_in_both_cases() {
+    // #2295: git honours ALL_PROXY through curl, so a person routed only
+    // by it keeps the proxy in the wizard's children. Both cases enter
+    // when the wizard has them, as the other proxy names do; when it has
+    // neither, the child has neither; a proxy name outside the list, such
+    // as FTP_PROXY, still reaches no child.
+    let given = |held: &[(&str, &str)]| {
+        let held: std::collections::BTreeMap<String, String> = held
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let mut cmd = tokio::process::Command::new("git");
+        wizard::child_env_by(&mut cmd, |name| held.get(name).cloned());
+        cmd.as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect::<std::collections::BTreeMap<String, String>>()
+    };
+    let both = given(&[
+        ("PATH", "/usr/bin"),
+        ("ALL_PROXY", "socks5h://p1:1080"),
+        ("all_proxy", "http://p2:8080"),
+        ("FTP_PROXY", "http://p3:2121"),
+        ("ftp_proxy", "http://p4:2121"),
+    ]);
+    assert_eq!(
+        both.get("ALL_PROXY").map(String::as_str),
+        Some("socks5h://p1:1080")
+    );
+    assert_eq!(
+        both.get("all_proxy").map(String::as_str),
+        Some("http://p2:8080")
+    );
+    assert!(!both.contains_key("FTP_PROXY"), "{both:?}");
+    assert!(!both.contains_key("ftp_proxy"), "{both:?}");
+    let upper = given(&[("ALL_PROXY", "http://p1:8080")]);
+    assert_eq!(
+        upper.get("ALL_PROXY").map(String::as_str),
+        Some("http://p1:8080")
+    );
+    assert!(!upper.contains_key("all_proxy"), "{upper:?}");
+    let neither = given(&[("PATH", "/usr/bin"), ("FTP_PROXY", "http://p3:2121")]);
+    assert!(!neither.contains_key("ALL_PROXY"), "{neither:?}");
+    assert!(!neither.contains_key("all_proxy"), "{neither:?}");
+    assert!(!neither.contains_key("FTP_PROXY"), "{neither:?}");
+}
+
 #[tokio::test]
 async fn a_planted_secret_reaches_neither_child() {
     // The owner's pinning pair on #2011: a wizard environment that
