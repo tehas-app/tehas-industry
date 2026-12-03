@@ -6,8 +6,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_api::{Cycle, CycleKind, History, HistoryLines, Status};
-use queue::blocked::{self, Link, Linked, Says};
-use queue::ticket::label::READY;
+use queue::ticket::READY;
+use queue::{BlockedLink, Linked, Says};
 use tehas_ports::{
     AccountKind, Act, At, BlockerState, ChangeState, Comment, Happened, Item, Mark, Ref, State,
     TicketDigest, TicketEvent, TicketKey, TicketState, WorkItem,
@@ -305,7 +305,7 @@ pub fn park_comment(comments: &[Comment]) -> String {
 /// What the newest blocked marker in `comments` says, by the one reading of
 /// a marker (`queue::blocked`), whoever wrote it.
 fn last_marker(comments: &[Comment]) -> Says {
-    blocked::last_marker(comments.iter().map(|c| c.markers.as_slice()))
+    queue::last_marker(comments.iter().map(|c| c.markers.as_slice()))
 }
 
 /// The blockers the newest marker in `comments` names. A marker that does
@@ -335,7 +335,7 @@ fn links_of(item: &WorkItem, repo: &str) -> (Linked, bool) {
                 continue;
             }
         };
-        links.push(Link {
+        links.push(BlockedLink {
             number,
             open: Some(open),
             repo: Some(repo.to_owned()),
@@ -683,7 +683,7 @@ fn change_state(s: &ChangeState) -> &'static str {
 /// One part's line: where it is, what it waits for, and its title. `repo`
 /// is the factory's `owner/name`, and `closed` the marker's blockers that
 /// are closed or merged; one not read holds. Its "blocked by" links hold it
-/// as they hold it in the queue (`queue::blocked::links`): an open link of
+/// as they hold it in the queue (`queue::links`): an open link of
 /// `repo` is named beside the marker's blockers, and one the chain cannot
 /// name holds it all the same. A pull request, an issue of another
 /// repository and a number that does not read each say so: none of them is
@@ -730,7 +730,7 @@ pub fn part_line(name: &str, found: &Found, repo: &str, closed: &BTreeSet<u64>) 
         Vec::new()
     };
     let (links, elsewhere) = links_of(item, repo);
-    let (linked, unnamed) = blocked::links(&links, repo).split();
+    let (linked, unnamed) = queue::links(&links, repo).split();
     let link_unnamed = unnamed || elsewhere;
     let mut open: Vec<u64> = blockers
         .into_iter()

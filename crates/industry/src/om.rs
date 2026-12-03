@@ -34,7 +34,7 @@ use tehas_ports::{
 };
 
 /// The labels a field report carries, besides its priority's.
-pub use queue::ticket::industry::OM as LABEL;
+pub use queue::ticket::INDUSTRY_OM as LABEL;
 /// The longest body industry files, after the neutral pass.
 pub const BODY_CHARS: usize = 16_000;
 const FILE_MAX: u64 = 1024 * 1024;
@@ -357,7 +357,7 @@ pub async fn intake<T: Tracker>(
                 continue;
             }
         };
-        let labels = vec![LABEL.to_owned(), queue::ticket::industry::om(&d.priority)];
+        let labels = vec![LABEL.to_owned(), queue::ticket::om(&d.priority)];
         state.pending.insert(d.fingerprint.clone(), now.to_owned());
         if let Err(why) = save_state(state) {
             r.problems.push(why);

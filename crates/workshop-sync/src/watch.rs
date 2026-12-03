@@ -252,13 +252,13 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 
 /// Hands the queue rule's ranking for `f` to the factory: now, at once after
 /// every person's move, and after events and every `SYNC_EVERY` no sooner
-/// than `queue::budget::sync_wait` lets: the events and the timer share a
-/// floor of `queue::budget::SYNC_FLOOR_SECS` between syncs, since each sync
+/// than `queue::sync_wait` lets: the events and the timer share a
+/// floor of `queue::SYNC_FLOOR_SECS` between syncs, since each sync
 /// reads every open issue from GitHub's shared budget. A sync that fails
 /// changes nothing, and the tab says the queue is paused and why. The start
 /// order (`tehas order set`) is the one signal of order the factory gets
 /// (#822, #1001, #1029). For a managed factory, a sync that worked is followed by a pass over GitHub's own
-/// fields, at most once in `queue::budget::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
+/// fields, at most once in `queue::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, or GitHub cannot be reached, the log says so when it starts
 /// and when it ends, not on every sync; the loop keeps syncing.
@@ -275,7 +275,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
     let mut unsure_said = BTreeMap::new();
     let mut decisions_said: Option<String> = None;
     let mut fields_at: Option<i64> = None;
-    let mut refused = queue::fields::Refused::default();
+    let mut refused = queue::Refused::default();
     loop {
         let began = net::now();
         match queue_pass(&*app, &store, &f).await {
@@ -311,9 +311,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                 // limit is spent at the pace `queue::budget` sets. A try that
                 // failed counts too, so a refusal is not retried at once.
                 let now = net::now();
-                if f.tickets == settings::Tickets::Managed
-                    && queue::budget::may_write(fields_at, now)
-                {
+                if f.tickets == settings::Tickets::Managed && queue::may_write(fields_at, now) {
                     fields_at = Some(now);
                     match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await {
                         Ok(report) => {
@@ -354,10 +352,10 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
     tokio::pin!(timer);
     let mut evented = false;
     loop {
-        let floor = u64::try_from(queue::budget::sync_wait(
+        let floor = u64::try_from(queue::sync_wait(
             Some(began),
             net::now(),
-            queue::budget::Asked::Event,
+            queue::Asked::Event,
         ))
         .unwrap_or(0);
         tokio::select! {

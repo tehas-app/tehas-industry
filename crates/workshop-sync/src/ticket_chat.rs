@@ -21,7 +21,7 @@ use std::num::NonZeroU64;
 use std::pin::Pin;
 
 use github_client::ports::text;
-use queue::ticket::{self, Action, Hold, Said, Ticket, label};
+use queue::ticket::{self, Action, Hold, Said, Ticket};
 use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
@@ -1162,11 +1162,11 @@ fn carries(item: &WorkItem, label: &str) -> bool {
 /// Whether a done ticket shipped: the factory said so with its shipped
 /// label, or a merged pull request closed it.
 pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
-    carries(item, label::SHIPPED)
+    carries(item, ticket::SHIPPED)
         || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
 /// Whether a planning flow's label is on the ticket.
 pub fn planning_labels(item: &WorkItem) -> bool {
-    carries(item, label::PLAN) || carries(item, label::REFINE)
+    carries(item, ticket::PLAN) || carries(item, ticket::REFINE)
 }

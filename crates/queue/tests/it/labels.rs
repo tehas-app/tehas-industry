@@ -1,38 +1,37 @@
-//! The label names are tehas's: `queue::ticket::label` names each once,
+//! The label names are tehas's: `queue::ticket` names each once,
 //! and nothing else in the crates' sources spells one out. Industry's own
-//! labels, `queue::ticket::industry`, are spelled out nowhere else either.
+//! labels, named there too, are spelled out nowhere else either.
 //! The rules read marks; the adapter's tests hold each label here to the
 //! vendored table's word for its mark (github-client's `tests/it/text.rs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use queue::ticket::industry;
-use queue::ticket::label;
+use queue::ticket;
 use tehas_ports::{Act, Mark, MarkName, laws};
 
-/// Every label const of `queue::ticket::label`.
+/// Every tehas label const of `queue::ticket`.
 const ALL: [&str; 20] = [
-    label::READY,
-    label::RUNNING,
-    label::AWAITING_MERGE,
-    label::SHIPPED,
-    label::PAUSE,
-    label::NEEDS_PERSON,
-    label::QUESTION,
-    label::PLAN,
-    label::REFINE,
-    label::PLANNING,
-    label::REPLACED,
-    label::REFINED,
-    label::ESCALATED,
-    label::LEAN,
-    label::CLASSIC,
-    label::BLOCKED,
-    label::REFRESHING,
-    label::EPIC,
-    label::FINISH,
-    label::IMPROVEMENT,
+    ticket::READY,
+    ticket::RUNNING,
+    ticket::AWAITING_MERGE,
+    ticket::SHIPPED,
+    ticket::PAUSE,
+    ticket::NEEDS_PERSON,
+    ticket::QUESTION,
+    ticket::PLAN,
+    ticket::REFINE,
+    ticket::PLANNING,
+    ticket::REPLACED,
+    ticket::REFINED,
+    ticket::ESCALATED,
+    ticket::LEAN,
+    ticket::CLASSIC,
+    ticket::BLOCKED,
+    ticket::REFRESHING,
+    ticket::EPIC,
+    ticket::FINISH,
+    ticket::IMPROVEMENT,
 ];
 
 fn root() -> PathBuf {
@@ -42,32 +41,32 @@ fn root() -> PathBuf {
 #[test]
 fn industry_labels_are_project_marks() {
     for l in [
-        industry::OM,
-        industry::FROM_MILLWRIGHT,
-        industry::UNTRIAGED,
-        industry::SECURITY,
+        ticket::INDUSTRY_OM,
+        ticket::FROM_MILLWRIGHT,
+        ticket::UNTRIAGED,
+        ticket::SECURITY,
     ]
     .into_iter()
     .chain([
-        industry::om("p1").as_str(),
-        industry::component("web").as_str(),
-        industry::severity("high").as_str(),
+        ticket::om("p1").as_str(),
+        ticket::component("web").as_str(),
+        ticket::severity("high").as_str(),
     ]) {
         assert_eq!(
-            industry::mark(l),
+            ticket::mark(l),
             Mark::Project(MarkName::new(l).unwrap()),
             "{l}"
         );
     }
-    assert_eq!(industry::mark(""), Mark::Unknown);
+    assert_eq!(ticket::mark(""), Mark::Unknown);
 }
 
 #[test]
 fn derived_lists_name_only_factory_marks() {
     let marks = laws::marks::factory_marks();
-    for m in label::FLOWS
+    for m in ticket::FLOWS
         .iter()
-        .chain(&label::CYCLE)
+        .chain(&ticket::CYCLE)
         .chain(&queue::ticket::FACTORY_MARKS)
     {
         assert!(marks.contains(m), "{m:?} is not a factory mark");
@@ -76,14 +75,14 @@ fn derived_lists_name_only_factory_marks() {
 
 #[test]
 fn a_lone_blocked_starts_and_one_in_a_flow_does_not() {
-    let starts = |ms: &[Mark]| label::starts(|m| ms.contains(m));
+    let starts = |ms: &[Mark]| ticket::starts(|m| ms.contains(m));
     let ready = Mark::Act(Act::Approve);
     let blocked = Mark::Act(Act::Block);
     let plan = Mark::Act(Act::Plan);
     assert!(starts(std::slice::from_ref(&ready)));
     assert!(starts(std::slice::from_ref(&blocked)));
     assert!(starts(&[ready, blocked.clone(), plan.clone()]));
-    for f in label::FLOWS {
+    for f in ticket::FLOWS {
         assert!(!starts(&[blocked.clone(), f.clone()]), "{f:?}");
     }
     assert!(!starts(&[]));
@@ -130,7 +129,7 @@ fn no_source_spells_a_label_out() {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();
-        for l in ALL.iter().filter(|l| **l != label::EPIC) {
+        for l in ALL.iter().filter(|l| **l != ticket::EPIC) {
             let quoted = format!("\"{l}\"");
             let escaped = format!("\\\"{l}\\\"");
             if text.contains(&quoted) || text.contains(&escaped) {
@@ -140,7 +139,7 @@ fn no_source_spells_a_label_out() {
     }
     assert!(
         found.is_empty(),
-        "use queue::ticket::label:\n{}",
+        "use queue::ticket's label consts:\n{}",
         found.join("\n")
     );
 }

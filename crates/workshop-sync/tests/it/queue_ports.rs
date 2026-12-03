@@ -119,7 +119,7 @@ fn store() -> (testing::TestDir, Store) {
 }
 
 fn ready() -> Mark {
-    github_client::ports::text::mark_of(queue::ticket::label::READY)
+    github_client::ports::text::mark_of(queue::ticket::READY)
 }
 
 /// Ticket #7, approved long ago, then marked and unmarked 101 times each
@@ -152,7 +152,7 @@ async fn a_history_whose_deciding_event_is_past_the_window_keeps_the_kept_state(
     assert!(
         !github::label_events(&item)
             .iter()
-            .any(|e| e.label == queue::ticket::label::READY),
+            .any(|e| e.label == queue::ticket::READY),
         "the approval is past the window"
     );
 

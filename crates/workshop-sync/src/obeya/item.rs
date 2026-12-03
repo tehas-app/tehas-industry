@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use queue::ticket::label::NEEDS_PERSON;
+use queue::ticket::NEEDS_PERSON;
 use serde_json::{Value, json};
 use tehas_ports::{
     BlueprintNo, ChangeState, Comment, Marker, MarkerKind, MillwrightAction, WorkItem,

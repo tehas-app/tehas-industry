@@ -153,7 +153,7 @@ pub struct Held {
 /// The kind of change an issue is: its GitHub issue type, else its title's
 /// conventional-commit prefix, as the fields read it.
 pub fn sort_of(issue_type: Option<&str>, title: &str) -> Sort {
-    let t = issue_type.unwrap_or_else(|| queue::fields::type_of(title, false, &[]));
+    let t = issue_type.unwrap_or_else(|| queue::type_of(title, false, &[]));
     match t.to_ascii_lowercase().as_str() {
         "bug" => Sort::Bug,
         "task" | "chore" => Sort::Chore,
@@ -1362,10 +1362,10 @@ impl Pass<'_> {
         // A few at a time, so a project made managed with hundreds of
         // tickets in no release does not spend the App's rate limit in
         // one pass. The rest wait for a sync that read these.
-        let strays = queue::budget::first(
+        let strays = queue::first(
             release::strays_except(&view, &slots, &skip),
             |_| 1,
-            queue::budget::WRITES_PER_PASS,
+            queue::WRITES_PER_PASS,
         );
         if !strays.is_empty() {
             // Marked before the writes: one refused by the rate limit
