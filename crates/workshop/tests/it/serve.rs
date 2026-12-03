@@ -1148,6 +1148,19 @@ async fn the_boot_opens_the_door_with_the_2_0_key_alone() {
     );
 }
 
+#[tokio::test]
+async fn the_boot_opens_the_door_with_the_new_key_alone() {
+    // The third way of the three the review names: the annex's own file
+    // is the only one present. The boot must read it, fail closed
+    // without it, and open the door with it.
+    let answers = obeya_boot_door(Some("annex-new-key"), None, &["annex-new-key"]).await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the new key alone at the door: {}",
+        answers[0].1
+    );
+}
+
 /// The redirect's target and the cookies it sets, as `name=value`.
 fn sent(headers: &hyper::HeaderMap) -> (String, Vec<String>) {
     let to = headers
