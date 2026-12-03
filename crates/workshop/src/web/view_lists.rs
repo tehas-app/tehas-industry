@@ -1182,6 +1182,11 @@ mod tests {
             annex("plant-c", Some("plant-c.example.org")),
             annex("plant-d", Some("https://plant-d.example.org/path")),
         ]);
+        // A list kept under a name before is not kept past a round that
+        // cannot read its url: the refusal clears it, as a refused list
+        // does, never stale views next to the fault.
+        let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
+        kept.apply("plant-b", Ask::Read(good), NOW);
         kept.round(&asker(), Some(door), || NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
