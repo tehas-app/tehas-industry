@@ -35,7 +35,7 @@ pub const COMPATIBLE_OBEYA: &str = "v1.0.0-rc.1";
 /// (`service_containers::workshop`), which the loop does not depend on.
 pub struct WorkshopProbe<'a>(pub &'a provision::backend::Incus);
 
-impl industry_loop::liveness::Probe for WorkshopProbe<'_> {
+impl industry_loop::Probe for WorkshopProbe<'_> {
     fn state(&self) -> &str {
         service_containers::workshop::STATE
     }

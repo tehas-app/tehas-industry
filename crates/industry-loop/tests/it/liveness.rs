@@ -6,9 +6,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use factory_api::factory::Output;
-use industry_loop::liveness::{
-    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, Probe, RESTART_WINDOW, RESTARTS, Reading,
-    Restarts, Service, State, Verdict, factory_alerts, gather, parts, read_show, step, verdicts,
+use industry_loop::{
+    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, LivenessReading, Probe, RESTART_WINDOW,
+    RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show,
+    step, verdicts,
 };
 use testing::TestDir;
 
@@ -28,8 +29,8 @@ fn beat(started: i64, pass: Option<i64>, waiting: Option<i64>) -> String {
     .unwrap()
 }
 
-fn reading(services: [bool; 2], beat: String) -> Reading {
-    Reading {
+fn reading(services: [bool; 2], beat: String) -> LivenessReading {
+    LivenessReading {
         services: services
             .iter()
             .map(|s| {
@@ -48,7 +49,7 @@ fn reading(services: [bool; 2], beat: String) -> Reading {
 }
 
 /// The verdicts of one reading on its own, with no earlier reads.
-fn judge(r: &Reading, now: i64) -> Vec<Verdict> {
+fn judge(r: &LivenessReading, now: i64) -> Vec<Verdict> {
     verdicts(r, &mut Restarts::default(), now)
 }
 
@@ -237,14 +238,14 @@ fn only_the_latest_changes_are_kept() {
 fn the_state_survives_a_restart_of_the_loop() {
     let d = TestDir::new("industry-liveness");
     assert_eq!(
-        industry_loop::liveness::load(d.path()).unwrap(),
+        industry_loop::liveness_load(d.path()).unwrap(),
         State::default()
     );
     let mut state = State::default();
     let down = judge(&reading([false, true], beat(T, Some(T), None)), T);
     step(&mut state, &down, T);
     industry_loop::save_liveness(d.path(), &state).unwrap();
-    let mut again = industry_loop::liveness::load(d.path()).unwrap();
+    let mut again = industry_loop::liveness_load(d.path()).unwrap();
     assert_eq!(again, state);
     assert!(step(&mut again, &down, T + 30).is_empty(), "not said again");
 }
@@ -333,7 +334,7 @@ async fn without_workshop_nothing_is_asked() {
         answers: Vec::new(),
         asked: Mutex::new(Vec::new()),
     };
-    assert_eq!(gather(&fake, &settings(&d, false, "")).await, None);
+    assert_eq!(liveness_gather(&fake, &settings(&d, false, "")).await, None);
     assert!(fake.asked.lock().unwrap().is_empty());
 }
 
@@ -356,7 +357,7 @@ async fn the_services_and_each_factory_s_file_are_read_in_workshop_s_container()
         ],
         asked: Mutex::new(Vec::new()),
     };
-    let r = gather(&fake, &s).await.unwrap();
+    let r = liveness_gather(&fake, &s).await.unwrap();
     assert_eq!(
         r.services,
         [
@@ -412,7 +413,7 @@ async fn a_container_that_does_not_answer_fails_every_part() {
         ],
         asked: Mutex::new(Vec::new()),
     };
-    let r = gather(&fake, &s).await.unwrap();
+    let r = liveness_gather(&fake, &s).await.unwrap();
     assert_eq!(r.services.len(), 2);
     assert!(r.services.iter().all(Result::is_err), "{:?}", r.services);
     assert_eq!(
@@ -485,7 +486,7 @@ async fn without_workshop_no_line_record_is_asked_for() {
         asked: Mutex::new(Vec::new()),
     };
     assert!(
-        industry_loop::line::gather(&fake, &settings(&d, false, ""))
+        industry_loop::line_gather(&fake, &settings(&d, false, ""))
             .await
             .is_empty()
     );
@@ -503,7 +504,7 @@ async fn each_factory_s_line_record_is_read_from_workshop_s_container() {
         )],
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry_loop::line::gather(&fake, &s).await;
+    let lines = industry_loop::line_gather(&fake, &s).await;
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].factory, "acme-web");
     assert_eq!(lines[0].problem, None);
@@ -520,7 +521,7 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
         answers: Vec::new(),
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry_loop::line::gather(&missing, &s).await;
+    let lines = industry_loop::line_gather(&missing, &s).await;
     assert_eq!(lines[0].record, None);
     assert!(
         lines[0]
@@ -535,7 +536,7 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
         answers: vec![("cat ", out(0, &line_record("other", T)))],
         asked: Mutex::new(Vec::new()),
     };
-    let lines = industry_loop::line::gather(&foreign, &s).await;
+    let lines = industry_loop::line_gather(&foreign, &s).await;
     assert_eq!(lines[0].record, None);
     assert!(
         lines[0].problem.as_deref().unwrap().contains("\"other\""),
@@ -547,9 +548,9 @@ async fn a_missing_or_foreign_line_record_is_a_problem_not_a_record() {
 fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
     let d = TestDir::new("industry-line");
     let s = settings(&d, true, "MW_FACTORY=acme-web\nMW_PASS_MINUTES=5\n");
-    let record = industry_loop::line::read("acme-web", &line_record("acme-web", T)).unwrap();
+    let record = industry_loop::read("acme-web", &line_record("acme-web", T)).unwrap();
     let mut snap = industry_loop::status::snapshot(&s, &industry_loop::tick::Memory::default(), T);
-    snap.lines = vec![industry_loop::line::Line {
+    snap.lines = vec![industry_loop::Line {
         factory: "acme-web".into(),
         record: Some(record),
         problem: None,
@@ -576,7 +577,7 @@ fn the_status_shows_each_factory_s_line_and_a_stale_one_as_stale() {
 }
 
 /// A reading of the workshop's service, active, at its `NRestarts`.
-fn restarting(restarts: u32) -> Reading {
+fn restarting(restarts: u32) -> LivenessReading {
     let mut r = reading([true, true], beat(T, Some(T), None));
     r.services[0] = Ok(Service {
         active: true,
@@ -703,12 +704,12 @@ fn what_systemctl_show_prints_reads_or_fails() {
 fn a_state_of_an_older_loop_without_restarts_loads() {
     let d = TestDir::new("industry-liveness");
     std::fs::write(
-        d.path().join(industry_loop::liveness::LIVENESS),
+        d.path().join(industry_loop::LIVENESS),
         r#"{"failing": {}, "alerts": []}"#,
     )
     .unwrap();
     assert_eq!(
-        industry_loop::liveness::load(d.path()).unwrap(),
+        industry_loop::liveness_load(d.path()).unwrap(),
         State::default()
     );
 }

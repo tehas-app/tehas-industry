@@ -10,7 +10,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry_loop::usage::Group;
-use industry_loop::usage_db::{self, MAX_READ_BYTES, Store};
+use industry_loop::{MAX_READ_BYTES, Store, UsageDbReading, answer_at};
 use rusqlite::Connection;
 use serde_json::json;
 use testing::TestDir;
@@ -1176,7 +1176,7 @@ fn the_issue_rows_of_one_factory_name_no_other() {
 #[test]
 fn an_answer_of_a_state_directory_with_no_records_file_is_empty() {
     let d = dir();
-    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
+    let a = answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     assert_eq!(
         (a.behind_bytes, a.hours.len(), a.days.len(), a.unreadable),
         (0, 0, 0, 0)
@@ -1194,7 +1194,7 @@ fn an_answer_reads_the_live_file_beside_the_records() {
         r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-web","pool":"main","model":"m","requests":3}]}"#,
     )
     .unwrap();
-    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
+    let a = answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     assert_eq!(a.live_at.as_deref(), Some("2026-11-01T12:00:05Z"));
     assert_eq!(a.in_flight.unwrap()[0].requests, 3);
     assert_eq!(a.last_5m[0].input, 10);
@@ -1218,7 +1218,7 @@ fn an_answer_names_no_factory_the_caller_did_not_ask_about() {
         r#"{"at":"2026-11-01T12:00:05Z","in_flight":[{"caller":"acme-api","pool":"main","model":"m","requests":3},{"caller":"acme-web","pool":"main","model":"m","requests":1}]}"#,
     )
     .unwrap();
-    let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
+    let a = answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
     // The rows the answer is made of are the factory's, which is the setting
     // the request is about. What is in flight comes from the gateway's own
     // live file, which names the whole mesh, so it is not narrowed here: the
@@ -1263,7 +1263,7 @@ fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
     );
     // The second call adds to rows that are already there.
     for (requests, unknowns) in [(2, 1), (3, 2)] {
-        let a = usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
+        let a = answer_at(&d.join("records.jsonl"), now(), "acme-web").unwrap();
         let flow = &a.last_5m[0];
         let want = (requests, unknowns, 10);
         assert_eq!((flow.requests, flow.unknown, flow.input), want);
@@ -1277,8 +1277,7 @@ fn a_request_with_unknown_usage_stays_apart_through_the_whole_call() {
 #[test]
 fn a_missing_state_directory_is_a_failure() {
     let d = dir();
-    let e =
-        usage_db::answer_at(&d.path().join("gone/records.jsonl"), now(), "acme-web").unwrap_err();
+    let e = answer_at(&d.path().join("gone/records.jsonl"), now(), "acme-web").unwrap_err();
     assert!(e.contains("gone"), "{e}");
     assert!(
         !d.path().join("gone").exists(),
@@ -1290,7 +1289,7 @@ fn a_missing_state_directory_is_a_failure() {
 fn a_records_path_that_is_a_directory_is_a_failure() {
     let d = dir();
     std::fs::create_dir(d.join("records.jsonl")).unwrap();
-    assert!(usage_db::answer_at(&d.join("records.jsonl"), now(), "acme-web").is_err());
+    assert!(answer_at(&d.join("records.jsonl"), now(), "acme-web").is_err());
 }
 
 /// A line of its own time, as each of the gateway's is: `input` sets it
@@ -1303,7 +1302,7 @@ fn unique(input: u64) -> String {
     )
 }
 
-fn catch_up(d: &TestDir) -> usage_db::Reading {
+fn catch_up(d: &TestDir) -> UsageDbReading {
     Store::open(&d.join("usage.db"))
         .unwrap()
         .catch_up(&d.join("records.jsonl"), MAX_READ_BYTES, now())
