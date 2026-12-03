@@ -454,6 +454,8 @@ fn punctuation_straight_after_an_expansion_is_no_word_of_the_file() {
         "NOTE='{\"apiKey\":\"${TEHAS_X}\"}'",
         "NOTE=\"Bearer ${TEHAS_X}\";",
         "NOTE=\"--password ${TEHAS_X}/path\"",
+        "TEHAS_URL=\"https://user:${TEHAS_PASS}@db1.example.com:8080/v1/path\"",
+        "TEHAS_URL=\"https://${TEHAS_USER}:${TEHAS_PASS}@localhost:5432/main_db\"",
     ];
     let mut refused = Vec::new();
     for line in lines {
@@ -469,6 +471,71 @@ fn punctuation_straight_after_an_expansion_is_no_word_of_the_file() {
         }
     }
     assert_eq!(refused, Vec::<String>::new());
+}
+
+#[test]
+fn a_word_glued_after_punctuation_past_an_expansion_counts() {
+    // A host, a port or a path word after `@`, `:` or `/` is an address's,
+    // written in lower case. A word with a capital, or a long mix of letters
+    // and digits, is the file's own, so the span counts.
+    for line in [
+        "NOTE=\"--password ${TEHAS_X}@MadeUpPassw0rd\"",
+        "NOTE=\"--password ${TEHAS_X}:MadeUpPassw0rd\"",
+        "NOTE=\"--password ${TEHAS_X}/MadeUpPassw0rd\"",
+        "NOTE=\"--password ${TEHAS_X}@host/MadeUpPassw0rd\"",
+        "NOTE=\"--password ${TEHAS_X}:madeuppassw0rd\"",
+        "NOTE=\"--password $TEHAS_X@MadeUpPassw0rd\"",
+    ] {
+        let secret = line.rsplit(['@', ':', '/']).next().unwrap();
+        refused_at(line, "NOTE", secret.trim_end_matches('"'));
+    }
+}
+
+#[test]
+fn a_key_written_twice_in_json_is_checked_at_each_value() {
+    // serde_json keeps a key's last value, and the file is committed as
+    // written, so each value it was given is read.
+    let token = token();
+    let cases = [
+        (
+            "factories/acme-web/settings.json",
+            format!(r#"{{"theme":"dark","note":"{token}","note":"x"}}"#),
+            "note",
+        ),
+        (
+            "factories/acme-web/settings.json",
+            format!(r#"{{"notes":{{"a":["{token}"],"a":[]}}}}"#),
+            "notes.a[0]",
+        ),
+        (
+            "models.json",
+            format!(
+                r#"{{"providers":{{"local":{{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN","name":"{token}","name":"x"}}}}}}"#
+            ),
+            "providers.local.name",
+        ),
+        (
+            "factories/acme-web/models.json",
+            format!(r#"{{"x":{{"y":"{token}"}},"x":{{}},"providers":{{}}}}"#),
+            "x.y",
+        ),
+    ];
+    for (file, text, place) in cases {
+        let repo = Repo::new();
+        repo.write(file, &text);
+        let problems = repo.problems();
+        let says = format!(
+            "{file}: {place} holds what looks like a secret (GithubToken); secrets go in industry's secrets, never in the repository"
+        );
+        assert!(
+            problems.contains(&says),
+            "{says:?} not in {problems:#?} for {text:?}"
+        );
+        assert!(
+            problems.iter().all(|p| !p.contains(&token)),
+            "the value is printed in {problems:#?}"
+        );
+    }
 }
 
 #[test]
