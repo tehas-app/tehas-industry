@@ -51,10 +51,9 @@ fn index(token: &str) -> Option<usize> {
     token.parse::<usize>().ok()
 }
 
-/// The value a pointer names, if the data has it. The reader sets and
-/// removes through pointers and reads through the datum's own keys, so
-/// the lookup stands with the tests until a consumer asks for it.
-#[cfg(test)]
+/// The value a pointer names, if the data has it: the reader sets and
+/// removes through pointers, and the renderer reads the bound words
+/// through them.
 pub(crate) fn lookup<'a>(data: &'a Json, pointer: &str) -> Option<&'a Json> {
     let mut current = data;
     for token in tokens(pointer)? {
