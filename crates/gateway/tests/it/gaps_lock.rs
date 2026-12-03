@@ -11,9 +11,7 @@ fn dir(name: &str) -> testing::TestDir {
 }
 
 fn utc(s: &str) -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339(s)
-        .unwrap()
-        .with_timezone(&Utc)
+    DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
 
 /// A gap opened and closed with four records lost, waiting for a person
@@ -32,7 +30,11 @@ fn a_gaps_file_with_no_lock_file_reads() {
     let d = dir("gaps-lock-absent-read");
     let records = d.join("records.jsonl");
     let gaps = d.join("gaps.jsonl");
-    std::fs::write(&gaps, waiting_gap("2026-11-03T07:00:00Z", "2026-11-03T08:00:00Z")).unwrap();
+    std::fs::write(
+        &gaps,
+        waiting_gap("2026-11-03T07:00:00Z", "2026-11-03T08:00:00Z"),
+    )
+    .unwrap();
     let kept = gateway::records::read_gaps(&records)
         .unwrap()
         .expect("the file is there: it reads");
@@ -55,7 +57,11 @@ fn a_gap_in_a_gaps_file_with_no_lock_file_reconciles() {
     let d = dir("gaps-lock-absent-reconcile");
     let records = d.join("records.jsonl");
     let gaps = d.join("gaps.jsonl");
-    std::fs::write(&gaps, waiting_gap("2026-11-03T07:00:00Z", "2026-11-03T08:00:00Z")).unwrap();
+    std::fs::write(
+        &gaps,
+        waiting_gap("2026-11-03T07:00:00Z", "2026-11-03T08:00:00Z"),
+    )
+    .unwrap();
     let gap = gateway::records::reconcile(
         &records,
         utc("2026-11-03T07:00:00Z"),
