@@ -332,7 +332,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   writes its records again;
                   1 for a gaps file that cannot be read or written, or is
                   missing where the loop holds the gap, or whose lock
-                  (gaps.jsonl.lock) another held for over 2 s
+                  (gaps.jsonl.lock, made by the gateway alone) another held
+                  for over 2 s
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is

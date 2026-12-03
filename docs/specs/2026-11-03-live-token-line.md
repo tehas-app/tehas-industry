@@ -77,12 +77,18 @@ bound. A gap closed with none lost holds nothing: every record was written
 in the end. Each event is a line of `gaps.jsonl` beside the records,
 written whole in one write and synced. Every read and append holds the
 lock file `gaps.jsonl.lock` beside it (0600), shared to read and alone to
-append, tried for at most 2 seconds (`LOCK_WAIT`): a lock not won is a
-failure, never a wait without end. The gateway makes both files before it
+append. Only the gateway makes the lock file; every other reader opens it
+read only and never makes it: with no lock file there is nothing to hold,
+and the file reads and writes as it stands, so none, root among them,
+leaves one the gateway cannot open. The loop and `usage reconcile` try it for at most 2 seconds
+(`LOCK_WAIT`); the gateway, whose writer runs among its requests, tries it
+once and tries again at its next tend, every 5 seconds. A lock not won is
+a failure, never a wait without end. The gateway makes both files before it
 listens and does not start when it cannot (exit 78), so a gap only
 appends. A line cut off, as by a crash mid-write, is ended before the next
 line, and does not read. The gateway reads the file when it starts, and
-closes a gap left open with `"stopped":true`: what it lost after its last
+closes a gap left open with `"stopped":true` (and, while it runs, any gap
+open in the file that it did not open itself, as a person's mend): what it lost after its last
 line is not known, so it waits for a person whatever its `lost`. A file
 that does not read there, or whose lock is not won, is said, and read
 again each 5 seconds until it does; nothing is appended to it meanwhile.

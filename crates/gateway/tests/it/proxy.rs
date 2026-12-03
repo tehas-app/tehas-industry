@@ -2562,6 +2562,8 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
         ),
     )
     .unwrap();
+    // The lock file, as the gateway makes it when it starts.
+    gateway::records::prepare_gaps(&path).unwrap();
     let gap = gateway::records::reconcile(
         &path,
         utc(from),
@@ -2601,6 +2603,7 @@ fn two_reconciles_of_one_gap_at_once_count_one() {
             ),
         )
         .unwrap();
+        gateway::records::prepare_gaps(&path).unwrap();
         let start = std::sync::Arc::new(std::sync::Barrier::new(4));
         let runs: Vec<_> = (0..4u64)
             .map(|k| {
@@ -2679,6 +2682,46 @@ async fn a_held_gaps_lock_opens_the_gap_within_the_bound() {
     writer.await.unwrap();
 }
 
+/// Wait, within a bound, until `done` holds.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A gap line not written because the gaps lock was held waits in memory,
+/// and a later try writes it once the lock is let go (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_line_that_missed_the_lock_is_written_at_the_next_tend() {
+    let dir = records_dir("gaps-lock-append");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    // The records cannot open, so the writer tries again each 50 ms: once
+    // it has, its start has read the gaps file.
+    caught_up_with(&mut caught_up, 1).await;
+    let held = hold_gaps_lock(&path);
+    tx.send(a_record()).unwrap();
+    until(|| !watch.get().gaps.is_empty()).await;
+    assert_eq!(watch.get().gaps.len(), 1, "{:?}", watch.get());
+    assert!(gap_events(&path).is_empty(), "written past the lock");
+
+    drop(held);
+    std::fs::remove_dir(&path).unwrap();
+    until(|| gap_events(&path).len() == 2).await;
+    assert_eq!(gap_events(&path), ["opened", "closed"]);
+    drop(tx);
+    writer.await.unwrap();
+}
+
 /// The health names when the writer started and how many lines of
 /// `gaps.jsonl` it has noted and not yet written, so the loop can tell a
 /// gateway that wrote every gap line from one that started since (#2211).
@@ -2729,6 +2772,182 @@ async fn the_health_names_the_start_and_the_gap_lines_not_yet_written() {
     assert_eq!(last.get("unsaved"), None, "{last}");
     assert_eq!(last["started"].as_str(), started.as_deref(), "{last}");
     assert_eq!(gap_events(&path), ["opened", "closed"]);
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// The writer runs on the gateway's async runtime: a held gaps lock never
+/// makes it wait. A gap line that misses the lock waits for the next try,
+/// and the records go on being handled at once (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_gaps_lock_does_not_slow_the_writer() {
+    let dir = records_dir("gaps-lock-no-wait");
+    let path = dir.join("records.jsonl");
+    std::fs::create_dir(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    caught_up_with(&mut caught_up, 1).await;
+    let _held = hold_gaps_lock(&path);
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        tx.send(a_record()).unwrap();
+    }
+    until(|| watch.get().held == 3).await;
+    let took = start.elapsed();
+    assert_eq!(watch.get().held, 3, "{:?}", watch.get());
+    assert!(
+        took < Duration::from_millis(1000),
+        "the writer waited on the lock: {took:?}"
+    );
+    drop(tx);
+    writer.await.unwrap();
+}
+
+/// Only the gateway makes the gaps lock file, when it starts. A reader or a
+/// reconcile, as root perhaps, never does: a lock file it made could be
+/// one the gateway cannot open. With none, both go on: the first gap
+/// reconciles, the second keeps waiting, and the reconcile is written with
+/// no lock file made (#2211).
+#[test]
+fn a_read_or_a_reconcile_of_the_gaps_makes_no_lock_file() {
+    let dir = records_dir("gaps-no-lock-made");
+    let path = dir.join("records.jsonl");
+    let gaps = path.with_file_name("gaps.jsonl");
+    let lock = path.with_file_name("gaps.jsonl.lock");
+    let from = "2026-11-03T10:00:00Z";
+    let lines = format!(
+        "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n\
+         {{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":2}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:40:00Z\",\"lost\":3}}\n"
+    );
+    std::fs::write(&gaps, &lines).unwrap();
+
+    let read = gateway::records::read_gaps(&path);
+    assert!(!lock.exists(), "a read made the lock file: {read:?}");
+    let done = gateway::records::reconcile(
+        &path,
+        utc(from),
+        10,
+        "ann",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+        None,
+    );
+    assert!(!lock.exists(), "a reconcile made the lock file: {done:?}");
+    let first = gateway::records::Gap {
+        from: from.to_owned(),
+        to: Some("2026-11-03T10:20:00Z".to_owned()),
+        lost: 4,
+        stopped: false,
+    };
+    let second = gateway::records::Gap {
+        from: from.to_owned(),
+        to: Some("2026-11-03T10:40:00Z".to_owned()),
+        lost: 3,
+        stopped: false,
+    };
+    assert_eq!(
+        done,
+        Ok(first.clone()),
+        "an absent lock file stops no reconcile"
+    );
+    assert_eq!(
+        gateway::records::read_gaps(&path)
+            .unwrap()
+            .unwrap_or_default(),
+        vec![(first, Some(10)), (second, None)],
+        "the first gap is reconciled and the second keeps waiting"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&gaps).unwrap(),
+        format!(
+            "{lines}{{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\
+             \"by\":\"ann\",\"at\":\"2026-11-04T09:00:00Z\"}}\n"
+        ),
+        "both gaps' lines and the one reconcile, written whole"
+    );
+    assert!(!lock.exists(), "the absent lock file was never made");
+
+    // With the lock file the gateway made, both work.
+    gateway::records::prepare_gaps(&path).unwrap();
+    assert_eq!(
+        gateway::records::read_gaps(&path)
+            .unwrap()
+            .unwrap_or_default()
+            .len(),
+        2
+    );
+    gateway::records::reconcile(
+        &path,
+        utc(from),
+        10,
+        "ann",
+        utc("2026-11-04T09:00:00Z"),
+        &[],
+        None,
+    )
+    .unwrap();
+}
+
+/// A gap a person writes into `gaps.jsonl` open while the gateway runs, as
+/// in a mend, is not the writer's: it is closed as stopped, as a start
+/// closes one, and waits to be reconciled. The writer's next record written
+/// does not close it with nothing lost (#2211).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_opened_in_the_file_while_the_gateway_runs_is_closed_as_stopped() {
+    use std::io::Write as _;
+    let dir = records_dir("gaps-mended-open");
+    let path = dir.join("records.jsonl");
+    let gaps = path.with_file_name("gaps.jsonl");
+    let (waiting, mended) = ("2026-11-03T09:00:00Z", "2026-11-03T10:00:00Z");
+    // A gap waiting keeps the writer reading the file each try.
+    std::fs::write(
+        &gaps,
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{waiting}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{waiting}\",\"to\":\"2026-11-03T09:20:00Z\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    gateway::records::prepare_gaps(&path).unwrap();
+    let (tx, _said, mut caught_up, watch, writer) = a_watched_writer(
+        &path,
+        gateway::records::ROTATE_BYTES,
+        Duration::from_secs(3600),
+        Duration::from_millis(50),
+    );
+    tx.send(a_record()).unwrap();
+    caught_up_with(&mut caught_up, 1).await;
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&gaps)
+        .unwrap()
+        .write_all(
+            format!("{{\"event\":\"opened\",\"from\":\"{mended}\",\"lost\":0}}\n").as_bytes(),
+        )
+        .unwrap();
+    until(|| watch.get().gaps.iter().any(|g| g.from == mended)).await;
+    tx.send(a_record()).unwrap();
+    until(|| {
+        watch
+            .get()
+            .gaps
+            .iter()
+            .any(|g| g.from == mended && g.to.is_some())
+    })
+    .await;
+    let health = watch.get();
+    let gap = health.gaps.iter().find(|g| g.from == mended);
+    assert!(
+        gap.is_some_and(|g| g.to.is_some() && g.stopped),
+        "closed as stopped, still waiting: {health:?}"
+    );
     drop(tx);
     writer.await.unwrap();
 }

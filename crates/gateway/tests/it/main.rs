@@ -4,6 +4,7 @@
 
 mod binary;
 mod config;
+mod gaps_lock;
 mod live;
 mod proxy;
 mod samples;
