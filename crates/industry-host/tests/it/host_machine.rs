@@ -2,8 +2,8 @@
 //! second run finds it done.
 
 use crate::common::{line, unless};
-use industry_host::machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use industry_host::preflight::{Fix, Report};
+use industry_host::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
 use provision::layout::Layout;
 use std::path::Path;
 

@@ -10,8 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use industry_host::skill_repos::{
-    Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
+use industry_host::{
+    Fetched, clashes, fetch, installed, pending, resolve,
+    skill_repos_install_steps as install_steps, skills_dir, skills_in,
 };
 use provision::backend::Output;
 use provision::create::Runner;

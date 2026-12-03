@@ -11,7 +11,7 @@ use industry::check_project;
 use industry::host::cli::{
     factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
 };
-use industry_host::ops::Op;
+use industry_host::Op;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;

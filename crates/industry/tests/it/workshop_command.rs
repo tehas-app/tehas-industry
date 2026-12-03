@@ -76,7 +76,7 @@ fn the_concierges_commands_are_unknown_commands() {
 }
 
 /// main.rs reads the host's record of the skills repositories,
-/// `host::skill_repos::installed`, and gives it to the workshop's container:
+/// `industry_host::installed`, and gives it to the workshop's container:
 /// service-containers reads no host record of its own (I7 step 13), so a
 /// create without it would install no skill from another repository.
 #[test]
@@ -88,7 +88,7 @@ fn main_gives_the_workshop_the_hosts_skills_record() {
     let end = at + 1 + main[at + 1..].find("\nfn ").unwrap();
     let body = &main[at..end];
     let read = body
-        .find("industry_host::skill_repos::installed(skills)")
+        .find("industry_host::installed(skills)")
         .expect("workshop_create reads the host's skills record");
     let given = body
         .find("installed: &installed")
