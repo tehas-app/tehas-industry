@@ -897,6 +897,8 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
          {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n",
     )
     .unwrap();
+    // The lock file, as the gateway makes it when it starts.
+    gateway::records::prepare_gaps(&records).unwrap();
     let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
     for (from, tokens) in [
         ("2026-09-20T10:00:00Z", 900),
@@ -926,6 +928,7 @@ fn the_gaps_file_holds_the_budgets_with_no_live_json() {
     let gaps = d.join("gaps.jsonl");
     let spent = |text: &str| {
         std::fs::write(&gaps, text).unwrap();
+        gateway::records::prepare_gaps(&records).unwrap();
         usage_db::spending(&records, now(), &mut Vec::new())
     };
 
