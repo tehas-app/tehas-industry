@@ -84,11 +84,15 @@ export function start(o) {
   globalThis.confirm = () => true;
   globalThis.alert = () => {};
   // The landing and the milestones poll on their own clocks; the page
-  // keeps every handle so it can stop them all when the driver closes it.
+  // keeps the handles created while an island boot is in flight, so it can
+  // stop them when the driver closes it. Only those: the oracle paces its
+  // own waits with setTimeout on this same global, and a stopPage that
+  // cleared one of those timers would end the wait that was in flight.
   const real = { setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
+  let booting = false;
   const track = (set) => (f, ms, ...a) => {
     const t = set(f, ms, ...a);
-    timers.add(t);
+    if (booting) timers.add(t);
     return t;
   };
   globalThis.setInterval = track(real.setInterval);
@@ -125,17 +129,22 @@ export function start(o) {
 
   /** Boot the islands the served document asks for, as its script tags would. */
   async function boot() {
-    const app = doc.querySelector("#app");
-    if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
-      // chat.js boots itself on this mark, reading `fetch`, storage, the
-      // location and the clocks from the window: hand it those first.
-      w.sessionStorage || (w.sessionStorage = memoryStore());
-      loaded.add("chat.js");
-      await import(ASSETS + "chat.js" + "?boot=" + bootNo);
+    booting = true;
+    try {
+      const app = doc.querySelector("#app");
+      if (app && app.hasAttribute("data-start") && !loaded.has("chat.js")) {
+        // chat.js boots itself on this mark, reading `fetch`, storage, the
+        // location and the clocks from the window: hand it those first.
+        w.sessionStorage || (w.sessionStorage = memoryStore());
+        loaded.add("chat.js");
+        await import(ASSETS + "chat.js" + "?boot=" + bootNo);
+      }
+      if (has("#ticket[data-factory]")) await once("ticket.js");
+      if (has("main.milestones")) await once("milestones.js");
+      else if (has("#usage")) await once("landing.js");
+    } finally {
+      booting = false;
     }
-    if (has("#ticket[data-factory]")) await once("ticket.js");
-    if (has("main.milestones")) await once("milestones.js");
-    else if (has("#usage")) await once("landing.js");
   }
 
   /** A document, whole, from the server's answer for `url`. */
