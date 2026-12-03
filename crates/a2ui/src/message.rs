@@ -220,8 +220,10 @@ pub struct CreateSurface {
     pub(crate) metadata: Option<Metadata>,
 }
 
-/// A new component list for an existing surface. The list replaces the
-/// one the surface had.
+/// A new component list for an existing surface. The lists of a stream
+/// build one tree: a list adds its components and takes the ones it
+/// names under their ids, and the copied protocol asks the root of the
+/// lists of a stream, not of every message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateComponents {
     pub(crate) surface_id: String,
