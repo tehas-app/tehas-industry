@@ -2035,6 +2035,7 @@ fn workshop_loads() {
     assert_eq!(
         s.workshop,
         Some(settings::Workshop {
+            annexes: Vec::new(),
             listen: "0.0.0.0:8490".parse().unwrap(),
             factories: vec!["acme-web".to_owned()],
             pass_minutes: 10,
@@ -6361,5 +6362,187 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     assert_eq!(
         settings::view::push::acting_app_id(&s, &f),
         Err(settings::NO_GITHUB.to_owned())
+    );
+}
+
+// --- The annex registry: [annex.<name>] in industry.toml (#2155, #2260) -----
+
+/// `industry.toml` with `[annex.obeya]` at `url` plus `extra`, and a key
+/// file ready for a pin that names it.
+fn annex_repo(url: &str, extra: &str) -> Repo {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.obeya]\nurl = \"{url}\"\n{extra}"),
+    );
+    repo
+}
+
+#[test]
+fn the_registry_reads_a_full_annex() {
+    let repo = Repo::new();
+    repo.write(
+        "obeya.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}\n[annex.obeya]\nurl = \"https://obeya.acme.test:8443\"\n\
+             grants = [\"person\", \"tickets.read\"]\n\
+             [annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n\
+             [annex.obeya.limits]\nmessages_per_10_minutes = 40\n"
+        ),
+    );
+    let a = repo
+        .load()
+        .expect("the entry is well formed")
+        .annex("obeya")
+        .expect("the annex is registered")
+        .clone();
+    assert_eq!(a.url, "https://obeya.acme.test:8443");
+    assert_eq!(a.grants, ["person", "tickets.read"]);
+    let r = a.release.expect("the pin is there");
+    assert_eq!((r.tag.as_str(), r.key.as_str()), ("v1.2.3", "obeya.pub"));
+    assert_eq!(a.limits.messages_per_10_minutes, 40);
+    assert_eq!(a.limits.tokens_per_person_per_day, 2_000_000);
+}
+
+#[test]
+fn an_annex_needs_only_its_url() {
+    let s = annex_repo("https://obeya.acme.test", "")
+        .load()
+        .expect("the url is enough");
+    let a = s.annex("obeya").expect("the annex is registered");
+    assert!(a.grants.is_empty(), "grants are empty unless written");
+    assert!(
+        a.release.is_none(),
+        "industry does not run the annex by default"
+    );
+    assert_eq!(a.limits, settings::view::annex::Limits::default());
+}
+
+#[test]
+fn a_factorys_own_annexes_win() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &text.replace(
+            "pool = \"main\"\n",
+            "pool = \"main\"\nannexes = [\"obeya\"]\n",
+        ),
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!("{text}\n[annex.obeya]\nurl = \"https://obeya.acme.test\"\n"),
+    );
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nannexes = []\n"),
+    );
+    let s = repo.load().expect("both lists are well formed");
+    assert_eq!(s.annexes_on("acme-web"), ["obeya"], "industry's list");
+    assert!(
+        s.annexes_on("acme-api").is_empty(),
+        "the factory's own empty list wins"
+    );
+}
+
+#[test]
+fn annexes_default_to_nothing() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().expect("no annex is a good default");
+    assert!(s.annexes_on("acme-web").is_empty());
+    assert!(s.annex("obeya").is_none());
+}
+
+#[test]
+fn an_annex_must_be_one_industry_knows() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.yokoten]\nurl = \"https://yokoten.acme.test\"\n"),
+    );
+    refused(&repo, "annex yokoten is not an annex industry knows");
+}
+
+#[test]
+fn an_annex_name_may_not_be_industrys_own() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.gateway]\nurl = \"https://gateway.acme.test\"\n"),
+    );
+    refused(&repo, "gateway.<domain> is industry's own name");
+}
+
+#[test]
+fn an_annex_name_must_be_kebab_case() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.Obeya]\nurl = \"https://obeya.acme.test\"\n"),
+    );
+    refused(
+        &repo,
+        "annex \"Obeya\" is not a name (lowercase letters, digits and -)",
+    );
+}
+
+#[test]
+fn an_annex_url_must_be_an_origin() {
+    refused(
+        &annex_repo("obeya.acme.test", ""),
+        "annex \"obeya\" url \"obeya.acme.test\" is not an origin",
+    );
+}
+
+#[test]
+fn an_unknown_grant_is_refused() {
+    refused(
+        &annex_repo("https://obeya.acme.test", "grants = [\"factories.read\"]\n"),
+        "annex \"obeya\" grant \"factories.read\" is not one an annex may hold",
+    );
+}
+
+#[test]
+fn an_annex_on_a_list_must_be_registered() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}annexes = [\"obeya\"]\n"));
+    refused(
+        &repo,
+        "annex \"obeya\" is listed for factories with no [annex.obeya] to register it",
+    );
+}
+
+#[test]
+fn a_bad_annex_release_is_refused() {
+    refused(
+        &annex_repo(
+            "https://obeya.acme.test",
+            "[annex.obeya.release]\ntag = \"latest\"\nkey = \"obeya.pub\"\n",
+        ),
+        "annex \"obeya\" release tag \"latest\" is not a release tag",
+    );
+    let repo = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"../obeya.pub\"\n",
+    );
+    repo.write("obeya.pub", "there\n");
+    refused(
+        &repo,
+        "annex \"obeya\" release key \"../obeya.pub\" is not a path inside the settings repository",
+    );
+    refused(
+        &annex_repo(
+            "https://obeya.acme.test",
+            "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n",
+        ),
+        "annex \"obeya\" release key \"obeya.pub\" is not a file in the settings repository",
     );
 }
