@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -2814,6 +2815,84 @@ async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
 /// press so a repeat is not posted twice.
 fn asked_with_key(text: &str, key: &str) -> Value {
     json!({"text": text, "answers_ask": true, "key": key})
+}
+
+/// How many comments of `text` jules's presses have put on ticket 431.
+fn note_posts(r: &Rig, text: &str) -> usize {
+    r.tracker
+        .writes()
+        .iter()
+        .filter(|(n, w, l)| *n == 431 && w.comment == text && l == "jules")
+        .count()
+}
+
+/// A press GitHub answered nothing has left a cut: its note is at GitHub
+/// and its end is not. One repeat is finishing that cut; a second repeat
+/// of the same key must not become a fresh press of the same comment once
+/// the cut is taken. The read that lets the second repeat through is the
+/// read it acts on, and the cut is taken once.
+#[tokio::test]
+async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The first press: GitHub posted the note and its answer was lost.
+    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::github_shaped::Loss::Posted);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_ne!(status, 200, "the press with no answer: {body}");
+    assert!(
+        r.store.cut(FACTORY, 431, "jules").unwrap().is_some(),
+        "the press left a cut"
+    );
+    assert_eq!(note_posts(&r, "One word."), 1, "the note is at GitHub once");
+    // Another repeat takes the cut and is finishing it while this press
+    // stands between its two reads: the cut is gone when it comes to act.
+    let fired = Arc::new(AtomicUsize::new(0));
+    let f = Arc::clone(&fired);
+    let person = r.tracker.person.clone();
+    let p = person.clone();
+    let store = Arc::clone(&r.store);
+    person.after_read(move || {
+        if f.fetch_add(1, Ordering::SeqCst) == 0 {
+            let s = Arc::clone(&store);
+            p.after_read(move || {
+                s.clear_cut(FACTORY, 431, "jules").unwrap();
+            });
+        }
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the repeat whose cut was taken: {body}");
+    assert_eq!(body["error"], workshop::web::CUT_TAKEN, "{body}");
+    assert_eq!(
+        note_posts(&r, "One word."),
+        1,
+        "the comment went out once: {:?}",
+        r.tracker.writes()
+    );
+    // A further repeat posts nothing more either.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the next repeat: {body}");
+    assert_eq!(note_posts(&r, "One word."), 1);
 }
 
 #[tokio::test]

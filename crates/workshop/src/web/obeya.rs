@@ -1444,7 +1444,7 @@ impl App {
             return self.obeya_ticket_saying(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
-            .press_on(t, setup, number, person, &action, None, |_| Ok(()))
+            .press_on(t, setup, number, person, &action, None, None, |_| Ok(()))
             .await
         {
             return *r;
@@ -1561,6 +1561,11 @@ impl App {
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
+        // The cut the press was let through on, where the key route read
+        // it: the press below acts on this read rather than making a
+        // second one of the same cut. None lets the press read it itself,
+        // as the pages' press does.
+        let mut gate_cut: Option<Option<ticket_chat::Cut>> = None;
         if let Some(key) = &key {
             let login = person.login.as_str();
             // The row is asked first, as a peek that writes nothing: a
@@ -1593,11 +1598,13 @@ impl App {
             }
             // The cut is read once: a press GitHub took part of finishes
             // its own ending and the state is not asked of it, and the
-            // Pending answer below is decided by this same cut.
+            // Pending answer below is decided by this same cut. The press
+            // below acts on this read, never a second one.
             let cut = match self.cut_of(f, number, login, &action) {
                 Ok(c) => c,
                 Err(r) => return *r,
             };
+            gate_cut = Some(cut.clone());
             if cut.is_none()
                 && let Err(r) = self.state_refusal(f, number, setup, &issue, &action, login)
             {
@@ -1633,7 +1640,7 @@ impl App {
             _ => Ok(()),
         };
         match self
-            .press_on(t, setup, number, person, &action, None, guard)
+            .press_on(t, setup, number, person, &action, None, gate_cut, guard)
             .await
         {
             Ok(url) => {

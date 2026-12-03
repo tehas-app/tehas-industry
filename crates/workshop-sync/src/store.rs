@@ -1002,6 +1002,30 @@ impl Store {
             .map_err(sqlerr)
     }
 
+    /// Takes `login`'s cut press of `issue`, the one kept since `at`, from
+    /// the store: true when this call removed it and false when there was
+    /// none to take, so one press of the several waiting on it is the one
+    /// that finishes it. The one DELETE matches the row by its press's
+    /// beginning, so a cut kept by a later press is not this one's.
+    pub fn take_cut(
+        &self,
+        factory: &str,
+        issue: u64,
+        login: &str,
+        at: i64,
+    ) -> Result<bool, String> {
+        let gone = self
+            .db()
+            .execute(
+                "DELETE FROM cut_presses
+                 WHERE factory = ?1 AND issue = ?2 AND login = ?3
+                   AND json_extract(cut, '$.at') = ?4",
+                params![factory, issue_key(issue)?, login.to_ascii_lowercase(), at],
+            )
+            .map_err(sqlerr)?;
+        Ok(gone == 1)
+    }
+
     /// Claims `key` as `login`'s Obeya comment key on `factory`'s `issue`
     /// at `now`: [`CommentKey::Claimed`] when this call inserted the row or
     /// took over one whose press ended without a url past
