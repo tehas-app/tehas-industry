@@ -456,7 +456,7 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
     .unwrap();
     let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
     let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
-    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at).unwrap();
+    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at, &[], None).unwrap();
     live("");
     let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
     assert!(!held(&log), "1 + 998 is under 1000: {log:?}");
@@ -468,6 +468,523 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
     std::io::Write::write_all(&mut more, record(&today(T), "spent", 1).as_bytes()).unwrap();
     let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
     assert!(held(&log), "2 + 998 is the budget: {log:?}");
+}
+
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost
+/// `lost` records, as the gateway writes them.
+fn gap_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":{lost}}}\n"
+    )
+}
+
+/// Whether the last turn held `name` at its token budget.
+fn budget_held(m: &Memory, name: &str) -> bool {
+    m.allowed
+        .get(name)
+        .is_some_and(|a| a.why == decision::Why::BudgetSpent)
+}
+
+/// A gap waiting to be reconciled that the loop has seen holds the budgets
+/// after `gaps.jsonl` is deleted: the loop keeps it in its own state until
+/// the file shows it reconciled (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_holds_after_the_gaps_file_is_deleted() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(
+        budget_held(&m, "spent"),
+        "a deleted file lets nothing go: {log:?}"
+    );
+}
+
+/// The gaps the loop has seen are saved with its state, so they hold after
+/// the loop restarts with the gaps file gone (#2211).
+#[tokio::test]
+async fn the_gaps_the_loop_saw_outlast_its_restart() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let state = dir();
+    industry_loop::save(&state, &m.saved).unwrap();
+    let mut m = Memory::default();
+    m.saved = industry_loop::load(&state).unwrap();
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A gap the loop keeps is let go once the file shows it reconciled, and
+/// its tokens count (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_lifts_once_it_is_reconciled() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    let lines = gap_lines(&today(T - 7200), &today(T - 3600), 4);
+    std::fs::write(&gaps, &lines).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    std::fs::remove_file(&gaps).unwrap();
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+    assert_eq!(m.saved.gaps.len(), 1, "{:?}", m.saved.gaps);
+
+    std::fs::write(&gaps, &lines).unwrap();
+    let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
+    let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
+    gateway::records::reconcile(&records, start, 10, "ann", at, &[], None).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// A `loop.json` an older loop left has no gaps: it loads with none, and a
+/// loop with none saves the file as an older loop would (#2211).
+#[test]
+fn an_old_loop_json_reads_with_no_gaps() {
+    let state = dir();
+    std::fs::write(
+        state.join(industry_loop::SAVED),
+        r#"{"pools":{},"running":{}}"#,
+    )
+    .unwrap();
+    let saved = industry_loop::load(&state).unwrap();
+    assert!(saved.gaps.is_empty());
+    industry_loop::save(&state, &saved).unwrap();
+    let text = std::fs::read_to_string(state.join(industry_loop::SAVED)).unwrap();
+    assert!(!text.contains("gaps"), "{text}");
+}
+
+/// A mesh with one budgeted factory reading the records in `d`, an empty
+/// gaps file beside them as the gateway makes it, and a writer of
+/// `live.json` at `at` with `records` as its records object.
+fn latch_mesh(d: &std::path::Path) -> (Fake, Settings, impl Fn(i64, &str) + use<>) {
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = d.join("live.json");
+    let write = move |at: i64, records: &str| {
+        std::fs::write(
+            &live,
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{records}}}",
+                today(at)
+            ),
+        )
+        .unwrap();
+    };
+    (fake, s, write)
+}
+
+/// A failure the loop saw whose gap the gateway never wrote, as on a full
+/// disk, holds the budgets after the gateway restarts: the loop latched it
+/// in its own state, and the new gateway cannot vouch for the old one
+/// (#2211).
+#[tokio::test]
+async fn a_failure_never_written_as_a_gap_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {since}"))),
+        "{log:?}"
+    );
+}
+
+/// A `live.json` gone stale latches the same way: a full disk stops that
+/// file first (#2211).
+#[tokio::test]
+async fn a_stale_live_file_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// The gateway that saw the failure still runs, but has not written every
+/// gap line: a stop now would lose one, so the hold stays (#2211).
+#[tokio::test]
+async fn a_failure_with_lines_unsaved_still_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let started = today(T - 3600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{}","held":3,"lost":0,"started":"{started}"}}"#,
+            today(T - 600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{started}","unsaved":1}}"#),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A gateway older than the latch names no start: the loop lets go only
+/// once `gaps.jsonl` holds a gap for that time (#2211).
+#[tokio::test]
+async fn an_older_gateway_lifts_only_on_a_gap_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(T + 30, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 2)).unwrap();
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
+    live(T + 60, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A failure that ended with every held record written leaves a gap that
+/// holds nothing: the gateway that saw it still runs and has written every
+/// gap line, so the latch lifts with no person (#2211).
+#[tokio::test]
+async fn a_failure_the_same_gateway_ended_with_every_line_written_lifts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let (since, started) = (today(T - 600), today(T - 3600));
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{started}"}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 0)).unwrap();
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{started}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// After a restart the latch lifts once `gaps.jsonl` holds a gap for that
+/// time: the gap then holds until it is reconciled, as any gap does (#2211).
+#[tokio::test]
+async fn a_failure_written_as_a_gap_lifts_once_the_gap_is_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    // The new gateway closed the gap the old one left open.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{since}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{since}\",\"to\":\"{}\",\"lost\":0,\"stopped\":true}}\n",
+            today(T + 20)
+        ),
+    )
+    .unwrap();
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "the gap holds: {log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("records lost from {since}"))),
+        "{log:?}"
+    );
+    assert!(
+        m.saved.gaps.iter().all(|g| g.to.is_some()),
+        "the latch is lifted: {:?}",
+        m.saved.gaps
+    );
+
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// A latch no gap in the file covers lets the budgets go once a person
+/// reconciles it: the reconcile writes the gap the loop holds, and the
+/// tokens they name count (#2211).
+#[tokio::test]
+async fn a_latch_a_person_reconciles_lets_the_budgets_go() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let gap = gateway::records::reconcile(
+        &records,
+        from,
+        BUDGET_TOKENS - 2,
+        "ann",
+        at,
+        &m.saved.gaps,
+        None,
+    )
+    .unwrap();
+    assert!(gap.stopped, "{gap:?}");
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "1 + 998 is under 1000: {log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+    append(&records, &record(&today(T), "spent", 1));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 90).await;
+    assert!(
+        budget_held(&m, "spent"),
+        "2 + 998 is the budget: {:?}",
+        m.allowed
+    );
+}
+
+/// A gateway that names its start made `gaps.jsonl` then: the file gone
+/// since is a doubt, and the budgets hold until it is back. Beside an older
+/// gateway's `live.json`, no file still reads as no gaps (#2211).
+#[tokio::test]
+async fn a_missing_gaps_file_after_the_gateway_started_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    std::fs::remove_file(d.join("gaps.jsonl")).unwrap();
+    live(T, r#"{"lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(!budget_held(&m, "spent"), "an older gateway: {log:?}");
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("gaps.jsonl") && l.contains("missing")),
+        "{log:?}"
+    );
+
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost `lost`
+/// records, and a person's reconcile of it.
+fn reconciled_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{}{{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+        gap_lines(from, to, lost)
+    )
+}
+
+/// A gap that began after the latch does not cover it: gateway A failed at
+/// T1 and died with a gap line unwritten, gateway B started at T3, failed
+/// at T10 and wrote its gap T10 to T11. The latch from T1 still holds, and
+/// says T1 (#2211).
+#[tokio::test]
+async fn a_later_gap_does_not_lift_an_earlier_latch() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let t1 = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{t1}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let b = today(T - 300);
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {t1}"))),
+        "{log:?}"
+    );
+
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        reconciled_lines(&today(T - 200), &today(T - 100), 2),
+    )
+    .unwrap();
+    live(T + 60, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        m.saved.gaps.iter().any(|g| g.from == t1 && g.to.is_none()),
+        "the latch from T1 holds: {:?}",
+        m.saved.gaps
+    );
+}
+
+/// A stale `live.json` latches from its own `at`, the earlier of that and
+/// the failure's `since`. The gap the next gateway closes for the old one
+/// begins later, when its first record was held, so it does not cover the
+/// latch: the budgets hold until a person reconciles the latch (#2211).
+#[tokio::test]
+async fn a_stale_latch_holds_until_a_person_reconciles_it() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let at = today(T - 600);
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    // The old gateway opened a gap after its last live.json; the new one
+    // closed it, stopped, and it was reconciled.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":0,\"stopped\":true}}\n\
+             {{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+            from = today(T - 500),
+            to = today(T + 10)
+        ),
+    )
+    .unwrap();
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {at}"))),
+        "{log:?}"
+    );
+
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    let now = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", now, &m.saved.gaps, None).unwrap();
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
 }
 
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
@@ -600,7 +1117,12 @@ impl FakeLedger {
 }
 
 impl Ledger for FakeLedger {
-    fn month(&self, _records: &std::path::Path, _at: chrono::DateTime<chrono::Utc>) -> Totals {
+    fn month(
+        &self,
+        _records: &std::path::Path,
+        _at: chrono::DateTime<chrono::Utc>,
+        _seen: &mut Vec<gateway::records::Gap>,
+    ) -> Totals {
         *self.asked.lock().unwrap() += 1;
         self.answer
             .lock()
