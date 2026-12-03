@@ -45,7 +45,13 @@ pub use workshop::{Answer, Filed, ReadToken, Standing, Workshop};
 /// proxy ones: forgetting them would break git in transit, and adding
 /// a name to this list is a design of its own. The askpass and prompt
 /// settings git is given are named at the git call, outside this list.
-pub const CHILD_ENV: [&str; 12] = [
+///
+/// `ALL_PROXY` joined the list on its own design (#2295): git reads it
+/// through curl, so a person routed by it alone would lose the proxy in
+/// transit. It is the host's way out, not the wizard's secret. A proxy
+/// address can carry a user and password, and the child needs them to
+/// pass that proxy, so it is given whole, as the other proxy names are.
+pub const CHILD_ENV: [&str; 14] = [
     "PATH",
     "HOME",
     "LANG",
@@ -53,6 +59,8 @@ pub const CHILD_ENV: [&str; 12] = [
     "http_proxy",
     "HTTPS_PROXY",
     "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
     "NO_PROXY",
     "no_proxy",
     "SSL_CERT_FILE",
