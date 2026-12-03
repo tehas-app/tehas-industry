@@ -38,6 +38,9 @@ wire = { path = "../wire" }
 ticket-text = { path = "../ticket-text" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
+# `industry usage reconcile`: a person's account of a gap in the gateway's
+# records, kept in its gaps file. The gate's tests write its records too.
+gateway = { path = "../gateway" }
 remanufacture = { path = "../remanufacture" }
 tokio.workspace = true
 github-client = { path = "../github-client" }
@@ -53,8 +56,6 @@ tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The machine port's fake world, which the host gates' tests ask.
 provision = { path = "../provision", features = ["fakes"] }
-# The gateway's records, which the gate's tests write.
-gateway = { path = "../gateway" }
 
 [lints]
 workspace = true

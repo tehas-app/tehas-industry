@@ -404,6 +404,72 @@ async fn a_gateway_that_cannot_write_its_records_holds_the_budgets() {
     );
 }
 
+/// Records the gateway lost and wrote again without leave a gap. A gap that
+/// overlaps the month holds the budgets, named, until a person reconciles
+/// it, and then the tokens they name count. A gap before the month holds
+/// nothing (#2170).
+#[tokio::test]
+async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = |gaps: &str| {
+        std::fs::write(
+            d.join("live.json"),
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{{\"lost\":0,\"gaps\":[{gaps}]}}}}",
+                today(T)
+            ),
+        )
+        .unwrap();
+    };
+    let held = |log: &[String]| {
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent")
+    };
+
+    live(r#"{"from":"2026-12-20T10:00:00Z","to":"2026-12-20T11:00:00Z","lost":3}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(!held(&log), "a gap before the month: {log:?}");
+
+    let (from, to) = (today(T - 7200), today(T - 3600));
+    live(&format!(r#"{{"from":"{from}","to":"{to}","lost":4}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(held(&log), "{log:?}");
+    let named = format!(
+        "records lost from {from} to {to} (4): the budget is held until the gap is reconciled"
+    );
+    assert!(log.iter().any(|l| l.contains(&named)), "{log:?}");
+
+    // The gateway's lines of the gap, then a person's account of it. The
+    // gateway lets a reconciled gap go from live.json.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
+    let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
+    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at).unwrap();
+    live("");
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(!held(&log), "1 + 998 is under 1000: {log:?}");
+    assert!(!log.iter().any(|l| l.contains("records lost")), "{log:?}");
+    let mut more = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&records)
+        .unwrap();
+    std::io::Write::write_all(&mut more, record(&today(T), "spent", 1).as_bytes()).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(held(&log), "2 + 998 is the budget: {log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
