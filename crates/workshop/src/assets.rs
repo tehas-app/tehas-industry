@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.c4943ef1.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.480499df.js";
+pub const CHAT_JS: &str = "/chat.3b3c3b72.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
