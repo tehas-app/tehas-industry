@@ -129,12 +129,12 @@ scenario("a factory's page draws its tokens and achievements, and acme-web leads
 scenario("the milestones draw the releases and the presses, and Milestones leads to them", async (p, check) => {
   await byNav(p, check, "/", "Milestones", "/factory/acme-web/milestones");
   await p.find("h1.factory-name", "Milestones");
-  check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 first"));
+  check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 Rohkea Karhu first"));
   check("Current and Next name their milestones", p.d.querySelector("#ms-current .panel-head span").textContent === "0.9 Ripeä Ilves" && p.d.querySelector("#ms-next .panel-head span").textContent === "0.10 Rohkea Karhu");
   check("a patch can be released", !!p.byText("#ms-current button.btn", "Release a patch (0.9.2)"));
   const minor = p.byText("#ms-next button.btn", "Release the minor (0.10.0)");
   check("the minor waits on its open issues", !!minor && minor.disabled && minor.title === "2 issues are still open");
-  check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: Backlog"));
+  check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: 0.11 Viisas Ilves"));
   check("an epic in no release can be pulled in", !!p.byText("#ms-epics button", "Pull in"));
   await p.press("#ms-current button.btn", "Release a patch");
   await p.quiet();
