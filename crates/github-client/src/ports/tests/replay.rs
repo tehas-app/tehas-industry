@@ -299,3 +299,213 @@ fn a_location_is_kept_with_no_query_no_user_and_scrubbed() {
         assert_eq!(headers, &vec![("location".to_owned(), kept.to_owned())]);
     }
 }
+
+/// A kept `Link` takes the location answer's cuts and scrub on every URL,
+/// and keeps the query the location cuts: the follow-up request comes
+/// from it whole (G10, #2303).
+#[test]
+fn a_link_is_kept_with_no_user_and_scrubbed_and_keeps_its_query() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let link = "<https://user:ghs_secret@api.github.com/repos/acme/web/issues?access_token=gho_SECRET&page=2>; \
+                rel=\"next\", <https://api.github.com/repos/acme/web/issues?page=3>; rel=\"last\", \
+                <https://objects.example/ghu_tokenish/file?per_page=100>; rel=\"prev\"";
+    let kept = "<https://api.github.com/repos/acme/web/issues?access_token=<scrubbed>&page=2>; rel=\"next\",\
+                <https://api.github.com/repos/acme/web/issues?page=3>; rel=\"last\",\
+                <https://objects.example/<scrubbed>/file?per_page=100>; rel=\"prev\"";
+    let recorder = Recorder::new();
+    let mut headers = HeaderMap::new();
+    headers.insert("link", HeaderValue::from_str(link).unwrap());
+    recorder.record(
+        &Ask::new(Method::GET, super::REPO_PATH),
+        &Ok(Answer {
+            status: 200,
+            headers,
+            body: Bytes::from_static(b"[]"),
+        }),
+    );
+    let recording = recorder.recording(FIXTURE);
+    let Some(Step::Asked(ex)) = recording.steps.last() else {
+        panic!("no step");
+    };
+    let Heard::Answer { headers, .. } = &ex.answer else {
+        panic!("no answer");
+    };
+    assert_eq!(headers, &vec![("link".to_owned(), kept.to_owned())]);
+}
+
+/// The one written difference, pinned: the same URL kept as a location
+/// loses its query to the sentinel; kept inside a link it stays, with
+/// the credential-shaped value inside it still scrubbed.
+#[test]
+fn the_link_keeps_the_query_the_location_answer_cuts() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let url = "https://objects.example/download?token=abc&page=2";
+    let recorder = Recorder::new();
+    let mut headers = HeaderMap::new();
+    headers.insert("location", HeaderValue::from_str(url).unwrap());
+    headers.insert(
+        "link",
+        HeaderValue::from_str(&format!("<{url}>; rel=\"next\"")).unwrap(),
+    );
+    recorder.record(
+        &Ask::new(Method::GET, super::REPO_PATH),
+        &Ok(Answer {
+            status: 302,
+            headers,
+            body: Bytes::new(),
+        }),
+    );
+    let recording = recorder.recording(FIXTURE);
+    let Some(Step::Asked(ex)) = recording.steps.last() else {
+        panic!("no step");
+    };
+    let Heard::Answer { headers, .. } = &ex.answer else {
+        panic!("no answer");
+    };
+    assert_eq!(
+        headers,
+        &vec![
+            ("link".to_owned(), "<https://objects.example/download?token=<scrubbed>&page=2>; rel=\"next\"".to_owned()),
+            ("location".to_owned(), "https://objects.example/download?<scrubbed>".to_owned()),
+        ]
+    );
+}
+
+/// A kept link value is stable under a further scrub: what the recording
+/// keeps, the player's matching reads again unchanged, the round-trip
+/// property the committed-recordings guard leans on.
+#[test]
+fn a_link_value_survives_a_second_scrub() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let recorder = Recorder::new();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "link",
+        HeaderValue::from_static("<https://user:ghs_a@api.github.com/x?token=gho_b&page=2>; rel=\"next\", <plain part>"),
+    );
+    recorder.record(
+        &Ask::new(Method::GET, super::REPO_PATH),
+        &Ok(Answer {
+            status: 200,
+            headers,
+            body: Bytes::from_static(b"[]"),
+        }),
+    );
+    let recording = recorder.recording(FIXTURE);
+    let Step::Asked(ex) = recording.steps.last().expect("a step") else {
+        panic!("no step");
+    };
+    let Heard::Answer { headers, .. } = &ex.answer else {
+        panic!("no answer");
+    };
+    let (_, kept) = &headers[0];
+    assert_eq!(&scrub(kept, &[]), kept, "a kept link value moved under a second scrub");
+}
+
+/// The dispatch by name: the two URL headers take the shared cuts, and
+/// every other kept header goes byte-identical, which is why the rest
+/// of the list holds only numbers and fixed words.
+#[test]
+fn kept_headers_treats_the_two_url_headers_by_name() {
+    use super::super::replay::{Heard, Step};
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let recorder = Recorder::new();
+    let mut headers = HeaderMap::new();
+    headers.insert("location", HeaderValue::from_static("https://api.github.com/repositories/42"));
+    headers.insert(
+        "link",
+        HeaderValue::from_static("<https://api.github.com/x?b=2>; rel=\"next\""),
+    );
+    headers.insert("content-type", HeaderValue::from_static("application/json; charset=utf-8"));
+    headers.insert("etag", HeaderValue::from_static("0123456789abcdef0123456789abcdef"));
+    headers.insert("retry-after", HeaderValue::from_static("1"));
+    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("99"));
+    recorder.record(
+        &Ask::new(Method::GET, super::REPO_PATH),
+        &Ok(Answer {
+            status: 200,
+            headers,
+            body: Bytes::from_static(b"{}"),
+        }),
+    );
+    let recording = recorder.recording(FIXTURE);
+    let Step::Asked(ex) = recording.steps.last().expect("a step") else {
+        panic!("no step");
+    };
+    let Heard::Answer { headers, .. } = &ex.answer else {
+        panic!("no answer");
+    };
+    assert_eq!(
+        headers,
+        &vec![
+            ("content-type".to_owned(), "application/json; charset=utf-8".to_owned()),
+            ("etag".to_owned(), "0123456789abcdef0123456789abcdef".to_owned()),
+            ("link".to_owned(), "<https://api.github.com/x?b=2>; rel=\"next\"".to_owned()),
+            ("location".to_owned(), "https://api.github.com/repositories/42".to_owned()),
+            ("retry-after".to_owned(), "1".to_owned()),
+            ("x-ratelimit-remaining".to_owned(), "99".to_owned()),
+        ]
+    );
+}
+
+/// The round-trip the query-kept difference is for: a page whose kept
+/// link names the next page, played through the same player, has its
+/// follow-up read from the kept link's URL and matches the recorded
+/// step with no miss (G10, #2303).
+#[test]
+fn a_pagination_link_round_trip_matches_its_recorded_follow_up() {
+    use super::super::wire::Ask;
+    use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
+    let recorder = Recorder::new();
+    let first = Ask::new(Method::GET, "/repos/acme/web/issues?state=open");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "link",
+        HeaderValue::from_static("<https://api.github.com/repos/acme/web/issues?state=open&page=2>; rel=\"next\""),
+    );
+    recorder.record(
+        &first,
+        &Ok(Answer {
+            status: 200,
+            headers,
+            body: Bytes::from_static(b"[]"),
+        }),
+    );
+    let follow = Ask::new(Method::GET, "/repos/acme/web/issues?state=open&page=2");
+    recorder.record(
+        &follow,
+        &Ok(Answer {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: Bytes::from_static(b"[]"),
+        }),
+    );
+    let player = Player::new(recorder.recording(FIXTURE));
+    let answer = player.answer(&first).expect("the first page plays");
+    // The follow-up as next_page takes it: the kept link's next URL, the
+    // API root cut away, handed to the request kept_path matches.
+    let link = answer.headers.get("link").expect("the kept link").to_str().unwrap();
+    let url = link
+        .split(',')
+        .find_map(|part| {
+            let (url, rel) = part.split_once(';')?;
+            rel.contains("rel=\"next\"")
+                .then(|| url.trim().trim_start_matches('<').trim_end_matches('>'))
+        })
+        .expect("a next rel");
+    let path = url
+        .strip_prefix("https://api.github.com")
+        .expect("a path under the root");
+    player
+        .answer(&Ask::new(Method::GET, path))
+        .expect("the kept link's path matches the recorded follow-up");
+    assert!(player.misses().is_empty(), "{:?}", player.misses());
+    assert_eq!(player.left(), 0, "steps not played");
+}
