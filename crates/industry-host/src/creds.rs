@@ -481,7 +481,7 @@ pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Ve
 /// shares millwright's gateway key, and it writes Caddy's names, which are
 /// root's.
 pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "obeya")
+    elevate_root(l, settings, millwright_layer, settings::view::annex::NAME)
 }
 
 fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {

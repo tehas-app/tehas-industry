@@ -284,15 +284,9 @@ fn every_templated_path_declares_its_parameters() {
     assert!(checked > 0, "the document has templated paths to check");
 }
 
-/// Every `$ref` names a schema document in `api/` (a sample read as a
-/// schema accepts everything), and the samples pass the schemas: the
-/// document names the shapes the code keeps, not another contract.
-#[test]
-fn the_document_refs_hold_their_samples() {
-    let root = root();
-    let text = doc_text();
-    let refs: Vec<String> = text
-        .lines()
+/// The targets of every `$ref:` line of the document.
+fn doc_refs(text: &str) -> Vec<String> {
+    text.lines()
         .filter_map(|l| {
             let v = l.trim().strip_prefix("$ref:")?.trim();
             for q in ['"', '\''] {
@@ -302,7 +296,17 @@ fn the_document_refs_hold_their_samples() {
             }
             Some(v.to_owned())
         })
-        .collect();
+        .collect()
+}
+
+/// Every `$ref` names a schema document in `api/` (a sample read as a
+/// schema accepts everything), and the samples pass the schemas: the
+/// document names the shapes the code keeps, not another contract.
+#[test]
+fn the_document_refs_hold_their_samples() {
+    let root = root();
+    let text = doc_text();
+    let refs = doc_refs(&text);
     assert!(
         !refs.is_empty(),
         "the document refers to the schemas in api/"
@@ -1385,4 +1389,34 @@ fn the_documented_faults_answer_in_the_code() {
         }
     }
     assert!(checked > 40, "the faults checked: {checked}");
+}
+
+/// The other way of the refs above: no schema published in `api/` may be
+/// left out of the document. A schema that joins `api/` and names nothing
+/// there parts the contract from its one listing unseen. Each schema's
+/// samples are walked through the code that answers them, not here: the
+/// status document through the command in
+/// `crates/industry/tests/it/status_view_command.rs`, the view list
+/// through the keeper in `crates/workshop/src/web/view_lists.rs`.
+#[test]
+fn every_schema_of_api_is_named_by_the_document() {
+    let mut schemas: Vec<String> = std::fs::read_dir(root().join("api"))
+        .expect("api/")
+        .map(|e| {
+            e.expect("an entry of api/")
+                .file_name()
+                .into_string()
+                .unwrap()
+        })
+        .filter(|n| n.ends_with(".schema.json"))
+        .collect();
+    schemas.sort();
+    assert!(!schemas.is_empty(), "api publishes schemas to name");
+    let refs = doc_refs(&doc_text());
+    for s in &schemas {
+        assert!(
+            refs.iter().any(|r| r == s),
+            "the document leaves out api/{s}"
+        );
+    }
 }
