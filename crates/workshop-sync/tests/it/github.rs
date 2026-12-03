@@ -1911,7 +1911,7 @@ async fn order_reserved(
 async fn stall_sync(
     pages: Vec<Value>,
     decisions: Option<Value>,
-    stalls: &queue::stall::Stalls,
+    stalls: &queue::Stalls,
 ) -> github::SyncReport {
     let orders = FakeOrders::default();
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));

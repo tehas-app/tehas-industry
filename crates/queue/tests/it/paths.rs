@@ -1,6 +1,6 @@
 //! The paths an issue names: industry's one reading, both grammars.
 
-use queue::paths::{meets, path, paths, shared};
+use queue::{meets, path, paths, shared};
 
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()

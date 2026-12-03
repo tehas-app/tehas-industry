@@ -513,7 +513,7 @@ pub fn answer(n: u64, events: &[Event], max: usize) -> Value {
 mod tests {
     use super::*;
     use crate::store::ChatKind;
-    use queue::ticket::label::READY;
+    use queue::ticket::READY;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BoardAsk, Caller, Comment, CommentId, Depth, Login, Realm, Revision, Scope,

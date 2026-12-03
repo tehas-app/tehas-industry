@@ -44,7 +44,6 @@ use std::time::Duration;
 use crate::control::refresh::{Closing, Open};
 use decision::Seconds;
 use futures_util::future::BoxFuture;
-use queue::pull;
 use settings::Settings;
 use tehas_ports::{
     Actor, At, BlueprintNo, Bound, Caller, ChangeAsk, ChangeFilter, ChangeItem, Covers, Depth, Got,
@@ -143,7 +142,7 @@ pub fn unread_why(read: Option<&Read>, now: Seconds) -> String {
 /// Whether a person has to act on a pull request with `marks` (its own and
 /// its issue's): a stopped cycle that needs someone, or work done whose
 /// review and merge wait on a person. One a cycle or a refresh works on is
-/// in progress already, and counts as a running cycle (`queue::pull::mark`'s
+/// in progress already, and counts as a running cycle (`queue::mark`'s
 /// rule, on marks).
 pub fn awaits_review(marks: &[&Mark]) -> bool {
     let has = |st: State| marks.contains(&&Mark::State(st));
@@ -170,7 +169,7 @@ pub fn count(pulls: &[Open]) -> Result<u32, String> {
     }
     let mut n = 0u32;
     for p in pulls {
-        let Some(issue) = pull::issue_of(&p.branch) else {
+        let Some(issue) = queue::issue_of(&p.branch) else {
             continue;
         };
         if !p.by_bot {
@@ -249,7 +248,7 @@ pub fn open_of(item: &ChangeItem, login: &str, site: &dyn Site, cut: bool) -> Op
                 open: blueprint.open,
                 marks: ticket.as_ref().map(|t| t.marks.clone()).unwrap_or_default(),
                 labels: ticket.as_ref().map(|t| names(&t.marks)).unwrap_or_default(),
-                paths: queue::paths::paths(&blueprint.body),
+                paths: queue::paths(&blueprint.body),
             })
             .collect(),
         closes_read: item.closing.iter().all(|(_, ticket)| ticket.is_some()),
@@ -524,7 +523,7 @@ impl Reader {
                 let bodies = passed
                     .bodies
                     .into_iter()
-                    .filter_map(|(n, b)| Some((n, queue::paths::paths(&b.ok()?))))
+                    .filter_map(|(n, b)| Some((n, queue::paths(&b.ok()?))))
                     .collect();
                 Ok((counted, pulls, bodies))
             }

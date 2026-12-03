@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
-use queue::ticket::{self, Ticket, label};
+use queue::ticket::{self, Ticket};
 use redact::Secret;
 use serde_json::{Value, json};
 use site::param;
@@ -690,11 +690,11 @@ fn has_pr(item: &WorkItem) -> bool {
 
 /// A cycle's mark is on it now, or was put on it in the history read.
 fn cycle_started(item: &WorkItem) -> bool {
-    label::CYCLE
+    ticket::CYCLE
         .iter()
         .any(|l| item.ticket.digest.marks.contains(l))
         || item.ticket.history.items.iter().any(
-            |e| matches!(&e.what, tehas_ports::Happened::Marked(m) if label::CYCLE.contains(m)),
+            |e| matches!(&e.what, tehas_ports::Happened::Marked(m) if ticket::CYCLE.contains(m)),
         )
 }
 

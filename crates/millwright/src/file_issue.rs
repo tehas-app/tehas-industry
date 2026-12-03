@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use github_client::ports;
-use queue::ticket::industry;
+use queue::ticket;
 use tehas_ports::{
     Actor, Body, Caller, Colour, Got, MarkName, MarkSpec, NewTicket, Outcome, Priority, Report,
     Sent, Site, TicketKey, TicketState, Unread, Within,
@@ -138,7 +138,7 @@ impl Settings {
             if r == backlog {
                 return Err(format!("MW_BACKLOG is a component's repository: {backlog}"));
             }
-            if MarkName::new(industry::component(name)).is_err() {
+            if MarkName::new(ticket::component(name)).is_err() {
                 if !left_out.iter().any(|l| l == name) {
                     left_out.push(name.to_owned());
                 }
@@ -316,13 +316,13 @@ fn secret(place: &str, text: &str, not: &str) -> Option<Stop> {
 /// The labels a new issue gets, in the order triage reads them.
 pub fn labels(component: &str, severity: &str, security: bool) -> Vec<String> {
     let mut l = vec![
-        industry::component(component),
-        industry::severity(severity),
-        industry::FROM_MILLWRIGHT.to_owned(),
-        industry::UNTRIAGED.to_owned(),
+        ticket::component(component),
+        ticket::severity(severity),
+        ticket::FROM_MILLWRIGHT.to_owned(),
+        ticket::UNTRIAGED.to_owned(),
     ];
     if security {
-        l.push(industry::SECURITY.to_owned());
+        l.push(ticket::SECURITY.to_owned());
     }
     l
 }
@@ -519,7 +519,7 @@ pub async fn file(s: &Settings, at: &impl Places, f: &Finding) -> Result<String,
         title: f.title.clone(),
         text: Body::Text(text),
         markers: Vec::new(),
-        marks: labels.iter().map(|l| industry::mark(l)).collect(),
+        marks: labels.iter().map(|l| ticket::mark(l)).collect(),
         kind: None,
         priority: Priority::Normal,
         target: None,
