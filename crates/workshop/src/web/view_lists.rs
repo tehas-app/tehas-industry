@@ -13,21 +13,79 @@
 //! port: the name, the path and the typed entries are `wire`'s
 //! `view_list` module, so the writer and the reader cannot part.
 //!
-//! The part industry asks today is Obeya, at `GET /view-list` under the
-//! address `[obeya] url` gives, over the bridge's own door with the `Host`
-//! its site is served under, as the fragment poll asks: the workshop's
-//! container and Obeya's are port isolated and cannot reach each other
-//! directly. The list is a public document and the key is not sent with
-//! the ask. A second annex adds its own setting and its own ask here;
-//! the list's reader takes the base URL as a parameter, so nothing else
-//! of the shape changes.
+//! The parts industry asks are the registered annexes (#2262): each
+//! `[annex.<name>]` entry's `url`, at `GET /view-list`, over the bridge's
+//! own door with the `Host` its site is served under, as the fragment
+//! poll asks Obeya: the workshop's container and the annexes' are port
+//! isolated and cannot reach each other directly. The door is the
+//! bridge's whatever the url says; the url gives only the `Host`. The
+//! list is a public document and no key is sent with the ask. Each
+//! annex's list is kept, aged and said under its own name, so one that
+//! fails leaves the others' views as they are. Obeya, while it runs from
+//! its 2.0 section with no `[annex.obeya]` entry, has no registered url:
+//! its entry says `unreadable`, as a url that is not an origin does.
 
 use super::ask::{self, Asker};
 use super::*;
 use crate::view_list;
 
-/// The part industry's list poll asks today.
-const PART: &str = settings::view::annex::NAME;
+/// One annex the list poll asks: its registered name, and the origin its
+/// `[annex.<name>] url` gives, None when nothing registers one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Annex {
+    pub(crate) name: String,
+    pub(crate) origin: Option<String>,
+}
+
+/// The annexes the list poll asks, by the registry: every annex industry
+/// knows that has an `[annex.<name>]` entry, at its url. The annex the
+/// 2.0 section runs ([`settings::Settings::obeya_on`]) with no entry is
+/// asked too, with no origin, so its entry says it is `unreadable`
+/// rather than leaving it out unsaid.
+pub(crate) fn annexes(s: &settings::Settings) -> Vec<Annex> {
+    annexes_of(
+        &settings::view::annex::KNOWN,
+        |name| settings::view::annex::registered(s, name).map(|a| a.url.clone()),
+        s.obeya_on(),
+    )
+}
+
+/// [annexes] over its three answers, so the rule is tested without a
+/// settings repository: `known` in its order, each at what `url` answers
+/// for it, and the annex of [`settings::view::annex::NAME`] with no
+/// origin when `section_on` and nothing registers it.
+fn annexes_of(
+    known: &[&str],
+    url: impl Fn(&str) -> Option<String>,
+    section_on: bool,
+) -> Vec<Annex> {
+    known
+        .iter()
+        .filter_map(|name| match url(name) {
+            Some(origin) => Some(Annex {
+                name: (*name).to_owned(),
+                origin: Some(origin),
+            }),
+            None if section_on && *name == settings::view::annex::NAME => Some(Annex {
+                name: (*name).to_owned(),
+                origin: None,
+            }),
+            None => None,
+        })
+        .collect()
+}
+
+/// The `Host` an ask of `origin`'s site names: its authority, the name
+/// and port the site is served under. None when `origin` is not an
+/// origin by the settings' one rule ([`settings::is_origin`]): the load
+/// refuses such a url, so this is the poll failing closed on a value
+/// made by hand, never a guess at the host.
+fn authority(origin: &str) -> Option<&str> {
+    if !settings::is_origin(origin) {
+        return None;
+    }
+    origin.split_once("://").map(|(_, rest)| rest)
+}
 
 /// What the list poll keeps: each part's last good list and when it was
 /// read, and each part's last failed ask by kind, so a poll that stays
@@ -48,6 +106,9 @@ pub(crate) struct Kept {
     dir: OnceLock<std::path::PathBuf>,
     /// The last failed write of the file, said once while it lasts.
     write_fault: Mutex<Option<String>>,
+    /// The annexes the poll asks, as `serve` read them from the registry
+    /// once. None given, none asked.
+    annexes: OnceLock<Vec<Annex>>,
 }
 
 /// A kept list with the second of its last good read, so age can end the
@@ -116,6 +177,12 @@ impl Kept {
     /// names, once.
     pub(crate) fn set_dir(&self, dir: std::path::PathBuf) {
         let _ = self.dir.set(dir);
+    }
+
+    /// The annexes the poll asks: what `serve` read of the registry,
+    /// once.
+    pub(crate) fn set_annexes(&self, annexes: Vec<Annex>) {
+        let _ = self.annexes.set(annexes);
     }
 
     /// The file's entries as the keeper holds them at `now`: every part
@@ -309,9 +376,10 @@ enum Ask {
 }
 
 impl App {
-    /// Asks each part for its view list now, and every [`view_list::POLL`]
-    /// after, for as long as the workshop runs. Without Obeya's access it
-    /// returns at once, as [`App::keep_fragments`] does.
+    /// Asks each registered annex for its view list now, and every
+    /// [`view_list::POLL`] after, for as long as the workshop runs.
+    /// Without Obeya's access, which holds the bridge's door, it returns
+    /// at once, as [`App::keep_fragments`] does.
     pub async fn keep_view_lists(self: Arc<Self>) {
         if self.obeya.get().is_none() {
             return;
@@ -327,23 +395,48 @@ impl App {
         let Some(o) = self.obeya.get() else {
             return;
         };
-        let ask = ask_view_list(client, o).await;
-        // One reading of the clock for the keeping and the writing, so
-        // the file says what the keeper said at one instant.
-        let at = now();
-        self.view_lists.apply(PART, ask, at);
-        self.view_lists.write(at).await;
+        self.view_lists.round(client, o.door(), now).await;
     }
 }
 
-async fn ask_view_list(client: &Asker, o: &workshop_sync::obeya::ObeyaAccess) -> Ask {
+impl Kept {
+    /// One round of the poll: each annex asked in turn, each answer kept
+    /// under its own name, then one write of the file. `clock` is read
+    /// once, after the asks, for the keeping and the writing, so the file
+    /// says what the keeper said at one instant.
+    async fn round(&self, client: &Asker, door: Option<SocketAddr>, clock: impl Fn() -> i64) {
+        let annexes = self.annexes.get().map(Vec::as_slice).unwrap_or_default();
+        let mut asked = Vec::with_capacity(annexes.len());
+        for annex in annexes {
+            asked.push((annex.name.as_str(), ask_annex(client, door, annex).await));
+        }
+        let at = clock();
+        for (name, ask) in asked {
+            self.apply(name, ask, at);
+        }
+        self.write(at).await;
+    }
+}
+
+/// Asks one annex for its list. An annex with no registered url, or one
+/// that is not an origin, is not asked: its entry is refused whole as
+/// `unreadable`, its views out and the other annexes' untouched.
+async fn ask_annex(client: &Asker, door: Option<SocketAddr>, annex: &Annex) -> Ask {
+    match annex.origin.as_deref().and_then(authority) {
+        Some(host) => ask_view_list(client, door, host).await,
+        None => Ask::Refused("unreadable".to_owned()),
+    }
+}
+
+async fn ask_view_list(client: &Asker, door: Option<SocketAddr>, host: &str) -> Ask {
     let failed = |kind: &str| Ask::Failed(kind.to_owned());
-    // The list is a public document: the key does not go with the ask.
-    let raw = ask::ask_obeya(
+    // The list is a public document: no key goes with the ask.
+    let raw = ask::ask_door(
         client,
-        o,
+        door,
+        host,
+        None,
         "/view-list",
-        false,
         view_list::BODY_MAX,
         view_list::TIMEOUT,
     )
@@ -385,6 +478,12 @@ mod tests {
     use tokio::net::TcpListener;
 
     const SAMPLE: &str = include_str!("../../../../api/view-list.sample.json");
+
+    /// The part the single-annex tests ask: the one annex industry knows.
+    const PART: &str = settings::view::annex::NAME;
+
+    /// The `Host` the single-annex tests ask under; the fakes answer any.
+    const HOST: &str = "annex.example.org";
 
     /// The clock the tests answer the ask with: one fixed second, so the
     /// age of a kept list is what a test sets and never the wall.
@@ -451,19 +550,11 @@ mod tests {
         (door, says)
     }
 
-    fn access(door: SocketAddr) -> workshop_sync::obeya::ObeyaAccess {
-        workshop_sync::obeya::ObeyaAccess::new(
-            "https://obeya.example.org".to_owned(),
-            "test-key".to_owned(),
-        )
-        .with_door(door)
-    }
-
     #[tokio::test]
     async fn a_good_list_is_kept() {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let read = kept
             .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
@@ -476,14 +567,14 @@ mod tests {
     async fn a_part_that_stops_serving_its_list_loses_it() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
         *says.lock().unwrap() = Says {
             status: 404,
             body: None,
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_none(),
             "a part that serves no list keeps one"
@@ -497,7 +588,7 @@ mod tests {
     async fn a_failed_ask_keeps_the_last_good_list() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let good = kept
             .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
@@ -506,7 +597,7 @@ mod tests {
             body: None,
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert_eq!(
             kept.get(settings::view::annex::NAME, NOW)
                 .expect("the last good list"),
@@ -523,7 +614,7 @@ mod tests {
     async fn a_list_that_fails_to_read_loses_its_views() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
         let refused_bodies = [
             "not json".to_owned(),
@@ -538,7 +629,7 @@ mod tests {
                 body: Some(body.to_owned()),
                 delay: std::time::Duration::ZERO,
             };
-            kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+            kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
             assert!(
                 kept.get(settings::view::annex::NAME, NOW).is_none(),
                 "{body} left a stale list kept"
@@ -553,7 +644,7 @@ mod tests {
     async fn a_list_that_ages_out_loses_its_views() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
@@ -564,7 +655,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         let later = NOW + view_list::MAX_AGE + 1;
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, later);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, later);
         assert!(
             kept.get(PART, later).is_none(),
             "a list past its age kept its views",
@@ -579,7 +670,7 @@ mod tests {
     async fn an_over_cap_list_is_refused() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
@@ -589,7 +680,7 @@ mod tests {
             body: Some(format!("{SAMPLE}{}", " ".repeat(view_list::BODY_MAX))),
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_none(),
             "an over-cap body kept the last good list",
@@ -602,7 +693,7 @@ mod tests {
             )),
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_some(),
             "a valid body under the cap was refused",
@@ -613,7 +704,7 @@ mod tests {
     async fn a_slow_answer_keeps_the_last_good_list() {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let good = kept
             .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
@@ -623,7 +714,7 @@ mod tests {
             delay: view_list::TIMEOUT * 3,
         };
         let started = std::time::Instant::now();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             started.elapsed() < view_list::TIMEOUT * 2,
             "the ask outlived its timeout"
@@ -638,11 +729,7 @@ mod tests {
     #[tokio::test]
     async fn no_door_is_said_and_nothing_is_asked() {
         let kept = Kept::default();
-        let o = workshop_sync::obeya::ObeyaAccess::new(
-            "https://obeya.example.org".to_owned(),
-            "test-key".to_owned(),
-        );
-        kept.apply(PART, ask_view_list(&asker(), &o).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), None, HOST).await, NOW);
         assert!(kept.get(settings::view::annex::NAME, NOW).is_none());
     }
 
@@ -663,7 +750,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let read = kept
             .get(settings::view::annex::NAME, NOW)
             .expect("the list is kept");
@@ -765,7 +852,7 @@ mod tests {
             delay: std::time::Duration::ZERO,
         };
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let entries = kept.entries(NOW);
         assert_eq!(entries.len(), 1, "the asked part is in: {entries:?}");
         assert_eq!(entries[0].part, PART);
@@ -783,7 +870,7 @@ mod tests {
         let d = testing::TestDir::new("workshop-view-lists-write");
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
@@ -809,13 +896,13 @@ mod tests {
         let d = testing::TestDir::new("workshop-view-lists-refused");
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         *says.lock().unwrap() = Says {
             status: 200,
             body: Some("not json".to_owned()),
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
@@ -839,7 +926,7 @@ mod tests {
         let d = testing::TestDir::new("workshop-view-lists-hides");
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let mut hiding =
             serde_json::from_str::<serde_json::Value>(SAMPLE).expect("the sample reads");
         hiding["views"][0]["title"] = "Roo\u{202e}m".into();
@@ -848,7 +935,7 @@ mod tests {
             body: Some(serde_json::to_string(&hiding).expect("the list is JSON")),
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
@@ -870,13 +957,13 @@ mod tests {
         let d = testing::TestDir::new("workshop-view-lists-transport");
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         *says.lock().unwrap() = Says {
             status: 500,
             body: None,
             delay: std::time::Duration::ZERO,
         };
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         kept.write(NOW).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         let entries = wire::view_list::from_bytes(&body);
@@ -895,14 +982,14 @@ mod tests {
         let d = testing::TestDir::new("workshop-view-lists-aged");
         let kept = Kept::default();
         kept.set_dir(d.to_path_buf());
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         *says.lock().unwrap() = Says {
             status: 500,
             body: None,
             delay: std::time::Duration::ZERO,
         };
         let later = NOW + view_list::MAX_AGE + 1;
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, later);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, later);
         kept.write(later).await;
         let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
         // The aged part is still known and says its fault, but with no
@@ -920,7 +1007,7 @@ mod tests {
     async fn no_state_directory_writes_no_file() {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         kept.write(NOW).await; // no directory: nothing is written, nothing is said
     }
 
@@ -930,7 +1017,7 @@ mod tests {
     async fn get_alone_drops_an_aged_list() {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         assert!(
             kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
@@ -948,7 +1035,11 @@ mod tests {
     async fn a_clock_going_backwards_drops_the_list() {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW + 10);
+        kept.apply(
+            PART,
+            ask_view_list(&asker(), Some(door), HOST).await,
+            NOW + 10,
+        );
         assert!(
             kept.get(PART, NOW + 10).is_some(),
             "the good read was not kept"
@@ -966,18 +1057,228 @@ mod tests {
     async fn a_body_that_breaks_mid_read_keeps_the_list() {
         let (door, _says) = fake_obeya().await;
         let kept = Kept::default();
-        kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
         let good = kept
             .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
         let broken = fake_obeya_broken_body().await;
-        kept.apply(PART, ask_view_list(&asker(), &access(broken)).await, NOW);
+        kept.apply(PART, ask_view_list(&asker(), Some(broken), HOST).await, NOW);
         assert_eq!(
             kept.get(settings::view::annex::NAME, NOW)
                 .expect("the last good list"),
             good,
             "a body that broke mid-read cleared the kept list"
         );
+    }
+
+    /// The sample list as annex `part` writes it.
+    fn list_of(part: &str) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(SAMPLE).expect("sample");
+        v["part"] = part.into();
+        v.to_string()
+    }
+
+    /// A fake bridge door, as Caddy serves the annexes' sites on it: it
+    /// answers `/view-list` with the body `lists` holds for the ask's
+    /// `Host`, and 404 for a `Host` it does not serve, so an ask only
+    /// reaches a list under the name its own annex is served by.
+    async fn fake_door(lists: BTreeMap<String, String>) -> SocketAddr {
+        let lists = Arc::new(lists);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let lists = Arc::clone(&lists);
+                tokio::spawn(async move {
+                    let service =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let lists = Arc::clone(&lists);
+                            async move {
+                                let host = req
+                                    .headers()
+                                    .get(header::HOST)
+                                    .and_then(|h| h.to_str().ok())
+                                    .unwrap_or_default();
+                                let body = (req.uri().path() == "/view-list")
+                                    .then(|| lists.get(host).cloned())
+                                    .flatten();
+                                let (status, body) = match body {
+                                    Some(body) => (200, body),
+                                    None => (404, String::new()),
+                                };
+                                Ok::<_, std::convert::Infallible>(
+                                    hyper::Response::builder()
+                                        .status(status)
+                                        .body(Full::new(Bytes::from(body)))
+                                        .unwrap(),
+                                )
+                            }
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        door
+    }
+
+    fn annex(name: &str, origin: Option<&str>) -> Annex {
+        Annex {
+            name: name.to_owned(),
+            origin: origin.map(str::to_owned),
+        }
+    }
+
+    /// #2262: two registered annexes, each served under its own url's
+    /// name at the bridge's door, and both lists reach the poll's file,
+    /// each under its annex's name. One round asks both.
+    #[tokio::test]
+    async fn two_registered_annexes_both_reach_the_file() {
+        let door = fake_door(BTreeMap::from([
+            ("plant-a.example.org".to_owned(), list_of("plant-a")),
+            ("plant-b.example.org:8443".to_owned(), list_of("plant-b")),
+        ]))
+        .await;
+        let d = testing::TestDir::new("workshop-view-lists-two-annexes");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![
+            annex("plant-a", Some("https://plant-a.example.org")),
+            annex("plant-b", Some("https://plant-b.example.org:8443")),
+        ]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
+        let entry = |part: &str| wire::view_list::Entry {
+            part: part.to_owned(),
+            views: good.list.views.clone(),
+            at: Some(NOW),
+            fault: None,
+        };
+        assert_eq!(entries, vec![entry("plant-a"), entry("plant-b")]);
+    }
+
+    /// #2262: an annex with no registered url, and one whose url is not
+    /// an origin, are each the `unreadable` entry with no views, and are
+    /// never asked; the registered annex beside them still shows its list.
+    #[tokio::test]
+    async fn an_annex_without_a_readable_url_is_unreadable_alone() {
+        let door = fake_door(BTreeMap::from([(
+            "plant-a.example.org".to_owned(),
+            list_of("plant-a"),
+        )]))
+        .await;
+        let d = testing::TestDir::new("workshop-view-lists-unreadable-url");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![
+            annex("plant-a", Some("https://plant-a.example.org")),
+            annex("plant-b", None),
+            annex("plant-c", Some("plant-c.example.org")),
+            annex("plant-d", Some("https://plant-d.example.org/path")),
+        ]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries[0].part, "plant-a");
+        assert_eq!(
+            entries[0].views.len(),
+            1,
+            "the readable annex lost its list"
+        );
+        assert_eq!(entries[0].fault, None);
+        for e in &entries[1..] {
+            assert!(e.views.is_empty(), "{e:?}");
+            assert_eq!(e.at, None, "{e:?}");
+            assert_eq!(e.fault.as_deref(), Some("unreadable"), "{e:?}");
+        }
+    }
+
+    /// #2262: with Obeya the one registered annex, the file the poll
+    /// writes is byte for byte the one it wrote while it asked under
+    /// the 2.0 section's url (the snapshot below is that file).
+    #[tokio::test]
+    async fn one_registered_annex_writes_todays_file() {
+        let door = fake_door(BTreeMap::from([(HOST.to_owned(), SAMPLE.to_owned())])).await;
+        let d = testing::TestDir::new("workshop-view-lists-snapshot");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![annex(PART, Some(&format!("https://{HOST}")))]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        assert_eq!(String::from_utf8(body).expect("the file is text"), SNAPSHOT);
+    }
+
+    /// The file one round over the sample writes at [`NOW`], as the poll
+    /// wrote it before the registry was read.
+    const SNAPSHOT: &str = "[{\"part\":\"obeya\",\"views\":[{\"id\":\"room\",\"title\":\"Room\",\"place\":{\"kind\":\"factory-tab\",\"order\":10},\"source\":{\"kind\":\"surface\",\"path\":\"/obeya/{factory}/room\"},\"for\":\"repository-readers\"}],\"at\":1700000000,\"fault\":null}]";
+
+    /// No annexes given, none asked: a round writes the empty list.
+    #[tokio::test]
+    async fn no_annexes_ask_nothing() {
+        let d = testing::TestDir::new("workshop-view-lists-none");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.round(&asker(), None, || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        assert!(wire::view_list::from_bytes(&body).is_empty());
+    }
+
+    /// The registry's rule: each known annex with an entry is asked at its
+    /// url, in the registry's order; the 2.0 section's annex with no entry
+    /// is asked with no url, so it says `unreadable`; a known annex
+    /// neither registers nor runs is not asked.
+    #[test]
+    fn the_registry_names_the_annexes_asked() {
+        let name = settings::view::annex::NAME;
+        let url = |n: &str| (n == "plant-a").then(|| "https://plant-a.example.org".to_owned());
+        assert_eq!(
+            annexes_of(&["plant-a", name], url, false),
+            vec![annex("plant-a", Some("https://plant-a.example.org"))]
+        );
+        assert_eq!(
+            annexes_of(&["plant-a", name], url, true),
+            vec![
+                annex("plant-a", Some("https://plant-a.example.org")),
+                annex(name, None)
+            ]
+        );
+        let registered = |_: &str| Some("https://annex.example.org".to_owned());
+        assert_eq!(
+            annexes_of(&[name], registered, true),
+            vec![annex(name, Some("https://annex.example.org"))],
+            "the registry's url wins over the 2.0 section"
+        );
+    }
+
+    /// The `Host` is the origin's authority, port and all, and a value
+    /// that is not an origin gives none.
+    #[test]
+    fn the_host_is_the_origins_authority() {
+        assert_eq!(
+            authority("https://plant-a.example.org"),
+            Some("plant-a.example.org")
+        );
+        assert_eq!(
+            authority("http://plant-a.example.org:8080"),
+            Some("plant-a.example.org:8080")
+        );
+        for bad in [
+            "",
+            "plant-a.example.org",
+            "https://plant-a.example.org/",
+            "https://plant-a.example.org/x",
+            "ftp://plant-a.example.org",
+            "https://user@plant-a.example.org",
+        ] {
+            assert_eq!(authority(bad), None, "{bad:?}");
+        }
     }
 
     /// A fake Obeya that promises a body and dies before it ends: the

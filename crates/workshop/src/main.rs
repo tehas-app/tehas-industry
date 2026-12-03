@@ -445,6 +445,8 @@ struct Ready {
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
+    /// The annexes the view-list poll asks, from the registry (#2262).
+    view_list_annexes: web::ViewListAnnexes,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -773,6 +775,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         annex_keys,
+        view_list_annexes: web::ViewListAnnexes::of(&settings),
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -1067,6 +1070,7 @@ async fn serve(s: Serve) -> ExitCode {
         app.obeya_with(o);
         app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
+        app.view_list_annexes(r.view_list_annexes);
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
