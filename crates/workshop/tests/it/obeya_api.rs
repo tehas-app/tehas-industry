@@ -191,7 +191,10 @@ impl Rig {
             .send(
                 "POST",
                 "/obeya/take",
-                &[("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
+                &[
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-obeya", OBEYA_KEY),
+                ],
                 Some(json!({"code": code, "verifier": VERIFIER})),
             )
             .await;
@@ -378,7 +381,10 @@ async fn obeya_routes_without_its_key_are_401() {
     }
     // The key without a live session is 401 too, and a cookie is no session.
     for headers in [
-        vec![("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
+        vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-obeya", OBEYA_KEY),
+        ],
         vec![
             ("x-industry-annex", "obeya"),
             ("x-industry-obeya", OBEYA_KEY),
@@ -574,7 +580,10 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
         .send(
             "GET",
             "/obeya/serves",
-            &[("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
             None,
         )
         .await;
@@ -583,7 +592,10 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
     for headers in [
         vec![("x-industry-obeya", OBEYA_KEY)],
         vec![("x-industry-annex", "obeya")],
-        vec![("x-industry-annex", "yokoten"), ("x-industry-obeya", OBEYA_KEY)],
+        vec![
+            ("x-industry-annex", "yokoten"),
+            ("x-industry-obeya", OBEYA_KEY),
+        ],
         vec![("x-industry-annex", "obeya"), ("x-industry-obeya", "wrong")],
     ] {
         let (status, body) = r.send("GET", "/obeya/serves", &headers, None).await;

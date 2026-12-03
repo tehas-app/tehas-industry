@@ -607,10 +607,9 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             ));
         }
         let out_key = old_key.or_else(|| new_key);
-        let access =
-            workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
-                .with_door(door?)
-                .with_factories(o.factories);
+        let access = workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
+            .with_door(door?)
+            .with_factories(o.factories);
         annex_keys = annex_keys.with_key(settings::view::annex::NAME.to_owned(), door_key?);
         Some(access)
     });

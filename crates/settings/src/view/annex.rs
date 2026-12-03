@@ -154,7 +154,10 @@ pub const ANNEX_OBEYA_KEY: &str = "INDUSTRY_ANNEX_OBEYA_KEY";
 /// epic's one key per annex (item 4), the name in its caps. A name
 /// outside [KNOWN] has no key to read: the door asks the registry first.
 pub fn key_env(name: &str) -> String {
-    format!("INDUSTRY_ANNEX_{}_KEY", name.to_ascii_uppercase().replace('-', "_"))
+    format!(
+        "INDUSTRY_ANNEX_{}_KEY",
+        name.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 /// Obeya's section in `industry.toml`, as a person writes it. Sentences

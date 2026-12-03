@@ -166,7 +166,10 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
         .ask(
             "GET",
             "/obeya/serves",
-            &[("x-industry-annex", "obeya"), ("x-industry-obeya", OBEYA_KEY)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
         )
         .await;
     assert_eq!(status, 200, "Obeya's serves with its key");
