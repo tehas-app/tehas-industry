@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn the_annex_key_variable_is_the_name_in_its_caps() {
-        // One key per annex (epic item 4): the name, in caps, with dashes
+        // One key per annex (epic item 4): the name, in caps, with hyphens
         // for underscores, inside the fixed dress. The one registered
         // name's variable is spelled by its own const, so a reader who
         // knows the name knows the file to write.
