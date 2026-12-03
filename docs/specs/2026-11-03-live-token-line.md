@@ -69,6 +69,49 @@ token budgets hold while `records` says `failing`, and while `live.json` is
 more than 30 seconds from its clock: a gateway that cannot write beside its
 records, as on a full disk, cannot write this file either.
 
+Records held or lost leave a gap (issue #2170). The first record held
+opens it, from the failure's `since`, and the line is written then, so a
+gateway that stops or crashes with records held leaves the gap open. The
+write of the last record held closes it, with the records lost past the
+bound. A gap closed with none lost holds nothing: every record was written
+in the end. Each event is a line of `gaps.jsonl` beside the records,
+written whole in one write and synced. Every read and append holds the
+lock file `gaps.jsonl.lock` beside it (0600), shared to read and alone to
+append, tried for at most 2 seconds (`LOCK_WAIT`): a lock not won is a
+failure, never a wait without end. The gateway makes both files before it
+listens and does not start when it cannot (exit 78), so a gap only
+appends. A line cut off, as by a crash mid-write, is ended before the next
+line, and does not read. The gateway reads the file when it starts, and
+closes a gap left open with `"stopped":true`: what it lost after its last
+line is not known, so it waits for a person whatever its `lost`. A file
+that does not read there, or whose lock is not won, is said, and read
+again each 5 seconds until it does; nothing is appended to it meanwhile.
+One that stops reading later is said too, when that begins or changes and
+each 10 minutes while it lasts, and the gaps known are kept. A line the
+gateway cannot append, for the disk or the lock, waits in memory and in
+`live.json` and is written later; a gateway stopped before then loses it
+(issue #2211). `records` carries every gap waiting to be
+reconciled as `"gaps":[{"from":...,"to":...,"lost":n}]`, with no `to`
+while it is open and `"stopped":true` for one a stop left open; `failing`,
+`held` and `lost` keep their meaning and clear when writing works again.
+
+A gap that reaches into the period a budget is read for holds it, the day
+budgets of the month too, until a person reconciles it with `industry usage
+reconcile --from <time> --tokens <n>`. That appends a line naming the gap,
+the tokens, who ran it and when. It holds the file's lock from its read to
+its append, so of two at once the second finds the gap reconciled; a
+lock not won within the bound exits 1. Two
+gaps may begin in the same second, as across a restart: both are kept, and
+`--from` names the oldest of them still waiting, so each is reconciled in
+turn. The gateway reads the file again each 5 seconds while a gap waits,
+under traffic too, and lets a reconciled gap go from `live.json` then. The
+loop reads the gaps waiting from `gaps.jsonl` itself as well as from
+`live.json`, so a missing or old `live.json` hides none, and a
+`gaps.jsonl` that does not read, or whose lock is not won, holds every
+budget as a gap would, until it reads. The reconciled tokens count against every budget, on the day the gap
+began, or on the month's first day for a gap that began before the month.
+A gap that ended before the period holds nothing.
+
 ### Gate: `live --json`
 
 A new exact request. It prints one JSON line a second, flushed, until its
