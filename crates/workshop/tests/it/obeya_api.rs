@@ -20,9 +20,9 @@ use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::Sink;
-use workshop_sync::board::Known;
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
-use workshop_sync::store::Store;
 
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path,

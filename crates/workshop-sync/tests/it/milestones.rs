@@ -12,12 +12,12 @@ use tehas_ports::{
     At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, TargetEdit,
 };
 use testing::TestDir;
+use workshop_sync::Store;
 use workshop_sync::milestones::{
     BumpRead, Buttons, Done, Epic, Held, Kind, Lineup, Milestone, Offers, Pending, Press,
     READ_MARGIN, Refilled, Refused, Releases, Setup, Sort, Stage, Target, View, bump_words, keep,
     keep_with, merge_gate, place, press, release_bump, sort_of, view,
 };
-use workshop_sync::store::Store;
 
 use crate::milestones_site::{ALICE, APP, BOB, Repo, Wrote, key};
 

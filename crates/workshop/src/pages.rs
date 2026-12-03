@@ -16,7 +16,7 @@ use askama::Template;
 
 use wire::disk::human;
 use wire::{Factory, Pool, View};
-use workshop_sync::board::Known;
+use workshop_sync::Known;
 
 /// The release this binary belongs to: the industry crate's version, which
 /// is what the release is tagged with. `build.rs` reads it.

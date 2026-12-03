@@ -65,14 +65,41 @@ pub(crate) async fn ask_obeya(
     body_max: usize,
     timeout: Duration,
 ) -> Raw {
+    let key = key.then(|| o.key());
+    ask_door(
+        client,
+        o.door(),
+        o.authority(),
+        key,
+        path,
+        body_max,
+        timeout,
+    )
+    .await
+}
+
+/// Asks the bridge's `door` for `path` under the `Host` `authority`, the
+/// site Caddy serves there: the one ask every part shares, Obeya's polls
+/// through [`ask_obeya`] and the view-list poll for each registered
+/// annex (#2262). The door is always the bridge's own, whichever annex is
+/// named: an annex's registered url gives only the `Host`. A `key` goes
+/// in the key header; the view list sends none.
+pub(crate) async fn ask_door(
+    client: &Asker,
+    door: Option<std::net::SocketAddr>,
+    authority: &str,
+    key: Option<&str>,
+    path: &str,
+    body_max: usize,
+    timeout: Duration,
+) -> Raw {
     // Told no door, nothing is asked: no key goes where it was not meant to.
-    let Some(door) = o.door() else {
+    let Some(door) = door else {
         return Raw::NoDoor;
     };
-    let mut builder =
-        Request::get(format!("http://{door}{path}")).header(header::HOST, o.authority());
-    if key {
-        builder = builder.header(OBEYA_KEY_HEADER, o.key());
+    let mut builder = Request::get(format!("http://{door}{path}")).header(header::HOST, authority);
+    if let Some(key) = key {
+        builder = builder.header(OBEYA_KEY_HEADER, key);
     }
     let Ok(req) = builder.body(Full::new(Bytes::new())) else {
         return Raw::CannotAsk;

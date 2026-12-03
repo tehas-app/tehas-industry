@@ -18,11 +18,11 @@ use queue::{Order, Pin};
 use super::*;
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
+use workshop_sync::CommentKey;
 use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
-use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
-use workshop_sync::store::CommentKey;
+use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -1287,7 +1287,7 @@ impl App {
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(workshop_sync::progress::pr_of_url)
+                    .and_then(workshop_sync::pr_of_url)
                     .map(|p| p.number())
             }));
         }
@@ -1817,7 +1817,7 @@ impl App {
 
     /// `GET .../activity?issue=<n>`: what the millwright logged it did on
     /// ticket `n`, newest first, from the last read of its memory. That read
-    /// keeps each factory's latest actions (`activity::LATEST`), so an older
+    /// keeps each factory's latest actions (`workshop_sync::LATEST`), so an older
     /// one is not here. Not read yet: 503, never an empty list.
     fn obeya_activity(&self, f: &str, query: Option<&str>) -> Response<Out> {
         let issue = query
@@ -1834,9 +1834,9 @@ impl App {
                 "The millwright's actions have not been read yet.",
             );
         };
-        let mut mine: Vec<&activity::Act> = acts
+        let mut mine: Vec<&workshop_sync::Act> = acts
             .iter()
-            .filter(|a| a.factory == f && a.issue == issue && activity::is_action(a))
+            .filter(|a| a.factory == f && a.issue == issue && workshop_sync::is_action(a))
             .collect();
         mine.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
         let rows: Vec<Value> = mine

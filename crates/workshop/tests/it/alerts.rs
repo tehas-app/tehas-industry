@@ -12,8 +12,8 @@ use workshop::alerts;
 use workshop::pages;
 use workshop::web::App;
 use workshop_sessions::{Keep, Sink};
-use workshop_sync::board::Known;
-use workshop_sync::store::Store;
+use workshop_sync::Known;
+use workshop_sync::Store;
 
 use crate::support::Quiet;
 
