@@ -75,6 +75,11 @@ scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it"
   check("a tab per factory, the first open", texts(p, ".topbar .tabs .tab").join(",") === "acme-api,acme-web" && p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
   // The talk, waits and queue are read from the tab that has them.
   await p.press(".topbar .tabs .tab", "acme-web");
+  // The tab's talk, waits, presence and queue ride its stream, a beat
+  // after the press: wait for the stream's first line, then for the page
+  // to settle.
+  await p.find(".stream .msg");
+  await p.quiet();
   check("a dot where millwright waits", !!p.d.querySelector('.tab[data-factory="acme-web"] .dot'));
   check("who is here", p.d.querySelector(".presence").textContent === "1 person here · you have control");
   // Three lines draw as messages; the fourth is a note (#2285: the build's
