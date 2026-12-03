@@ -59,6 +59,50 @@ fn updates_need_a_surface_that_was_created() {
 }
 
 #[test]
+fn lists_of_a_stream_build_one_tree() {
+    // The copied protocol sends the pieces of a tree over several lists
+    // and asks the root of the lists of a stream, not of every message:
+    // a later list adds its components and takes the ones it names under
+    // their ids, in place, and the rest of the tree stands.
+    let mut reader = reader();
+    apply(
+        &mut reader,
+        r#"{"version":"1.0","createSurface":{"surfaceId":"s","components":[
+            {"id":"root","component":"Text","text":"one"},
+            {"id":"side","component":"Text","text":"two"}]}}"#,
+    )
+    .expect("the first list");
+    apply(
+        &mut reader,
+        r#"{"version":"1.0","updateComponents":{"surfaceId":"s","components":[
+            {"id":"root","component":"Text","text":"one again"},
+            {"id":"late","component":"Text","text":"three"}]}}"#,
+    )
+    .expect("the later list");
+    let held: Vec<(&str, &str)> = reader
+        .surface("s")
+        .expect("the surface")
+        .components()
+        .expect("a list")
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.properties
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [("root", "one again"), ("side", "two"), ("late", "three"),],
+        "the tree is the stream: replaced under its ids, kept beside them"
+    );
+}
+
+#[test]
 fn the_root_rules_hold_the_reserved_name_and_unique_ids() {
     let mut reader = reader();
     assert!(
