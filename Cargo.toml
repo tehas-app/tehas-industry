@@ -48,7 +48,7 @@ askama = { version = "0.14", default-features = false, features = ["config", "de
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 bytes = "1"
-calamine = { version = "0.38.0", default-features = false }
+calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 # Pinned: github-client's marker oracle holds its reader to a corpus
 # recorded with this comrak (src/ports/tests/markers_oracle.rs).
