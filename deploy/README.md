@@ -1322,10 +1322,12 @@ when it is `http` under a suffix of more than one label: there a preview
 could set a cookie the host site is sent. Use https there.
 
 The factory's own name keeps `/host/bridge.json`, and sends
-`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
-there, and no session. The dashboard's ticket links keep working through
-that. A person signs in on the host site once, through the
-same hand-off from the landing site.
+`/host/ticket/<n>` on to the ticket's page in the shell,
+`/f/<factory>/t/<n>` on the landing site; nothing else of the workshop's
+is there, and no session. The dashboard's ticket links keep working
+through that. The host site's own `/ticket/<n>` keeps its page, and a
+person signs in there once, through the same hand-off from the landing
+site.
 
 The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key

@@ -603,7 +603,8 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
         json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web",
-                "origin": "http://acme-web.tehas"}])
+                "origin": "http://acme-web.tehas",
+                "tickets": "http://industry.tehas/f/acme-web/t/"}])
     );
 
     // The factory's own site answers the host bridge, with its ticket pages.
@@ -614,14 +615,15 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(headers["cache-control"], "no-store");
     let bridge: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(bridge["ticketLink"], "/host/ticket/{n}", "{body}");
-    // The dashboard's ticket link goes on to the host site, which holds the
-    // page and its session; the factory's own site sets no cookie.
+    // The dashboard's ticket link goes on to the ticket's page in the
+    // shell on the landing site, which holds the session (#2098); the
+    // factory's own site sets no cookie.
     let (status, headers, _) = s
         .request("GET", "acme-web.tehas", "/host/ticket/9", None, None)
         .await;
     assert_eq!(status, 303);
     assert_eq!(
-        headers["location"], "http://acme-web-host.tehas/ticket/9",
+        headers["location"], "http://industry.tehas/f/acme-web/t/9",
         "{headers:?}"
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");

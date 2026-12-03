@@ -43,7 +43,7 @@
     "nosniff"
    ]
   ],
-  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\"}]"
+  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\",\"tickets\":\"http://industry.example.org/f/acme-web/t/\"}]"
  },
  {
   "name": "chat ticket page",
@@ -784,6 +784,155 @@
    ]
   ],
   "body": "<html title=Sign in · tehas industry len=1635>"
+ },
+ {
+  "name": "shell ticket page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=3473>"
+ },
+ {
+  "name": "shell ticket page gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1637>"
+ },
+ {
+  "name": "shell ticket page letters",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the issue number is not a number from 1 to 999999999\"}"
+ },
+ {
+  "name": "shell ticket page unknown factory",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "shell ticket page framed",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "shell ticket api gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "shell ticket press from another site",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
  },
  {
   "name": "factory usage.json gate",
@@ -2607,7 +2756,7 @@
    ],
    [
     "location",
-    "http://acme-web-host.example.org/ticket/42"
+    "http://industry.example.org/f/acme-web/t/42"
    ],
    [
     "x-content-type-options",
@@ -2744,7 +2893,7 @@
    ],
    [
     "location",
-    "http://acme-web-host.example.org/ticket/42"
+    "http://industry.example.org/f/acme-web/t/42"
    ],
    [
     "x-content-type-options",
