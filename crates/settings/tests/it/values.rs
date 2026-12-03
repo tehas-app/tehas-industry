@@ -485,9 +485,67 @@ fn a_word_glued_after_punctuation_past_an_expansion_counts() {
         "NOTE=\"--password ${TEHAS_X}@host/MadeUpPassw0rd\"",
         "NOTE=\"--password ${TEHAS_X}:madeuppassw0rd\"",
         "NOTE=\"--password $TEHAS_X@MadeUpPassw0rd\"",
+        "NOTE=\"https://example.com --password ${TEHAS_X}@MadeUpPassw0rd\"",
     ] {
         let secret = line.rsplit(['@', ':', '/']).next().unwrap();
         refused_at(line, "NOTE", secret.trim_end_matches('"'));
+    }
+}
+
+/// The problems of each of `lines`, written in a factory's `instance.env`
+/// and in its `millwright.env`, each with its line.
+fn problems_of_lines(lines: &[&str]) -> Vec<String> {
+    let mut refused = Vec::new();
+    for line in lines {
+        for file in ["instance.env", "millwright.env"] {
+            let repo = Repo::new();
+            let text = if file == "instance.env" {
+                format!("{ENV}{line}\n")
+            } else {
+                format!("{line}\n")
+            };
+            repo.write(&format!("factories/acme-web/{file}"), &text);
+            refused.extend(repo.problems().into_iter().map(|p| format!("{line}: {p}")));
+        }
+    }
+    refused
+}
+
+#[test]
+fn a_url_s_host_port_and_path_after_its_userinfo_are_no_word_of_the_file() {
+    // In `scheme://user:${X}@`, the `@` ends the userinfo, so what follows
+    // is the URL's host, port and path, however they are written.
+    let lines = [
+        "TEHAS_URL=\"redis://:${TEHAS_PASS}@redis-01:6379/0\"",
+        "TEHAS_URL=\"postgres://app:${TEHAS_PASS}@node01:5432/app\"",
+        "TEHAS_URL=\"postgres://app:${TEHAS_PASS}@DB.example.com:5432/app\"",
+        "TEHAS_URL=\"https://user:${TEHAS_PASS}@github.com/MyOrg/repo.git\"",
+        "TEHAS_URL=\"https://${TEHAS_TOKEN}@github.com/MyOrg/repo.git\"",
+    ];
+    assert_eq!(problems_of_lines(&lines), Vec::<String>::new());
+}
+
+#[test]
+fn a_word_with_short_runs_of_letters_and_digits_after_an_expansion_is_an_address_s() {
+    // The mix of letters and digits is measured in each run of them, so a
+    // host name such as `redis-01` is a part of an address.
+    let lines = [
+        "NOTE=\"--password ${TEHAS_X}/redis-01\"",
+        "NOTE=\"--password ${TEHAS_X}@node-12:ab-1234\"",
+    ];
+    assert_eq!(problems_of_lines(&lines), Vec::<String>::new());
+}
+
+#[test]
+fn a_long_mix_of_letters_and_digits_glued_after_an_expansion_counts() {
+    // In lower case, a run of six or more letters and digits mixed, in a
+    // word without a dot, is the file's own.
+    for (line, secret) in [
+        ("NOTE=\"--password ${TEHAS_X}:madeuppassw0rd\"", "madeuppassw0rd"),
+        ("NOTE=\"--password ${TEHAS_X}/made-uppassw0rd\"", "uppassw0rd"),
+        ("NOTE=\"--password ${TEHAS_X}@xk3j9q2m\"", "xk3j9q2m"),
+    ] {
+        refused_at(line, "NOTE", secret);
     }
 }
 
