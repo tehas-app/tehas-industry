@@ -830,9 +830,6 @@ fn check_release_files(
     Ok(())
 }
 
-/// Take the factory's files at `tag`, trusting `key` alone: the release's
-/// tarball must be signed with it and must carry it, so a new key is never
-/// taken from the download.
 /// The source's files a tag pull takes: `api/`, the ports crate and the
 /// legal files of tehas at `tag`, checked by the same `check_source` the
 /// commit path uses. A test hands it a fake source, as `take_commit` can.
@@ -845,6 +842,9 @@ fn take_tag_source(source: &[u8], tag: &str) -> Result<BTreeMap<String, Vec<u8>>
     Ok(api)
 }
 
+/// Take the factory's files at `tag`, trusting `key` alone: the release's
+/// tarball must be signed with it and must carry it, so a new key is never
+/// taken from the download.
 pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
     check_tag(tag)?;
     let file = tarball(tag);
