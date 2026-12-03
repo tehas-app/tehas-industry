@@ -6,7 +6,7 @@ use queue::{Epic, Item, State, Unnamed, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{Item as PortItem, Kind, Refusal, Site, TicketKey, WorkItem, Write};
-use workshop_sync::fields::{self, Org};
+use workshop_sync::Org;
 use workshop_sync::github::{self, QueueSite};
 
 use crate::support;
@@ -76,14 +76,14 @@ fn view() -> View {
 
 #[test]
 fn the_org_s_types_are_read() {
-    let org = fields::org(&kinds());
+    let org = workshop_sync::org(&kinds());
     assert_eq!(org.options.types, ["Bug", "Feature", "Task"]);
     assert_eq!(org.types["Bug"], Kind::Bug);
 }
 
 #[test]
 fn a_personal_repo_has_no_types() {
-    assert_eq!(fields::org(&[]), Org::default());
+    assert_eq!(workshop_sync::org(&[]), Org::default());
 }
 
 // --- now ---
@@ -95,14 +95,14 @@ fn a_type_a_person_set_is_theirs_and_the_app_s_is_not() {
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:00:00Z"},
         {"__typename": "IssueTypeChangedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:01:00Z"}]});
-    let f = fields::now(&one(&i), REPO);
+    let f = workshop_sync::now(&one(&i), REPO);
     assert_eq!(f.issue_type.as_deref(), Some("Task"));
     assert!(f.type_by_person);
 
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:00:00Z"},
         {"__typename": "IssueTypeChangedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:01:00Z"}]});
-    assert!(!fields::now(&one(&i), REPO).type_by_person);
+    assert!(!workshop_sync::now(&one(&i), REPO).type_by_person);
 }
 
 #[test]
@@ -110,11 +110,11 @@ fn a_value_with_no_event_seen_counts_as_a_person_s() {
     let mut i = node(5, "fix: x");
     i["issueType"] = json!({"name": "Task"});
     assert!(
-        fields::now(&one(&i), REPO).type_by_person,
+        workshop_sync::now(&one(&i), REPO).type_by_person,
         "kept, not overwritten"
     );
     assert!(
-        !fields::now(&one(&node(5, "fix: x")), REPO).type_by_person,
+        !workshop_sync::now(&one(&node(5, "fix: x")), REPO).type_by_person,
         "nothing set is the App's to set"
     );
 }
@@ -130,7 +130,7 @@ fn the_blocked_by_links_are_read() {
     let mut i = node(5, "x");
     i["blockedBy"] = json!({"totalCount": 3, "nodes": [
         link(9, "OPEN", REPO), link(2, "CLOSED", REPO), link(4, "OPEN", "acme/api")]});
-    let numbers: Vec<u64> = fields::now(&one(&i), REPO)
+    let numbers: Vec<u64> = workshop_sync::now(&one(&i), REPO)
         .blocked_by
         .iter()
         .map(|l| l.number)
@@ -145,23 +145,23 @@ fn a_link_already_there_is_not_written_again_even_to_a_closed_issue() {
     let mut i = node(8, "x");
     i["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "CLOSED", REPO)]});
     let issues = items(&[node(2, "x"), node(5, "x"), i]);
-    let plan = fields::plan(&issues, REPO, &v, &Org::default());
+    let plan = workshop_sync::plan(&issues, REPO, &v, &Org::default());
     let w = plan.iter().find(|w| w.issue == 8).expect("a write for #8");
     assert_eq!(w.changes.add_blocked_by, [5]);
 }
 
 #[test]
 fn a_person_who_clears_the_app_s_type_is_not_overruled() {
-    let org = fields::org(&kinds());
+    let org = workshop_sync::org(&kinds());
     let mut i = node(5, "fix: header");
     i["timelineItems"] = json!({"nodes": [
         {"__typename": "IssueTypeAddedEvent", "actor": actor("bot"), "createdAt": "2026-11-19T08:00:00Z"},
         {"__typename": "IssueTypeRemovedEvent", "actor": actor("person"), "createdAt": "2026-11-19T08:01:00Z"}]});
     let i = one(&i);
-    let f = fields::now(&i, REPO);
+    let f = workshop_sync::now(&i, REPO);
     assert_eq!(f.issue_type, None);
     assert!(f.type_by_person, "{f:?}");
-    let plan = fields::plan(&[i], REPO, &view(), &org);
+    let plan = workshop_sync::plan(&[i], REPO, &view(), &org);
     assert!(
         plan.is_empty(),
         "the App wrote back a person's removal: {plan:?}"
@@ -173,18 +173,18 @@ fn a_person_who_clears_the_app_s_type_is_not_overruled() {
 #[test]
 fn a_part_waits_only_on_what_holds_it_not_on_the_part_before_it() {
     // #3 waits on #2 as the queue reads it: a marker or a link names it.
-    let p = fields::place(3, &view(), None);
+    let p = workshop_sync::place(3, &view(), None);
     assert_eq!(p.waits_on, [2]);
     assert!(!p.is_epic);
     // A part after another that nothing names waits on nothing.
     let mut v = view();
     v.epics.get_mut(&1).unwrap().parts[1].state = State::CanStart;
-    assert!(fields::place(3, &v, None).waits_on.is_empty());
+    assert!(workshop_sync::place(3, &v, None).waits_on.is_empty());
 }
 
 #[test]
 fn an_epic_waits_on_nothing() {
-    let epic = fields::place(1, &view(), None);
+    let epic = workshop_sync::place(1, &view(), None);
     assert!(epic.is_epic && epic.waits_on.is_empty());
 }
 
@@ -192,12 +192,12 @@ fn an_epic_waits_on_nothing() {
 fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     // A marker that does not read changes no field: it stands as a wait on
     // nothing named does.
-    let org = fields::org(&kinds());
+    let org = workshop_sync::org(&kinds());
     let seven = items(&[node(7, "feat: held")]);
     let plan_of = |state: State| {
         let mut v = view();
         v.loose.insert(7, item(7, state));
-        fields::plan(&seven, REPO, &v, &org)
+        workshop_sync::plan(&seven, REPO, &v, &org)
     };
     let unreadable = plan_of(State::Unreadable);
     assert_eq!(unreadable, plan_of(State::Waits(vec![])));
@@ -213,14 +213,14 @@ fn a_hold_on_no_named_blocker_writes_what_an_empty_wait_writes() {
     assert_eq!(unreadable[0].changes.issue_type.as_deref(), Some("Feature"));
     let mut v = view();
     v.loose.insert(7, item(7, State::Unreadable));
-    assert!(fields::place(7, &v, None).waits_on.is_empty());
+    assert!(workshop_sync::place(7, &v, None).waits_on.is_empty());
 }
 
 // --- plan ---
 
 #[test]
 fn the_plan_types_and_links_what_the_queue_knows() {
-    let org = fields::org(&kinds());
+    let org = workshop_sync::org(&kinds());
     let mut part = node(3, "feat: payment step");
     part["blockedBy"] = json!({"totalCount": 1, "nodes": [link(2, "OPEN", REPO)]});
     let mut by_hand = node(6, "fix: footer");
@@ -233,7 +233,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
         by_hand,
         node(99, "not in the queue"),
     ]);
-    let plan = fields::plan(&issues, REPO, &view(), &org);
+    let plan = workshop_sync::plan(&issues, REPO, &view(), &org);
     let got: BTreeMap<u64, _> = plan.iter().map(|w| (w.issue, w)).collect();
     assert!(!got.contains_key(&99), "{plan:?}");
     assert!(!got.contains_key(&6), "a person's type stands");
@@ -249,7 +249,7 @@ fn the_plan_types_and_links_what_the_queue_knows() {
 fn a_link_names_the_blocking_ticket() {
     let org = Org::default();
     let issues = items(&[node(2, "x"), node(3, "x")]);
-    let plan = fields::plan(&issues, REPO, &view(), &org);
+    let plan = workshop_sync::plan(&issues, REPO, &view(), &org);
     assert_eq!(plan.len(), 1, "{plan:?}");
     assert_eq!(plan[0].issue, 3);
     assert_eq!(plan[0].changes.add_blocked_by, [2]);
@@ -257,7 +257,7 @@ fn a_link_names_the_blocking_ticket() {
 
 #[test]
 fn a_blocker_this_read_did_not_see_is_not_linked() {
-    let plan = fields::plan(&items(&[node(3, "x")]), REPO, &view(), &Org::default());
+    let plan = workshop_sync::plan(&items(&[node(3, "x")]), REPO, &view(), &Org::default());
     assert!(plan.is_empty(), "{plan:?}");
 }
 
@@ -284,7 +284,7 @@ impl Pass {
 
     /// The fields pass over the sync's read now, the read taken through a
     /// site of its own so `faulty` counts the pass's calls alone.
-    async fn keep(&self, refused: &mut Refused, now: i64) -> Result<fields::Report, String> {
+    async fn keep(&self, refused: &mut Refused, now: i64) -> Result<workshop_sync::Report, String> {
         let read = QueueSite {
             site: Arc::new(FakeSite::new(&self.world)),
             kept: None,
@@ -293,7 +293,7 @@ impl Pass {
         let (work, _) = github::open_work(&read, 0).await.unwrap();
         let site: Arc<dyn Site> = self.faulty.clone();
         let q = QueueSite::new(site, None);
-        fields::keep(&q, &work, REPO, &view(), refused, now).await
+        workshop_sync::keep(&q, &work, REPO, &view(), refused, now).await
     }
 
     /// The fields writes the World holds, in order.
@@ -311,7 +311,7 @@ impl Pass {
                     "kind #{} {}",
                     n(&ticket),
                     kind.as_ref()
-                        .and_then(fields::kind_name)
+                        .and_then(workshop_sync::kind_name)
                         .unwrap_or_default()
                 )),
                 Write::WaitOn { ticket, on: o } => {
@@ -381,7 +381,7 @@ fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
         types: BTreeMap::from([("Bug".to_owned(), Kind::Bug)]),
         ..Org::default()
     };
-    let w = |t: Option<&str>, links: usize| fields::Write {
+    let w = |t: Option<&str>, links: usize| workshop_sync::Write {
         issue: 1,
         changes: queue::fields::Changes {
             issue_type: t.map(str::to_owned),
@@ -389,10 +389,10 @@ fn a_write_costs_a_request_for_its_type_and_one_for_each_link() {
             ..Default::default()
         },
     };
-    assert_eq!(fields::cost(&w(Some("Bug"), 2), &org), 3);
+    assert_eq!(workshop_sync::cost(&w(Some("Bug"), 2), &org), 3);
     // A type the organisation lacks is not written, so it costs nothing.
-    assert_eq!(fields::cost(&w(Some("Task"), 0), &org), 0);
-    assert_eq!(fields::cost(&w(None, 1), &org), 1);
+    assert_eq!(workshop_sync::cost(&w(Some("Task"), 0), &org), 0);
+    assert_eq!(workshop_sync::cost(&w(None, 1), &org), 1);
 }
 
 // --- a link GitHub refuses for good ---
@@ -492,15 +492,15 @@ async fn a_failure_that_is_not_a_refusal_is_tried_again() {
 #[test]
 fn a_held_link_costs_no_write_and_a_write_left_empty_goes() {
     let issues = items(&[typed(2), typed(3)]);
-    let plan = fields::plan(&issues, REPO, &view(), &Org::default());
+    let plan = workshop_sync::plan(&issues, REPO, &view(), &Org::default());
     assert_eq!(plan.len(), 1, "{plan:?}");
     let mut refused = Refused::default();
-    let seen = fields::seen(&issues[1], &issues[0], REPO);
+    let seen = workshop_sync::seen(&issues[1], &issues[0], REPO);
     refused.refused(3, 2, seen, NOW);
-    let held = fields::held_back(plan.clone(), &issues, REPO, &refused, NOW + 60);
+    let held = workshop_sync::held_back(plan.clone(), &issues, REPO, &refused, NOW + 60);
     assert!(held.is_empty(), "{held:?}");
     // Another factory's memory, or none, holds nothing back.
-    let none = fields::held_back(plan.clone(), &issues, REPO, &Refused::default(), NOW);
+    let none = workshop_sync::held_back(plan.clone(), &issues, REPO, &Refused::default(), NOW);
     assert_eq!(none, plan);
 }
 
@@ -511,11 +511,11 @@ fn a_held_link_leaves_the_type_and_the_other_links() {
     let mut eight = node(8, "fix: y");
     eight["updatedAt"] = json!("2026-11-19T08:00:00Z");
     let issues = items(&[typed(2), typed(5), eight]);
-    let org = fields::org(&[Kind::Task, Kind::Bug, Kind::Feature]);
-    let plan = fields::plan(&issues, REPO, &v, &org);
+    let org = workshop_sync::org(&[Kind::Task, Kind::Bug, Kind::Feature]);
+    let plan = workshop_sync::plan(&issues, REPO, &v, &org);
     let mut refused = Refused::default();
-    refused.refused(8, 2, fields::seen(&issues[2], &issues[0], REPO), NOW);
-    let held = fields::held_back(plan, &issues, REPO, &refused, NOW);
+    refused.refused(8, 2, workshop_sync::seen(&issues[2], &issues[0], REPO), NOW);
+    let held = workshop_sync::held_back(plan, &issues, REPO, &refused, NOW);
     let w = held
         .iter()
         .find(|w| w.issue == 8)
@@ -536,7 +536,7 @@ fn parallel() -> View {
 #[test]
 fn no_chain_link_is_written_between_an_epic_s_parts() {
     let issues = items(&[typed(1), typed(2), typed(3)]);
-    let plan = fields::plan(&issues, REPO, &parallel(), &Org::default());
+    let plan = workshop_sync::plan(&issues, REPO, &parallel(), &Org::default());
     assert!(
         plan.iter().all(|w| w.changes.add_blocked_by.is_empty()),
         "{plan:?}"
@@ -559,7 +559,7 @@ fn linked_by(actor: Option<Value>, body: &str) -> Value {
 
 /// What the plan retracts of `issue`'s links.
 fn retracted(issue: Value) -> Vec<u64> {
-    let plan = fields::plan(&items(&[typed(2), issue]), REPO, &view(), &Org::default());
+    let plan = workshop_sync::plan(&items(&[typed(2), issue]), REPO, &view(), &Org::default());
     plan.iter()
         .flat_map(|w| w.changes.remove_blocked_by.clone())
         .collect()
@@ -567,7 +567,7 @@ fn retracted(issue: Value) -> Vec<u64> {
 
 #[test]
 fn an_app_link_no_marker_names_is_retracted() {
-    let plan = fields::plan(
+    let plan = workshop_sync::plan(
         &items(&[typed(2), linked_by(Some(actor("bot")), "")]),
         REPO,
         &view(),
@@ -629,15 +629,15 @@ fn a_cycle_closing_add_is_refused_and_kept_to_be_said() {
     // #2 is linked as blocked by #3; #3 waits on #2 as the queue reads it.
     let mut two = typed(2);
     two["blockedBy"] = json!({"totalCount": 1, "nodes": [link(3, "OPEN", REPO)]});
-    let plan = fields::plan(&items(&[two, typed(3)]), REPO, &view(), &Org::default());
+    let plan = workshop_sync::plan(&items(&[two, typed(3)]), REPO, &view(), &Org::default());
     let w = plan
         .iter()
         .find(|w| w.issue == 3)
         .expect("#3 says its cycle");
     assert!(w.changes.add_blocked_by.is_empty(), "{w:?}");
     assert_eq!(w.changes.cycles, [vec![3, 2, 3]]);
-    assert_eq!(fields::cost(w, &Org::default()), 0);
-    assert!(fields::cycle_line(&w.changes.cycles[0]).contains("#3 waits on #2 waits on #3"));
+    assert_eq!(workshop_sync::cost(w, &Org::default()), 0);
+    assert!(workshop_sync::cycle_line(&w.changes.cycles[0]).contains("#3 waits on #2 waits on #3"));
 }
 
 #[tokio::test]
@@ -672,9 +672,15 @@ async fn keep_retracts_the_app_s_link_no_marker_names() {
 fn what_the_markers_name_is_read_from_each_ticket() {
     let i =
         |n: u64, body: &str| one(&json!({"number": n, "body": body, "comments": {"nodes": []}}));
-    assert_eq!(fields::named(&i(3, "tehas:blocked by=2")), Some(vec![2]));
-    assert_eq!(fields::named(&i(4, "<!-- tehas:blocked by=0 -->")), None);
-    assert_eq!(fields::named(&i(5, "")), Some(vec![]));
+    assert_eq!(
+        workshop_sync::named(&i(3, "tehas:blocked by=2")),
+        Some(vec![2])
+    );
+    assert_eq!(
+        workshop_sync::named(&i(4, "<!-- tehas:blocked by=0 -->")),
+        None
+    );
+    assert_eq!(workshop_sync::named(&i(5, "")), Some(vec![]));
 }
 
 #[test]
@@ -683,7 +689,7 @@ fn an_issue_whose_comments_the_read_did_not_all_see_names_nothing_known() {
         .map(|_| json!({"body": "A run.", "author": {"login": "acme-owner"}}))
         .collect();
     let i = one(&json!({"number": 3, "body": "", "comments": {"nodes": comments}}));
-    assert_eq!(fields::named(&i), None);
+    assert_eq!(workshop_sync::named(&i), None);
 }
 
 #[test]

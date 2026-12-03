@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Timelike, Utc};
 use wire::{Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, UsageSeconds as LiveSeconds};
 
 use crate::pages::escape;
-use workshop_sync::board::{Book, SLOTS, USAGE_DAYS, Usage};
+use workshop_sync::{Book, SLOTS, USAGE_DAYS, Usage};
 
 /// Past this many seconds the numbers are marked with their age.
 pub const OLD_SECONDS: i64 = 120;

@@ -18,7 +18,7 @@ use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
-use workshop_sync::store::Store;
+use workshop_sync::Store;
 
 use crate::support::{
     Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
@@ -2300,7 +2300,7 @@ struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
 
 const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
-impl workshop_sync::ports::Floor for SkillsFloor {
+impl workshop_sync::Floor for SkillsFloor {
     fn status<'a>(
         &'a self,
         _: &'a str,
@@ -2362,7 +2362,7 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     );
     let floor = Arc::new(SkillsFloor::default());
     s.app
-        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::ports::Floor>);
+        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::Floor>);
     let key = &[("x-industry-wizard", WIZARD_KEY)];
 
     let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
@@ -2565,7 +2565,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration) -> Framed {
     };
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
-    s.app.set_known(workshop_sync::board::Known {
+    s.app.set_known(workshop_sync::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
         endpoints: Vec::new(),
@@ -2871,7 +2871,7 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
 /// the time given: nothing running, and no history.
 struct SlowFloor(Duration);
 
-impl workshop_sync::ports::Floor for SlowFloor {
+impl workshop_sync::Floor for SlowFloor {
     fn status<'a>(
         &'a self,
         _: &'a str,

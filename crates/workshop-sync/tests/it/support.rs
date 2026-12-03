@@ -9,12 +9,12 @@ use queue::View;
 use tokio::sync::broadcast;
 use wire::View as Status;
 use workshop_sessions::Sink;
-use workshop_sync::achievements::Lines;
-use workshop_sync::board::{Board, Change, Usage};
+use workshop_sync::AchievementsLines as Lines;
+use workshop_sync::Hub;
+use workshop_sync::Store;
 use workshop_sync::milestones;
-use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::Fut;
-use workshop_sync::watch::Hub;
+use workshop_sync::{Board, BoardChange as Change, Usage};
 
 /// The App as a pass's test needs it: its notes and syncs are the board's
 /// and the store's, as the App's are. What is the App's own is kept
@@ -536,7 +536,7 @@ pub fn closed_items(nodes: &[serde_json::Value]) -> Vec<tehas_ports::WorkItem> {
     kept.into_iter()
         .map(|(n, v)| {
             let mut item = board
-                .work_item(&world.key(n), &workshop_sync::achievements::closed_ask())
+                .work_item(&world.key(n), &workshop_sync::closed_ask())
                 .unwrap_or_else(|o| panic!("#{n}: {o:?}"));
             item.ticket.closed = at_of(&v["closedAt"]);
             item

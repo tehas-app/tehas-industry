@@ -1167,7 +1167,7 @@ fn a_plugins_phase_has_its_name_as_a_field_of_the_state() {
 /// not know a kind or a field shows `text`.
 #[test]
 fn every_chat_item_carries_its_text() {
-    use workshop_sync::store::{ChatKind, ChatRow};
+    use workshop_sync::{ChatKind, ChatRow};
     let row = |id: i64, login: &str, kind: ChatKind, text: &str| ChatRow {
         id,
         login: login.into(),
@@ -1210,7 +1210,7 @@ fn every_chat_item_carries_its_text() {
 /// it is still theirs, so it shows once, not again as someone else's line.
 #[test]
 fn a_mixed_case_person_s_own_press_shows_once() {
-    use workshop_sync::store::{ChatKind, ChatRow};
+    use workshop_sync::{ChatKind, ChatRow};
     let row = |id: i64, login: &str, kind: ChatKind, text: &str| ChatRow {
         id,
         login: login.into(),

@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 use workshop::web::{App, NOT_AN_OPERATOR};
 use workshop_auth::{Auth, Person, Sites};
 use workshop_sessions::{Input, Kind, Sink};
-use workshop_sync::store::Store;
+use workshop_sync::Store;
 
 use crate::support::{Double, FACTORY, LANDING};
 

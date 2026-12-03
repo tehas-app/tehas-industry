@@ -20,9 +20,9 @@ use workshop::assets::{
 use workshop::pages;
 use workshop::web::App;
 use workshop_sessions::Sink;
-use workshop_sync::achievements;
-use workshop_sync::board::Known;
-use workshop_sync::store::Store;
+
+use workshop_sync::Known;
+use workshop_sync::Store;
 
 use crate::support::{FACTORY, Quiet, seconds_now};
 
@@ -56,7 +56,7 @@ impl Feed for App {
     }
 
     fn feed_live(&self, v: &Value, at: i64) -> Result<(), String> {
-        let live = workshop_sync::board::read_live(&v.to_string())?;
+        let live = workshop_sync::read_live(&v.to_string())?;
         self.board().set_live(live, at);
         Ok(())
     }
@@ -383,16 +383,14 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app
-        .board()
-        .set_activity(vec![workshop_sync::activity::Act {
-            seq: 1,
-            at: seconds_now() - 60,
-            factory: "acme-web".to_owned(),
-            issue: 42,
-            verb: "label".to_owned(),
-            detail: "owner priority: queued with tehas:ready".to_owned(),
-        }]);
+    s.app.board().set_activity(vec![workshop_sync::Act {
+        seq: 1,
+        at: seconds_now() - 60,
+        factory: "acme-web".to_owned(),
+        issue: 42,
+        verb: "label".to_owned(),
+        detail: "owner priority: queued with tehas:ready".to_owned(),
+    }]);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -1531,7 +1529,7 @@ fn read_one(app: &App) {
     let now = seconds_now();
     app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(
+        workshop_sync::Closed::read(
             crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
             now,
         ),
@@ -1564,7 +1562,7 @@ fn iso_ago(secs: i64) -> String {
     let at = seconds_now() - secs.max(0);
     // The gate prints RFC 3339; the panel reads only that, so the fixture must
     // print it too rather than lean on the panel's tolerance. chrono is the
-    // crate's own dependency and `achievements::time` is its mirror, so the
+    // crate's own dependency and `workshop_sync::time` is its mirror, so the
     // calendar is not hand-rolled here.
     chrono::DateTime::from_timestamp(at, 0)
         .expect("a moment the panel reads")

@@ -32,9 +32,10 @@ use workshop_auth::Served;
 
 /// The same readers of one ticket as the board reads it for its page.
 mod item;
-/// The sentences tehas-obeya matches in an answer's `"error"`.
-pub mod says;
+/// The sentences tehas-obeya matches in an answer's `"error"`, named here.
+mod says;
 pub use item::{item_ask_candidates, item_millwright_acts, item_open_ask, item_open_pulls};
+pub use says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
 
 /// The kind of a ticket's state, the variant of `queue::ticket::Ticket` in
 /// snake case, so Obeya need not read the sentence that says it.
