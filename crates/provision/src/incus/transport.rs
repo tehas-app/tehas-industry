@@ -261,7 +261,7 @@ mod replay {
             // the stream the guest wrote, as a recording of one does.
             let mut out = self.call(line, None, How::Ask)?;
             out.stderr_bytes = out.stderr.len().min(cap + 1);
-            out.stderr = crate::backend::first_line(out.stderr.as_bytes());
+            out.stderr = crate::incus::factory::first_line(out.stderr.as_bytes());
             Ok(out)
         }
     }

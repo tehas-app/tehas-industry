@@ -13,10 +13,11 @@
 {% for path in crate::assets::CHAT_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
 {% endfor %}</head>
 <body>
+{% include "shell-bar.html" %}
 <div id="app" data-start data-login="{{login}}">
   <noscript><p class="noscript">The chat needs JavaScript.</p></noscript>
 </div>
-<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% include "shell-foot.html" %}
 <script type="module" src="{{ crate::assets::CHAT_JS }}"></script>
 </body>
 </html>

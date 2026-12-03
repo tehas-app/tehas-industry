@@ -28,18 +28,55 @@ fn render(page: &impl Template) -> String {
     page.render().unwrap_or_default()
 }
 
+/// One entry of the shell's menu (#2098): the label, where it leads, and
+/// whether the page on screen is the one it leads to.
+#[derive(Clone, Debug)]
+pub struct MenuEntry {
+    pub label: String,
+    pub href: String,
+    pub current: bool,
+}
+
+/// The shell's bar as the frame draws it (#2098): the menu the core views
+/// and the parts' kept lists make, and the person, or nothing where the
+/// page does not know one. A frame passes `None` and draws no bar: the
+/// dock that frames it has its own.
+#[derive(Clone, Debug)]
+pub struct Shell {
+    pub entries: Vec<MenuEntry>,
+    pub login: Option<String>,
+    /// The name's first letter, uppercased: the round sign before it.
+    pub initial: String,
+}
+
+impl Shell {
+    /// The bar for `login` over the menu `entries`.
+    pub fn bar(login: Option<&str>, entries: Vec<MenuEntry>) -> Shell {
+        Shell {
+            entries,
+            login: login.map(str::to_owned),
+            initial: login
+                .and_then(|l| l.chars().next())
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default(),
+        }
+    }
+}
+
 /// The chat page.
 #[derive(Template)]
 #[template(path = "chat.html")]
 struct Chat<'a> {
     login: &'a str,
+    shell: Option<&'a Shell>,
 }
 
 /// The chat page. Its script draws everything above the foot, and shows
 /// `login`, who is signed in, beside Sign out.
-pub fn chat(login: Option<&str>) -> String {
+pub fn chat(login: Option<&str>, shell: Option<&Shell>) -> String {
     render(&Chat {
         login: login.unwrap_or(""),
+        shell,
     })
 }
 
@@ -66,8 +103,8 @@ impl TicketHome {
 /// The ticket page of `factory`'s issue `issue` on the chat site: the
 /// skeleton of its parts, which its stream fills with the parts the server
 /// renders (`ticket_parts`), chat included; `login` is who is signed in.
-pub fn ticket(factory: &str, issue: u64, login: Option<&str>) -> String {
-    ticket_at(TicketHome::Chat, factory, issue, login)
+pub fn ticket(factory: &str, issue: u64, login: Option<&str>, shell: Option<&Shell>) -> String {
+    ticket_at(TicketHome::Chat, factory, issue, login, shell)
 }
 
 /// A ticket page: on the chat site or a host site, or in the wizard's frame.
@@ -81,16 +118,24 @@ struct Ticket<'a> {
     /// In the wizard's frame, the origin of the wizard's page that signs the
     /// frame in. The frame has no top bar and no foot: the dock has its own.
     frame: Option<&'a str>,
+    shell: Option<&'a Shell>,
 }
 
 /// The ticket page of `factory`'s issue `issue` at `home`.
-pub fn ticket_at(home: TicketHome, factory: &str, issue: u64, login: Option<&str>) -> String {
+pub fn ticket_at(
+    home: TicketHome,
+    factory: &str,
+    issue: u64,
+    login: Option<&str>,
+    shell: Option<&Shell>,
+) -> String {
     render(&Ticket {
         factory,
         issue,
         api: home.api(factory, issue),
         login,
         frame: None,
+        shell,
     })
 }
 
@@ -104,6 +149,7 @@ pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
         api: TicketHome::Chat.api(factory, issue),
         login: None,
         frame: Some(parent),
+        shell: None,
     })
 }
 
@@ -112,12 +158,27 @@ pub fn ticket_frame(factory: &str, issue: u64, parent: &str) -> String {
 #[template(path = "signin.html")]
 struct Signin<'a> {
     href: &'a str,
+    shell: Option<&'a Shell>,
 }
 
 /// The sign-in page: a large tehas logo and one button, whose link is
 /// `href`, the start of GitHub's sign-in.
-pub fn signin(href: &str) -> String {
-    render(&Signin { href })
+pub fn signin(href: &str, shell: Option<&Shell>) -> String {
+    render(&Signin { href, shell })
+}
+
+/// The room's stub (#2098): the shell's own answer where spec 7.2's list
+/// names the room. Plain and not available, never a pretence of content:
+/// the room's view is #2103's to draw.
+#[derive(Template)]
+#[template(path = "room.html")]
+struct Room<'a> {
+    shell: Option<&'a Shell>,
+}
+
+/// The room's stub page.
+pub fn room(shell: Option<&Shell>) -> String {
+    render(&Room { shell })
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and
@@ -433,12 +494,19 @@ fn pool_panel(
 /// One factory's page: its name and `usage`, the token panel, drawn already
 /// from what that factory may see. No link: it opens in a frame on the
 /// factory's own dashboard, where no other page of this site can show.
-pub fn factory(name: &str, usage: &str, achievements: &str, milestones: bool) -> String {
+pub fn factory(
+    name: &str,
+    usage: &str,
+    achievements: &str,
+    milestones: bool,
+    shell: Option<&Shell>,
+) -> String {
     render(&FactoryPage {
         name,
         milestones,
         usage,
         achievements,
+        shell,
     })
 }
 
@@ -450,6 +518,7 @@ struct FactoryPage<'a> {
     milestones: bool,
     usage: &'a str,
     achievements: &'a str,
+    shell: Option<&'a Shell>,
 }
 
 /// A managed factory's Milestones view.
@@ -461,27 +530,30 @@ struct Milestones<'a> {
     /// The read-only form the dashboard frames: no presses, and links open
     /// in a new tab.
     frame: bool,
+    shell: Option<&'a Shell>,
 }
 
 /// A managed factory's Milestones view. Its script draws it from
 /// `milestones.json`.
 /// `origin` is the factory's own site, where an issue links to its ticket
 /// page under `/host/`; without it an issue links to GitHub.
-pub fn milestones(name: &str, origin: Option<&str>) -> String {
+pub fn milestones(name: &str, origin: Option<&str>, shell: Option<&Shell>) -> String {
     render(&Milestones {
         name,
         origin: origin.unwrap_or(""),
         frame: false,
+        shell,
     })
 }
 
 /// The read-only Releases view the factory's dashboard frames in its dock.
 /// Its script draws it from `releases.json`.
-pub fn releases(name: &str, origin: Option<&str>) -> String {
+pub fn releases(name: &str, origin: Option<&str>, shell: Option<&Shell>) -> String {
     render(&Milestones {
         name,
         origin: origin.unwrap_or(""),
         frame: true,
+        shell,
     })
 }
 
@@ -639,6 +711,8 @@ pub struct Landing {
     pub login: Option<String>,
     /// Obeya, when it runs: each factory it is on for links to it.
     pub obeya: Option<ObeyaLinks>,
+    /// The shell's bar over the page (#2098).
+    pub shell: Option<Shell>,
 }
 
 /// Where Obeya is, `[annex.obeya] url`, and the factories it is on for.
@@ -704,6 +778,7 @@ pub fn landing(status: Option<&View>, known: &Known, chat: &[String], opts: &Lan
         chat: domain.filter(|_| !chat.is_empty()),
         login: opts.login.as_deref(),
         body: &body,
+        shell: opts.shell.as_ref(),
     })
 }
 
@@ -717,4 +792,5 @@ struct LandingPage<'a> {
     chat: Option<&'a str>,
     login: Option<&'a str>,
     body: &'a str,
+    shell: Option<&'a Shell>,
 }

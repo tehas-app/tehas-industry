@@ -8,9 +8,7 @@ use minisign_verify::{PublicKey, Signature};
 
 /// Where industry's releases are downloaded from with no credential, and
 /// the reads of them (tehas-industry#1824).
-pub use crate::downloads::{
-    FILE_MAX, FILE_TIME, LATEST, ROOT, download, fetch, latest, read_latest, url,
-};
+pub use crate::downloads::{ROOT, download, latest, read_latest, url};
 use sha2::{Digest, Sha256};
 
 /// `uname -m` as a release's architecture.

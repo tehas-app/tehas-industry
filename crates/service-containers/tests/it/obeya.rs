@@ -58,9 +58,9 @@ fn obeya_fixture(name: &str) -> Vec<u8> {
 /// A host whose code host has Obeya's private repository.
 fn fake() -> Fake {
     Fake::new(Some((
-        provision::layout::release::OBEYA_REPO,
+        provision::layout::OBEYA_REPO,
         CodeWorld::new()
-            .named(provision::layout::release::OBEYA_REPO)
+            .named(provision::layout::OBEYA_REPO)
             .private(),
     )))
 }
@@ -140,7 +140,7 @@ fn sum_line(tarball: &str, data: &[u8]) -> String {
 /// The release of `tag` on the fake GitHub: its tarball from the fixtures,
 /// signed as `signature` says, with `sum` as its `.sha256`, or none.
 fn released(f: &Fake, tag: &str, signature: &[u8], sum: Option<&[u8]>) {
-    let [tarball, sum_name, sig] = provision::layout::release::obeya_files(tag, "x86_64");
+    let [tarball, sum_name, sig] = provision::layout::obeya_files(tag, "x86_64");
     let data = obeya_fixture(&tarball);
     let mut files = vec![
         (tarball.as_str(), data.as_slice()),
@@ -154,13 +154,13 @@ fn released(f: &Fake, tag: &str, signature: &[u8], sum: Option<&[u8]>) {
 
 /// The `.sha256` of [`TAG`]'s tarball, as its release writes it.
 fn good_sum() -> String {
-    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
     sum_line(&tarball, &obeya_fixture(&tarball))
 }
 
 /// A well host with no Obeya container yet, and the release on GitHub.
 fn fresh(f: &Fake) {
-    let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
     fresh_signed(f, &obeya_fixture(&sig));
 }
 
@@ -241,7 +241,7 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let f = fake();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
     assert_eq!(downloads(&f), 3, "each file once");
     // A private repository: read with a token of industry's app.
     assert_eq!(f.code().sent_by(&Actor::Operator), 0);
@@ -288,7 +288,7 @@ fn a_kept_release_is_checked_again_and_not_downloaded() {
     applied(&again, &digest);
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(downloads(&again), 0);
-    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
     assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
     // The digest skip: nothing written again.
     assert!(
@@ -306,7 +306,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let tarball = w
         .kept()
-        .join(provision::layout::release::obeya_tarball(TAG, "x86_64"));
+        .join(provision::layout::obeya_tarball(TAG, "x86_64"));
     std::fs::write(&tarball, "something else").unwrap();
     let again = fake();
     fresh(&again);
@@ -314,7 +314,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     assert_eq!(downloads(&again), 3);
     assert_eq!(
         std::fs::read(&tarball).unwrap(),
-        obeya_fixture(&provision::layout::release::obeya_tarball(TAG, "x86_64"))
+        obeya_fixture(&provision::layout::obeya_tarball(TAG, "x86_64"))
     );
 }
 
@@ -378,7 +378,7 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [_, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
     std::fs::write(w.kept().join(&sum), format!("{}\n", "0".repeat(64))).unwrap();
     let again = fake();
     fresh(&again);
@@ -445,8 +445,8 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
     let w = world();
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
     let f = fake();
-    let [old_tarball, _, old_sig] = provision::layout::release::obeya_files(TAG, "x86_64");
-    let [tarball, sum, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
+    let [old_tarball, _, old_sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = provision::layout::obeya_files("v1.0.1", "x86_64");
     let data = obeya_fixture(&old_tarball);
     let line = sum_line(&tarball, &data);
     let signature = obeya_fixture(&old_sig);
@@ -478,7 +478,7 @@ fn refused_unpacked_nothing(f: &Fake, w: &World, obeya_pin: &str) -> String {
 fn refused_for_sum(sum: Option<&str>, want: &str) {
     let w = world();
     let f = fake();
-    let [_, _, sig] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
     fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
     let e = refused_unpacked_nothing(&f, &w, TAG);
     assert!(e.starts_with("Obeya v1.0.0: "), "{e}");
@@ -487,7 +487,7 @@ fn refused_for_sum(sum: Option<&str>, want: &str) {
 
 #[test]
 fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpacked() {
-    let [tarball, _, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
     let other = format!("{}  {tarball}\n", "0".repeat(64));
     let want = format!("{tarball}: its SHA-256 is not the one {tarball}.sha256 names");
     refused_for_sum(Some(&other), &want);
@@ -498,13 +498,13 @@ fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpack
 
 #[test]
 fn a_release_with_no_sha256_is_refused_before_anything_is_unpacked() {
-    let [_, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [_, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
     refused_for_sum(None, &format!("the release v1.0.0 has no {sum}"));
 }
 
 #[test]
 fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
-    let [tarball, sum, _] = provision::layout::release::obeya_files(TAG, "x86_64");
+    let [tarball, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
     let hex = sha256_hex(&obeya_fixture(&tarball));
     let want = format!("{sum} is not the line sha256sum writes for {tarball}");
     for bad in [
@@ -538,7 +538,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     let w = world();
     w.industry_toml("tag = \"v1.0.0\"", "tag = \"v1.0.1\"");
     let f = fake();
-    let [tarball, _, sig] = provision::layout::release::obeya_files("v1.0.1", "x86_64");
+    let [tarball, _, sig] = provision::layout::obeya_files("v1.0.1", "x86_64");
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
     released(&f, "v1.0.1", &obeya_fixture(&sig), Some(sum.as_bytes()));
     fresh(&f);
@@ -940,9 +940,9 @@ fn a_matching_digest_with_the_unit_stopped_applies_again() {
 }
 
 fn with_names(w: &World, suffix: &str) {
-    provision::layout::answers::save(
+    provision::layout::save(
         &w.l,
-        &provision::layout::answers::Answers {
+        &provision::layout::Answers {
             settings_url: "git@github.com:acme/settings.git".to_owned(),
             settings_dir: None,
             names: Some(suffix.to_owned()),
@@ -1177,7 +1177,7 @@ fn the_samples_are_what_obeya_create_writes() {
             .unwrap_or_else(|| panic!("no {head} in the unit"))
             .to_owned()
     };
-    let files = ["x86_64", "aarch64"].map(|a| provision::layout::release::obeya_files("v1.2.3", a));
+    let files = ["x86_64", "aarch64"].map(|a| provision::layout::obeya_files("v1.2.3", a));
     let install = json!({
         "exec_start": line("ExecStart="),
         "environment_file": line("EnvironmentFile="),
@@ -1189,12 +1189,12 @@ fn the_samples_are_what_obeya_create_writes() {
             "{SECRETS}/{}",
             settings::gateway_key_env(settings::MILLWRIGHT)
         ),
-        "program": provision::layout::release::OBEYA_PROGRAM,
+        "program": provision::layout::OBEYA_PROGRAM,
         "release": {
             "files": files,
             // As `release::verify_obeya` wants it: product, tag, file.
-            "trusted_comment": format!("{} v1.2.3 {}", provision::layout::release::OBEYA_PROGRAM, files[0][0]),
-            "program_in_tarball": provision::layout::release::OBEYA_PROGRAM,
+            "trusted_comment": format!("{} v1.2.3 {}", provision::layout::OBEYA_PROGRAM, files[0][0]),
+            "program_in_tarball": provision::layout::OBEYA_PROGRAM,
         },
     });
     sample(

@@ -1518,7 +1518,7 @@ pub(crate) fn names_again<R: Runner>(
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let Some(domain) = provision::layout::answers::load(l)
+    let Some(domain) = provision::layout::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)

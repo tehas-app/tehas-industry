@@ -11,9 +11,9 @@ use factory_api::factory::ReadFailure;
 use factory_api::{Limit, LimitState};
 
 use crate::archive;
-use crate::backend::{Backend, Factory};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
+use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
     Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
 };
@@ -930,7 +930,7 @@ async fn move_at<R: Runner, B: Backend>(
         // are checked names.
         let home = m.home();
         let update = factory_api::factory::update_args(to).join(" ");
-        let script = crate::backend::tehas_script(&home, &update);
+        let script = crate::incus::factory::tehas_script(&home, &update);
         let step = as_user(
             &m,
             ids,

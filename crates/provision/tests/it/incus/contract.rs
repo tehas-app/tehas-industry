@@ -8,9 +8,8 @@ use std::time::Duration;
 
 use provision::{
     Boot, Bridge, Ended, Fault, GuestCommand, GuestPath, HostPath, How, IncusMachines, Keep, Kind,
-    Line, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Presence, Refusal,
-    Replay, RootUsage, Run, Sample, Size, Target, Transport, UserName, Version, Who,
-    backend::Output,
+    Line, MachineHost, MachineName, MachineSpec, MachineState, Machines, Nic, Output, Presence,
+    Refusal, Replay, RootUsage, Run, Sample, Size, Target, Transport, UserName, Version, Who,
 };
 
 fn floor() -> IncusMachines<Replay> {

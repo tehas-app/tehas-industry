@@ -511,6 +511,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("v0.21.0"), "{html}");
@@ -532,6 +533,7 @@ fn the_landing_page_links_obeya_where_it_is_on() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let html = landing_value(
         Some(&status()),
@@ -579,6 +581,7 @@ fn a_reported_tag_is_escaped() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(
@@ -614,6 +617,7 @@ fn landing_without_a_domain_has_no_links() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("acme-web"));
@@ -875,6 +879,8 @@ async fn a_factorys_page_shows_only_that_factory() {
     }
 }
 
+/// The shell's bar is the only way off a factory's page (#2098): the page's
+/// own content links nothing else.
 #[tokio::test]
 async fn a_factorys_page_has_no_link_to_anything_else() {
     let s = server().await;
@@ -883,7 +889,13 @@ async fn a_factorys_page_has_no_link_to_anything_else() {
         .get("/factory/acme-web", "industry.example.org")
         .await
         .text();
-    assert!(!html.contains("<a "), "{html}");
+    let main = html
+        .split_once("<main")
+        .and_then(|(_, rest)| rest.split_once("</main>"))
+        .map(|(inside, _)| inside)
+        .expect("the page has its main");
+    assert!(!main.contains("<a "), "{html}");
+    assert!(html.contains("class=\"shell-bar\""), "{html}");
 }
 
 #[tokio::test]
@@ -1158,6 +1170,7 @@ fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_feat
             usage: "<section id=\"usage-mark\"></section>".to_owned(),
             activity: "<section id=\"activity-mark\"></section>".to_owned(),
             achievements: "<section id=\"achievements-mark\"></section>".to_owned(),
+            shell: None,
         },
     );
     let at = |needle: &str| {
@@ -1192,6 +1205,7 @@ fn the_line_and_the_liveness_share_a_row() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     let pair = html
@@ -1242,6 +1256,7 @@ fn one_of_line_and_liveness_is_no_row() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("id=\"liveness\""), "{html}");
@@ -1273,6 +1288,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
             achievements:
                 "<section class=\"panel\" id=\"achievements\"><h2>Achievements</h2></section>"
                     .to_owned(),
+            shell: None,
         },
     );
     let nav = html
@@ -1335,6 +1351,7 @@ fn no_endpoints_draw_nothing() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(!html.contains("Endpoints"), "{html}");
@@ -1353,6 +1370,7 @@ fn landing_drawn(status: &Value) -> String {
             usage: String::new(),
             activity: "<section id=\"activity-mark\"></section>".to_owned(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -1717,6 +1735,7 @@ fn landing_has_a_sign_out_button_that_posts() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(
@@ -1727,7 +1746,7 @@ fn landing_has_a_sign_out_button_that_posts() {
 
 #[test]
 fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
-    let html = pages::signin("/auth/signin?back=%2F");
+    let html = pages::signin("/auth/signin?back=%2F", None);
     assert!(!html.contains("<style"), "{html}");
     assert!(!html.contains("style="), "{html}");
     assert!(html.contains("width=\"120\" height=\"120\""), "{html}");
@@ -1743,6 +1762,7 @@ fn landing_says_who_is_signed_in_before_sign_out() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let html = landing_value(
         Some(&status()),
@@ -1767,14 +1787,14 @@ fn landing_says_who_is_signed_in_before_sign_out() {
 
 #[test]
 fn the_chat_page_hands_its_script_who_is_signed_in() {
-    let html = pages::chat(Some("octo-cat"));
+    let html = pages::chat(Some("octo-cat"), None);
     assert!(html.contains("data-login=\"octo-cat\""), "{html}");
-    let html = pages::chat(Some("\"><script>"));
+    let html = pages::chat(Some("\"><script>"), None);
     assert!(
         html.contains("data-login=\"&quot;&gt;&lt;script&gt;\""),
         "{html}"
     );
-    let html = pages::chat(None);
+    let html = pages::chat(None, None);
     assert!(html.contains("data-login=\"\""), "{html}");
     assert!(!html.contains("{{login}}"), "{html}");
 }
@@ -1792,6 +1812,7 @@ fn landing_of(s: &Value) -> String {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -1863,6 +1884,7 @@ fn landing_with_disk(disk: serde_json::Value) -> String {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -2059,15 +2081,16 @@ fn every_page_writes_what_it_is_given_as_text() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let pages = [
-        pages::chat(Some(bad)),
-        pages::signin(bad),
-        pages::ticket(bad, 7, Some(bad)),
-        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad)),
+        pages::chat(Some(bad), None),
+        pages::signin(bad, None),
+        pages::ticket(bad, 7, Some(bad), None),
+        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad), None),
         pages::ticket_frame(bad, 7, bad),
-        pages::factory(bad, "", "", true),
-        pages::milestones(bad, Some(bad)),
+        pages::factory(bad, "", "", true, None),
+        pages::milestones(bad, Some(bad), None),
         landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
     ];
     for html in pages {
@@ -2092,7 +2115,7 @@ fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
     assert!(!html.contains("class=\"topbar\""), "{html}");
     assert!(!html.contains("class=\"foot"), "{html}");
     assert!(html.contains("data-login=\"\""), "{html}");
-    let html = pages::ticket(FACTORY, 7, None);
+    let html = pages::ticket(FACTORY, 7, None, None);
     assert!(html.contains("class=\"topbar\""), "{html}");
     assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
     assert!(!html.contains("data-frame"), "{html}");

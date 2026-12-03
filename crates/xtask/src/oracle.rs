@@ -8,10 +8,12 @@
 //! to: the chat's pages and API ride the chat's `Host`, the landing page
 //! and the factory's pages the landing's, and the queue's ticket links
 //! (`/host/ticket/<n>`) reach the chat site's ticket page. Every request
-//! carries the one seeded session, so the pages render signed-in without
-//! GitHub. `POST /__oracle/reset` builds the next world in `<scratch-dir>`
+//! carries the seeded session, so the pages render signed-in without
+//! GitHub; the "signed-out" sample carries none and its own sign-in ends
+//! the walk, the fixture keeping a cookie jar per world (fixture book).
+//! `POST /__oracle/reset` builds the next world in `<scratch-dir>`
 //! and every following request answers from it; the body may name a
-//! sample: "default", "empty-chat", "unread".
+//! sample: "default", "empty-chat", "unread", "signed-out".
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -32,7 +34,7 @@ use tokio::net::TcpListener;
 
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, At, Caller, Scope, Site};
-use workshop::web::App;
+use workshop::web::{App, ViewListAnnexes};
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::Known;
@@ -62,7 +64,12 @@ impl Sink for Quiet {
 /// The app answering now: its address and the cookie of the one session.
 struct Current {
     addr: SocketAddr,
+    /// The seeded session's cookie pair, empty when the sample is signed
+    /// out: the fixture signs nobody in on its own.
     cookie: String,
+    /// What `Set-Cookie` has handed the world since it was built: the
+    /// fixture keeps a jar per world, its own book only.
+    jar: Arc<std::sync::Mutex<BTreeMap<String, String>>>,
     /// The world's app and its sample name, kept so the fixture can
     /// re-send a deck when a page opens its stream and the islands are
     /// still mounting (the fixture's own courtesy, not a route of the
@@ -88,6 +95,14 @@ fn put_issue(world: &World) {
         t.title("Add the snapshot")
             .text("What the snapshot is for.")
             .author("jules")
+            // The logbook, as the prototype's sample says it: the plan
+            // comment and its approval, so the ticket page has its three
+            // entries to draw (#2098, R15 sample truth).
+            .comment(
+                "acme-web",
+                "Plan: one snapshot per route, with the headers and a short form of the body.",
+            )
+            .comment("snap-person", "Approved.")
     });
     let site = FakeSite::new(world);
     let mut writes = site
@@ -148,7 +163,7 @@ fn milestone_view(setup: &MilestoneSetup) -> milestones::View {
     milestones::view(
         setup,
         &[
-            m(1, "0.9 Ripeä Ilves", false, 0, 1),
+            m(1, "0.9 Ripeä Ilves", true, 0, 1),
             m(2, "0.10 Rohkea Karhu", true, 2, 0),
         ],
         &["v0.9.1".to_owned()],
@@ -199,7 +214,13 @@ fn known() -> Known {
 
 /// Build the next world under `dir`, name it `sample`, and start serving
 /// it: the store, the seeded board, the sign-in's one session.
-async fn build(dir: &Path, public: u16, sample: &str, n: u32) -> Result<Current, String> {
+async fn build(
+    dir: &Path,
+    public: u16,
+    sample: &str,
+    n: u32,
+    obeya: &(String, SocketAddr),
+) -> Result<Current, String> {
     let world_dir = dir.join(format!("world-{n}"));
     std::fs::create_dir_all(&world_dir).map_err(|e| format!("scratch: {e}"))?;
     let store = Arc::new(Store::open(&world_dir.join("chat.db"))?);
@@ -252,7 +273,7 @@ async fn build(dir: &Path, public: u16, sample: &str, n: u32) -> Result<Current,
                 ACME_WEB.to_owned(),
                 Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
             ),
-            (ACME_API.to_owned(), site),
+            (ACME_API.to_owned(), Arc::clone(&site)),
         ]),
         None,
     );
@@ -261,15 +282,16 @@ async fn build(dir: &Path, public: u16, sample: &str, n: u32) -> Result<Current,
     let view = milestone_view(&setup);
     app.keep_milestones(vec![setup], Default::default());
     app.milestones_read(ACME_WEB, Ok(view));
-    if sample != "unread" {
+    if sample != "unread" && sample != "signed-out" {
         app.obeya_with(
-            ObeyaAccess::new(
-                "http://obeya.example.org".to_owned(),
-                "oracle-key-not-real".to_owned(),
-            )
-            .with_factories([ACME_WEB.to_owned()]),
+            ObeyaAccess::new(obeya.0.clone(), "oracle-key-not-real".to_owned())
+                .with_door(obeya.1)
+                .with_factories([ACME_WEB.to_owned()]),
         );
     }
+    // The list poll asks the registered annexes (#2262): the stand-in is
+    // the annex, registered at its own origin, reached over its door.
+    app.view_list_annexes(ViewListAnnexes::one_at(obeya.0.clone()));
 
     let auth = Arc::new(
         Auth::new(Sites {
@@ -277,22 +299,46 @@ async fn build(dir: &Path, public: u16, sample: &str, n: u32) -> Result<Current,
         })
         .with_factories([ACME_WEB.to_owned(), ACME_API.to_owned()]),
     );
-    let cookie = auth.open_session(
-        Person::new(LOGIN.to_owned(), "tok-oracle".to_owned()),
-        now(),
-    )?;
+    let cookie = if sample == "signed-out" {
+        String::new()
+    } else {
+        format!(
+            "{COOKIE}={}",
+            auth.open_session(
+                Person::new(LOGIN.to_owned(), "tok-oracle".to_owned()),
+                now()
+            )?
+        )
+    };
     app.sign_in_with(auth);
+    // The sign-in roads: the fake's identity answers the link and trades
+    // the one code for the sample's person, in every world and first of
+    // all in the signed-out one, whose walk is the one that signs in. The
+    // link lands on the fixture's own `/sign-in` step, which hands it to
+    // the callback (fixture book).
+    world.sign_in("snap-code", LOGIN);
+    app.sign_in_sites(
+        BTreeMap::from([(
+            format!("http://{INDUSTRY_LABEL}:{public}"),
+            Arc::clone(&site) as Arc<dyn tehas_ports::Site>,
+        )]),
+        github_client::ports::People::new(),
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("bind: {e}"))?;
     let addr = listener.local_addr().map_err(|e| format!("addr: {e}"))?;
     let serving = Arc::clone(&app);
-    tokio::spawn(app.serve(listener));
+    tokio::spawn(app.clone().serve(listener));
+    // The shell's menu reads the parts' kept lists: the keeper asks the
+    // stand-in for the sample's list now, as it asks every part (#2098).
+    tokio::spawn(Arc::clone(&serving).keep_view_lists());
     eprintln!("oracle-fixture: inner http://{addr} for {sample} #{n}");
     Ok(Current {
         addr,
-        cookie: format!("{COOKIE}={cookie}"),
+        cookie,
+        jar: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
         app: serving,
         sample: sample.to_owned(),
     })
@@ -305,8 +351,8 @@ async fn build(dir: &Path, public: u16, sample: &str, n: u32) -> Result<Current,
 /// chat's host, so the fixture's `/chat` spells go there, and the queue's
 /// `/host/ticket/<n>` links reach the chat site's ticket page.
 fn route(path: &str) -> (&'static str, String) {
-    if path.starts_with("/chat") {
-        (CHAT_LABEL, "/".to_owned())
+    if path == "/chat" || path.starts_with("/chat/") {
+        (CHAT_LABEL, path.to_owned())
     } else if let Some(n) = path.strip_prefix("/host/ticket/") {
         (CHAT_LABEL, format!("/{ACME_WEB}/ticket/{n}"))
     } else if path.starts_with("/api/") {
@@ -339,7 +385,9 @@ async fn serve(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("addr: {e}"))?
         .port();
     let counter = Arc::new(AtomicU32::new(0));
-    let first = build(dir, public, "default", next(&counter)).await?;
+    let (obeya_origin, obeya_door) = obeya_stand_in().await?;
+    let obeya_url = Arc::new((obeya_origin, obeya_door));
+    let first = build(dir, public, "default", next(&counter), &obeya_url).await?;
     let current = Arc::new(RwLock::new(first));
     eprintln!("oracle-fixture: listening on http://127.0.0.1:{public}");
 
@@ -354,18 +402,21 @@ async fn serve(dir: &Path) -> Result<(), String> {
         let client = client.clone();
         let dir = dir.to_path_buf();
         let counter = Arc::clone(&counter);
+        let obeya_url = Arc::clone(&obeya_url);
         tokio::spawn(async move {
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let app = Arc::clone(&app);
                 let client = client.clone();
                 let dir = dir.clone();
                 let counter = Arc::clone(&counter);
+                let obeya_url = Arc::clone(&obeya_url);
                 async move {
-                    let (addr, cookie, deck_app, deck_sample) = {
+                    let (addr, cookie, jar, deck_app, deck_sample) = {
                         match app.read() {
                             Ok(guard) => (
                                 guard.addr,
                                 guard.cookie.clone(),
+                                Arc::clone(&guard.jar),
                                 Arc::clone(&guard.app),
                                 guard.sample.clone(),
                             ),
@@ -404,7 +455,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
                             })
                             .unwrap_or_else(|| "default".to_owned());
                         let n = next(&counter);
-                        return match build(&dir, public, &sample, n).await {
+                        return match build(&dir, public, &sample, n, &obeya_url).await {
                             Ok(next) => {
                                 if let Ok(mut guard) = app.write() {
                                     *guard = next;
@@ -416,6 +467,22 @@ async fn serve(dir: &Path) -> Result<(), String> {
                             }
                             Err(e) => Ok(answer(error(StatusCode::INTERNAL_SERVER_ERROR, &e))),
                         };
+                    }
+                    if path == "/sign-in" {
+                        let state = req
+                            .uri()
+                            .query()
+                            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("state=")))
+                            .unwrap_or("");
+                        let r = Response::builder()
+                            .status(StatusCode::SEE_OTHER)
+                            .header(
+                                hyper::header::LOCATION,
+                                format!("/auth/callback?code=snap-code&state={state}"),
+                            )
+                            .body(Full::new(Bytes::from("oracle-fixture: sign-in")))
+                            .unwrap();
+                        return Ok(answer(r));
                     }
                     let (label, inner) = route(&path);
                     // A page's islands mount a beat after its first
@@ -472,12 +539,22 @@ async fn serve(dir: &Path) -> Result<(), String> {
                             .parse()
                             .expect("a host of the fixture's own making"),
                     );
-                    headers.insert(
-                        hyper::header::COOKIE,
-                        cookie
-                            .parse()
-                            .expect("a cookie of the fixture's own making"),
-                    );
+                    let mut pairs: Vec<String> = Vec::new();
+                    if !cookie.is_empty() {
+                        pairs.push(cookie.clone());
+                    }
+                    if let Ok(j) = jar.lock() {
+                        pairs.extend(j.iter().map(|(k, v)| format!("{k}={v}")));
+                    }
+                    if !pairs.is_empty() {
+                        headers.insert(
+                            hyper::header::COOKIE,
+                            pairs
+                                .join("; ")
+                                .parse()
+                                .expect("a cookie of the fixture's own making"),
+                        );
+                    }
                     if headers.contains_key(hyper::header::ORIGIN) {
                         headers.insert(
                             hyper::header::ORIGIN,
@@ -487,7 +564,19 @@ async fn serve(dir: &Path) -> Result<(), String> {
                         );
                     }
                     match client.request(Request::from_parts(parts, body)).await {
-                        Ok(r) => Ok(answer(r)),
+                        Ok(r) => {
+                            for c in r.headers().get_all(hyper::header::SET_COOKIE) {
+                                if let Ok(v) = c.to_str() {
+                                    let pair = v.split(';').next().unwrap_or("");
+                                    if let Some((k, val)) = pair.split_once('=')
+                                        && let Ok(mut j) = jar.lock()
+                                    {
+                                        j.insert(k.to_owned(), val.to_owned());
+                                    }
+                                }
+                            }
+                            Ok(answer(r))
+                        }
                         Err(e) => Ok(answer(error(
                             StatusCode::BAD_GATEWAY,
                             &format!("{e:?} {e}"),
@@ -500,6 +589,58 @@ async fn serve(dir: &Path) -> Result<(), String> {
                 .await;
         });
     }
+}
+
+/// The list the Obeya stand-in answers for every world: the two views of
+/// the sample, as menu entries of the shell's bar (#2098, fixture book).
+/// The part is named by the annex module, which owns the annexes' names.
+fn view_list() -> String {
+    json!({
+        "list": 1,
+        "part": settings::view::annex::NAME,
+        "version": "1.1.0-sample",
+        "views": [
+            {"id": "milestones", "title": "Milestones", "place": {"kind": "menu", "order": 10},
+             "source": {"kind": "surface", "path": "/factory/acme-web/milestones"}, "for": "signed-in"},
+            {"id": "releases", "title": "Releases", "place": {"kind": "menu", "order": 20},
+             "source": {"kind": "surface", "path": "/factory/acme-web/releases"}, "for": "signed-in"}
+        ]
+    })
+    .to_string()
+}
+
+/// The part's own server: it answers `/view-list` with the sample's list
+/// and everything else with 404, so the keeper keeps what the sample's
+/// menu needs and nothing more. The key never rides the list ask, so any
+/// key arms it. The fixture's book: no route of the build.
+async fn obeya_stand_in() -> Result<(String, SocketAddr), String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("obeya bind: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("obeya addr: {e}"))?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(|req: Request<Incoming>| async move {
+                    let r = if req.uri().path() == "/view-list" {
+                        json_answer(StatusCode::OK, &view_list())
+                    } else {
+                        error(StatusCode::NOT_FOUND, "no such part")
+                    };
+                    Ok::<_, std::io::Error>(answer(r))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    Ok((format!("http://{addr}"), addr))
 }
 
 /// One world number for the next store under the scratch folder.

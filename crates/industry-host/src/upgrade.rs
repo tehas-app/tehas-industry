@@ -16,7 +16,6 @@ use super::settings_phase;
 use super::skill_repos;
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::Layout;
-use provision::layout::answers;
 use provision::{MachineState, Target};
 
 /// The programs every release has had, there on any host `init` set up.
@@ -323,7 +322,7 @@ pub fn run<R: HostRunner>(
     verify: impl Fn(&Path, &str, &str) -> Result<(), String>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let a = answers::load(l)?.ok_or("init has not run on this host")?;
+    let a = provision::layout::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let pending = plan_rewrite(r, l, &dir)?;
     let tokens = creds::read(r, l, &creds::layer(None))?;
@@ -359,9 +358,7 @@ pub fn run<R: HostRunner>(
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
-        None => {
-            provision::layout::release::latest(r).map_err(|e| format!("the newest release: {e}"))?
-        }
+        None => provision::layout::latest(r).map_err(|e| format!("the newest release: {e}"))?,
     };
     let older = newer(&tag, current)?;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
@@ -383,7 +380,7 @@ pub fn run<R: HostRunner>(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));
     }
-    let arch = provision::layout::release::arch(&output(
+    let arch = provision::layout::arch(&output(
         r,
         "the architecture",
         "uname",
@@ -394,7 +391,7 @@ pub fn run<R: HostRunner>(
     let work = l.home().join("upgrade");
     let new = work.join("new");
     let bin = l.bin();
-    let tarball = work.join(provision::layout::release::tarball(&tag, arch));
+    let tarball = work.join(provision::layout::tarball(&tag, arch));
     run_steps(
         r,
         &[
@@ -420,14 +417,9 @@ pub fn run<R: HostRunner>(
         say,
     )?;
     say(&format!("download {tag} for {arch}"));
-    provision::layout::release::download(
-        r,
-        &tag,
-        &provision::layout::release::files(&tag, arch),
-        &work,
-    )
-    .and_then(|()| release::sum_holds(&work, &tag, arch))
-    .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
+    provision::layout::download(r, &tag, &provision::layout::files(&tag, arch), &work)
+        .and_then(|()| release::sum_holds(&work, &tag, arch))
+        .map_err(|e| format!("download {tag} for {arch}: {e}"))?;
     verify(&work, &tag, arch)?;
     run_steps(
         r,

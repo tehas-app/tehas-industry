@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 
 use industry_host::load_view_lists;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::{
     Call, FakeMachines, GuestPath, Machines, Op, Presence, Service, Target, Times, times_out,

@@ -57,7 +57,7 @@ pub const SECRETS: &str = "/etc/tehas-obeya/secrets";
 /// root before the service starts. Only root reads the file.
 pub const KEY_FILE: &str = "/etc/tehas-obeya/key.env";
 /// The program, from Obeya's release.
-pub const PROGRAM: &str = provision::layout::release::OBEYA_PROGRAM;
+pub const PROGRAM: &str = provision::layout::OBEYA_PROGRAM;
 const UNIT: &str = "tehas-obeya.service";
 const DROP_INS: &str = "/etc/systemd/system/tehas-obeya.service.d";
 const STATUS_SH: &str = "cat /proc/$(systemctl show -p MainPID --value tehas-obeya.service)/status";
@@ -239,7 +239,7 @@ fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), S
     let path = repo.join(&r.key);
     let key = std::fs::read_to_string(&path)
         .map_err(|e| Stop::Settings(format!("{}: {e}", path.display())))?;
-    if !provision::layout::release::is_key(&key) {
+    if !provision::layout::is_key(&key) {
         return Err(Stop::Settings(format!(
             "{}: not a minisign public key; it is the public half of the key Obeya's \
              releases are signed with",
@@ -259,12 +259,12 @@ pub fn releases(l: &Layout) -> PathBuf {
 /// Obeya's `key`. Its bytes are what is unpacked, so what is unpacked is what
 /// was checked.
 fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
-    let [tarball, sum, sig] = provision::layout::release::obeya_files(tag, arch);
+    let [tarball, sum, sig] = provision::layout::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
-    provision::layout::release::sum_matches(&line, &tarball, &data)?;
+    provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
-    provision::layout::release::verify_obeya(key, &data, &signature, tag, &tarball)?;
+    provision::layout::verify_obeya(key, &data, &signature, tag, &tarball)?;
     Ok(data)
 }
 
@@ -277,7 +277,7 @@ fn release_reach<R: Runner>(
     o: &Obeya,
     tokens: &str,
 ) -> Result<provision::github::Reach, String> {
-    if provision::github::is_public(r, provision::layout::release::OBEYA_REPO) {
+    if provision::github::is_public(r, provision::layout::OBEYA_REPO) {
         return Ok(provision::github::Reach::Anonymous);
     }
     let app = github_client::app::App::from(o.app_id()?, &settings::app_key(tokens)?)?;
@@ -299,7 +299,7 @@ fn program<R: Runner>(
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
-    let arch = provision::layout::release::arch(&machine).map_err(failed)?;
+    let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
     let data = if let Ok(data) = checked(&dir, key, &rel.tag, arch) {
         data
@@ -311,16 +311,16 @@ fn program<R: Runner>(
         say(&format!("download Obeya {} for {arch}", rel.tag));
         provision::github::download_release(
             r,
-            provision::layout::release::OBEYA_REPO,
+            provision::layout::OBEYA_REPO,
             &rel.tag,
-            &provision::layout::release::obeya_files(&rel.tag, arch),
+            &provision::layout::obeya_files(&rel.tag, arch),
             &dir,
             &reach,
         )
         .map_err(failed)?;
         checked(&dir, key, &rel.tag, arch).map_err(failed)?
     };
-    let tarball = provision::layout::release::obeya_tarball(&rel.tag, arch);
+    let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
     say(&format!(
         "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
     ));
@@ -572,7 +572,7 @@ pub fn create<R: Runner>(
     let container = match &obeya {
         Some(o) if !o.factories.is_empty() => {
             let config = config_json(o, pair.industry_version)?;
-            let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
+            let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(o, &suffix);
                 if !problems.is_empty() {

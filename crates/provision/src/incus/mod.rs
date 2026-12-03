@@ -17,7 +17,7 @@
 
 pub(crate) mod argv;
 mod classify;
-pub mod factory;
+pub(crate) mod factory;
 pub(crate) mod transport;
 
 use std::net::Ipv4Addr;

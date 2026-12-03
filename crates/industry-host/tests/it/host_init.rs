@@ -10,7 +10,7 @@ use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_works
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
-use provision::layout::answers::{Answers, save};
+use provision::layout::{Answers, save};
 use provision::{
     Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
 };
@@ -372,7 +372,7 @@ fn asked_answers_are_kept() {
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    let kept = provision::layout::answers::load(&l).unwrap().unwrap();
+    let kept = provision::layout::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
 }
 

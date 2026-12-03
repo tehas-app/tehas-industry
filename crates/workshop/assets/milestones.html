@@ -13,6 +13,7 @@
 {% endfor %}<script type="module" src="{{ crate::assets::MILESTONES_JS }}"></script>
 </head>
 <body>
+{% include "shell-bar.html" %}
 <main class="landing milestones" data-factory="{{name}}" data-origin="{{origin}}"{% if frame %} data-frame="1"{% endif %}>
 {% if frame %}<h1 class="factory-name">{{name}} · Releases</h1>
 <p><a href="/factory/{{name}}/milestones" target="_blank" rel="noopener">Open the full view to plan and move work</a></p>
@@ -28,6 +29,6 @@
 <section class="panel" id="ms-epics" aria-labelledby="ms-epics-h"><div class="panel-head"><h2 id="ms-epics-h">Open epics in no release</h2></div><div class="pad"></div></section>
 <noscript><p class="noscript">This view needs JavaScript.</p></noscript>
 </main>
-<footer class="foot">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% include "shell-foot.html" %}
 </body>
 </html>
