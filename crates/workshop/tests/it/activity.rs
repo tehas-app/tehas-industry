@@ -7,7 +7,7 @@ use std::path::Path;
 use rusqlite::{Connection, params};
 use testing::TestDir;
 use workshop::pages::TicketLinks;
-use workshop_sync::activity::{self, Act, Kept, LATEST};
+use workshop_sync::{Act, ActivityKept as Kept, LATEST};
 
 fn dir() -> TestDir {
     TestDir::new("chat-activity")
@@ -52,7 +52,7 @@ fn a(seq: i64, at: i64, factory: &str, issue: u64, verb: &str, detail: &str) -> 
 #[test]
 fn a_memory_not_there_yet_has_no_actions() {
     let d = dir();
-    let got = activity::read(&d.path().join("memory.db"), &names(&["web"])).unwrap();
+    let got = workshop_sync::read(&d.path().join("memory.db"), &names(&["web"])).unwrap();
     assert!(got.is_empty());
 }
 
@@ -64,7 +64,11 @@ fn a_memory_with_no_actions_table_has_no_actions() {
         .unwrap()
         .execute_batch("CREATE TABLE cases (id INTEGER);")
         .unwrap();
-    assert!(activity::read(&path, &names(&["web"])).unwrap().is_empty());
+    assert!(
+        workshop_sync::read(&path, &names(&["web"]))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -92,7 +96,7 @@ fn each_factory_gives_its_latest_and_others_are_left_out() {
         "not ours",
     );
     act(&db, "not a time", "api", 8, "label", "no time");
-    let got = activity::read(&path, &names(&["web", "api"])).unwrap();
+    let got = workshop_sync::read(&path, &names(&["web", "api"])).unwrap();
     let web: Vec<_> = got.iter().filter(|a| a.factory == "web").collect();
     assert_eq!(web.len(), LATEST as usize);
     assert_eq!(web[0].issue, 29, "newest first");
@@ -110,11 +114,11 @@ fn the_whole_view_takes_the_newest_across_factories() {
         acts.push(a(i64::from(i), i64::from(i), "web", 1, "label", "old"));
     }
     acts.push(a(100, 1000, "api", 2, "body", "newest"));
-    let all = activity::latest(&acts, None);
+    let all = workshop_sync::latest(&acts, None);
     assert_eq!(all.len(), LATEST as usize);
     assert_eq!(all[0].detail, "newest");
     assert!(all.iter().all(|x| x.at != 0), "the oldest fell off");
-    let api = activity::latest(&acts, Some("api"));
+    let api = workshop_sync::latest(&acts, Some("api"));
     assert_eq!(api.len(), 1);
 }
 
@@ -124,7 +128,7 @@ fn actions_in_one_second_keep_the_order_they_were_logged() {
         a(1, 50, "web", 1, "label", "first"),
         a(2, 50, "web", 2, "label", "second"),
     ];
-    let got = activity::latest(&acts, None);
+    let got = workshop_sync::latest(&acts, None);
     assert_eq!(got[0].detail, "second");
 }
 
@@ -244,7 +248,7 @@ fn notes_and_checks_are_not_read_and_do_not_take_a_place() {
         );
     }
     act(&db, "2026-11-01T10:00:00Z", "web", 5, "label", "queued it");
-    let got = activity::read(&path, &names(&["web"])).unwrap();
+    let got = workshop_sync::read(&path, &names(&["web"])).unwrap();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].verb, "label");
 }

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use wire::View;
 use workshop::panel;
 use workshop_sessions::{Beat, carried};
-use workshop_sync::liveness::due;
+use workshop_sync::due;
 
 const T: i64 = 1_763_000_000;
 
@@ -86,7 +86,7 @@ fn the_landing_page_carries_the_panel() {
         achievements: String::new(),
         login: None,
     };
-    let known = workshop_sync::board::Known::default();
+    let known = workshop_sync::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
     assert!(html.contains("<h2>Liveness</h2>"), "{html}");
     assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");

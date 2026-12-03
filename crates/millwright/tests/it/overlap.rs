@@ -7,8 +7,9 @@ use crate::unreached;
 use std::sync::Arc;
 
 use millwright::Said;
-use millwright::overlap::{
-    self, Change, FILES_MAX, Found, Kind, LINE_MAX, Line, Running, meets, overlap, paths, shared,
+use millwright::{
+    Change, FILES_MAX, LINE_MAX, Line, OverlapFound, OverlapKind, Running, exit, meets, overlap,
+    overlap_line, paths, shared,
 };
 use tehas_ports::fake::{BlueprintsOp, BoardOp, ChangeSpec, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Act, At, Mark, Pool, Site, State};
@@ -133,28 +134,28 @@ fn overlap_names_running_cycles_and_pull_requests() {
     assert_eq!(
         found,
         vec![
-            Found {
-                kind: Kind::Running,
+            OverlapFound {
+                kind: OverlapKind::Running,
                 number: 10,
                 shared: v(&["lib/config.sh"])
             },
-            Found {
-                kind: Kind::Running,
+            OverlapFound {
+                kind: OverlapKind::Running,
                 number: 11,
                 shared: v(&["libexec/work"])
             },
-            Found {
-                kind: Kind::Ready,
+            OverlapFound {
+                kind: OverlapKind::Ready,
                 number: 13,
                 shared: v(&["libexec/work/run.sh"])
             },
-            Found {
-                kind: Kind::Ready,
+            OverlapFound {
+                kind: OverlapKind::Ready,
                 number: 15,
                 shared: v(&["lib/config.sh"])
             },
-            Found {
-                kind: Kind::Pull,
+            OverlapFound {
+                kind: OverlapKind::Pull,
                 number: 21,
                 shared: v(&["libexec/work"])
             },
@@ -182,19 +183,19 @@ fn the_issue_itself_and_a_body_without_paths_overlap_nothing() {
 fn the_exit_is_0_for_none_1_for_an_overlap_and_3_when_nothing_is_compared() {
     let l = line();
     let found = overlap(12, &l);
-    assert_eq!(overlap::exit(&l, &found), 1);
-    assert_eq!(overlap::exit(&l, &[]), 0);
+    assert_eq!(exit(&l, &found), 1);
+    assert_eq!(exit(&l, &[]), 0);
     let mut none = l.clone();
     none.running.clear();
     none.ready.clear();
     none.pulls.clear();
-    assert_eq!(overlap::exit(&none, &overlap(12, &none)), 0);
+    assert_eq!(exit(&none, &overlap(12, &none)), 0);
     let mut bare = l;
     bare.body = "No paths at all.".into();
-    assert_eq!(overlap::exit(&bare, &overlap(12, &bare)), 3);
+    assert_eq!(exit(&bare, &overlap(12, &bare)), 3);
     // What was found does not move it off 3: nothing of the issue's own
     // was compared.
-    assert_eq!(overlap::exit(&bare, &found), 3);
+    assert_eq!(exit(&bare, &found), 3);
 }
 
 // `overlap::line` on tehas's fake site, as the operator.
@@ -216,10 +217,10 @@ fn site(w: &World) -> Arc<dyn Site> {
 /// The command's lines and exit code for issue 12, as `overlap_verb`
 /// gives them.
 async fn found(w: &World) -> (Vec<String>, u8) {
-    let line = overlap::line(&site(w), &Said::default(), 12).await.unwrap();
+    let line = overlap_line(&site(w), &Said::default(), 12).await.unwrap();
     let found = overlap(12, &line);
-    let code = overlap::exit(&line, &found);
-    (found.iter().map(Found::line).collect(), code)
+    let code = exit(&line, &found);
+    (found.iter().map(OverlapFound::line).collect(), code)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -229,9 +230,7 @@ async fn line_reads_the_body_the_running_the_ready_and_the_open_changes() {
         .ticket(13, |t| t.text("Edits `libexec/work`.").mark(READY))
         .ticket(14, |t| t.text("Edits `lib/config.sh`."))
         .change(21, "work-21", |c| c.file("README.md", 1, 0).closes(10));
-    let line = overlap::line(&site(&w), &Said::default(), 12)
-        .await
-        .unwrap();
+    let line = overlap_line(&site(&w), &Said::default(), 12).await.unwrap();
     assert_eq!(line.body, "Change `lib/config.sh` and `libexec/`.");
     assert_eq!(
         line.running,
@@ -301,7 +300,7 @@ async fn an_overlap_with_an_open_pull_request() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn an_issue_that_is_not_there_fails_the_read() {
-    let got = overlap::line(&site(&world()), &Said::default(), 99).await;
+    let got = overlap_line(&site(&world()), &Said::default(), 99).await;
     assert!(got.is_err(), "{got:?}");
 }
 
@@ -312,12 +311,10 @@ async fn a_pull_request_past_the_files_bound_fails_the_read() {
     let files =
         |n: u32| move |c: ChangeSpec| (0..n).fold(c, |c, i| c.file(&format!("src/f{i}.rs"), 1, 0));
     let w = world().change(21, "work-21", files(FILES_MAX));
-    let line = overlap::line(&site(&w), &Said::default(), 12)
-        .await
-        .unwrap();
+    let line = overlap_line(&site(&w), &Said::default(), 12).await.unwrap();
     assert_eq!(line.pulls[0].files.len(), FILES_MAX as usize);
     let w = world().change(21, "work-21", files(FILES_MAX + 1));
-    let got = overlap::line(&site(&w), &Said::default(), 12).await;
+    let got = overlap_line(&site(&w), &Said::default(), 12).await;
     assert!(got.is_err(), "{:?}", got.map(|l| l.pulls[0].files.len()));
 }
 
@@ -327,20 +324,12 @@ async fn a_line_past_its_bound_fails_the_read() {
     for n in 1..=u64::from(LINE_MAX) + 1 {
         w = w.change(100 + n, &format!("work-{n}"), |c| c);
     }
-    assert!(
-        overlap::line(&site(&w), &Said::default(), 12)
-            .await
-            .is_err()
-    );
+    assert!(overlap_line(&site(&w), &Said::default(), 12).await.is_err());
     let mut w = world();
     for n in 1..=u64::from(LINE_MAX) + 1 {
         w = w.ticket(100 + n, |t| t.mark(READY));
     }
-    assert!(
-        overlap::line(&site(&w), &Said::default(), 12)
-            .await
-            .is_err()
-    );
+    assert!(overlap_line(&site(&w), &Said::default(), 12).await.is_err());
 }
 
 /// A read the budget or the clock stopped fails closed: no line is never
@@ -358,7 +347,7 @@ async fn a_read_that_fails_fails_closed() {
         (Op::Blueprints(BlueprintsOp::Blueprint), Fault::Timeout),
     ] {
         let s: Arc<dyn Site> = Arc::new(Faulty::new(FakeSite::new(&w)).on(op, fault));
-        let got = overlap::line(&s, &Said::default(), 12).await;
+        let got = overlap_line(&s, &Said::default(), 12).await;
         assert!(got.is_err(), "{op:?}: {got:?}");
     }
 }

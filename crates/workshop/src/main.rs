@@ -27,9 +27,9 @@ use workshop_sessions::PiShell;
 use workshop_sessions::Relay;
 use workshop_sessions::Shift;
 use workshop_sessions::{Passed, Reach, Session, Sink, Spec};
-use workshop_sync::board::Known;
-use workshop_sync::store::Store;
-use workshop_sync::watch::{self, Gate, Watched};
+use workshop_sync::Known;
+use workshop_sync::Store;
+use workshop_sync::{Gate, Watched};
 
 const USAGE: &str =
     "usage: industry-workshop serve --repo DIR --state DIR --secrets DIR [--pi PROGRAM] [--gate HOST]
@@ -383,7 +383,7 @@ fn token_sites(
     program: &Arc<github_client::ports::Program>,
     app: &github_client::app::App,
     api: Option<String>,
-) -> watch::SiteOf {
+) -> workshop_sync::SiteOf {
     let (program, app) = (Arc::clone(program), app.clone());
     let kept: std::sync::Mutex<BTreeMap<String, Arc<dyn tehas_ports::Site>>> =
         std::sync::Mutex::new(BTreeMap::new());
@@ -413,7 +413,7 @@ async fn app_login(app: &github_client::app::App, api: Option<String>) -> Result
 /// `home`'s site (`ports::bot_id`): what the workshop gives every site of
 /// its program, so the factory's own account is told by GitHub's type and
 /// that id, never by a login.
-async fn bot_id(sites: &watch::SiteOf, home: Option<&str>) -> Result<u64, String> {
+async fn bot_id(sites: &workshop_sync::SiteOf, home: Option<&str>) -> Result<u64, String> {
     let home = home.ok_or_else(|| "no factory to ask on".to_owned())?;
     let site = sites(home)?;
     github_client::ports::bot_id(&site, github_client::ports::WORKSHOP_TOKENS)
@@ -445,6 +445,8 @@ struct Ready {
     obeya: Option<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table for the annex routes (#2261), read at boot.
     annex_keys: workshop_sync::obeya::AnnexKeys,
+    /// The annexes the view-list poll asks, from the registry (#2262).
+    view_list_annexes: web::ViewListAnnexes,
     /// The factories whose tickets industry manages, for their milestones.
     milestones: Vec<workshop_sync::milestones::Setup>,
     /// The programs that may message the sessions, with their keys.
@@ -773,6 +775,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         annex_keys,
+        view_list_annexes: web::ViewListAnnexes::of(&settings),
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -889,23 +892,23 @@ async fn serve(s: Serve) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    tokio::spawn(watch::keep_token(
+    tokio::spawn(workshop_sync::keep_token(
         Arc::clone(&sites_of),
         s.state.join("gh"),
         r.scrub.clone(),
         r.factories.iter().map(|f| f.c.repo.clone()).collect(),
-        watch::TOKEN_EVERY,
+        workshop_sync::TOKEN_EVERY,
     ));
     // The settings pull has a gh directory and a token of its own, which only
     // reads the settings repository: pi's token covers the factories alone.
     match settings_repo(&s.repo) {
         Ok(repo) => {
-            tokio::spawn(watch::keep_pull_token(
+            tokio::spawn(workshop_sync::keep_pull_token(
                 Arc::clone(&sites_of),
                 s.state.join(PULL_GH),
                 r.scrub.clone(),
                 repo,
-                watch::TOKEN_EVERY,
+                workshop_sync::TOKEN_EVERY,
             ));
         }
         Err(e) => eprintln!("industry-workshop: the settings pull gets no token: {e}"),
@@ -980,7 +983,7 @@ async fn serve(s: Serve) -> ExitCode {
         tabs.push((c.name.clone(), Arc::clone(&session)));
         // The start order goes through the gate, by the project name it
         // takes for this factory.
-        let ordering = watch::Ordering::new(Arc::new(watch::GateOrders {
+        let ordering = workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate: gate.clone(),
             project: project.clone(),
         }));
@@ -1067,6 +1070,7 @@ async fn serve(s: Serve) -> ExitCode {
         app.obeya_with(o);
         app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
+        app.view_list_annexes(r.view_list_annexes);
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }
@@ -1137,7 +1141,7 @@ async fn serve(s: Serve) -> ExitCode {
         ticket_sites,
         Some(people),
     );
-    app.keep_floor(Arc::new(watch::GateFloor {
+    app.keep_floor(Arc::new(workshop_sync::GateFloor {
         gate: gate.clone(),
         projects: watched
             .iter()
@@ -1188,7 +1192,7 @@ async fn serve(s: Serve) -> ExitCode {
             );
             continue;
         };
-        tokio::spawn(watch::keep_milestones(
+        tokio::spawn(workshop_sync::keep_milestones(
             Arc::clone(&app),
             Arc::clone(&store),
             sites,
@@ -1197,25 +1201,25 @@ async fn serve(s: Serve) -> ExitCode {
         ));
     }
     for (w, session) in watched {
-        tokio::spawn(watch::watch(
+        tokio::spawn(workshop_sync::watch(
             Arc::clone(&app),
             Arc::clone(&store),
             Arc::clone(&w),
             session,
         ));
-        tokio::spawn(watch::keep_queue(
+        tokio::spawn(workshop_sync::keep_queue(
             Arc::clone(&app),
             Arc::clone(&store),
             Arc::clone(&w),
         ));
-        tokio::spawn(watch::keep_achievements(
+        tokio::spawn(workshop_sync::keep_achievements(
             Arc::clone(&app),
             history.clone(),
             w,
             r.scrub.clone(),
         ));
     }
-    tokio::spawn(watch::keep_status(
+    tokio::spawn(workshop_sync::keep_status(
         Arc::clone(&app),
         gate.clone(),
         s.state.clone(),
@@ -1227,8 +1231,8 @@ async fn serve(s: Serve) -> ExitCode {
         r.lines,
         r.passed,
     ));
-    tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
-    tokio::spawn(watch::keep_scratch(
+    tokio::spawn(workshop_sync::keep_live(Arc::clone(&app), gate.clone()));
+    tokio::spawn(workshop_sync::keep_scratch(
         Arc::clone(&app),
         PathBuf::from(workshop_sessions::MEMORY_TMP),
         workshop_sessions::root(&s.state),
@@ -1238,11 +1242,15 @@ async fn serve(s: Serve) -> ExitCode {
     // one, and an answer cannot hold another. `[workshop]` has a factory or
     // `Loaded` refused the settings.
     let usage_factory = r.workshop.factories.first().cloned().unwrap_or_default();
-    tokio::spawn(watch::keep_usage(Arc::clone(&app), gate, usage_factory));
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    tokio::spawn(watch::keep_activity(
+    tokio::spawn(workshop_sync::keep_usage(
         Arc::clone(&app),
-        workshop_sync::activity::memory_path(&home),
+        gate,
+        usage_factory,
+    ));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    tokio::spawn(workshop_sync::keep_activity(
+        Arc::clone(&app),
+        workshop_sync::memory_path(&home),
     ));
     eprintln!("industry-workshop: listening on {}", r.workshop.listen);
     tokio::select! {

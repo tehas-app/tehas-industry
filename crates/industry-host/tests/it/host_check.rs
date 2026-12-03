@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
-use industry_host::check::{extra_milestones, sizes};
+use industry_host::{extra_milestones, sizes};
 use provision::backend::Output;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
 use provision::{
@@ -174,8 +174,8 @@ fn sizes_beyond_the_host_are_noted() {
     let s = example();
     let cycles: u32 = s.factories.values().map(|f| f.limits.concurrency).sum();
     let memory: u32 = s.factories.values().map(|f| f.limits.memory_gib).sum();
-    assert!(industry_host::check::fits(&s, cycles + 2, memory + 8).is_empty());
-    let notes = industry_host::check::fits(&s, cycles + 1, memory + 7);
+    assert!(industry_host::fits(&s, cycles + 2, memory + 8).is_empty());
+    let notes = industry_host::fits(&s, cycles + 1, memory + 7);
     assert_eq!(notes.len(), 2, "{notes:?}");
     assert!(
         notes[0].contains(&format!("up to {cycles} cycles")),

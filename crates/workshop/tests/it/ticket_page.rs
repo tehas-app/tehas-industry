@@ -27,13 +27,13 @@ use workshop::{
 };
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::Sink;
+use workshop_sync::Floor;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
-use workshop_sync::ports::Floor;
 
 use crate::ports_fake;
 use crate::support::{Quiet, item, seconds};
-use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
+use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -321,7 +321,7 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         ask: &'a factory_api::factory::AnswerAsk,
-    ) -> workshop_sync::ports::Answering<'a> {
+    ) -> workshop_sync::Answering<'a> {
         self.0.answers.lock().unwrap().push(ask.clone());
         Box::pin(async move {
             use factory_api::factory::Choice;
@@ -350,7 +350,7 @@ impl Floor for Floors {
                 stderr_bytes: 0,
             };
             ask.outcome(&out)
-                .map_err(workshop_sync::ports::AnswerFault::Failed)
+                .map_err(workshop_sync::AnswerFault::Failed)
         })
     }
 }
@@ -1959,7 +1959,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
         )
         .unwrap();
     }
-    let store = workshop_sync::store::Store::open(&path).unwrap();
+    let store = workshop_sync::Store::open(&path).unwrap();
     store
         .chat_answer("acme", 398, "jules", 2, "New.", true)
         .unwrap();
@@ -4182,7 +4182,7 @@ const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan
 #[test]
 fn an_answer_goes_by_tehas_answer_or_nowhere() {
     use ticket_chat::{AnswerRefused, answer_route};
-    use workshop_sync::watch::Features;
+    use workshop_sync::Features;
     assert_eq!(answer_route(Some(Features::Manageable)), Ok(()));
     assert_eq!(answer_route(None), Err(AnswerRefused::Unread));
     assert_eq!(
@@ -4400,7 +4400,7 @@ fn in_process(
     s: &Server,
     queue: workshop_sync::github::QueueSite,
 ) -> (
-    workshop_sync::watch::Watched,
+    workshop_sync::Watched,
     std::path::PathBuf,
     testing::fake_mcp::Fake,
 ) {
@@ -4416,11 +4416,11 @@ fn in_process(
         "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
         log = log.display(),
     );
-    let gate = workshop_sync::watch::Gate {
+    let gate = workshop_sync::Gate {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), script, "sh".into()],
     };
-    let watched = workshop_sync::watch::Watched {
+    let watched = workshop_sync::Watched {
         name: MANAGED.into(),
         repo: "acme/acme-web".into(),
         project: MANAGED.into(),
@@ -4432,7 +4432,7 @@ fn in_process(
         login: "tehas-app[bot]".into(),
         mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
         queue,
-        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+        ordering: workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate,
             project: MANAGED.into(),
         })),
@@ -4460,7 +4460,7 @@ async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_v
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
-        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+        workshop_sync::queue_pass(&*s.app, &s.store, &watched),
     )
     .await
     .expect("the queue pass ends")
@@ -4546,7 +4546,7 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let pass = || async {
         tokio::time::timeout(
             Duration::from_secs(30),
-            workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+            workshop_sync::queue_pass(&*s.app, &s.store, &watched),
         )
         .await
         .expect("the queue pass ends")

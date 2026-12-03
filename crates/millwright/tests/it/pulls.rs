@@ -10,7 +10,7 @@ use std::process::{Output, Stdio};
 use std::sync::Arc;
 
 use millwright::Said;
-use millwright::pulls::{self, Checks, ago, api_of, cap_of, checks_of};
+use millwright::{Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, factorys, keep, stuck_of};
 use serde_json::json;
 use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{
@@ -64,8 +64,8 @@ fn site(w: &World) -> Arc<dyn Site> {
 /// What `titles` does on `site` as the factory `login`.
 async fn titles_as(site: &Arc<dyn Site>, login: &str) -> Result<Vec<String>, String> {
     let said = Said::default();
-    let f = pulls::factorys(site, &said, login).await?;
-    Ok(pulls::keep(site, &said, &f).await)
+    let f = factorys(site, &said, login).await?;
+    Ok(keep(site, &said, &f).await)
 }
 
 async fn titles(site: &Arc<dyn Site>) -> Vec<String> {
@@ -374,9 +374,7 @@ fn stopped(w: World) -> World {
 }
 
 async fn stuck(site: &Arc<dyn Site>, now: i64) -> Vec<String> {
-    pulls::stuck_of(site, &Said::default(), BOT, now)
-        .await
-        .unwrap()
+    stuck_of(site, &Said::default(), BOT, now).await.unwrap()
 }
 
 /// Nothing stuck is no line and a read that succeeded, so the verb exits
@@ -391,7 +389,7 @@ async fn nothing_stuck_exits_0_with_no_output() {
             c.title("c").author("alice").closes(7)
         }),
     ] {
-        let got = pulls::stuck_of(&site(&w), &Said::default(), BOT, 0).await;
+        let got = stuck_of(&site(&w), &Said::default(), BOT, 0).await;
         assert_eq!(got, Ok(Vec::new()));
         assert!(w.wrote().is_empty(), "stuck writes nothing");
     }
@@ -602,7 +600,7 @@ fn a_bad_call_exits_64() {
 #[tokio::test(flavor = "current_thread")]
 async fn others_open_pull_requests_past_the_bound_do_not_cut_the_factorys() {
     let mut w = pull(world(), 1, 11, "WIP: a", &[], &[]);
-    for n in 2..=(u64::from(pulls::PULLS_MAX) + 2) {
+    for n in 2..=(u64::from(PULLS_MAX) + 2) {
         w = w.change(n, &format!("feature/issue-{}-x", n + 1000), |c| {
             c.title("a person's").author("alice")
         });

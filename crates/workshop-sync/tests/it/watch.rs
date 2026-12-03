@@ -12,12 +12,10 @@ use tehas_ports::{Pool, Site};
 use testing::TestDir;
 use tokio::sync::broadcast;
 use workshop_sessions::{Input, Kind, Sink};
-use workshop_sync::achievements;
+
+use workshop_sync::Store;
 use workshop_sync::github::{self, QueueSite};
-use workshop_sync::store::Store;
-use workshop_sync::watch::{
-    self, Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, write_mark,
-};
+use workshop_sync::{Gate, Hub as _, NO_WATCH, Watched, noted_path, read_mark, write_mark};
 
 use crate::support::{self, Hubbed};
 
@@ -44,7 +42,7 @@ struct FakeOrders {
     asked: Arc<Mutex<Vec<Vec<u64>>>>,
 }
 
-impl workshop_sync::ports::Orders for FakeOrders {
+impl workshop_sync::Orders for FakeOrders {
     fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         let json = json!({"api": 1, "repo": "acme/acme-web", "features": self.features});
         Box::pin(
@@ -74,13 +72,13 @@ impl workshop_sync::ports::Orders for FakeOrders {
 }
 
 /// The start order of a factory with `features`, and what it was sent.
-fn ordering(features: Vec<&'static str>) -> (watch::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
+fn ordering(features: Vec<&'static str>) -> (workshop_sync::Ordering, Arc<Mutex<Vec<Vec<u64>>>>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let orders = FakeOrders {
         features,
         asked: Arc::clone(&asked),
     };
-    (watch::Ordering::new(Arc::new(orders)), asked)
+    (workshop_sync::Ordering::new(Arc::new(orders)), asked)
 }
 
 /// Every feature industry needs, as a tehas 2.0 factory lists them.
@@ -156,7 +154,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
         Some((Fault::Unreachable, 1)),
     );
     let gate = gate_running(r#"echo '{"api":1,"lines":[]}'"#);
-    watch::achievements_pass(
+    workshop_sync::achievements_pass(
         &*s.app,
         Some(&gate),
         &s.watched,
@@ -168,7 +166,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
     assert_eq!(kept.closed.as_ref().unwrap().issues().len(), 4);
     assert_eq!(kept.closed.as_ref().unwrap().failure(), None);
 
-    watch::achievements_pass(
+    workshop_sync::achievements_pass(
         &*s.app,
         Some(&gate),
         &s.watched,
@@ -196,7 +194,7 @@ async fn a_closed_issue_read_that_fails_keeps_the_issues_of_the_pass_before() {
 #[tokio::test]
 async fn a_pass_with_the_history_off_reads_the_closed_issues_alone() {
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
-    watch::achievements_pass(
+    workshop_sync::achievements_pass(
         &*s.app,
         None,
         &s.watched,
@@ -249,7 +247,7 @@ async fn history_failure(s: &Setup, scrub: &Known, name: &str) -> String {
         program: PathBuf::from(name),
         args: Vec::new(),
     };
-    watch::achievements_pass(
+    workshop_sync::achievements_pass(
         &*s.app,
         Some(&gate),
         &s.watched,
@@ -318,7 +316,7 @@ fn setup_on(script: fake_mcp::Script, world: World, fault: Option<(Fault, u32)>)
 impl Setup {
     fn start(&self) -> tokio::task::JoinHandle<()> {
         let sink: Arc<dyn Sink> = self.session.clone();
-        tokio::spawn(watch::watch(
+        tokio::spawn(workshop_sync::watch(
             self.app.clone(),
             self.store.clone(),
             self.watched.clone(),
@@ -484,7 +482,7 @@ async fn pass_of(s: &Setup, answer: &str) -> Result<(), String> {
     // The read of a pass, so what a test asserts is what the pass keeps.
     let got = gate_client::factory_history(&gate, &s.watched.project)
         .await
-        .map(achievements::Lines::of);
+        .map(workshop_sync::AchievementsLines::of);
     match got {
         Ok(lines) => {
             s.app.board().history_read(&s.watched.name, lines, 0);
@@ -533,7 +531,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/history.json");
     let s = setup_with(fake_mcp::Script::default(), Some(closed_pages_this_week()));
-    let task = tokio::spawn(watch::keep_achievements(
+    let task = tokio::spawn(workshop_sync::keep_achievements(
         s.app.clone(),
         Some(gate_running(&format!("cat {}", fixture.display()))),
         s.watched.clone(),
@@ -572,7 +570,7 @@ async fn keep_achievements_keeps_what_github_and_the_gate_gave() {
     assert!(numbers.contains(&20), "{numbers:?}");
     assert_eq!(
         kept.closed.as_ref().unwrap().since(),
-        Some(achievements::since(kept.closed_at.unwrap()))
+        Some(workshop_sync::since(kept.closed_at.unwrap()))
     );
     assert_eq!(kept.history.as_ref().unwrap().lines()[0].issue, 21);
     // The reads of every factory are what the landing page's panel is drawn
@@ -590,7 +588,7 @@ async fn a_failed_history_read_keeps_the_last_lines() {
         crate::support::history_lines(vec![json!({"kind": "work", "issue": 7})], false),
         100,
     );
-    let task = tokio::spawn(watch::keep_achievements(
+    let task = tokio::spawn(workshop_sync::keep_achievements(
         s.app.clone(),
         Some(gate_running("exit 77")),
         s.watched.clone(),
@@ -624,7 +622,7 @@ async fn a_failed_read_records_its_reason_scrubbed() {
     scrub.add(secret);
     // A gate that echoes a token in its own error line: the pass must keep the
     // reason of the read, not what the gate printed.
-    let task = tokio::spawn(watch::keep_achievements(
+    let task = tokio::spawn(workshop_sync::keep_achievements(
         s.app.clone(),
         Some(gate_running(&format!(
             "echo 'the gate said {secret}'; exit 77"
@@ -662,10 +660,10 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![kept_item(9)], 50),
+        workshop_sync::Closed::read(vec![kept_item(9)], 50),
         100,
     );
-    let task = tokio::spawn(watch::keep_achievements(
+    let task = tokio::spawn(workshop_sync::keep_achievements(
         s.app.clone(),
         Some(gate_running(r#"echo '{"api":1,"lines":[]}'"#)),
         s.watched.clone(),
@@ -701,7 +699,7 @@ async fn a_failed_closed_issue_read_keeps_the_last_issues() {
 /// the gate answered and GitHub did not: the closed-issue read fails in its own
 /// way (these tests give it no GitHub to ask) and keeps what it had, so the two
 /// reads never meet. `github_ran` says whether the pass reached that read.
-async fn closed_read_kept_after_a_pass(s: &Setup, github_ran: bool) -> achievements::Closed {
+async fn closed_read_kept_after_a_pass(s: &Setup, github_ran: bool) -> workshop_sync::Closed {
     let kept = s.app.board().achievements_view(FACTORY).unwrap();
     let closed = kept.closed.clone().unwrap();
     if github_ran {
@@ -718,7 +716,7 @@ async fn a_history_answer_with_no_lines_at_all_is_a_failed_read() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![kept_item(1)], 0),
+        workshop_sync::Closed::read(vec![kept_item(1)], 0),
         1000,
     );
     let err = pass_of(&s, r#"{"api":1}"#).await.unwrap_err();
@@ -749,7 +747,7 @@ async fn a_good_answer_of_one_pass_stays_when_the_next_fails() {
     let s = setup(fake_mcp::Script::default());
     s.app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(vec![kept_item(1)], 0),
+        workshop_sync::Closed::read(vec![kept_item(1)], 0),
         1000,
     );
     pass_of(&s, r#"{"api":1,"lines":[{"kind":"work","issue":3}]}"#)
@@ -862,7 +860,7 @@ fn setup_queue_faulty(
 }
 
 async fn queue_pass(s: &Setup) {
-    watch::queue_pass(&*s.app, &s.store, &s.watched)
+    workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap();
 }
@@ -922,7 +920,7 @@ async fn a_factory_without_start_order_is_not_synced() {
         .filter(|f| *f != factory_api::START_ORDER)
         .collect();
     let (s, asked) = setup_queue_of(Tickets::Managed, None, features);
-    let err = watch::queue_pass(&*s.app, &s.store, &s.watched)
+    let err = workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
         .await
         .unwrap_err();
     assert!(err.contains("start-order"), "{err}");
@@ -979,8 +977,8 @@ async fn a_kept_ticket_that_is_no_longer_open_is_done() {
 /// 1 too: tehas 1.x exits 1 for a command that failed.
 #[tokio::test]
 async fn the_floor_reads_a_failing_factorys_status() {
-    use workshop_sync::ports::Floor;
-    use workshop_sync::watch::GateFloor;
+    use workshop_sync::Floor;
+    use workshop_sync::GateFloor;
     let status = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../vendor/tehas/api/status.busy.json"
@@ -1010,8 +1008,8 @@ async fn the_floor_reads_a_failing_factorys_status() {
 /// whole: the words it is sent are echoed back inside the answer.
 #[tokio::test]
 async fn the_start_order_goes_through_the_gate_in_its_own_words() {
-    use workshop_sync::ports::Orders;
-    use workshop_sync::watch::GateOrders;
+    use workshop_sync::GateOrders;
+    use workshop_sync::Orders;
     // The fake gate answers an order holding what it was asked, and names
     // the words it got in the reason.
     let orders = GateOrders {
@@ -1046,7 +1044,7 @@ async fn the_start_order_goes_through_the_gate_in_its_own_words() {
 
 /// The App's sites of the fake, one per repository, as the workshop builds
 /// them on its program: what the token keepers mint through (I4 slice 20a).
-fn app_sites(fake: &fake::Fake) -> watch::SiteOf {
+fn app_sites(fake: &fake::Fake) -> workshop_sync::SiteOf {
     let api = fake.url.clone();
     Arc::new(move |repo: &str| {
         github_client::ports::app_site(
@@ -1078,8 +1076,8 @@ async fn chat_agent_token_is_scoped() {
     // One check, awaited: no timer and no abort to race the write.
     let fake = fake::start(fake::Script::default());
     let d = dir();
-    let want = watch::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
-    let t = watch::token_once(
+    let want = workshop_sync::pi_want(&["acme/acme-web".into(), "acme/acme-api".into()]).unwrap();
+    let t = workshop_sync::token_once(
         &app_sites(&fake),
         &d.path().join("gh"),
         &Known::default(),
@@ -1103,12 +1101,12 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
     let d = dir();
     let sites = app_sites(&fake);
     let scrub = Known::default();
-    let want = watch::pi_want(&["acme/acme-web".into()]).unwrap();
-    watch::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
+    let want = workshop_sync::pi_want(&["acme/acme-web".into()]).unwrap();
+    workshop_sync::token_once(&sites, &d.path().join("gh"), &scrub, &want, "")
         .await
         .unwrap();
-    let want = watch::pull_want("acme/industry-settings").unwrap();
-    watch::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want, "")
+    let want = workshop_sync::pull_want("acme/industry-settings").unwrap();
+    workshop_sync::token_once(&sites, &d.path().join("pull-gh"), &scrub, &want, "")
         .await
         .unwrap();
     let bodies = fake.record.lock().unwrap().mint_bodies.clone();
@@ -1132,7 +1130,7 @@ async fn the_settings_pull_gets_a_token_of_its_own_that_reads_the_settings() {
         let hosts = std::fs::read_to_string(d.path().join(sub).join("hosts.yml")).unwrap();
         assert!(hosts.contains(fake::TOKEN), "{sub}: {hosts}");
     }
-    assert!(watch::pull_want("not a repo").is_err());
+    assert!(workshop_sync::pull_want("not a repo").is_err());
 }
 
 #[tokio::test]
@@ -1141,7 +1139,7 @@ async fn chat_agent_token_keeps_to_the_installation_of_the_first_repository() {
     // naming it here would be refused for.
     let fake = fake::start(fake::Script::default());
     let d = dir();
-    let task = tokio::spawn(watch::keep_token(
+    let task = tokio::spawn(workshop_sync::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
         Known::default(),
@@ -1164,7 +1162,7 @@ async fn keep_token_refreshes_the_scoped_token() {
         ..Default::default()
     });
     let d = dir();
-    let task = tokio::spawn(watch::keep_token(
+    let task = tokio::spawn(workshop_sync::keep_token(
         app_sites(&fake),
         d.path().join("gh"),
         Known::default(),
@@ -1205,7 +1203,7 @@ async fn a_spent_budget_fails_the_sync_in_words_said_once() {
     let mut notice = Notice::default();
     let mut lines = Vec::new();
     for _ in 0..4 {
-        let why = watch::queue_pass(&*s.app, &s.store, &s.watched)
+        let why = workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
             .await
             .unwrap_err();
         assert!(limit::is_spent(&why), "{why}");
@@ -1242,7 +1240,7 @@ async fn a_code_host_that_times_out_is_said_once_and_the_queue_runs_on() {
     let mut notice = Notice::default();
     let mut lines = Vec::new();
     for _ in 0..3 {
-        let why = watch::queue_pass(&*s.app, &s.store, &s.watched)
+        let why = workshop_sync::queue_pass(&*s.app, &s.store, &s.watched)
             .await
             .unwrap_err();
         assert!(why.contains("GitHub could not be reached"), "{why}");
@@ -1325,10 +1323,10 @@ fn refreshes_asked_are_the_pending_asks_of_the_factory() {
     }))
     .unwrap();
     assert_eq!(
-        watch::refreshes_asked(Some(&status), "web", now),
+        workshop_sync::refreshes_asked(Some(&status), "web", now),
         [1, 5].into()
     );
-    assert!(watch::refreshes_asked(None, "web", now).is_empty());
+    assert!(workshop_sync::refreshes_asked(None, "web", now).is_empty());
 }
 
 /// A held issue is logged once while its reason stands, and again when the
@@ -1344,17 +1342,17 @@ fn a_held_issue_is_said_once() {
     };
     let none = std::collections::BTreeMap::new();
     let mut said = std::collections::BTreeMap::new();
-    let held = watch::held_says(&[(5, o(4, Some(104)))].into(), &none);
+    let held = workshop_sync::held_says(&[(5, o(4, Some(104)))].into(), &none);
     assert_eq!(
-        watch::held_lines("web", &mut said, &held),
+        workshop_sync::held_lines("web", &mut said, &held),
         [
             "web: #5 held out of the start order: it changes src/q.rs too, and a refresh of #104, the pull request of #4, is asked or running"
         ]
     );
-    assert!(watch::held_lines("web", &mut said, &held).is_empty());
-    let held = watch::held_says(&[(5, o(4, None))].into(), &none);
-    assert_eq!(watch::held_lines("web", &mut said, &held).len(), 1);
-    assert!(watch::held_lines("web", &mut said, &Default::default()).is_empty());
+    assert!(workshop_sync::held_lines("web", &mut said, &held).is_empty());
+    let held = workshop_sync::held_says(&[(5, o(4, None))].into(), &none);
+    assert_eq!(workshop_sync::held_lines("web", &mut said, &held).len(), 1);
+    assert!(workshop_sync::held_lines("web", &mut said, &Default::default()).is_empty());
     assert!(said.is_empty());
 }
 
@@ -1362,13 +1360,13 @@ fn a_held_issue_is_said_once() {
 /// overlap hold's.
 #[test]
 fn a_stalled_issue_is_said_with_its_reason() {
-    let held = watch::held_says(
+    let held = workshop_sync::held_says(
         &Default::default(),
         &[(7, "its question on record could not be read".to_owned())].into(),
     );
     let mut said = std::collections::BTreeMap::new();
     assert_eq!(
-        watch::held_lines("web", &mut said, &held),
+        workshop_sync::held_lines("web", &mut said, &held),
         [
             "web: #7 held out of the start order: the factory refused it on 2 syncs running while it was first and a lane was free: its question on record could not be read"
         ]

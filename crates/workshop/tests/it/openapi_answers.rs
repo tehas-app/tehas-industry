@@ -21,8 +21,8 @@ use workshop::web::App;
 use workshop_auth::WizardAccess;
 use workshop_auth::{Auth, Sites};
 use workshop_sessions::Sink;
+use workshop_sync::Store;
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
-use workshop_sync::store::Store;
 
 use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, WIZARD, WIZARD_KEY};
 

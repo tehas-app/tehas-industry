@@ -6,7 +6,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use industry_host::bootstrap::download;
+use industry_host::download;
 use provision::backend::Output;
 use provision::create::Runner;
 use provision::github::Reach;

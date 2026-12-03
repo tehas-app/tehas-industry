@@ -5,7 +5,7 @@
 
 use redact::{HIDDEN, plain_lines, secret_samples};
 use serde_json::{Value, json};
-use workshop_sync::flow::{ANSWER_MAX, Event, answer};
+use workshop_sync::{ANSWER_MAX, Event, answer};
 
 fn event(text: &str) -> Event {
     let Value::Object(fields) = json!({

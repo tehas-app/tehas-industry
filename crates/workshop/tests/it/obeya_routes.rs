@@ -34,14 +34,14 @@ use workshop::web::App;
 use workshop::web::{BODY_MAX, page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
 use workshop_sessions::{Input, Sink};
-use workshop_sync::board::Change;
-use workshop_sync::board::Known;
+use workshop_sync::AnswerFault;
+use workshop_sync::Answering;
+use workshop_sync::BoardChange as Change;
+use workshop_sync::Floor;
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
 use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
-use workshop_sync::ports::AnswerFault;
-use workshop_sync::ports::Answering;
-use workshop_sync::ports::Floor;
-use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
@@ -4346,8 +4346,8 @@ async fn a_point_with_a_secret_adds_nothing() {
     assert_eq!(person_writes(&r).len(), 1);
 }
 
-fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::activity::Act {
-    workshop_sync::activity::Act {
+fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::Act {
+    workshop_sync::Act {
         seq,
         at,
         factory: factory.into(),
@@ -4527,7 +4527,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     r.plan_434();
     r.app
         .board()
-        .features_read(FACTORY, workshop_sync::watch::Features::Lacks("answer"));
+        .features_read(FACTORY, workshop_sync::Features::Lacks("answer"));
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "jules"}),
@@ -4833,7 +4833,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     // The sync sees the factory take the question label off: it acted.
     let at = now();
     let read = |labels: &[&str], events| {
-        workshop_sync::tickets::Read::new(
+        workshop_sync::Read::new(
             434,
             labels.iter().map(|l| (*l).to_owned()).collect(),
             events,
@@ -4842,7 +4842,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             None,
         )
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION], vec![])],
@@ -4851,7 +4851,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     )
     .unwrap();
     // The person's own label change is not the factory acting.
-    let own = workshop_sync::tickets::LabelEvent {
+    let own = workshop_sync::LabelEvent {
         at: at + 1,
         label: label::LEAN.to_owned(),
         added: true,
@@ -4861,7 +4861,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             tehas_ports::AccountKind::Person,
         )),
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
         &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
@@ -4870,7 +4870,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     )
     .unwrap();
     assert!(r.store.pending(FACTORY, 434).unwrap().is_some());
-    let gone = workshop_sync::tickets::LabelEvent {
+    let gone = workshop_sync::LabelEvent {
         at: at + 2,
         label: label::QUESTION.to_owned(),
         added: false,
@@ -4880,7 +4880,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             tehas_ports::AccountKind::Bot,
         )),
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
         &[read(&[label::LEAN], vec![own, gone])],
@@ -6039,7 +6039,7 @@ async fn the_rolling_sample_is_what_the_route_answers() {
 const GHP: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 fn at(t: &str) -> i64 {
-    workshop_sync::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
+    workshop_sync::epoch(&format!("2026-11-20T{t}Z")).unwrap()
 }
 
 /// A label put on (`on`) or taken off by `by` at `t`, as the board reads it.
@@ -6107,14 +6107,14 @@ fn flow_rig(r: &Rig) {
             &queue::ticket::Ticket::Question,
             None,
             &[
-                workshop_sync::store::HistoryRow {
+                workshop_sync::HistoryRow {
                     at: at("10:01:00"),
                     before: "Not ready".into(),
                     after: "Queued".into(),
                     source: queue::ticket::Source::Person("jules".into()),
                     what: "jules added tehas:ready".into(),
                 },
-                workshop_sync::store::HistoryRow {
+                workshop_sync::HistoryRow {
                     at: at("10:03:00"),
                     before: "Queued".into(),
                     after: "Question".into(),
@@ -6132,7 +6132,7 @@ fn flow_rig(r: &Rig) {
             431,
             "jules",
             at("10:06:00"),
-            workshop_sync::store::ChatKind::Press,
+            workshop_sync::ChatKind::Press,
             "jules answered: Per address",
         )
         .unwrap();
@@ -6271,11 +6271,7 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
         .await;
     assert_eq!(resp.status(), 200);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    assert!(
-        bytes.len() <= workshop_sync::flow::ANSWER_MAX,
-        "{}",
-        bytes.len()
-    );
+    assert!(bytes.len() <= workshop_sync::ANSWER_MAX, "{}", bytes.len());
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["capped"], true);
     let comments: Vec<&Value> = body["events"]
@@ -6291,8 +6287,8 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     );
     assert_eq!(comments.last().unwrap()["id"], 39, "the newest is kept");
     let one = comments[0]["body"].as_str().unwrap();
-    assert!(one.len() <= workshop_sync::flow::BODY_MAX);
-    assert!(one.ends_with(workshop_sync::flow::CUT));
+    assert!(one.len() <= workshop_sync::BODY_MAX);
+    assert!(one.ends_with(workshop_sync::CUT));
 }
 
 /// Obeya's repository, and the refusal that names it, byte for byte,
@@ -6584,7 +6580,7 @@ const FACTORY_ROUTES: [(&str, &str); 24] = [
 /// them: its industry adapter compares them as they are.
 #[tokio::test]
 async fn obeya_s_sentences_are_sent_where_it_matches_them() {
-    use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+    use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
     let r = rig().await;
     let session = r.session().await;
     let mut every: Vec<(&str, String)> = vec![

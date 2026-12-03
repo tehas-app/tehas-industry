@@ -534,7 +534,7 @@ pub fn closed_items(issues: &[Value]) -> Vec<WorkItem> {
         .map(|v| {
             let n = v["number"].as_u64().unwrap();
             board
-                .work_item(&world.key(n), &workshop_sync::achievements::closed_ask())
+                .work_item(&world.key(n), &workshop_sync::closed_ask())
                 .unwrap_or_else(|o| panic!("#{n}: {o:?}"))
         })
         .collect()

@@ -1,6 +1,6 @@
 //! The Achievements panel, drawn: the tabs, the head line of each, the two
 //! groups of cards, the medals, and what a card never shows. The rules of the
-//! cards themselves belong to `achievements::cards`; these tests start from a
+//! cards themselves belong to `workshop_sync::cards`; these tests start from a
 //! built `Cards` and check what the page gets. The moment is a parameter, so
 //! nothing here reads a clock.
 
@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use workshop::pages::TicketLinks;
 use workshop::{AchievementsPanel, GROUP_MAX};
-use workshop_sync::achievements::{
-    self, Card, Cards, Closed, Kept, Lines, MIN_ACTIVE_SECONDS, Mark, Tokens,
+use workshop_sync::{
+    AchievementsKept as Kept, AchievementsLines as Lines, Card, Cards, Closed, MIN_ACTIVE_SECONDS,
+    Mark, Tokens,
 };
 
 const WEB: &str = "acme-web";
@@ -19,7 +20,7 @@ const API: &str = "acme-api";
 const NOW: &str = "2026-11-03T12:00:00Z";
 
 fn at(text: &str) -> i64 {
-    achievements::time(text).expect("a time the panel reads")
+    workshop_sync::time(text).expect("a time the panel reads")
 }
 
 fn now() -> i64 {
@@ -48,7 +49,7 @@ struct Reads {
     /// The history lines each factory answered with, `Vec::new()` for one that
     /// said it has none at all.
     answered: BTreeMap<String, Vec<Value>>,
-    tokens: BTreeMap<String, achievements::IssueTokens>,
+    tokens: BTreeMap<String, workshop_sync::IssueTokens>,
     at: i64,
 }
 
@@ -75,7 +76,7 @@ fn reads_from(f: &Value) -> Reads {
         }
     });
     let tokens = object(&f["tokens"], |v| {
-        achievements::read_tokens(
+        workshop_sync::read_tokens(
             &serde_json::from_value(v.clone()).expect("the fixture's by_issue reads"),
         )
     });
@@ -109,12 +110,12 @@ fn fixture_cards() -> Cards {
         tokens,
         at,
     } = reads();
-    let lines: BTreeMap<String, achievements::History> = answered
+    let lines: BTreeMap<String, workshop_sync::History> = answered
         .iter()
         .filter(|(f, _)| fixture()["lines"][f.as_str()].is_array())
-        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
+        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as workshop_sync::History))
         .collect();
-    achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at)
+    workshop_sync::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at)
 }
 
 /// The fixture's reads as the page keeps them, both having worked.
@@ -200,12 +201,12 @@ fn drawn_with(v: &Value) -> String {
         tokens,
         at,
     } = reads_from(v);
-    let lines: BTreeMap<String, achievements::History> = answered
+    let lines: BTreeMap<String, workshop_sync::History> = answered
         .iter()
         .filter(|(f, _)| v["lines"][f.as_str()].is_array())
-        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as achievements::History))
+        .map(|(f, runs)| (f.clone(), Some(leaked(runs)) as workshop_sync::History))
         .collect();
-    let cards = achievements::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at);
+    let cards = workshop_sync::cards(&crate::ports_fake::closed_by(&issues), &lines, &tokens, at);
     let mut kept = Kept::default();
     for (factory, nodes) in &issues {
         kept.set_closed(
@@ -812,7 +813,7 @@ fn with_the_history_off_each_tab_says_history_is_not_set_up() {
     let Reads {
         issues, tokens, at, ..
     } = reads();
-    let cards = achievements::cards(
+    let cards = workshop_sync::cards(
         &crate::ports_fake::closed_by(&issues),
         &BTreeMap::new(),
         &tokens,
@@ -978,7 +979,7 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
     // 67%. Reconstructing the All tab from each factory's rounded 67 was how
     // the tab lost a cycle to the rounding step.
     let mut issues: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut lines: BTreeMap<String, achievements::History> = BTreeMap::new();
+    let mut lines: BTreeMap<String, workshop_sync::History> = BTreeMap::new();
     let store: Vec<Vec<Value>> = [1, 2]
         .iter()
         .map(|_| {
@@ -993,7 +994,7 @@ fn the_all_tab_adds_cycles_and_not_rounded_percents() {
         issues.insert(f.to_string(), vec![closed(1)]);
         lines.insert(f.to_string(), Some(leaked(&runs[..])));
     }
-    let cards = achievements::cards(
+    let cards = workshop_sync::cards(
         &crate::ports_fake::closed_by(&issues),
         &lines,
         &BTreeMap::new(),
@@ -1059,7 +1060,7 @@ fn a_factory_kept_as_having_no_history_gives_the_cards_no_hours() {
     issues.insert(WEB.to_owned(), vec![closed(1)]);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), kept.factories[WEB].history_lines());
-    let cards = achievements::cards(
+    let cards = workshop_sync::cards(
         &crate::ports_fake::closed_by(&issues),
         &lines,
         &BTreeMap::new(),
@@ -1092,10 +1093,10 @@ fn the_head_of_a_factory_is_its_own_and_the_all_tab_adds_them() {
         tokens,
         at,
     } = reads();
-    let none: BTreeMap<String, achievements::History> = BTreeMap::new();
+    let none: BTreeMap<String, workshop_sync::History> = BTreeMap::new();
     let only_api: BTreeMap<String, Vec<Value>> =
         BTreeMap::from([(API.to_owned(), issues[API].clone())]);
-    let cards = achievements::cards(
+    let cards = workshop_sync::cards(
         &crate::ports_fake::closed_by(&only_api),
         &none,
         &BTreeMap::new(),
@@ -1612,7 +1613,7 @@ fn built(issues: Vec<Value>, runs: Vec<Value>) -> Cards {
     by.insert(WEB.to_owned(), issues);
     let mut lines = BTreeMap::new();
     lines.insert(WEB.to_owned(), Some(leaked(&runs[..])));
-    achievements::cards(
+    workshop_sync::cards(
         &crate::ports_fake::closed_by(&by),
         &lines,
         &BTreeMap::new(),

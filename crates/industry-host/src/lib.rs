@@ -4,24 +4,48 @@
 //! the commands to run, as `create` does, so the tests run them against a
 //! fake. The binary's `host::cli` parses the commands and runs them here,
 //! and gives the parts what only it has, such as this program's version.
+//!
+//! Readers name the items of the crate-private modules at the root, not by
+//! module path. The kept five stay modules because their items share words
+//! (`run`, `Stop`, `Report`, `check`, `read`): the secrets, the GitHub
+//! setup, init, the preflight and the upgrade. Where two private modules
+//! share a word, the root spelling carries the module's word:
+//! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and
+//! `skill_repos_install_steps`.
 
-pub mod bootstrap;
-pub mod check;
 pub mod creds;
-pub mod front;
 pub mod github_setup;
 pub mod init;
-pub mod machine;
+pub mod preflight;
+pub mod upgrade;
+
+mod bootstrap;
+mod check;
+mod front;
+mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
 /// set from the same list (`host::cli::factory_ops`).
-pub mod ops;
-pub mod preflight;
-pub mod prompt;
-pub mod release;
-pub mod settings_phase;
-pub mod skill_repos;
-pub mod upgrade;
+mod ops;
+mod prompt;
+mod release;
+mod settings_phase;
+mod skill_repos;
+
+pub use bootstrap::{
+    download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
+};
+pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
+pub use front::{Pin, dir, install, parse, pinned};
+pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
+pub use ops::Op;
+pub use prompt::{Never, Prompt, Terminal};
+pub use release::{PUBLIC_KEY, host_programs, programs, verify};
+pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
+pub use skill_repos::{
+    Fetched, clashes, fetch, install_steps as skill_repos_install_steps, installed, pending,
+    resolve, skills_dir, skills_in,
+};
 
 use std::io;
 

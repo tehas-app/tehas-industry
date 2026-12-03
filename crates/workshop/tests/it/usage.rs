@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use wire::LiveLine;
 use workshop::UsagePanel;
-use workshop_sync::board::{Book, Usage};
+use workshop_sync::{Book, Usage};
 
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
@@ -29,7 +29,7 @@ fn narrow(v: &Value, factory: &str) -> Value {
 
 /// `v`, a line of `live --json`, as the workshop reads it.
 fn live_read(v: &Value) -> Result<LiveLine, String> {
-    workshop_sync::board::read_live(&v.to_string())
+    workshop_sync::read_live(&v.to_string())
 }
 
 fn draw(v: &Value, age: i64, failed: bool) -> String {

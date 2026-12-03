@@ -55,15 +55,14 @@ use wire::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::{Input, Keep, Kind, Line, Sink};
-use workshop_sync::achievements;
-use workshop_sync::activity;
+
 use workshop_sync::assistant::{self, Ask, Runs};
-use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
 use workshop_sync::milestones::{self, Press, Refused, Setup};
-use workshop_sync::ports::{Floor, Reads};
-use workshop_sync::progress;
-use workshop_sync::store::{ChatKind, Store};
+use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
+use workshop_sync::{Floor, Reads};
+
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
+use workshop_sync::{ChatKind, Store};
 
 mod ask;
 mod debug_output;
@@ -135,6 +134,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// built once per poll loop.
 fn asker() -> ask::Asker {
     Client::builder(TokioExecutor::new()).build(net::https())
+}
+
+/// The annexes the view-list poll asks, read from the registry once at
+/// boot (#2262): what [`App::view_list_annexes`] takes.
+pub struct ViewListAnnexes(Vec<view_lists::Annex>);
+
+impl ViewListAnnexes {
+    /// The annexes `s` registers, each at its `[annex.<name>] url`.
+    pub fn of(s: &settings::Settings) -> ViewListAnnexes {
+        ViewListAnnexes(view_lists::annexes(s))
+    }
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
@@ -874,9 +884,9 @@ fn event(name: &str, id: Option<&str>, data: &dyn std::fmt::Display) -> Bytes {
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
 }
 
-/// The App as the passes reach it ([`workshop_sync::watch::Hub`]): each call is the
+/// The App as the passes reach it ([`workshop_sync::Hub`]): each call is the
 /// App's own.
-impl workshop_sync::watch::Hub for App {
+impl workshop_sync::Hub for App {
     fn board(&self) -> &Board {
         App::board(self)
     }
@@ -1754,11 +1764,11 @@ impl App {
     }
 
     /// Where `n` stands in `f`'s line, as the last sync saw the queue.
-    fn place_of(&self, f: &str, n: u64) -> Option<progress::Place> {
+    fn place_of(&self, f: &str, n: u64) -> Option<workshop_sync::Place> {
         let tab = self.board.tabs.get(f)?;
         let stored = self.store.order(f).ok()?;
         let s = lock(&tab.synced);
-        progress::place_of(&stored, s.view.as_ref()?, n)
+        workshop_sync::place_of(&stored, s.view.as_ref()?, n)
     }
 
     /// The progress line of ticket `n` of `f` (spec
@@ -1799,17 +1809,17 @@ impl App {
             _ => None,
         };
         let pr = ticket_chat::pull_request(issue)
-            .map(progress::Change::Read)
+            .map(workshop_sync::ProgressChange::Read)
             .or_else(|| {
                 history
                     .as_ref()?
                     .iter()
                     .rev()
-                    .find_map(|c| c.pr.as_deref().and_then(progress::pr_of_url))
+                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::pr_of_url))
             });
         let closed_by = ticket_chat::closed_by(issue);
         let milestone = ticket_chat::milestone(issue);
-        let facts = progress::Facts {
+        let facts = workshop_sync::Facts {
             now: now_is,
             shipped: ticket_chat::shipped(issue, ticket_chat::pull_request(issue)),
             closed_by: closed_by.as_deref(),
@@ -1825,7 +1835,7 @@ impl App {
             milestone: milestone.as_deref(),
             tokens: self.tokens_of(f, n).map(|(i, o)| i.saturating_add(o)),
         };
-        serde_json::to_value(progress::line(&facts)).unwrap_or(Value::Null)
+        serde_json::to_value(workshop_sync::line(&facts)).unwrap_or(Value::Null)
     }
 
     /// The managed factories whose Milestones view this serves, and the
@@ -2024,6 +2034,12 @@ impl App {
     /// name together. The container is given nothing new for it.
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
         self.view_lists.set_dir(dir);
+    }
+
+    /// The annexes the list poll asks, as the registry named them at
+    /// boot (#2262): each at its own `[annex.<name>] url`.
+    pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        self.view_lists.set_annexes(annexes.0);
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -2263,12 +2279,7 @@ impl App {
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let unknown = || {
-            error(
-                StatusCode::UNAUTHORIZED,
-                workshop_sync::obeya::says::KEY_REFUSED,
-            )
-        };
+        let unknown = || error(StatusCode::UNAUTHORIZED, workshop_sync::obeya::KEY_REFUSED);
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
@@ -2601,7 +2612,7 @@ impl App {
     /// What the sync last read of `factory`'s features: every one industry
     /// needs, `answer` and `question` among them, or the first it lacks;
     /// None before the first read.
-    fn answer_of(&self, factory: &str) -> Option<workshop_sync::watch::Features> {
+    fn answer_of(&self, factory: &str) -> Option<workshop_sync::Features> {
         self.board
             .tabs
             .get(factory)
@@ -2765,7 +2776,7 @@ impl App {
         if let Some((answer, _)) = &lock(&self.board.usage).last {
             for factory in &factories {
                 if let Some(rows) = answer.by_issue.get(factory) {
-                    tokens.insert(factory.clone(), achievements::read_tokens(rows));
+                    tokens.insert(factory.clone(), workshop_sync::read_tokens(rows));
                 }
             }
         }
@@ -2773,7 +2784,7 @@ impl App {
         if !factories.iter().any(|f| kept.known(f)) {
             return then(&achievements_panel::Panel::Unread);
         }
-        let lines: BTreeMap<String, achievements::History> = factories
+        let lines: BTreeMap<String, workshop_sync::History> = factories
             .iter()
             .filter_map(|f| {
                 kept.factories
@@ -2789,7 +2800,7 @@ impl App {
                     .map(|k| (f.clone(), k.closed_issues().to_vec()))
             })
             .collect();
-        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        let cards = workshop_sync::cards(&issues, &lines, &tokens, at);
         let landing = self.landing_site();
         then(&achievements_panel::Panel::Read {
             cards: &cards,
@@ -3549,7 +3560,7 @@ impl App {
         use queue::ticket::Ticket;
         setup.managed()
             && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
-            && self.answer_of(&setup.factory) == Some(workshop_sync::watch::Features::Manageable)
+            && self.answer_of(&setup.factory) == Some(workshop_sync::Features::Manageable)
     }
 
     /// What `f`'s `tehas question` says of ticket `n`, read afresh within
@@ -4590,14 +4601,14 @@ impl App {
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
-            Err(workshop_sync::ports::AnswerFault::Unknown) => {
+            Err(workshop_sync::AnswerFault::Unknown) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
                 return Err(refuse(
                     StatusCode::GATEWAY_TIMEOUT,
                     ticket_chat::ANSWER_UNKNOWN,
                 ));
             }
-            Err(workshop_sync::ports::AnswerFault::Failed(e)) => {
+            Err(workshop_sync::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
@@ -5482,7 +5493,7 @@ impl App {
                 .last
                 .as_ref()
                 .and_then(|(answer, _)| answer.by_issue.get(f))
-                .map(achievements::read_tokens)
+                .map(workshop_sync::read_tokens)
         };
         let issues: serde_json::Map<String, Value> = working
             .into_iter()
