@@ -164,7 +164,7 @@ fn milestone_view(setup: &MilestoneSetup) -> milestones::View {
     milestones::view(
         setup,
         &[
-            m(1, "0.9 Ripeä Ilves", false, 0, 1),
+            m(1, "0.9 Ripeä Ilves", true, 0, 1),
             m(2, "0.10 Rohkea Karhu", true, 2, 0),
         ],
         &["v0.9.1".to_owned()],
