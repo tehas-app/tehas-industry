@@ -773,19 +773,34 @@ fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    run("curl", &fetch_args(url))
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "tehas-xtask-fetch-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let tmp_name = tmp.to_string_lossy().into_owned();
+    let got = run("curl", &fetch_args(url, &tmp_name))
+        .and_then(|_| std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display())));
+    let _ = std::fs::remove_file(&tmp);
+    got
 }
 
 /// The curl flags of a release download. A transient network failure
-/// must not fail a check or a release, so every error is retried.
-fn fetch_args(url: &str) -> [&str; 7] {
+/// must not fail a check or a release, so every error is retried; `-o`
+/// gives a retry a whole file to replace, so a retried body is never
+/// appended to a partial one; the TLS floor is the release workflow's.
+fn fetch_args<'a>(url: &'a str, tmp: &'a str) -> [&'a str; 10] {
     [
         "-fsSL",
         "--proto",
         "=https",
+        "--tlsv1.2",
         "--retry",
         "3",
         "--retry-all-errors",
+        "-o",
+        tmp,
         url,
     ]
 }
@@ -969,15 +984,18 @@ mod tests {
     #[test]
     fn fetch_retries_every_curl_error() {
         assert_eq!(
-            fetch_args("u"),
+            fetch_args("u", "t"),
             [
                 "-fsSL",
                 "--proto",
                 "=https",
+                "--tlsv1.2",
                 "--retry",
                 "3",
                 "--retry-all-errors",
-                "u"
+                "-o",
+                "t",
+                "u",
             ]
         );
     }
