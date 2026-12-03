@@ -256,6 +256,11 @@ const FORMAT_NUMBER: &str = "formatNumber";
 const FORMAT_RELATIVE: &str = "formatRelativeTime";
 const OPEN_URL: &str = "openUrl";
 const INDEX: &str = "@index";
+/// The ceiling of `formatNumber`'s places. The catalog asks an integer
+/// of at least zero with no maximum; no person's number words need more
+/// places than this, and the count arrives from the agent's own stream,
+/// so a larger one is refused as no word rather than asked of memory.
+const DIGITS_CEILING: f64 = 100.0;
 
 impl Draw<'_> {
     /// Whether the catalog lets this component stand under `parent`: its
@@ -541,7 +546,19 @@ impl Draw<'_> {
                 let given = args?;
                 let value = self.number_of(scope, given.get("value")?)?;
                 let digits = match given.get("digits") {
-                    Some(data) => Some(self.number_of(scope, data)? as u32),
+                    Some(data) => {
+                        let places = self.number_of(scope, data)?;
+                        // The catalog asks an integer of at least zero
+                        // and sets no ceiling, and the count arrives on
+                        // the agent's own stream. No number words ask
+                        // more places than this: past the ceiling there
+                        // is no word, the element drops, the drawing
+                        // stands.
+                        if places < 0.0 || places.fract() != 0.0 || places > DIGITS_CEILING {
+                            return None;
+                        }
+                        Some(places as u32)
+                    }
                     None => None,
                 };
                 Some(spoken_number(value, digits))
@@ -744,12 +761,15 @@ fn parse_instant(text: &str) -> Option<i64> {
     if days.next().is_some() {
         return None;
     }
-    let (clock, zone) = if let Some(rest) = text[text.find('T')? + 1..].strip_suffix('Z') {
+    let (clock, zone) = if let Some(rest) = time.strip_suffix('Z') {
         (rest, 0)
     } else {
-        let at = zone_at(time)?;
+        // The sign of the zone opens where the time of day ends:
+        // HH:MM:SS±hh:mm. The zone's own colon is the last colon of
+        // the text, so the search is for the sign, never for a colon.
+        let at = time.find(['+', '-'])?;
         let sign = if time.as_bytes()[at] == b'-' { -1 } else { 1 };
-        (&time[..at], sign * zone_seconds(&time[at + 1..]))
+        (&time[..at], sign * zone_seconds(&time[at + 1..])?)
     };
     let (clock, _) = clock.split_once('.').unwrap_or((clock, ""));
     let mut parts = clock.split(':');
@@ -765,21 +785,16 @@ fn parse_instant(text: &str) -> Option<i64> {
     )
 }
 
-/// Where a `+hh:mm` or `-hh:mm` zone begins inside a time of day, after
-/// its two colons.
-fn zone_at(time: &str) -> Option<usize> {
-    let after = time.rfind(':')?;
-    let bytes = time.as_bytes();
-    (after + 1 < bytes.len() && (bytes[after + 1] == b'+' || bytes[after + 1] == b'-'))
-        .then_some(after + 1)
-}
-
-/// The seconds of a `hh:mm` zone.
-fn zone_seconds(zone: &str) -> i64 {
+/// The seconds of a `hh:mm` zone. A text that is not two plain numbers
+/// coloned is no zone, and the instant that carried it is no moment.
+fn zone_seconds(zone: &str) -> Option<i64> {
     let mut parts = zone.split(':');
-    let hours: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    let minutes: i64 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    hours * 3_600 + minutes * 60
+    let hours: i64 = parts.next()?.parse().ok()?;
+    let minutes: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(hours * 3_600 + minutes * 60)
 }
 
 /// Days since the epoch of a civil date: Howard Hinnant's algorithm,
