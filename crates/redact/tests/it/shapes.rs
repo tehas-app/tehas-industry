@@ -288,9 +288,12 @@ fn a_lowercase_dotted_run_is_a_host_and_no_jwt() {
     let text = "see eyJabcdefgh.example.com now";
     assert_eq!(find(text), []);
     assert_eq!(mask(text), text);
-    // The kept case: a token whose last part is lowercase-only is still
-    // found, because the part before it carries digits and capitals.
-    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlY2hla2NvdXQ";
+    // The kept case proves the reading is on ANY part after the head, not
+    // the last one alone and not every one: the last part here is base64 of
+    // letters only, so the digit and capital witness sits in the middle
+    // part by itself. A check of the last part only, or a demand that every
+    // part carry the witness, loses this token here.
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturecheck";
     let found = find(jwt);
     assert_eq!(found, vec![(Shape::Jwt, 0..jwt.len())]);
 }
