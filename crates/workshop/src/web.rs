@@ -74,6 +74,9 @@ mod obeya;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
+/// What a press of a cut another press has taken is answered with: one
+/// press is ended by one press, and nothing is posted twice.
+pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
@@ -4355,7 +4358,8 @@ impl App {
                 Ok(a) => a,
             }
         };
-        self.press_on(t, setup, n, person, &action, logs, |_| Ok(()))
+        // The page's press reads the cut itself, as the ticket page does.
+        self.press_on(t, setup, n, person, &action, logs, None, |_| Ok(()))
             .await?;
         self.view_for(t, setup, n, a).await
     }
@@ -4365,7 +4369,10 @@ impl App {
     /// so the millwright and every page see an ordinary person's press,
     /// whoever sent it. `logs` is the chat row a logbook press posts.
     /// `check` sees the issue as just read, before anything is decided from
-    /// it. The answer is the address of the comment posted.
+    /// it. `gate_cut` is the cut this press was let through on where a
+    /// route read it already: Some says that read binds this press, and the
+    /// press acts on that cut or is turned away; None lets the press read
+    /// the cut itself. The answer is the address of the comment posted.
     #[allow(clippy::too_many_arguments)]
     async fn press_on(
         &self,
@@ -4375,6 +4382,7 @@ impl App {
         person: &auth::Person,
         action: &queue::ticket::Action,
         logs: Option<i64>,
+        gate_cut: Option<Option<ticket_chat::Cut>>,
         check: impl FnOnce(&WorkItem) -> Result<(), Box<Response<Out>>>,
     ) -> Result<String, Box<Response<Out>>> {
         // A close needs what the queue read, which the state alone does not
@@ -4394,8 +4402,16 @@ impl App {
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
         check(&issue)?;
-        // A press of the same action GitHub took part of is finished first.
-        if let Some(cut) = self.cut_of(f, n, login, action)? {
+        // A press of the same action GitHub took part of is finished first,
+        // and by one press only: the cut is taken once, so a waiting
+        // repeat that finds it taken is turned away rather than becoming a
+        // fresh press of the same comment.
+        let cut = match gate_cut {
+            Some(cut) => cut,
+            None => self.cut_of(f, n, login, action)?,
+        };
+        if let Some(cut) = cut {
+            self.take_cut(f, n, login, &cut)?;
             return self
                 .finish_cut(t, setup, n, person, &cut, &issue, logs)
                 .await;
@@ -4595,8 +4611,10 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
-        // A close GitHub took part of is finished first, as any press.
+        // A close GitHub took part of is finished first, as any press, and
+        // by the one press that takes its cut.
         if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
+            self.take_cut(f, n, &person.login, &cut)?;
             let url = self
                 .finish_cut(t, setup, n, person, &cut, &issue, None)
                 .await?;
@@ -4717,6 +4735,27 @@ impl App {
             }
             Some(c) if c.action == *action => Ok(Some(c)),
             _ => Ok(None),
+        }
+    }
+
+    /// A finished cut is the end of one press: this press takes it, and one
+    /// take has one winner. A press that finds the cut already taken posts
+    /// nothing and is answered 409.
+    fn take_cut(
+        &self,
+        f: &str,
+        n: u64,
+        login: &str,
+        cut: &ticket_chat::Cut,
+    ) -> Result<(), Box<Response<Out>>> {
+        let taken = self
+            .store
+            .take_cut(f, n, login, cut.at)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        if taken {
+            Ok(())
+        } else {
+            Err(refuse(StatusCode::CONFLICT, CUT_TAKEN))
         }
     }
 

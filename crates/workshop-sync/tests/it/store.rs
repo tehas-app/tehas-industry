@@ -687,6 +687,42 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     assert!(store.chat_row("alpha", 7, "jule", old).unwrap().is_none());
 }
 
+/// A cut is the end of one press: the take has one winner, and a take of
+/// a cut kept by another press, or of one already gone, takes nothing.
+#[test]
+fn a_cut_press_is_taken_by_one_finisher_only() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let action = queue::ticket::Action::Log {
+        text: "One word.".to_owned(),
+    };
+    let step = tehas_ports::Step {
+        note: Some("One word.".to_owned()),
+        ..tehas_ports::Step::default()
+    };
+    let first = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_000);
+    store.set_cut("alpha", 7, "ann", &first).unwrap();
+    // The press that takes it finishes it; the next finds nothing to take.
+    assert!(store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    // A cut of a later press is that press's alone: a take of another
+    // press's beginning leaves it, and its own take takes it.
+    let second = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_100);
+    store.set_cut("alpha", 7, "ann", &second).unwrap();
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert_eq!(
+        store.cut("alpha", 7, "ann").unwrap().as_ref(),
+        Some(&second)
+    );
+    assert!(store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    // Another person's press is not this person's to take.
+    store.set_cut("alpha", 7, "bob", &second).unwrap();
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, "bob").unwrap().is_some());
+}
+
 /// One Obeya comment key: claimed once, held while its press is on its
 /// way, posted with its url, and claimed afresh once dropped.
 #[test]
