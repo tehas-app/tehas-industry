@@ -1601,3 +1601,5 @@ settings::obsolete	I12 GH_CYCLE_TOKEN
 \bapp::KEY\b	#2026
 gate::ORDER_REASON	#2026
 github::ORDER_REASON	#2026
+\bSECRET_ENV\b	#2011
+fn scrubbed	#2011

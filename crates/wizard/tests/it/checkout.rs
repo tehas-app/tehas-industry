@@ -278,7 +278,9 @@ fn the_named_names_are_the_only_ones_a_child_is_given() {
     .into_iter()
     .collect();
     let mut cmd = tokio::process::Command::new("git");
-    wizard::child_env_by(&mut cmd, |name| wizard.get(name).map(|held| (*held).to_owned()));
+    wizard::child_env_by(&mut cmd, |name| {
+        wizard.get(name).map(|held| (*held).to_owned())
+    });
     let given: BTreeMap<String, String> = cmd
         .as_std()
         .get_envs()
@@ -331,7 +333,7 @@ async fn a_planted_secret_reaches_neither_child() {
     common::write_script(
         &git,
         &format!(
-            "#!/bin/sh\nenv >> '{}'\nfor a; do last=$a; done\ncase \"*\" in *clone*) mkdir -p \"$last/.git\" ;; esac\n",
+            "#!/bin/sh\nenv >> '{}'\nfor a; do last=$a; done\ncase \"$*\" in *clone*) mkdir -p \"$last/.git\" ;; esac\n",
             log.display()
         ),
     );
@@ -341,11 +343,23 @@ async fn a_planted_secret_reaches_neither_child() {
         .with_env(seen);
     c.refresh(&Secret::new("t")).await.unwrap();
     let env = fs::read_to_string(&log).unwrap();
-    assert!(!env.contains("INDUSTRY_STRANGE_TOKEN"), "git saw the planted name: {env}");
-    assert!(!env.contains("INDUSTRY_WIZARD_KEY"), "git saw a secret: {env}");
-    assert!(env.contains("HTTPS_PROXY=http://proxy.example:8080"), "{env}");
+    assert!(
+        !env.contains("INDUSTRY_STRANGE_TOKEN"),
+        "git saw the planted name: {env}"
+    );
+    assert!(
+        !env.contains("INDUSTRY_WIZARD_KEY"),
+        "git saw a secret: {env}"
+    );
+    assert!(
+        env.contains("HTTPS_PROXY=http://proxy.example:8080"),
+        "{env}"
+    );
     assert!(env.contains("SSL_CERT_DIR=/etc/ssl/certs"), "{env}");
-    assert!(env.contains("GIT_ASKPASS="), "the askpass is named at the git call: {env}");
+    assert!(
+        env.contains("GIT_ASKPASS="),
+        "the askpass is named at the git call: {env}"
+    );
     assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
     // The vipune child.
     let vlog = d.join("vipune-env");
@@ -356,9 +370,18 @@ async fn a_planted_secret_reaches_neither_child() {
     );
     wizard::tools::search_with_env(&vipune.to_string_lossy(), "p", "t", seen).await;
     let env = fs::read_to_string(&vlog).unwrap();
-    assert!(!env.contains("INDUSTRY_STRANGE_TOKEN"), "vipune saw the planted name: {env}");
-    assert!(!env.contains("INDUSTRY_GITHUB_APP_KEY"), "vipune saw a secret: {env}");
-    assert!(env.contains("HTTPS_PROXY=http://proxy.example:8080"), "{env}");
+    assert!(
+        !env.contains("INDUSTRY_STRANGE_TOKEN"),
+        "vipune saw the planted name: {env}"
+    );
+    assert!(
+        !env.contains("INDUSTRY_GITHUB_APP_KEY"),
+        "vipune saw a secret: {env}"
+    );
+    assert!(
+        env.contains("HTTPS_PROXY=http://proxy.example:8080"),
+        "{env}"
+    );
     assert!(env.contains("SSL_CERT_DIR=/etc/ssl/certs"), "{env}");
 }
 
