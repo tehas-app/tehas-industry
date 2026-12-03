@@ -1018,17 +1018,22 @@ it once every held record is written. A gap closed with none lost holds
 nothing. One a stop or a crash left open is closed when the gateway starts
 again, and the message says `(those held when the gateway stopped)`, or
 `(<n> and those held when the gateway stopped)` when it had counted some
-lost: how many were lost is not known. The gateway makes `gaps.jsonl` and
-its lock file `gaps.jsonl.lock` (0600) when it starts, and does not start
+lost: how many were lost is not known. The gateway makes `gaps.jsonl`,
+with the mode its umask gives, and its lock file `gaps.jsonl.lock`, 0600,
+when it starts, and does not start
 when it cannot (`records: cannot make ...`, exit 78), so a first gap only
-appends. The loop reads `gaps.jsonl` itself, and `live.json` names the
-gaps too. The loop also keeps each closed gap it has seen waiting in its
-own state (`loop.json`), until the file shows it reconciled: a gap the
-file loses, deleted or mended away, still holds the budgets. A
-`gaps.jsonl` missing after the gateway started holds every budget too,
-and the loop says `gaps.jsonl beside <dir> is missing`: restart the
-gateway, which makes it again, empty. The gaps the loop has seen still
-hold until they are reconciled.
+appends. Only the gateway makes the lock file: the loop and `usage
+reconcile` open it read only, so a reconcile run as root leaves none the
+gateway cannot open. A lock that is there and held by another makes them
+fail, and the budgets hold; with no lock file there is nothing to hold,
+and they read and write the file as it stands, making nothing. The loop reads
+`gaps.jsonl` itself, and `live.json` names the gaps too. The loop also
+keeps each closed gap it has seen waiting in its own state (`loop.json`),
+until the file shows it reconciled: a gap the file loses, deleted or mended
+away, still holds the budgets. A `gaps.jsonl` missing after the gateway
+started holds every budget too, and the loop says `gaps.jsonl beside <dir>
+is missing`: restart the gateway, which makes it again, empty. The gaps
+the loop has seen still hold until they are reconciled.
 
 A full disk can lose a gap: a gateway whose records are failing may not be
 able to write the gap's line either, and keeps it in memory until it can.
@@ -1061,11 +1066,11 @@ command appends a line with the tokens, who ran it and when. Who is a
 note, not a check: it is `INDUSTRY_BY`, then `SUDO_USER`, then `USER`,
 which under `sudo -u industry` is the administrator who ran it. The
 command holds the lock file from its read to its append, so of two run at
-once the second finds the gap reconciled and exits 64. Every reader and
-writer of `gaps.jsonl` tries the lock for at most 2 seconds: the command
-exits 1 when it cannot take it, the loop holds the budgets, and the
-gateway keeps the gap in memory and in `live.json` and writes its line
-later. The tokens count against
+once the second finds the gap reconciled and exits 64. The command and
+the loop try the lock of `gaps.jsonl` for at most 2 seconds: the command
+exits 1 when it cannot take it, and the loop holds the budgets. The
+gateway tries it once, never waits on it, keeps the gap in memory and in
+`live.json`, and tries its line again every 5 seconds. The tokens count against
 every factory's and pool's budget on the day the gap began, or on the
 month's first day for a gap that began before the month, since a lost
 record names no one. The hold lifts within a few seconds, on the loop's
@@ -1094,12 +1099,11 @@ when that begins or changes and every 10 minutes while it lasts. (Said of
 `gaps.jsonl.lock` instead, the lock was held by another for over 2
 seconds, as by a reconcile that hangs: it clears when that ends.)
 
-A gateway that is running when the file is mended may take a gap left open
-in it for its own and close it at its next record written, with the records
-lost in its own failure then, usually none, and then that gap holds
-nothing; or leave it open. A gateway that starts closes every gap left
-open, its loss not known, and that gap waits to be reconciled. So mend the
-file with the gateway stopped. To recover:
+A gateway closes every gap left open in the file that is not its own,
+its loss not known, and that gap waits to be reconciled: when it starts,
+and, while it runs, when it next reads the file. It never takes such a gap
+for its own. Still mend the file with the gateway stopped, so it does not
+append while you edit. To recover:
 
 1. If the gateway's records are failing too (`records: cannot write ...`),
    free the disk first and wait until it writes again, so it can write

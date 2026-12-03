@@ -454,6 +454,7 @@ async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
         ),
     )
     .unwrap();
+    gateway::records::prepare_gaps(&records).unwrap();
     let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
     let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
     gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at, &[], None).unwrap();
