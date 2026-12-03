@@ -114,6 +114,11 @@ const INSIDE_MIN: usize = 20;
 /// credential: "hunter2" is one, "v2" and "4096" in prose are not.
 const CREDENTIAL_MIN: usize = 6;
 
+/// The shortest value with a digit and a letter in it that the gate takes
+/// for a credential: "abc12" is one, "4096" in prose is not, for the mixed
+/// reading asks for a letter too.
+const MIXED_MIN: usize = 5;
+
 /// The schemes an `Authorization` value starts with.
 const SCHEMES: &[&str] = &["basic", "bearer", "digest", "negotiate", "ntlm", "token"];
 
@@ -138,8 +143,13 @@ pub fn find(text: &str) -> Vec<(Shape, Range<usize>)> {
 /// and a token's prefix inside a word with 20 or more word characters after
 /// it. A name's value, a `Bearer` word and an `Authorization` value count
 /// only when they look like a credential: 6 or more long with a digit, or
-/// for a name's value a name written as code writes it, or for
-/// `Authorization` a scheme first. So a person's prose is not refused.
+/// 5 or more with a digit and a letter; or, for a name's value, the name
+/// written as code writes it or the value standing quoted; or, for
+/// `Authorization`, a scheme first. So a person's prose is not refused.
+/// Three shapes it lets through are the known limit, each for the same
+/// reason: nothing tells them from that prose. A lowercase name with a
+/// digit-less value (`token: hunter`, `apiKey=xyz`), a `Bearer` word with
+/// no digit, and an `Authorization` value with no scheme and no digit.
 pub fn holds_secret(text: &str) -> Option<Shape> {
     let mut found: Vec<(Shape, usize)> = spans(text)
         .into_iter()
@@ -169,14 +179,18 @@ fn spans(text: &str) -> Vec<(Shape, Range<usize>)> {
 /// Whether the span `r` of `shape` in `text` is a credential for the gate.
 /// A shape that only a credential has always is. A name's value is when the
 /// name is written as code writes it (in capitals, quoted, or a `--` flag),
-/// or the value looks like one; `Bearer` when the word after it looks like
-/// one; `Authorization` when its value starts with a scheme, or looks like
-/// one. Looking like one: [`CREDENTIAL_MIN`] long or more, with a digit.
+/// when the value itself stands quoted, or when the value looks like one;
+/// `Bearer` when the word after it looks like one; `Authorization` when its
+/// value starts with a scheme, or looks like one. Looking like one:
+/// [`CREDENTIAL_MIN`] long or more with a digit, or [`MIXED_MIN`] long or
+/// more with a digit and a letter.
 fn credential(text: &str, shape: Shape, r: Range<usize>) -> bool {
     let value = &text[r.clone()];
-    let looks = value.len() >= CREDENTIAL_MIN && value.bytes().any(|b| b.is_ascii_digit());
+    let digit = value.bytes().any(|b| b.is_ascii_digit());
+    let looks = (value.len() >= CREDENTIAL_MIN && digit)
+        || (value.len() >= MIXED_MIN && digit && value.bytes().any(|b| b.is_ascii_alphabetic()));
     match shape {
-        Shape::NamedValue => looks || named_as_code(text, r.start),
+        Shape::NamedValue => looks || named_as_code(text, r.start) || quoted_value(text, r.start),
         Shape::Bearer => looks,
         Shape::Authorization => {
             let mut words = value.split_whitespace();
@@ -190,7 +204,8 @@ fn credential(text: &str, shape: Shape, r: Range<usize>) -> bool {
 }
 
 /// Whether the name before the value at `start` is written as code writes
-/// it: in capitals (`API_KEY=`), quoted (`"password": `) or as a flag
+/// it: in capitals (`API_KEY=`), with a capitals last word after a quieter
+/// prefix (`config.API_KEY=`), quoted (`"password": `) or as a flag
 /// (`--token `).
 fn named_as_code(text: &str, start: usize) -> bool {
     let line = text[..start].rfind('\n').map_or(0, |i| i + 1);
@@ -207,9 +222,19 @@ fn named_as_code(text: &str, start: usize) -> bool {
         .map_or(before.len(), |(j, _)| j);
     let name = &before[from..];
     let bare = name.trim_start_matches('-');
-    let capitals = bare.bytes().any(|b| b.is_ascii_uppercase())
-        && !bare.bytes().any(|b| b.is_ascii_lowercase());
+    // The last word decides, so a dotted prefix hides nothing: capitals and
+    // digits, with no lowercase in it, is code.
+    let last = bare.rsplit(['_', '-', '.']).next().unwrap_or(bare);
+    let capitals = last.len() >= 2
+        && last.bytes().any(|b| b.is_ascii_uppercase())
+        && !last.bytes().any(|b| b.is_ascii_lowercase());
     quoted || capitals || name.starts_with("--")
+}
+
+/// Whether the value at `start` stands between quotes: an assignment that
+/// writes a value quoted writes it as code, whatever the value holds.
+fn quoted_value(text: &str, start: usize) -> bool {
+    text[..start].ends_with(['"', '\''])
 }
 
 /// Each GitHub token's or model key's prefix anywhere, inside a word too,
@@ -491,7 +516,11 @@ fn tokens(line: &str) -> Vec<(Shape, Range<usize>)> {
 
 /// JSON web tokens, whole: three or more parts of base64url with dots
 /// between, the first starting `eyJ` (`{"` encoded). A token with an empty
-/// signature carries no credential, so it is not taken.
+/// signature carries no credential, so it is not taken. And a dotted run
+/// whose parts after the head are all lowercase is a name (a host, a path
+/// of crates), not a token: base64 of JSON text carries digits and capitals
+/// in most of its parts. The head is not its own witness for the reading,
+/// for `eyJ` carries a capital of its own.
 fn jwts(line: &str) -> Vec<Range<usize>> {
     words(line, |c| is_word(c) || c == '.')
         .into_iter()
@@ -501,7 +530,11 @@ fn jwts(line: &str) -> Vec<Range<usize>> {
             let jwt = parts.len() >= 3
                 && parts[0].starts_with("eyJ")
                 && parts[0].len() >= JWT_HEAD_MIN
-                && parts.iter().all(|p| !p.is_empty());
+                && parts.iter().all(|p| !p.is_empty())
+                && parts[1..].iter().any(|p| {
+                    p.bytes()
+                        .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+                });
             jwt.then(|| r.start..r.start + run.len())
         })
         .collect()
@@ -511,8 +544,7 @@ fn jwts(line: &str) -> Vec<Range<usize>> {
 /// end of the first `-----END ... PRIVATE KEY-----` after it and before the
 /// next `-----BEGIN`, on any line, so the one-line form JSON writes is found
 /// too. With no end, the BEGIN
-/// line goes to its end, and so does each line after it that holds only
-/// base64.
+/// line goes to its end, and so does each key-text line after it.
 fn private_keys(text: &str) -> Vec<(Shape, Range<usize>)> {
     const BEGIN: &str = "-----BEGIN ";
     const END: &str = "-----END ";
@@ -544,14 +576,22 @@ fn private_keys(text: &str) -> Vec<(Shape, Range<usize>)> {
     out
 }
 
-/// Where the label at `at` ends, after `PRIVATE KEY`, when it is capitals
-/// and spaces that hold `PRIVATE KEY`.
+/// Where the label at `at` ends, when it is capitals and spaces that hold
+/// `PRIVATE KEY`. The label is the whole run and the five hyphens that
+/// close it: PGP writes `BLOCK` after the words, and those words close the
+/// label too. Where no hyphens follow the run (a cut label), the end stays
+/// after `PRIVATE KEY` as it was.
 fn private_label(text: &str, at: usize) -> Option<usize> {
     const KEY: &str = "PRIVATE KEY";
     let len = text[at..]
         .find(|c: char| !(c.is_ascii_uppercase() || c == ' '))
         .unwrap_or(text.len() - at);
-    text[at..at + len].find(KEY).map(|k| at + k + KEY.len())
+    let key_at = text[at..at + len].find(KEY)?;
+    if text[at + len..].starts_with('-') {
+        Some(at + len)
+    } else {
+        Some(at + key_at + KEY.len())
+    }
 }
 
 /// How many dashes `s` starts with, up to five.
@@ -560,21 +600,65 @@ fn dashes(s: &str) -> usize {
 }
 
 /// The end of a block with no END line: its BEGIN line, and each line after
-/// it that holds only base64.
+/// it that is key text. A line is key text when it holds only base64, or
+/// carries a run of [`BASE64_BODY_MIN`] base64 characters (a log line may
+/// stand in front of a body line, and words of prose stay far shorter), or
+/// is one of the encryption headers of the old PEM form. A blank line joins
+/// the block only when the line after it is key text: the blank that parts
+/// those headers from the body belongs to the key. The walk stops at the
+/// first line none of these is, so prose after a cut key still stands. A
+/// log line that carries a run of [`BASE64_BODY_MIN`] hides with the block:
+/// the mask goes wider where a real body was cut, which is the side to err.
 fn cut_block_end(text: &str, from: usize) -> usize {
     let mut end = text[from..].find('\n').map_or(text.len(), |j| from + j);
     while end < text.len() {
         let next = end + 1;
         let line_end = text[next..].find('\n').map_or(text.len(), |j| next + j);
         let line = text[next..line_end].trim();
-        let body = !line.is_empty()
-            && line
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
-        if !body {
+        let keep = if line.is_empty() {
+            let after = text.get(line_end + 1..).unwrap_or("");
+            let after_end = after.find('\n').map_or(after.len(), |j| j);
+            key_line(after[..after_end].trim())
+        } else {
+            key_line(line)
+        };
+        if !keep {
             break;
         }
         end = line_end;
     }
     end
+}
+
+/// How long a run of base64 must be for its line to be key text even when
+/// something stands in front of it. Body lines run far longer; no word of
+/// the prose the corpus and the next-one guard keep stands reaches it.
+const BASE64_BODY_MIN: usize = 16;
+
+/// Whether `line` (already trimmed) is key text: only base64, an encryption
+/// header of the old PEM form, or a line carrying a base64 run of
+/// [`BASE64_BODY_MIN`] or more.
+fn key_line(line: &str) -> bool {
+    !line.is_empty()
+        && (line
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            || line.starts_with("Proc-Type:")
+            || line.starts_with("DEK-Info:")
+            || base64_run(line) >= BASE64_BODY_MIN)
+}
+
+/// The longest run of base64 characters in `s`.
+fn base64_run(s: &str) -> usize {
+    let mut best = 0;
+    let mut run = 0;
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=') {
+            run += 1;
+            best = best.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    best
 }

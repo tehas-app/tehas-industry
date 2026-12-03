@@ -224,3 +224,108 @@ fn a_cut_block_does_not_run_into_the_next_one() {
     );
     assert_eq!(mask(&text), format!("{HIDDEN}\nsaid between\n{HIDDEN}"));
 }
+
+/// Two blocks written one after the other with no character between stay
+/// two spans: the merge joins spans that overlap, never two that merely
+/// touch. The mask cannot tell the cases apart (both halves go), so the
+/// spans are what pin it.
+#[test]
+fn two_touching_private_key_blocks_stay_two_spans() {
+    let one = r#"-----BEGIN PRIVATE KEY-----\nTWFkZVVwS2V5\n-----END PRIVATE KEY-----"#;
+    let text = format!("{one}{one}");
+    assert_eq!(
+        find(&text),
+        vec![
+            (Shape::PrivateKey, 0..one.len()),
+            (Shape::PrivateKey, one.len()..text.len()),
+        ]
+    );
+}
+
+/// The run is a JWT up to its last base64 character: a trailing dot that
+/// stands inside the word does not join the span, and does not make the
+/// token an empty-part one either.
+#[test]
+fn a_jwt_with_a_trailing_dot_loses_only_the_dot() {
+    let jwt = secret_samples()
+        .into_iter()
+        .find(|s| s.shape == Shape::Jwt)
+        .map(|s| s.value)
+        .unwrap_or_default();
+    assert!(!jwt.is_empty(), "the corpus lost its JWT");
+    let text = format!("token {jwt}.");
+    assert_eq!(find(&text), vec![(Shape::Jwt, 6..6 + jwt.len())]);
+    assert_eq!(mask(&text), format!("token {HIDDEN}."));
+}
+
+/// A dotted run with a part of nothing in it is no token.
+#[test]
+fn a_dotted_run_with_an_empty_part_is_no_jwt() {
+    let text = "made up eyJabcdefgh..U2FsdGVkZ2V0 here";
+    assert_eq!(find(text), []);
+    assert_eq!(mask(text), text);
+}
+
+/// The head is a head at ten characters, not before: nine is prose, ten is
+/// a token.
+#[test]
+fn a_jwt_head_shorter_than_ten_is_no_token_and_ten_is() {
+    let short = "made up eyJAb1Cd2.x1.y2 here";
+    assert_eq!(find(short), []);
+    assert_eq!(mask(short), short);
+    let long = "made up eyJAb1Cd2E.x1.y2 here";
+    let found = find(long);
+    assert_eq!(found, vec![(Shape::Jwt, 8..8 + "eyJAb1Cd2E.x1.y2".len())]);
+    assert!(!mask(long).contains("eyJAb1Cd2E"));
+}
+
+/// A dotted run reads as a JWT only when some part after the head carries a
+/// digit or a capital: `eyJabcdefgh.example.com` is a host, and the words
+/// between the dots are what tell the two. The head is not its own witness:
+/// `eyJ` carries a capital of its own.
+#[test]
+fn a_lowercase_dotted_run_is_a_host_and_no_jwt() {
+    let text = "see eyJabcdefgh.example.com now";
+    assert_eq!(find(text), []);
+    assert_eq!(mask(text), text);
+    // The kept case: a token whose last part is lowercase-only is still
+    // found, because the part before it carries digits and capitals.
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlY2hla2NvdXQ";
+    let found = find(jwt);
+    assert_eq!(found, vec![(Shape::Jwt, 0..jwt.len())]);
+}
+
+/// A PGP block writes BLOCK after the words, at both ends: the label runs to
+/// the hyphens that close it, and no ` BLOCK-----` stands after the mask.
+#[test]
+fn a_pgp_block_hides_its_label_tails() {
+    let body = "TWFkZVVwS2V5Qm9keUxpbmVPbmVNYWRlVXBLZXlCb2R5";
+    let text = format!(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n{body}\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    );
+    let masked = mask(&text);
+    assert_eq!(masked, format!("{HIDDEN}\n"));
+    assert!(!masked.contains("BLOCK-----"), "{masked}");
+}
+
+/// The old encrypted PEM has headers before the blank line that parts it
+/// from the body, and no END line: all of it is the block's.
+#[test]
+fn an_encrypted_pem_without_end_hides_its_headers_and_body() {
+    let body = "U2FsdGVkX19mYWRlLXVwLWtleQ==";
+    let text = format!(
+        "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\n\n{body}\n{body}\n(cut)"
+    );
+    assert_eq!(mask(&text), format!("{HIDDEN}\n(cut)"));
+}
+
+/// Body lines carry a log prefix: a line is key text when it holds a run of
+/// base64 long enough for a body line, prefix aside.
+#[test]
+fn a_log_prefixed_key_body_goes_with_the_block() {
+    let body = "TWFkZVVwS2V5Qm9keUxpbmVPbmVNYWRlVXBLZXlCb2R5";
+    let text = format!(
+        "-----BEGIN PRIVATE KEY-----\n2026-12-03 12:00:01 INFO {body}\n2026-12-03 12:00:02 INFO {body}\n(cut)"
+    );
+    assert_eq!(mask(&text), format!("{HIDDEN}\n(cut)"));
+}
