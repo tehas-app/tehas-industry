@@ -428,8 +428,8 @@ pattern = '"live\.json"|struct\s+(LiveFile|LiveRow|FileSeconds|FileSecondsRow|Fi
 files = ["crates/**/src/**/*.rs"]
 allowed = ["crates/gateway/src/live.rs"]
 comment = "//"
-max = 8
-why = "8, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: the readers use gateway::live's types (#1119 records how a malformed file reads). Before: 8 at I4 slice 23b, unchanged: open: read gateway::live's types. Before: At e0c2fdae: industry/src/usage.rs 5, industry/src/usage_db.rs 2, industry/src/main.rs 1. The aim then: 0. I8. I7 step 14 moved industry's usage.rs, usage_db.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
+max = 7
+why = "7 when the loop read the records' health as the gateway's own `records::Health` (#2211, a step of #1981): industry-loop/src/usage.rs 5 to 4, its private `FileRecords` copy gone, for good. Before: 8, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: the readers use gateway::live's types (#1119 records how a malformed file reads). Before: 8 at I4 slice 23b, unchanged: open: read gateway::live's types. Before: At e0c2fdae: industry/src/usage.rs 5, industry/src/usage_db.rs 2, industry/src/main.rs 1. The aim then: 0. I8. I7 step 14 moved industry's usage.rs, usage_db.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "foreign-sql"
