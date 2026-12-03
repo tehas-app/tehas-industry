@@ -139,7 +139,13 @@ async fn every_gated_route_refuses_a_wrong_key() {
             ("x-industry-obeya", WIZARD_KEY)
         };
         for (name, key) in [foreign, (foreign.0, "")] {
-            let status = r.ask(method, path, &[(name, key)]).await;
+            // An annex route needs its name at the door beside the key
+            // (#2261), so the refusal tested here is the key's.
+            let mut hs = vec![(name, key)];
+            if path.starts_with("/obeya/") {
+                hs.push(("x-industry-annex", "obeya"));
+            }
+            let status = r.ask(method, path, &hs).await;
             assert_eq!(
                 status, 401,
                 "{method} {path} with key {key:?} answered {status}"

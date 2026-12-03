@@ -514,12 +514,17 @@ async fn frame_session(
     key: &str,
 ) -> Option<String> {
     let code = frame_page_code(addr, cookie, origin).await?;
+    // An annex names itself at the door beside its key (#2261).
+    let mut hs = vec![(header, key)];
+    if header == "x-industry-obeya" {
+        hs.push(("x-industry-annex", "obeya"));
+    }
     let (status, _, body) = raw(
         addr,
         "POST",
         INDUSTRY,
         take,
-        &[(header, key)],
+        &hs,
         Some(json!({"code": code, "verifier": VERIFIER})),
     )
     .await;
@@ -994,8 +999,12 @@ fn cases() -> Vec<Case> {
         ("x-industry-wizard", WIZARD_KEY),
         ("x-industry-session", "%WIZARD"),
     ];
-    const OB: &[(&str, &str)] = &[("x-industry-obeya", OBEYA_KEY)];
+    const OB: &[(&str, &str)] = &[
+        ("x-industry-annex", "obeya"),
+        ("x-industry-obeya", OBEYA_KEY),
+    ];
     const OBS: &[(&str, &str)] = &[
+        ("x-industry-annex", "obeya"),
         ("x-industry-obeya", OBEYA_KEY),
         ("x-industry-session", "%OBEYA"),
     ];
@@ -1806,6 +1815,7 @@ fn cases() -> Vec<Case> {
             INDUSTRY,
             "/obeya/signout",
             &[
+                ("x-industry-annex", "obeya"),
                 ("x-industry-obeya", OBEYA_KEY),
                 ("x-industry-session", "%OBEYA2"),
             ],
