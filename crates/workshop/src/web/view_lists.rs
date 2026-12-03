@@ -29,6 +29,9 @@ use super::ask::{self, Asker};
 use super::*;
 use crate::view_list;
 
+/// The annex whose kept list the shell's bar draws its menu from.
+pub(crate) const PART: &str = settings::view::annex::NAME;
+
 /// One annex the list poll asks: its registered name, and the origin its
 /// `[annex.<name>] url` gives, None when nothing registers one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,13 +133,8 @@ impl Kept {
     /// gone and said, as [`crate::fragment`] ages a kept fragment. The
     /// check and the drop are one taking of the lock, so a `get` cannot
     /// drop what the poll just refreshed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the shell that draws views from the kept lists (#2098)"
-        )
-    )]
+    /// The kept list of `part`, if one is held and young: read by the
+    /// shell that draws the menu (#2098, spec 7.2's draw clause).
     pub(crate) fn get(&self, part: &str, now: i64) -> Option<view_list::Read> {
         let mut lists = lock(&self.lists);
         match lists.get(part) {

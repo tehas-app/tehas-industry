@@ -145,6 +145,17 @@ impl ViewListAnnexes {
     pub fn of(s: &settings::Settings) -> ViewListAnnexes {
         ViewListAnnexes(view_lists::annexes(s))
     }
+
+    /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
+    /// a registry holding only its `[annex.<name>] url` gives: for the
+    /// oracle's fixture, which stands the annex in with no settings
+    /// repository.
+    pub fn one_at(origin: String) -> ViewListAnnexes {
+        ViewListAnnexes(vec![view_lists::Annex {
+            name: settings::view::annex::NAME.to_owned(),
+            origin: Some(origin),
+        }])
+    }
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
@@ -986,6 +997,10 @@ const P_MILESTONES: &str = "/factory/{name}/milestones";
 const P_MILESTONES_JSON: &str = "/factory/{name}/milestones.json";
 const P_RELEASES: &str = "/factory/{name}/releases";
 const P_RELEASES_JSON: &str = "/factory/{name}/releases.json";
+const P_SIGNIN: &str = "/signin";
+const P_ROOM: &str = "/room";
+const P_CHAT: &str = "/chat";
+const P_CHAT_TAIL: &str = "/chat/{name}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1012,6 +1027,89 @@ fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
     Some(name.unwrap_or(""))
 }
 
+/// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
+/// order it is drawn: Industry, Sign in while no one is signed in, Chat,
+/// each factory once someone is signed in, the kept list's menu views in their order and title, and
+/// the room's entry where spec 7.2's list names it, plain and not
+/// available until #2103. `path` is the page's own path on its site, and
+/// an entry is marked current where its path is that one (Chat for every
+/// tab under it). `prefix` is empty on the landing site and the landing's
+/// origin on the chat's and a factory's host, where the menu's pages live
+/// on the landing site; every entry carries it.
+///
+/// A kept view is drawn only where a person is signed in and the page is
+/// not the sign-in's: every audience a list names (`for`) is a signed-in
+/// one, and the source checks again (spec 7.2 rule 5). It is a link only
+/// when it is a surface of the landing site: a same-site path
+/// ([`same_site_path`]). A plugin's view, or a path that would lead off
+/// the site, is left out.
+fn shell_entries<'a>(
+    path: &str,
+    login: Option<&str>,
+    prefix: &str,
+    factories: impl IntoIterator<Item = &'a str>,
+    kept: &[wire::view_list::View],
+) -> Vec<pages::MenuEntry> {
+    let mut entries: Vec<pages::MenuEntry> = Vec::new();
+    let mut push = |label: &str, at: &str| {
+        let href = format!("{prefix}{at}");
+        if entries.iter().any(|e| e.label == label && e.href == href) {
+            return;
+        }
+        let current = path == at || (at == P_CHAT && path.starts_with("/chat/"));
+        entries.push(pages::MenuEntry {
+            label: label.to_owned(),
+            href,
+            current,
+        });
+    };
+    push("Industry", P_LANDING);
+    if login.is_none() {
+        push("Sign in", P_SIGNIN);
+    }
+    push("Chat", P_CHAT);
+    let factories: Vec<&str> = factories.into_iter().collect();
+    // The factories are signed-in content: a signed-out page, the gate's
+    // sign-in among them, names none of them.
+    if login.is_some() {
+        for f in &factories {
+            push(f, &format!("/factory/{f}"));
+        }
+    }
+    if login.is_some() && path != P_SIGNIN {
+        let mut views: Vec<&wire::view_list::View> = kept
+            .iter()
+            .filter(|v| v.place.kind == wire::view_list::PlaceKind::Menu)
+            .filter(|v| v.source.kind == wire::view_list::SourceKind::Surface)
+            .collect();
+        views.sort_by_key(|v| (v.place.order, v.title.clone()));
+        for v in views {
+            let at = match (v.source.path.contains("{factory}"), factories.first()) {
+                (false, _) => v.source.path.clone(),
+                (true, Some(f)) => v.source.path.replace("{factory}", f),
+                (true, None) => continue,
+            };
+            if same_site_path(&at) {
+                push(&v.title, &at);
+            }
+        }
+    }
+    push("Room", P_ROOM);
+    entries
+}
+
+/// Whether `p` is an absolute path of the site it is drawn on and nothing
+/// more: it starts with one `/`, so it names no scheme and no other host
+/// (`//host`), and holds no backslash, which a browser reads as a slash,
+/// and no control character, which a browser strips from a link (so
+/// `/\t/host` would become `//host`).
+fn same_site_path(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.starts_with("//")
+        && !p.contains('\\')
+        && !p.chars().any(char::is_control)
+}
+
 /// Whether the landing table answers `method` and `path`: the page, the
 /// usage file, the stream, and the factory's page and its four tails. It
 /// is asked only in these shapes and with the method each one takes, as
@@ -1030,6 +1128,10 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_MILESTONES_JSON,
             P_RELEASES,
             P_RELEASES_JSON,
+            P_SIGNIN,
+            P_ROOM,
+            P_CHAT,
+            P_CHAT_TAIL,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1098,6 +1200,10 @@ fn factory_router() -> Router<Arc<App>> {
 fn landing_router() -> Router<Arc<App>> {
     Router::new()
         .route(P_LANDING, get(h_landing))
+        .route(P_SIGNIN, get(h_shell_signin))
+        .route(P_ROOM, get(h_room))
+        .route(P_CHAT, get(h_chat_redirect))
+        .route(P_CHAT_TAIL, get(h_chat_redirect))
         .route(P_USAGE_JSON, get(h_usage_json))
         .route(P_LIVE, get(h_landing_live))
         .route(P_FACTORY_PAGE, get(h_factory_page))
@@ -1294,10 +1400,10 @@ async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> 
         Ok(Some(to)) => redirect(&to, &[]),
         Ok(None) => {
             let back = format!("/auth/pass?state={}", auth::form(state));
-            page(pages::signin(&format!(
-                "/auth/signin?back={}",
-                auth::form(&back)
-            )))
+            page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ))
         }
         Err(e) => error(StatusCode::BAD_REQUEST, &e),
     }
@@ -1476,9 +1582,42 @@ async fn h_landing_live(State(app): State<Arc<App>>) -> Response<Out> {
 /// them (#2090, read 1 of #2146).
 async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     match landing_shape(req.uri().path(), P_FACTORY_PAGE) {
-        Some(name) => app.factory_page(name),
+        Some(name) => app.factory_page(name, app.login(&req)),
         None => not_found(),
     }
+}
+
+/// The shell's sign-in page, at an address of its own (#2098): the card,
+/// whether or not a person is signed in; the shell's menu leads to it.
+async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let shell = app.shell_bar(P_SIGNIN, app.login(&req).as_deref(), "");
+    page(pages::signin("/auth/signin", Some(&shell)))
+}
+
+/// The room's stub (#2098): the answer spec 7.2's list names plain and not
+/// available until #2103's view replaces it.
+async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let shell = app.shell_bar(P_ROOM, app.login(&req).as_deref(), "");
+    page(pages::room(Some(&shell)))
+}
+
+/// `/chat` on the landing site leads to the chat's own site (#2285's
+/// trail: the shell's menu names the chat, the site answers at its host).
+/// The chat's origin has one owner, the sign-in's sites
+/// (`Sites::site(true)`, by `settings::dashboard_origin`), so the port and
+/// scheme are the settings' and never guessed from the request. With no
+/// sign-in set up, or a landing origin that names no chat site of its
+/// own, there is nowhere to lead: not found.
+async fn h_chat_redirect(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(chat) = app.chat_site() else {
+        return not_found();
+    };
+    let at = req
+        .uri()
+        .path_and_query()
+        .map(|q| q.as_str())
+        .unwrap_or(P_CHAT);
+    redirect(&format!("{chat}{at}"), &[])
 }
 
 /// A factory's milestones page, asked only while its setup is there, as
@@ -1488,7 +1627,15 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
         return not_found();
     };
     match app.milestone_setup(name) {
-        Some(_) => page(pages::milestones(name, app.factory_origin(name).as_deref())),
+        Some(_) => {
+            let login = app.login(&req);
+            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
+            page(pages::milestones(
+                name,
+                app.factory_origin(name).as_deref(),
+                Some(&shell),
+            ))
+        }
         None => not_found(),
     }
 }
@@ -1963,9 +2110,11 @@ impl App {
                 "the page's policy is not a header",
             );
         }
+        // The view is always framed by the dashboard, which has no sign-in
+        // and its own dock: a frame passes no shell and draws no bar.
         page_under(
             &policy,
-            pages::releases(name, self.factory_origin(name).as_deref()),
+            pages::releases(name, self.factory_origin(name).as_deref(), None),
         )
     }
 
@@ -2034,6 +2183,19 @@ impl App {
     /// name together. The container is given nothing new for it.
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
         self.view_lists.set_dir(dir);
+    }
+
+    /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
+    /// [`shell_entries`] makes of the shell's own views, the factories and
+    /// the kept list of the part the bar reads.
+    fn shell_bar(&self, path: &str, login: Option<&str>, prefix: &str) -> pages::Shell {
+        let kept = self.view_lists.get(view_lists::PART, now());
+        let views = kept
+            .as_ref()
+            .map(|r| r.list.views.as_slice())
+            .unwrap_or(&[]);
+        let factories = self.board.tabs.keys().map(String::as_str);
+        pages::Shell::bar(login, shell_entries(path, login, prefix, factories, views))
     }
 
     /// The annexes the list poll asks, as the registry named them at
@@ -2160,10 +2322,10 @@ impl App {
                 "/auth/frame?origin={}&challenge={challenge}",
                 auth::form(origin)
             );
-            return page(pages::signin(&format!(
-                "/auth/signin?back={}",
-                auth::form(&back)
-            )));
+            return page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ));
         };
         match auth.frame_code(seat, &person, challenge, at) {
             Ok(code) => frame_page(origin, &code),
@@ -2507,7 +2669,8 @@ impl App {
             });
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
-        Some(page(pages::signin(&href)))
+        let shell = self.shell_bar(path, None, "");
+        Some(page(pages::signin(&href, Some(&shell))))
     }
 
     /// The site's own origin, `here`, that holds its cookie: the tail's
@@ -3089,7 +3252,14 @@ impl App {
     {
         let parts = site::segments(path);
         match (method, parts.as_slice()) {
-            (&Method::GET, [""]) => self.chat_page(self.login(&req)),
+            (&Method::GET, [""]) => self.chat_page(self.login(&req), "/"),
+            // The shell's address for a chat tab (#2098, spec 5's table):
+            // the bar's open() writes the path back as a person moves tabs,
+            // and a reload of it opens that tab again.
+            (&Method::GET, ["chat"]) => self.chat_page(self.login(&req), "/chat"),
+            (&Method::GET, ["chat", f]) if self.board.tabs.contains_key(*f) => {
+                self.chat_page(self.login(&req), path)
+            }
             (&Method::GET, ["api", "factories"]) => self.factories(),
             (&Method::GET, [f, "ticket", n]) if framed(query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
@@ -3343,6 +3513,15 @@ impl App {
     /// where its ticket pages are, once the sign-in is set up.
     fn landing_site(&self) -> Option<String> {
         self.auth.get().map(|a| a.sites.site(false))
+    }
+
+    /// The chat's own site, once the sign-in is set up and while the
+    /// landing origin names one apart from itself (`Sites::site(true)`
+    /// answers the landing origin when it does not).
+    fn chat_site(&self) -> Option<String> {
+        let sites = &self.auth.get()?.sites;
+        let chat = sites.site(true);
+        (chat != sites.site(false)).then_some(chat)
     }
 
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
@@ -3683,7 +3862,16 @@ impl App {
 
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/{}/ticket/{n}", setup.factory);
+                page(pages::ticket(
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
             Err(r) => *r,
         }
     }
@@ -3691,12 +3879,17 @@ impl App {
     /// The ticket page of `f` on its host site.
     fn host_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket_at(
-                pages::TicketHome::Host,
-                &setup.factory,
-                n,
-                login.as_deref(),
-            )),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/ticket/{n}");
+                page(pages::ticket_at(
+                    pages::TicketHome::Host,
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
             Err(r) => *r,
         }
     }
@@ -5197,18 +5390,19 @@ impl App {
                 at,
                 achievements_panel::section,
             ),
-            login,
+            login: login.clone(),
             obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
                 origin: o.origin.clone(),
                 factories: o.served().map(str::to_owned).collect(),
             }),
+            shell: Some(self.shell_bar("/", login.as_deref(), "")),
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
     /// only in the usage rows gets no page.
-    fn factory_page(&self, name: &str) -> Response<Out> {
+    fn factory_page(&self, name: &str, login: Option<String>) -> Response<Out> {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
@@ -5224,11 +5418,13 @@ impl App {
             at,
             achievements_panel::section,
         );
+        let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
         page(pages::factory(
             name,
             &self.factory_view(name, usage::section),
             &panel,
             self.milestone_setup(name).is_some(),
+            Some(&shell),
         ))
     }
 
@@ -5397,8 +5593,16 @@ impl App {
         r
     }
 
-    fn chat_page(&self, login: Option<String>) -> Response<Out> {
-        page(pages::chat(login.as_deref()))
+    fn chat_page(&self, login: Option<String>, path: &str) -> Response<Out> {
+        // The menu leads to pages of the landing site from here, so its
+        // entries carry that site's origin.
+        let prefix = self.landing_site().unwrap_or_default();
+        // The chat site's root is the chat, so the bar marks Chat there.
+        let at = if path == "/" { P_CHAT } else { path };
+        page(pages::chat(
+            login.as_deref(),
+            Some(&self.shell_bar(at, login.as_deref(), &prefix)),
+        ))
     }
 
     fn factories(&self) -> Response<Out> {
@@ -6249,6 +6453,230 @@ mod tests {
             unless_held(Some(&old), missing).status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// A kept list's menu view, as a part's list names it.
+    fn menu_view(
+        id: &str,
+        title: &str,
+        order: u64,
+        kind: &str,
+        path: &str,
+    ) -> wire::view_list::View {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "place": {"kind": "menu", "order": order},
+            "source": {"kind": kind, "path": path},
+            "for": "signed-in",
+        }))
+        .unwrap()
+    }
+
+    /// The bar's entries as `(label, href, current)`, for one comparison.
+    fn drawn(entries: &[pages::MenuEntry]) -> Vec<(&str, &str, bool)> {
+        entries
+            .iter()
+            .map(|e| (e.label.as_str(), e.href.as_str(), e.current))
+            .collect()
+    }
+
+    /// The shell's own entries in their order, signed in on the landing
+    /// site (#2098, spec 7.2): no Sign in once someone is, the factories
+    /// in the order given, the room last, and the page's own marked.
+    #[test]
+    fn the_shell_bar_draws_its_own_views_in_order_and_marks_the_page() {
+        let got = shell_entries(
+            "/factory/acme-web",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &[],
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", true),
+                ("Room", "/room", false),
+            ]
+        );
+        // Signed out, Sign in stands after Industry, on its page it is
+        // the one marked, and no factory is named.
+        let got = shell_entries("/signin", None, "", ["acme-web"], &[]);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Sign in", "/signin", true),
+                ("Chat", "/chat", false),
+                ("Room", "/room", false),
+            ]
+        );
+    }
+
+    /// On the chat's and a host's site every entry carries the landing's
+    /// origin, Chat too, and Chat is marked on every tab's address.
+    #[test]
+    fn the_shell_bar_off_the_landing_site_leads_back_to_it() {
+        const AT: &str = "http://industry.example.org";
+        for path in ["/chat", "/chat/acme-web"] {
+            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &[]);
+            assert_eq!(
+                drawn(&got),
+                [
+                    ("Industry", "http://industry.example.org/", false),
+                    ("Chat", "http://industry.example.org/chat", true),
+                    (
+                        "acme-web",
+                        "http://industry.example.org/factory/acme-web",
+                        false
+                    ),
+                    ("Room", "http://industry.example.org/room", false),
+                ],
+                "{path}"
+            );
+        }
+        let got = shell_entries("/acme-web/ticket/1", Some("jules"), AT, ["acme-web"], &[]);
+        assert!(got.iter().all(|e| !e.current), "{got:?}");
+    }
+
+    /// The kept list's menu views join the shell's before the room, by
+    /// their order and then title, `{factory}` as the first factory; a
+    /// view of another place, or one the shell already draws, is left
+    /// out, and the page a view names is marked.
+    #[test]
+    fn the_shell_bar_merges_the_kept_list() {
+        let kept = [
+            menu_view(
+                "rel",
+                "Releases",
+                20,
+                "surface",
+                "/factory/{factory}/releases",
+            ),
+            menu_view(
+                "ms",
+                "Milestones",
+                10,
+                "surface",
+                "/factory/acme-web/milestones",
+            ),
+            menu_view("b", "Board", 10, "surface", "/factory/acme-web/board"),
+            menu_view("again", "acme-web", 5, "surface", "/factory/acme-web"),
+            serde_json::from_value(serde_json::json!({
+                "id": "tab",
+                "title": "A tab",
+                "place": {"kind": "factory-tab", "order": 1},
+                "source": {"kind": "surface", "path": "/tab"},
+                "for": "signed-in",
+            }))
+            .unwrap(),
+        ];
+        let got = shell_entries(
+            "/factory/acme-web/milestones",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &kept,
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Board", "/factory/acme-web/board", false),
+                ("Milestones", "/factory/acme-web/milestones", true),
+                ("Releases", "/factory/acme-web/releases", false),
+                ("Room", "/room", false),
+            ]
+        );
+        // With no factory, a view that names one has nothing to name.
+        let got = shell_entries("/", Some("jules"), "", [], &kept[..1]);
+        assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
+    }
+
+    /// The kept list's views are signed-in views: a signed-out page, and
+    /// the sign-in's page, draw none of them.
+    #[test]
+    fn the_shell_bar_draws_no_kept_view_signed_out_or_on_the_sign_in() {
+        let kept = [menu_view(
+            "ms",
+            "Milestones",
+            10,
+            "surface",
+            "/factory/acme-web/milestones",
+        )];
+        for (path, login) in [
+            ("/", None),
+            ("/factory/acme-web", None),
+            ("/signin", Some("jules")),
+        ] {
+            let got = shell_entries(path, login, "", ["acme-web"], &kept);
+            assert!(
+                !got.iter().any(|e| e.label == "Milestones"),
+                "{path} {got:?}"
+            );
+        }
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &kept);
+        assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
+    }
+
+    /// A kept view's path is a link only when it is a same-site absolute
+    /// path of a surface: a scheme, another host, a backslash, a relative
+    /// path or a plugin's files are left out, on every site's prefix.
+    #[test]
+    fn the_shell_bar_drops_a_kept_view_that_leads_off_the_site() {
+        let bad = [
+            "javascript:alert(1)",
+            "https://elsewhere.example/x",
+            "//elsewhere.example/x",
+            "/\\elsewhere.example/x",
+            "/x\\y",
+            "@elsewhere.example/x",
+            "x/y",
+            "",
+            "/\t/elsewhere.example/x",
+            "/\r/elsewhere.example/x",
+            "/\n/elsewhere.example/x",
+            "/x\ty",
+        ];
+        for path in bad {
+            assert!(!same_site_path(path), "{path}");
+            let kept = [menu_view("v", "Away", 1, "surface", path)];
+            for prefix in ["", "http://industry.example.org"] {
+                let got = shell_entries("/", Some("jules"), prefix, ["acme-web"], &kept);
+                assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
+            }
+        }
+        let plugin = [menu_view("p", "Plugin", 1, "plugin", "/plugin/files")];
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &plugin);
+        assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
+        assert!(same_site_path("/factory/acme-web/milestones"));
+        let kept = [menu_view("v", "Here", 1, "surface", "/here")];
+        let got = shell_entries("/", Some("jules"), "http://industry.example.org", [], &kept);
+        assert!(
+            got.iter()
+                .any(|e| e.label == "Here" && e.href == "http://industry.example.org/here"),
+            "{got:?}"
+        );
+    }
+
+    /// The landing table admits the chat's two shapes as its router has
+    /// them: `/chat` and one tab under it, nothing deeper or empty.
+    #[test]
+    fn the_landing_table_admits_the_chat_paths_its_router_serves() {
+        let get = Method::GET;
+        for path in ["/signin", "/room", "/chat", "/chat/acme-web"] {
+            assert!(landing_asked_of_table(&get, path), "{path}");
+        }
+        for path in ["/chat/", "/chat/a/b", "/chat//a", "/room/x"] {
+            assert!(!landing_asked_of_table(&get, path), "{path}");
+        }
+        assert!(!landing_asked_of_table(&Method::POST, "/chat"));
     }
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));

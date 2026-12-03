@@ -1,0 +1,19 @@
+{# The shell's bar (#2098): brand, menu and person, one include for every
+   page of the site. A frame passes no shell and draws no bar: the dock
+   that frames it has its own. The menu is the shell's own views and the
+   parts' kept lists (docs/specs/2026-12-01-ui-layer.md, section 7.2). #}
+{% if let Some(sh) = shell -%}
+<header class="shell-bar">
+  <a class="shell-mark" href="/" aria-label="tehas industry">
+    <img class="shell-logo" src="/favicon.svg" alt="" width="44" height="44">
+    <img class="shell-wordmark" src="/tehas-logotype.svg" alt="tehas" width="92" height="26">
+    <span class="shell-repo">industry</span>
+  </a>
+  <nav class="shell-nav" id="shell-nav" aria-label="Industry">
+    {%- for e in &sh.entries %}
+    <a class="shell-nav-btn"{% if e.current %} aria-current="page"{% endif %} href="{{ e.href }}">{{ e.label }}</a>
+    {%- endfor %}
+  </nav>
+  <span class="shell-user" id="shell-user">{% if let Some(login) = &sh.login %}<i>{{ sh.initial }}</i>{{ login }}{% endif %}</span>
+</header>
+{%- endif %}

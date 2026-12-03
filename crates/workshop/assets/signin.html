@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="{{ crate::assets::CHAT_CSS }}">
 </head>
 <body class="signin-page">
+{% include "shell-bar.html" %}
 <main class="signin">
   <div class="signin-card">
     <img src="/favicon.svg" alt="tehas" width="120" height="120">
@@ -19,6 +20,6 @@
     <a class="signin-button" href="{{href}}">Sign in with GitHub</a>
   </div>
 </main>
-<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% include "shell-foot.html" %}
 </body>
 </html>

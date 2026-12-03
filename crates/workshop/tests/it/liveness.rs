@@ -85,6 +85,7 @@ fn the_landing_page_carries_the_panel() {
         activity: String::new(),
         achievements: String::new(),
         login: None,
+        shell: None,
     };
     let known = workshop_sync::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);

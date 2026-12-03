@@ -48,7 +48,7 @@ pub const STREAM_JS: &str = "/assets/stream.832ae2f5.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.b7015abb.css";
 /// `theme-industry.css` as the pages name it.
-pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
+pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.9b64e109.css";
 /// `wizard.css` as the pages name it.
 pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.
