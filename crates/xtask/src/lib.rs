@@ -779,11 +779,75 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    fetch_file(&tmp)?;
     let tmp_name = tmp.to_string_lossy().into_owned();
     let got = run("curl", &fetch_args(url, &tmp_name))
         .and_then(|_| std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display())));
     let _ = std::fs::remove_file(&tmp);
     got
+}
+
+/// Makes the file a fetch writes to, new and readable and writable by
+/// this user only. The name is in the shared temporary folder, so a file
+/// or a link already there under it is refused, never followed or reused:
+/// no other user can point the download elsewhere or read it.
+fn fetch_file(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The TLS floor of every release download: https only, TLS 1.2 or newer.
+/// [`fetch_args`] keeps it, and so does every download in the release
+/// workflows and the installer ([`floor_gaps`]).
+const TLS_FLOOR: [&str; 3] = ["--proto", "=https", "--tlsv1.2"];
+
+/// The curl commands in the shell `text` that download and do not keep
+/// [`TLS_FLOOR`], and how many downloads there are. A download is a curl
+/// that follows redirects (`-L`, as a fetch does), or with `every` any
+/// curl at all; comment lines are skipped and continued lines joined.
+fn floor_gaps(text: &str, every: bool) -> (usize, Vec<String>) {
+    let joined = text.replace("\\\n", " ");
+    let mut downloads = 0;
+    let mut gaps = Vec::new();
+    for line in joined.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let words: Vec<&str> = line
+            .split_whitespace()
+            .map(|w| w.trim_start_matches(['$', '(']).trim_matches(['\'', '"']))
+            .collect();
+        for (at, _) in words.iter().enumerate().filter(|(_, w)| **w == "curl") {
+            let args: Vec<&str> = words[at + 1..]
+                .iter()
+                .take_while(|w| !matches!(**w, "|" | "||" | "&&" | ";"))
+                .copied()
+                .collect();
+            if !args.first().is_some_and(|a| a.starts_with('-')) {
+                continue;
+            }
+            let follows = args.iter().any(|a| {
+                *a == "--location"
+                    || (a.len() > 1
+                        && !a.starts_with("--")
+                        && a.starts_with('-')
+                        && a.contains('L'))
+            });
+            if !(every || follows) {
+                continue;
+            }
+            downloads += 1;
+            let kept =
+                args.windows(2).any(|w| w == &TLS_FLOOR[..2]) && args.contains(&TLS_FLOOR[2]);
+            if !kept {
+                gaps.push(line.trim().to_owned());
+            }
+        }
+    }
+    (downloads, gaps)
 }
 
 /// The curl flags of a release download. A transient network failure
@@ -1006,6 +1070,70 @@ mod tests {
                 "u",
             ]
         );
+    }
+
+    #[test]
+    fn a_fetch_file_is_new_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tehas-xtask-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("fetch");
+        fetch_file(&file).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(fetch_file(&file).is_err(), "a file already there is reused");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("elsewhere"), &link).unwrap();
+        assert!(fetch_file(&link).is_err(), "a link is followed");
+        assert!(!dir.join("elsewhere").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Both sides of the TLS floor agreement: the fetch keeps it, and so
+    /// does every download in the release workflows and the installer.
+    #[test]
+    fn every_release_download_keeps_the_tls_floor() {
+        assert!(fetch_args("u", "t").windows(3).any(|w| w == TLS_FLOOR));
+        for (file, every) in [
+            (".github/workflows/release.yml", false),
+            (".github/workflows/verify.yml", false),
+            (".github/workflows/advisories.yml", false),
+            ("deploy/install", true),
+        ] {
+            let text = std::fs::read_to_string(root().join(file)).unwrap();
+            let (downloads, gaps) = floor_gaps(&text, every);
+            assert!(downloads > 0, "{file} has no download to check");
+            assert_eq!(gaps, Vec::<String>::new(), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_workflow_download_without_the_tls_floor_is_found() {
+        let text = std::fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap();
+        let (downloads, gaps) = floor_gaps(&text, false);
+        assert!(gaps.is_empty());
+        let bad = format!(
+            "{text}\n          curl -fsSL --retry 3 -o \"$RUNNER_TEMP/x\" \\\n            https://example.com/x\n"
+        );
+        let (more, gaps) = floor_gaps(&bad, false);
+        assert_eq!(more, downloads + 1);
+        assert_eq!(gaps.len(), 1, "a download without the floor is not found");
+        assert!(gaps[0].starts_with("curl -fsSL --retry 3"));
+        assert!(
+            gaps[0].ends_with(" https://example.com/x"),
+            "the continued line is not joined"
+        );
+        for half in ["--proto '=https'", "--tlsv1.2"] {
+            let one =
+                "          curl -fsSL --proto '=https' --tlsv1.2 -o x https://example.com/x\n";
+            let (_, gaps) = floor_gaps(&one.replace(half, ""), false);
+            assert_eq!(gaps.len(), 1, "a download without {half} is not found");
+        }
+        let (n, gaps) = floor_gaps("  get() { curl -fsS --retry 3 \"$@\"; }\n", true);
+        assert_eq!((n, gaps.len()), (1, 1));
+        let (n, _) = floor_gaps("# curl -fsSL x\nfor tool in curl minisign; do\n", true);
+        assert_eq!(n, 0);
     }
 
     /// The gzipped source of a tag holding `api/`, the ports crate and the
