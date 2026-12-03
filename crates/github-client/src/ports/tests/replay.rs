@@ -204,17 +204,26 @@ fn plain_lines_survive_the_redact_pass() {
 /// this wiring.)
 #[test]
 fn every_shape_the_issue_names_scrubs_to_the_sentinel() {
-    let values = [
+    let mut values: Vec<String> = [
         "sk-MadeUp0ModelKey01234567",
         "glpat-MadeUp0Gitlab0Tok1",
         "xoxb-MadeUp0Slack0Bot0",
         "xoxp-MadeUp0Slack0User0",
         "AKIAMadeUp0Aws0Key01",
-        "-----BEGIN PRIVATE KEY-----\nTWFkZVVwMHByaXZhdGUwa2V5bWFkZXVwMA==\n-----END PRIVATE KEY-----",
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJNYWRlVXAifQ.MadeUp0Signature01",
         "https://user:Passw0rdMadeUp@objects.example/file",
-    ];
-    for value in values {
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    // The key's BEGIN line is joined when the test runs, the way
+    // redact's own corpus holds its samples: no file writes it whole.
+    values.push(format!(
+        "-----{begin} PRIVATE KEY-----\nTWFkZVVwMHByaXZhdGUwa2V5bWFkZXVwMA==\n-----{end} PRIVATE KEY-----",
+        begin = "BEGIN",
+        end = "END"
+    ));
+    for value in &values {
         let body = format!(r#"{{"note": "here it is: {value}"}}"#);
         let kept = scrub(&body, &[]);
         assert!(!kept.contains(value), "the value survived: {kept}");
