@@ -78,8 +78,9 @@ in the end. Each event is a line of `gaps.jsonl` beside the records,
 written whole in one write and synced. Every read and append holds the
 lock file `gaps.jsonl.lock` beside it (0600), shared to read and alone to
 append. Only the gateway makes the lock file; every other reader opens it
-read only and fails when it is missing, so none, root among them, leaves
-one the gateway cannot open. The loop and `usage reconcile` try it for at most 2 seconds
+read only and never makes it: with no lock file there is nothing to hold,
+and the file reads and writes as it stands, so none, root among them,
+leaves one the gateway cannot open. The loop and `usage reconcile` try it for at most 2 seconds
 (`LOCK_WAIT`); the gateway, whose writer runs among its requests, tries it
 once and tries again at its next tend, every 5 seconds. A lock not won is
 a failure, never a wait without end. The gateway makes both files before it

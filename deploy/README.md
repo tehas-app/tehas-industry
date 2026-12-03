@@ -1100,8 +1100,7 @@ written unless it exits 0. Its exit statuses:
   and its tokens would count twice. Free the disk, start the gateway if it
   is stopped, and try again once it writes again.
 - 1: `gaps.jsonl` cannot be read or written, is missing where the loop
-  holds the gap, its lock file is missing (start the gateway, which makes
-  it), or its lock was held by another for over 2 seconds.
+  holds the gap, or its lock was held by another for over 2 seconds.
 
 **The loop says `.../gaps.jsonl line <n>: ...: the budget is held until
 the gaps file reads`.** A line of the gaps file does not read, most often
