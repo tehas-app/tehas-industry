@@ -60,6 +60,24 @@ pub fn name_refused(name: &str) -> Option<String> {
     ))
 }
 
+/// The registered annex `name`, as its `[annex.<name>]` entry says
+/// (epic #2155 item 2). None when nothing registers it; being on a list
+/// without an entry is refused by the load.
+pub fn registered<'a>(s: &'a crate::Settings, name: &str) -> Option<&'a Annex> {
+    s.annexes.get(name)
+}
+
+/// Which annexes `factory` is on: its own `[workshop] annexes`, else
+/// industry's, else none. Every name here is registered: the load refuses
+/// a list that names one that is not.
+pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
+    s.factories
+        .get(factory)
+        .and_then(|f| f.annexes.clone())
+        .or_else(|| s.workshop.as_ref().map(|w| w.annexes.clone()))
+        .unwrap_or_default()
+}
+
 /// What one `[annex.<name>]` entry says: where the plant is, what it may
 /// ask of a factory, the release industry runs of it when it runs one,
 /// and what one person may use.

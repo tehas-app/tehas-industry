@@ -578,7 +578,7 @@ pub struct Settings {
     /// way in.
     pub(crate) obeya: Option<view::obeya::Section>,
     /// The registered annexes by name, as `[annex.<name>]` entries say
-    /// (epic #2155 item 2). Read through [`Settings::annex`].
+    /// (epic #2155 item 2). The annex module's view reads them.
     pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
@@ -661,24 +661,6 @@ impl Settings {
     /// industry's, else not.
     pub fn obeya(&self, factory: &str) -> bool {
         obeya_for(self.factories.get(factory), self.workshop.as_ref())
-    }
-
-    /// The registered annex `name`, as its `[annex.<name>]` entry says
-    /// (epic #2155 item 2). None when nothing registers it; being on a
-    /// list without an entry is refused by [`load`].
-    pub fn annex(&self, name: &str) -> Option<&view::annex::Annex> {
-        self.annexes.get(name)
-    }
-
-    /// Which annexes `factory` is on: its own `[workshop] annexes`, else
-    /// industry's, else none. Every name here is registered: [`load`]
-    /// refuses a list that names one that is not.
-    pub fn annexes_on(&self, factory: &str) -> Vec<String> {
-        self.factories
-            .get(factory)
-            .and_then(|f| f.annexes.clone())
-            .or_else(|| self.workshop.as_ref().map(|w| w.annexes.clone()))
-            .unwrap_or_default()
     }
 
     /// The optional parts industry runs, by section name, in the order the

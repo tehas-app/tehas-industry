@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use decision::Priority;
+use settings::view::annex;
 use settings::view::fleet::Fleet;
 use settings::view::obeya::{self, Obeya};
 use settings::view::push::model_key_env;
@@ -6394,10 +6395,8 @@ fn the_registry_reads_a_full_annex() {
              [annex.obeya.limits]\nmessages_per_10_minutes = 40\n"
         ),
     );
-    let a = repo
-        .load()
-        .expect("the entry is well formed")
-        .annex("obeya")
+    let s = repo.load().expect("the entry is well formed");
+    let a = annex::registered(&s, "obeya")
         .expect("the annex is registered")
         .clone();
     assert_eq!(a.url, "https://obeya.acme.test:8443");
@@ -6413,7 +6412,7 @@ fn an_annex_needs_only_its_url() {
     let s = annex_repo("https://obeya.acme.test", "")
         .load()
         .expect("the url is enough");
-    let a = s.annex("obeya").expect("the annex is registered");
+    let a = annex::registered(&s, "obeya").expect("the annex is registered");
     assert!(a.grants.is_empty(), "grants are empty unless written");
     assert!(
         a.release.is_none(),
@@ -6444,9 +6443,9 @@ fn a_factorys_own_annexes_win() {
         &format!("{FACTORY}\n[workshop]\nannexes = []\n"),
     );
     let s = repo.load().expect("both lists are well formed");
-    assert_eq!(s.annexes_on("acme-web"), ["obeya"], "industry's list");
+    assert_eq!(annex::listed(&s, "acme-web"), ["obeya"], "industry's list");
     assert!(
-        s.annexes_on("acme-api").is_empty(),
+        annex::listed(&s, "acme-api").is_empty(),
         "the factory's own empty list wins"
     );
 }
@@ -6456,8 +6455,8 @@ fn annexes_default_to_nothing() {
     let repo = Repo::new();
     repo.factory("acme-web");
     let s = repo.load().expect("no annex is a good default");
-    assert!(s.annexes_on("acme-web").is_empty());
-    assert!(s.annex("obeya").is_none());
+    assert!(annex::listed(&s, "acme-web").is_empty());
+    assert!(annex::registered(&s, "obeya").is_none());
 }
 
 #[test]
