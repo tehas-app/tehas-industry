@@ -2,7 +2,7 @@
 //! and each change in the chat, once.
 
 use serde_json::{Value, json};
-use wire::status::View;
+use wire::View;
 use workshop::liveness_panel::panel;
 use workshop_sessions::session::Beat;
 use workshop_sync::liveness::due;

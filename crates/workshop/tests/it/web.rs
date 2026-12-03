@@ -899,7 +899,7 @@ async fn the_queue_says_what_the_overlap_hold_keeps_out() {
 /// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
 /// gives this factory's #31 1200 tokens in and 300 out, and no other row of
 /// this factory.
-fn usage() -> wire::usage::Answer {
+fn usage() -> wire::Answer {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

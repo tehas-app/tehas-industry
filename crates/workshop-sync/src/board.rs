@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
 use tokio::sync::{Notify, broadcast};
-use wire::status::View as Status;
-use wire::usage::{Answer, LIVE_SECONDS, LiveLine};
+use wire::View as Status;
+use wire::{Answer, LIVE_SECONDS, LiveLine};
 
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;

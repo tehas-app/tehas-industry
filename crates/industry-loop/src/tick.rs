@@ -36,8 +36,8 @@ use settings::{Budget, Settings};
 
 use factory_api::factory::{Backend, Factory, HistoryFailure, REFRESH_TIMEOUT};
 use wire::disk::Hold;
-use wire::events::witness::{self, LimitSource, Witness};
 use wire::events::{Dispatcher, Event, Source};
+use wire::events::{LimitSource, Witness, ordered};
 
 use crate::alerts;
 use crate::reviews;
@@ -850,7 +850,7 @@ pub async fn raise_events<B: Backend + Sync>(
                     ));
                 }
                 found.extend(lines.events);
-                witness::ordered(&mut found);
+                ordered(&mut found);
             }
             // Said once while it lasts, whatever the next failure is; asked
             // again after API_EVERY.

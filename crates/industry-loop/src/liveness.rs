@@ -20,7 +20,7 @@ use decision::Seconds;
 use factory_api::factory::Output;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
-pub use wire::liveness::{Alert, Part};
+pub use wire::{Alert, Part};
 
 use crate::alerts;
 
