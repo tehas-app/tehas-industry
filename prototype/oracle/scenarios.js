@@ -214,7 +214,7 @@ scenario("walk: the chat, another tab, then a ticket at work", async (p, check) 
   await p.press(".work a.num", "#1");
   await p.quiet();
   await p.find(".tk-head h1", "Add the snapshot");
-  check("the issue at work opens its ticket page", p.route() === "/f/acme-web/ticket/1");
+  check("the issue at work opens its ticket page", p.route() === "/f/acme-web/t/1");
 });
 
 scenario("walk: signed out, every page is sign-in until you sign in", async (p, check) => {

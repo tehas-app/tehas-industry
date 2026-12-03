@@ -1608,7 +1608,7 @@ function world(sample) {
 }
 const W = world(SAMPLE);
 // The factory's site, where a ticket page lives: here, the ticket's route.
-const ticketRoute = (factory, n) => "#/f/" + encodeURIComponent(factory) + "/ticket/" + n;
+const ticketRoute = (factory, n) => "#/f/" + encodeURIComponent(factory) + "/t/" + n;
 
 // ---- Helpers ----
 const $ = (id) => document.getElementById(id);
@@ -2454,7 +2454,7 @@ function parseRoute(text) {
   else if (path === "/signin") r.view = "signin";
   else if (path === "/room") r.view = "room";
   else if ((m = path.match(/^\/chat(?:\/([^/]+)(?:\/([1-9]\d{0,8}))?)?\/?$/))) { r.view = "chat"; r.factory = m[1] ? name(m[1]) : null; r.seq = m[2] ? +m[2] : null; }
-  else if ((m = path.match(/^\/f\/([^/]+)\/ticket\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
+  else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
   else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
   else if ((m = path.match(/^\/factory\/([^/]+)\/?$/))) { r.view = "factory"; r.factory = name(m[1]); }
   else if ((m = path.match(/^\/wizard\/([^/]+)\/?$/))) { r.view = "wizard"; r.factory = name(m[1]); }
@@ -2467,7 +2467,7 @@ function hrefRoute(r) {
     case "signin": return "/signin";
     case "room": return "/room";
     case "chat": return "/chat" + (r.factory ? "/" + f + (r.seq ? "/" + r.seq : "") : "");
-    case "ticket": return "/f/" + f + "/ticket/" + r.n;
+    case "ticket": return "/f/" + f + "/t/" + r.n;
     case "factory": return "/factory/" + f;
     case "milestones": case "releases": return "/factory/" + f + "/" + r.view;
     case "wizard": return "/wizard/" + f;
