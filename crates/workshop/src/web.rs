@@ -136,6 +136,17 @@ fn asker() -> ask::Asker {
     Client::builder(TokioExecutor::new()).build(net::https())
 }
 
+/// The annexes the view-list poll asks, read from the registry once at
+/// boot (#2262): what [`App::view_list_annexes`] takes.
+pub struct ViewListAnnexes(Vec<view_lists::Annex>);
+
+impl ViewListAnnexes {
+    /// The annexes `s` registers, each at its `[annex.<name>] url`.
+    pub fn of(s: &settings::Settings) -> ViewListAnnexes {
+        ViewListAnnexes(view_lists::annexes(s))
+    }
+}
+
 /// The allowance `industry status --json` gives `factory`, when it has one.
 fn allowed_of(status: &Status, factory: &str) -> Option<u32> {
     status
@@ -2023,6 +2034,12 @@ impl App {
     /// name together. The container is given nothing new for it.
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
         self.view_lists.set_dir(dir);
+    }
+
+    /// The annexes the list poll asks, as the registry named them at
+    /// boot (#2262): each at its own `[annex.<name>] url`.
+    pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        self.view_lists.set_annexes(annexes.0);
     }
 
     /// The site a person signs in through on `origin`, and the people it
