@@ -19,7 +19,7 @@ use workshop::assets::{
 };
 use workshop::pages;
 use workshop::web::App;
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::achievements;
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;

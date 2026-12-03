@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::board::Known;
 use workshop_sync::obeya::ObeyaAccess;
 use workshop_sync::store::Store;

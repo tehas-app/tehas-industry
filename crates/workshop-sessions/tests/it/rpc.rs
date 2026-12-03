@@ -1,6 +1,7 @@
-use workshop_sessions::line::{Kind, Line, fold};
-use workshop_sessions::pacer::REPORT_PROMPT;
-use workshop_sessions::rpc::{FromPi, QUIET, ToPi, Turn, parse};
+use workshop_sessions::{
+    FromPi, HEAD_MAX, Kind, Line, QUIET, REPORT_PROMPT, ToPi, Turn, fold, parse, tool_call,
+    tool_result,
+};
 
 const FIXTURE: &str = include_str!("../fixtures/pi-turn.jsonl");
 
@@ -424,33 +425,33 @@ fn a_read_of_a_skill_file_is_named_from_the_skills_folder() {
     };
     let path = "/home/m/.pi/agent/skills/millwright/SKILL.md";
     assert_eq!(
-        workshop_sessions::rpc::skill_read(&read("read", path), skills).as_deref(),
+        workshop_sessions::skill_read(&read("read", path), skills).as_deref(),
         Some("millwright/SKILL.md"),
     );
     let other_name = r#"{"type":"tool_execution_start","toolName":"read",
         "args":{"file_path":"/home/m/.pi/agent/skills/a/b.md"}}"#;
     assert_eq!(
-        workshop_sessions::rpc::skill_read(other_name, skills).as_deref(),
+        workshop_sessions::skill_read(other_name, skills).as_deref(),
         Some("a/b.md"),
     );
     assert_eq!(
-        workshop_sessions::rpc::skill_read(&read("bash", path), skills),
+        workshop_sessions::skill_read(&read("bash", path), skills),
         None
     );
     assert_eq!(
-        workshop_sessions::rpc::skill_read(&read("read", "/etc/passwd"), skills),
+        workshop_sessions::skill_read(&read("read", "/etc/passwd"), skills),
         None
     );
     assert_eq!(
-        workshop_sessions::rpc::skill_read(&read("read", "/home/m/.pi/agent/skills/../x"), skills),
+        workshop_sessions::skill_read(&read("read", "/home/m/.pi/agent/skills/../x"), skills),
         None,
     );
     assert_eq!(
-        workshop_sessions::rpc::skill_read(&read("read", "/home/m/.pi/agent/skills"), skills),
+        workshop_sessions::skill_read(&read("read", "/home/m/.pi/agent/skills"), skills),
         None,
     );
     assert_eq!(
-        workshop_sessions::rpc::skill_read("tool_execution_start, not json", skills),
+        workshop_sessions::skill_read("tool_execution_start, not json", skills),
         None,
     );
 }
@@ -459,11 +460,11 @@ fn a_read_of_a_skill_file_is_named_from_the_skills_folder() {
 fn the_fixture_tool_call_pairs_start_and_end() {
     let starts: Vec<_> = FIXTURE
         .lines()
-        .filter_map(workshop_sessions::rpc::tool_call)
+        .filter_map(workshop_sessions::tool_call)
         .collect();
     let ends: Vec<_> = FIXTURE
         .lines()
-        .filter_map(workshop_sessions::rpc::tool_result)
+        .filter_map(workshop_sessions::tool_result)
         .collect();
     assert_eq!(
         starts,
@@ -484,8 +485,6 @@ fn the_fixture_tool_call_pairs_start_and_end() {
 
 #[test]
 fn a_tool_head_is_the_first_line_or_the_path_cut_to_the_cap() {
-    use workshop_sessions::rpc::tool_call;
-    use workshop_sessions::shift::HEAD_MAX;
     let bash = r#"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"gh issue list\n--limit 5"}}"#;
     assert_eq!(tool_call(bash), Some(("a".into(), "gh issue list".into())));
     let read = r#"{"type":"tool_execution_start","toolCallId":"b","toolName":"read","args":{"path":"/s/parks.md"}}"#;
@@ -505,7 +504,6 @@ fn a_tool_head_is_the_first_line_or_the_path_cut_to_the_cap() {
 
 #[test]
 fn a_tool_call_head_leaves_out_a_leading_cd() {
-    use workshop_sessions::rpc::tool_call;
     let head = |command: &str| {
         let raw = serde_json::json!({
             "type": "tool_execution_start", "toolCallId": "a", "toolName": "bash",
@@ -532,7 +530,6 @@ fn a_tool_call_head_leaves_out_a_leading_cd() {
 
 #[test]
 fn a_tool_result_counts_the_text_of_every_part() {
-    use workshop_sessions::rpc::tool_result;
     let end = r#"{"type":"tool_execution_end","toolCallId":"a","toolName":"read","result":{"content":[{"type":"text","text":"abc"},{"type":"image","data":"zzzz"},{"type":"text","text":"ä"}]}}"#;
     assert_eq!(tool_result(end), Some(("a".into(), "read".into(), 5)));
     // Not an end, or an end with no id to pair it by.
@@ -549,20 +546,20 @@ fn a_tool_result_counts_the_text_of_every_part() {
 #[test]
 fn a_held_command_is_a_guard_hold() {
     let held = r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"command held (not a merge): a `body-indirect` shape: a forge/HTTP request reads its body from a file"}]},"isError":true}"#;
-    assert!(workshop_sessions::rpc::guard_hold(held));
+    assert!(workshop_sessions::guard_hold(held));
 }
 
 #[test]
 fn a_refused_merge_or_a_result_that_quotes_a_hold_is_not_one() {
     // The guard read this one: a merge it refused is not a lost read.
     let refused = r#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{"content":[{"type":"text","text":"merge refused: the review ledger has no passing entry"}]},"isError":true}"#;
-    assert!(!workshop_sessions::rpc::guard_hold(refused));
+    assert!(!workshop_sessions::guard_hold(refused));
     // A command that ran and printed the words, say a grep of a log.
     let printed = r#"{"type":"tool_execution_end","toolCallId":"c2","toolName":"bash","result":{"content":[{"type":"text","text":"journal: command held (not a merge)"}]},"isError":false}"#;
-    assert!(!workshop_sessions::rpc::guard_hold(printed));
+    assert!(!workshop_sessions::guard_hold(printed));
     let start = r#"{"type":"tool_execution_start","toolCallId":"c3","toolName":"bash","args":{"command":"echo command held (not a merge)"}}"#;
-    assert!(!workshop_sessions::rpc::guard_hold(start));
-    assert!(!workshop_sessions::rpc::guard_hold(
+    assert!(!workshop_sessions::guard_hold(start));
+    assert!(!workshop_sessions::guard_hold(
         "command held (not a merge) tool_execution_end"
     ));
 }

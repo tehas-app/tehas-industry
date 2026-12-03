@@ -3,7 +3,7 @@
 //! HTML of its own.
 
 use workshop::web;
-use workshop_sessions::line::{Kind, Line};
+use workshop_sessions::{Kind, Line};
 
 fn line(kind: Kind, text: &str) -> Line {
     Line {

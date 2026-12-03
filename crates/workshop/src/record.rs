@@ -17,7 +17,7 @@ use wire::View;
 
 use crate::pages::escape;
 use crate::web::App;
-use workshop_sessions::session::Passed;
+use workshop_sessions::Passed;
 
 /// What the workshop knows of one factory for its record, from the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]

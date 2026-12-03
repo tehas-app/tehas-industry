@@ -8,8 +8,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use testing::{TestDir, unique_mark};
-use workshop_sessions::leftovers::{self, MARK_ENV};
-use workshop_sessions::shell::{self, PiShell};
+use workshop_sessions::{MARK_ENV, PiShell};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-shell")
@@ -17,21 +16,33 @@ fn dir() -> TestDir {
 
 #[test]
 fn the_bound_defaults_to_ten_minutes_and_refuses_a_bad_value() {
-    assert_eq!(shell::bound(None), Ok(Duration::from_secs(600)));
-    assert_eq!(shell::bound(Some("45")), Ok(Duration::from_secs(45)));
+    assert_eq!(workshop_sessions::bound(None), Ok(Duration::from_secs(600)));
+    assert_eq!(
+        workshop_sessions::bound(Some("45")),
+        Ok(Duration::from_secs(45))
+    );
     for bad in ["", "5", "3601", "10m", "060", "-1"] {
-        let e = shell::bound(Some(bad)).unwrap_err();
+        let e = workshop_sessions::bound(Some(bad)).unwrap_err();
         assert!(e.starts_with("MW_COMMAND_TIMEOUT"), "{bad}: {e}");
     }
 }
 
 #[test]
 fn leading_a_group_is_read_after_the_command_name() {
-    assert!(shell::leads_group("42 (bash) S 1 42 42 0 -1", 42));
-    assert!(!shell::leads_group("42 (bash) S 1 7 7 0 -1", 42));
+    assert!(workshop_sessions::leads_group(
+        "42 (bash) S 1 42 42 0 -1",
+        42
+    ));
+    assert!(!workshop_sessions::leads_group(
+        "42 (bash) S 1 7 7 0 -1",
+        42
+    ));
     // A name with a space and a parenthesis cannot shift the fields.
-    assert!(shell::leads_group("42 (a) b 1 9) S 1 42 42 0", 42));
-    assert!(!shell::leads_group("", 42));
+    assert!(workshop_sessions::leads_group(
+        "42 (a) b 1 9) S 1 42 42 0",
+        42
+    ));
+    assert!(!workshop_sessions::leads_group("", 42));
 }
 
 #[test]
@@ -76,7 +87,7 @@ fn pi_settings_that_are_not_an_object_are_refused_and_left() {
 fn marked_after_exec(mark: &str) -> Vec<u32> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let found = leftovers::marked(Path::new("/proc"), mark, std::process::id());
+        let found = workshop_sessions::marked(Path::new("/proc"), mark, std::process::id());
         if !found.is_empty() || Instant::now() >= deadline {
             return found;
         }
@@ -100,7 +111,7 @@ fn leftovers_with_the_mark_are_killed_and_others_left() {
         .unwrap();
     let found = marked_after_exec(&mark);
     assert_eq!(found, vec![left.id()]);
-    assert_eq!(leftovers::kill(&mark), 1);
+    assert_eq!(workshop_sessions::kill(&mark), 1);
     assert_eq!(left.wait().unwrap().signal(), Some(9));
     assert_eq!(kept.try_wait().unwrap(), None);
     let _ = kept.kill();

@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use workshop_sessions::session::SYSTEM;
-use workshop_sessions::shift::{
-    FIRST_TOOLS, HANDOVER_MAX, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright, record,
-    skill_repos, skills_commit,
+use workshop_sessions::{
+    FIRST_TOOLS, HANDOVER_MAX, SYSTEM, ShiftEnd, ToolSize, Why, cut, keep_largest, millwright,
+    record, skill_repos, skills_commit,
 };
 
 fn end() -> ShiftEnd {

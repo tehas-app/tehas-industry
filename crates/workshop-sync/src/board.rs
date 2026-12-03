@@ -19,8 +19,7 @@ use crate::activity;
 use crate::store::Store;
 use net::now;
 use workshop_auth::presence::Presence;
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::session::{Keep as _, Sink};
+use workshop_sessions::{Keep as _, Kind, Line, Sink};
 
 /// The App's kept state and its channels.
 pub struct Board {
