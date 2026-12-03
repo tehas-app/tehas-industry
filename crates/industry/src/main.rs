@@ -2079,8 +2079,8 @@ fn usage_json(
 ) -> Result<String, String> {
     let gateway = gateway.ok_or("no [gateway] in the settings")?;
     let records = usage::records_path(gateway.records.as_deref(), state)?;
-    industry_loop::usage_db::check_records(&records, state)?;
-    let answer = industry_loop::usage_db::answer_at(&records, now, name)?;
+    industry_loop::check_records(&records, state)?;
+    let answer = industry_loop::answer_at(&records, now, name)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }
 
@@ -2237,7 +2237,7 @@ fn status_line(state: &Path) -> ExitCode {
         log("the status holds no line records: the loop reads them only with [workshop]");
         return ExitCode::from(EX_FAILED);
     }
-    let columns = industry_loop::line::columns(&snapshot.lines);
+    let columns = industry_loop::columns(&snapshot.lines);
     print!("{}", queue::line::table(&columns, now()));
     ExitCode::SUCCESS
 }
@@ -2276,22 +2276,20 @@ fn reviews_reader(
     secrets: &Path,
     repo: &Path,
     program: &Arc<github_client::ports::Program>,
-) -> Result<industry_loop::reviews::Reader, String> {
+) -> Result<industry_loop::Reader, String> {
     let shared = provision::create::shared_tokens(secrets, repo)?;
     let id = settings::app_id(settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
     let sites = Arc::clone(program);
-    Ok(industry_loop::reviews::Reader::new(
-        industry_loop::reviews::Wiring {
-            site_of: Box::new(move |repo: &str| {
-                sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
-            }),
-            tokens: program.tokens(),
-            caller: github_client::ports::LOOP,
-            bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
-            overrun: github_client::ports::LEDGER_WAIT,
-        },
-    ))
+    Ok(industry_loop::Reader::new(industry_loop::Wiring {
+        site_of: Box::new(move |repo: &str| {
+            sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
+        }),
+        tokens: program.tokens(),
+        caller: github_client::ports::LOOP,
+        bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
+        overrun: github_client::ports::LEDGER_WAIT,
+    }))
 }
 
 /// industry's shared state root on the host, the trust domain of its host
@@ -2354,9 +2352,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         b.build()
     };
 
-    let mut live = industry_loop::liveness::load(state).unwrap_or_else(|e| {
+    let mut live = industry_loop::liveness_load(state).unwrap_or_else(|e| {
         log(&format!("{e}; the liveness check starts afresh"));
-        industry_loop::liveness::State::default()
+        industry_loop::State::default()
     });
 
     // The App that reads the factories' pull requests awaiting review, for
@@ -2365,7 +2363,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     // changed secret is taken by the restart `industry secrets set` does
     // (`host::creds::readers`); until the App can be made, it is tried
     // again each turn from the same files, with no network.
-    let mut reader: Result<industry_loop::reviews::Reader, String> =
+    let mut reader: Result<industry_loop::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
     // What every GitHub site of this program shares: the host programs'
     // ledger in industry's shared state root, its notices, and the
@@ -2406,12 +2404,12 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             }
         };
         if current.refused != said_refused {
-            for line in industry_loop::refused::lines(&current.refused) {
+            for line in industry_loop::lines(&current.refused) {
                 log(&line);
             }
             said_refused.clone_from(&current.refused);
         }
-        if let Err(missing) = industry_loop::refused::keep_last(&mut current, last.as_ref()) {
+        if let Err(missing) = industry_loop::keep_last(&mut current, last.as_ref()) {
             log(&format!(
                 "no limits set this turn: this loop has not loaded {} before, so what it runs cannot be counted",
                 missing.join(", ")
@@ -2464,7 +2462,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 .await;
             }
             Err(why) => {
-                industry_loop::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
+                industry_loop::unreadable(&current, &mut memory.reviews, &refresh, t, why);
             }
         }
         let state_dir = industry_loop::tick::StateDir {
@@ -2477,7 +2475,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             &backend,
             &current,
             Some(state_dir),
-            &industry_loop::usage_db::UsageDb,
+            &industry_loop::UsageDb,
             &mut memory,
             t,
         )
@@ -2500,14 +2498,16 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             log(&line);
         }
         // After the turn, so a slow container never holds a limit back.
-        let verdicts =
-            match industry_loop::liveness::gather(&industry::WorkshopProbe(&backend), &current)
-                .await
-            {
-                Some(reading) => industry_loop::liveness::verdicts(&reading, &mut live.restarts, t),
-                None => Vec::new(),
-            };
-        for line in industry_loop::liveness::step(&mut live, &verdicts, t) {
+        let verdicts = match industry_loop::liveness_gather(
+            &industry::WorkshopProbe(&backend),
+            &current,
+        )
+        .await
+        {
+            Some(reading) => industry_loop::verdicts(&reading, &mut live.restarts, t),
+            None => Vec::new(),
+        };
+        for line in industry_loop::step(&mut live, &verdicts, t) {
             log(&line);
         }
         if let Err(e) = industry_loop::save_liveness(state, &live) {
@@ -2520,16 +2520,15 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts =
-            industry_loop::liveness::factory_alerts(&live, &workshop_factories, |name| {
-                current.factories.get(name).map(|f| {
-                    industry_loop::alerts::Links {
-                        repo: &f.repo,
-                        domain: f.domain.as_deref(),
-                    }
-                    .page()
-                })
-            });
+        let live_alerts = industry_loop::factory_alerts(&live, &workshop_factories, |name| {
+            current.factories.get(name).map(|f| {
+                industry_loop::alerts::Links {
+                    repo: &f.repo,
+                    domain: f.domain.as_deref(),
+                }
+                .page()
+            })
+        });
         for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
@@ -2561,10 +2560,10 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             });
         }
         snapshot.events = recent.envelopes();
-        snapshot.liveness = industry_loop::liveness::parts(&live, &verdicts);
+        snapshot.liveness = industry_loop::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         snapshot.lines =
-            industry_loop::line::gather(&industry::WorkshopProbe(&backend), &current).await;
+            industry_loop::line_gather(&industry::WorkshopProbe(&backend), &current).await;
         if let Some(d) = &mut snapshot.disk {
             d.host = std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()

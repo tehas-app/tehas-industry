@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use decision::Priority;
 use factory_api::{History, LimitShow};
+use industry_loop::UsageDb;
 use industry_loop::tick::{Memory, raise_events, tick};
-use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use wire::events::{Builder, Dispatcher, Envelope, Heard, Name, rfc3339};
 use wire::events::{LimitSource, Witness, line_events};

@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_api::factory::{Backend, Output};
-use industry_loop::control::refresh::{Closing, Open, Outcome};
-use industry_loop::reviews::Read;
+use industry_loop::Read;
+use industry_loop::UsageDb;
+use industry_loop::control::{Closing, Open, Outcome};
 use industry_loop::tick::{Memory, Saved, land_refreshes, send_refreshes, tick, wait_refreshes};
-use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use tehas_ports::{Mark, Mergeable, NotMergeable, State};
 
@@ -399,7 +399,7 @@ async fn three_failed_asks_warn_once_and_ask_hourly_after() {
     let log = turn(
         &fake,
         &mut m,
-        last + industry_loop::control::refresh::RETRY_AFTER,
+        last + industry_loop::control::RETRY_AFTER,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -410,7 +410,7 @@ async fn three_failed_asks_warn_once_and_ask_hourly_after() {
     turn(
         &fake,
         &mut m,
-        last + 2 * industry_loop::control::refresh::RETRY_AFTER,
+        last + 2 * industry_loop::control::RETRY_AFTER,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -449,7 +449,7 @@ async fn a_decline_is_asked_again_when_its_reason_may_have_cleared() {
     turn(
         &fake,
         &mut m,
-        T + 240 + industry_loop::control::refresh::RECHECK,
+        T + 240 + industry_loop::control::RECHECK,
         vec![pull(1, HEAD)],
     )
     .await;
@@ -627,7 +627,7 @@ async fn a_lasting_refresh_hold_warns_in_status() {
     );
     assert!(!text.contains("warning"), "{text}");
 
-    let later = T + industry_loop::control::refresh::HOLD_WARN_AFTER;
+    let later = T + industry_loop::control::HOLD_WARN_AFTER;
     turn(&fake, &mut m, later, vec![]).await;
     let snap = industry_loop::status::snapshot(&s, &m, later);
     assert!(
@@ -760,7 +760,7 @@ async fn no_start_order_holds_a_refresh_with_paths() {
 fn an_ask_holds_in_the_workshop_for_two_rechecks() {
     assert_eq!(
         wire::refreshes::ASKED_HOLDS,
-        2 * industry_loop::control::refresh::RECHECK
+        2 * industry_loop::control::RECHECK
     );
 }
 

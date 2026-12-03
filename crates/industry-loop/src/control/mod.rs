@@ -4,8 +4,16 @@
 //! clock or files: the loop passes them in.
 //!
 //! `refresh` decides which pull requests the loop asks a factory to refresh.
+//! It is crate-private: what a reader names from it is named here, and its
+//! `Answer`, which this module's own `Answer` would shadow, is spelled
+//! `RefreshAnswer`, as the loop's turn has long called it.
 
-pub mod refresh;
+pub(crate) mod refresh;
+
+pub use refresh::{
+    Answer as RefreshAnswer, Ask, Busy, By, Closing, HOLD_WARN_AFTER, Held, Line, Open, Outcome,
+    RECHECK, RETRIES, RETRY_AFTER, Record, Records, decide, hold, settle,
+};
 
 use decision::{Allowance, Factory, Priority, Report, Seconds, Why};
 use factory_api::{LimitSet, Status};
