@@ -132,19 +132,15 @@ impl Shaped {
 /// What GitHub answers when it took a note and its answer was lost: no
 /// part applied, the note's part stopped on an unreadable answer.
 fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-    (
-        Applied {
-            done: Vec::new(),
-            stopped: Some((
-                StepPart::Note,
-                Outcome::Unavailable {
-                    why: Passing::Server,
-                    sent: Sent::Maybe,
-                },
-            )),
+    let mut applied = Applied::default();
+    applied.stopped = Some((
+        StepPart::Note,
+        Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
         },
-        None,
-    )
+    ));
+    (applied, None)
 }
 
 /// The login a person's key names, as the workshop makes the key.
@@ -293,9 +289,9 @@ impl TicketWrites for ShapedWrites {
             // nothing: either way the press keeps its cut.
             Some(Loss::Posted) if step.note.is_some() => {
                 self.inner.apply(key, step);
-                (lost_answer(), None)
+                lost_answer()
             }
-            Some(Loss::Gone) if step.note.is_some() => (lost_answer(), None),
+            Some(Loss::Gone) if step.note.is_some() => lost_answer(),
             _ => self.inner.apply(key, step),
         }
     }
