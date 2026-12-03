@@ -11,7 +11,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use millwright::audit_agent::{self, Kept, Kind, Layout};
+use millwright::{
+    AuditAgentKind, Kept, Layout, audit_agent_refused, bwrap_args, credential_in, forbidden,
+    passed_names, probe, probe_at,
+};
 use testing::TestDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_industry-millwright");
@@ -32,7 +35,7 @@ const SECRETS: [&str; 8] = [
 /// refuse with 78 naming the fix, and the caller skips the rest, saying so
 /// past the test harness's capture.
 fn sandbox_or_skip(test: &str, refusal: impl FnOnce() -> Output) -> bool {
-    let Err(why) = audit_agent::probe() else {
+    let Err(why) = probe() else {
         return true;
     };
     let out = refusal();
@@ -504,12 +507,14 @@ fn the_sandbox_shows_the_system_read_only_and_nothing_of_the_host_s_state() {
         ],
     };
     let look = |p: &Path| match p.to_str().unwrap() {
-        "/usr" | "/etc" | "/opt" | "/opt/keys" | "/run/systemd/resolve" => Some(Kind::Dir),
-        "/bin" => Some(Kind::Link(PathBuf::from("usr/bin"))),
-        "/etc/industry/mcp-key" => Some(Kind::File),
+        "/usr" | "/etc" | "/opt" | "/opt/keys" | "/run/systemd/resolve" => {
+            Some(AuditAgentKind::Dir)
+        }
+        "/bin" => Some(AuditAgentKind::Link(PathBuf::from("usr/bin"))),
+        "/etc/industry/mcp-key" => Some(AuditAgentKind::File),
         _ => None,
     };
-    let args: Vec<String> = audit_agent::bwrap_args(&layout, look)
+    let args: Vec<String> = bwrap_args(&layout, look)
         .into_iter()
         .map(|a| a.into_string().unwrap())
         .collect();
@@ -557,7 +562,7 @@ fn the_sandbox_shows_the_system_read_only_and_nothing_of_the_host_s_state() {
 #[test]
 fn a_host_without_the_sandbox_is_told_what_to_install() {
     let dir = TestDir::new("millwright-audit-agent-probe");
-    let missing = audit_agent::probe_at(&dir.join("bwrap")).unwrap_err();
+    let missing = probe_at(&dir.join("bwrap")).unwrap_err();
     assert!(missing.contains("is not there"), "{missing}");
     let failing = dir.join("failing-bwrap");
     // write_exe, not a write and a chmod: a fork of another test thread
@@ -566,7 +571,7 @@ fn a_host_without_the_sandbox_is_told_what_to_install() {
         &failing,
         "#!/bin/sh\necho 'setting up uid map: Permission denied' >&2\nexit 1\n",
     );
-    let denied = audit_agent::probe_at(&failing).unwrap_err();
+    let denied = probe_at(&failing).unwrap_err();
     for want in ["Permission denied", "bubblewrap", "bwrap-userns-restrict"] {
         assert!(denied.contains(want), "{want}: {denied}");
     }
@@ -615,14 +620,14 @@ fn a_credential_in_the_clone_s_configuration_is_found() {
             false,
         ),
     ] {
-        assert_eq!(audit_agent::credential_in(config), has, "{config}");
+        assert_eq!(credential_in(config), has, "{config}");
     }
 }
 
 #[test]
 fn the_forbidden_paths_are_the_home_s_private_folders_the_host_s_and_the_pass_s_files() {
     let home = Path::new("/home/pass");
-    let f = audit_agent::forbidden(
+    let f = forbidden(
         home,
         [
             ("MW_MCP_KEY_FILE", "/etc/industry/../industry/mcp-key"),
@@ -659,7 +664,7 @@ fn the_forbidden_paths_are_the_home_s_private_folders_the_host_s_and_the_pass_s_
         ("/var/lib/industry-workshop/x", true),
     ] {
         assert_eq!(
-            audit_agent::refused(Path::new(path), &f).is_some(),
+            audit_agent_refused(Path::new(path), &f).is_some(),
             refused,
             "{path}"
         );
@@ -668,7 +673,7 @@ fn the_forbidden_paths_are_the_home_s_private_folders_the_host_s_and_the_pass_s_
 
 #[test]
 fn every_forge_variable_is_left_behind() {
-    use millwright::audit_agent::{dropped, environment};
+    use millwright::{audit_agent_dropped, environment};
     let parent = [
         ("GH_HOST", "x"),
         ("GITHUB_APP_KEY", "x"),
@@ -682,7 +687,7 @@ fn every_forge_variable_is_left_behind() {
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()));
     for (k, _) in &parent[..5] {
-        assert!(dropped(k), "{k}");
+        assert!(audit_agent_dropped(k), "{k}");
     }
     let env = environment(parent.clone(), &[], Path::new("/g"), Path::new("/c"));
     assert_eq!(env.get("PATH").map(String::as_str), Some("/usr/bin"));
@@ -716,11 +721,11 @@ fn every_forge_variable_is_left_behind() {
         "INDUSTRY_KEY_FILE",
         "GNUPGHOME",
     ] {
-        let why = audit_agent::passed_names(Some(&format!("ANTHROPIC_API_KEY {refused}")));
+        let why = passed_names(Some(&format!("ANTHROPIC_API_KEY {refused}")));
         assert!(why.is_err_and(|w| w.contains(refused)), "{refused}");
     }
     assert_eq!(
-        audit_agent::passed_names(Some(" ANTHROPIC_API_KEY  PI_HOME ")).unwrap(),
+        passed_names(Some(" ANTHROPIC_API_KEY  PI_HOME ")).unwrap(),
         ["ANTHROPIC_API_KEY", "PI_HOME"]
     );
 }
@@ -759,7 +764,7 @@ fn the_script_reads_the_agent_command_from_the_factory_s_settings() {
         .unwrap();
     // The settings were read either way: without a sandbox the agent's
     // command is what stops it, after them.
-    if audit_agent::probe().is_ok() {
+    if probe().is_ok() {
         assert_eq!(out.status.code(), Some(0), "{out:?}");
         assert!(ran.exists(), "the agent started");
         std::fs::remove_file(&ran).unwrap();

@@ -6,18 +6,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use industry_host::HostRunner;
-use industry_host::bootstrap;
-use industry_host::check;
 use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
 use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
-use industry_host::prompt::{Never, Terminal};
-use industry_host::release;
-use industry_host::settings_phase::{self, Needs};
-use industry_host::skill_repos;
 use industry_host::upgrade;
+use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
 use provision::layout::answers;
@@ -157,7 +151,7 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
     if !is_root(&status) {
         return None;
     }
-    let dir = settings_phase::settings_dir(&l, &a);
+    let dir = industry_host::settings_dir(&l, &a);
     let layer = l
         .credstore()
         .join(creds::layer(Some(settings::MILLWRIGHT)))
@@ -175,12 +169,12 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
 }
 
 /// The factory commands a host's `industry factory …` may run: the names
-/// `main.rs` parses, taken from the one list in `industry_host::ops`
+/// `main.rs` parses, taken from the one list in `industry_host::Op`
 /// so the two cannot drift apart. A name added to `Op` is the host's name
 /// too; a hand-kept array here would be a command the host refused and no
 /// test noticed.
 pub fn factory_ops() -> [&'static str; 9] {
-    industry_host::ops::Op::NAMES
+    industry_host::Op::NAMES
 }
 
 fn code(c: u8) -> Option<ExitCode> {
@@ -294,10 +288,10 @@ fn skills_waiting(l: &Layout) {
     let Ok(Some(a)) = answers::load(l) else {
         return;
     };
-    let Ok(s) = settings_phase::load(&settings_phase::settings_dir(l, &a)) else {
+    let Ok(s) = industry_host::load(&industry_host::settings_dir(l, &a)) else {
         return;
     };
-    if skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())) {
+    if industry_host::pending(&s.skills, &industry_host::installed(&l.skills())) {
         say("the skills repositories of the settings are not in place: \
              sudo industry upgrade fetches them and puts them there");
     }
@@ -380,7 +374,7 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
     // The settings are read before the host is asked: `[backend] project`
     // is what the port carries and what the warning compares against.
     let loaded = match answers::load(&l) {
-        Ok(Some(a)) => Some(settings_phase::load(&settings_phase::settings_dir(&l, &a))),
+        Ok(Some(a)) => Some(industry_host::load(&industry_host::settings_dir(&l, &a))),
         Ok(None) => None,
         Err(e) => Some(Err(e)),
     };
@@ -411,14 +405,16 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
             if let Ok(b) = settings::bridge::bridge(&s) {
                 bad.extend(preflight::clashes(&facts, b));
             }
-            if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
+            if let Err(lines) = industry_host::doctor(&r, &l, &s, &mut say) {
                 bad.extend(lines);
             }
-            bad.extend(check::sizes(&r, &s, &mut say));
+            bad.extend(industry_host::sizes(&r, &s, &mut say));
             let cpus = std::thread::available_parallelism()
                 .map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
             match host_memory_gib() {
-                Some(gib) if cpus > 0 => check::fits(&s, cpus, gib).iter().for_each(|n| say(n)),
+                Some(gib) if cpus > 0 => industry_host::fits(&s, cpus, gib)
+                    .iter()
+                    .for_each(|n| say(n)),
                 _ => say(
                     "the host's CPUs or memory could not be read: the factories' sizes are not checked against it",
                 ),
@@ -538,8 +534,8 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(78);
         }
     };
-    let dir = settings_phase::settings_dir(&l, &a);
-    let s = match settings_phase::load(&dir) {
+    let dir = industry_host::settings_dir(&l, &a);
+    let s = match industry_host::load(&dir) {
         Ok(s) => s,
         Err(e) => {
             e.lines().for_each(say);
@@ -631,7 +627,7 @@ fn developer(args: &[String]) -> Option<ExitCode> {
     }
     let (l, r) = (Layout::system(), System);
     let s = match answers::load(&l) {
-        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)),
+        Ok(Some(a)) => industry_host::load(&industry_host::settings_dir(&l, &a)),
         Ok(None) => Err("init has not run on this host".to_owned()),
         Err(e) => Err(e),
     };
@@ -816,7 +812,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     if !is_root(&status) {
         return None;
     }
-    let dir = settings_phase::settings_dir(&l, &a);
+    let dir = industry_host::settings_dir(&l, &a);
     // systemd-run starts the command afresh, so the person who asked is
     // passed on for a drain's or stop's hold note.
     let by = std::env::var("SUDO_USER")
@@ -874,24 +870,24 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
-        bootstrap::download(&r, tag, arch, &dir)?;
+        industry_host::download(&r, tag, arch, &dir)?;
         let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
-        release::verify(&data, &signature, tag, &tarball)?;
+        industry_host::verify(&data, &signature, tag, &tarball)?;
         say(&format!("{tarball}: the signature holds"));
         run_steps(
             &r,
-            &bootstrap::install_steps(target, tag, arch, &dir, preseed)?,
+            &industry_host::bootstrap_install_steps(target, tag, arch, &dir, preseed)?,
             &mut say,
         )
     })();
     let _ = std::fs::remove_dir_all(&dir);
     done?;
     let status = std::process::Command::new("ssh")
-        .args(bootstrap::init_command(
+        .args(industry_host::init_command(
             target,
-            preseed.map(|_| bootstrap::remote_preseed()),
+            preseed.map(|_| industry_host::remote_preseed()),
         ))
         .status()
         .map_err(|e| format!("ssh: {e}"))?;
@@ -946,7 +942,7 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     // upgrade through.
     let l = Layout::system();
     let settings = match answers::load(&l) {
-        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)).ok(),
+        Ok(Some(a)) => industry_host::load(&industry_host::settings_dir(&l, &a)).ok(),
         Ok(None) => None,
         // The settings of this host do not read: upgrade::run will say so
         // with its own words; the gate asks no project it cannot know.
@@ -988,7 +984,7 @@ pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) ->
         let [tarball, _, sig] = provision::layout::release::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
-        release::verify(&data, &signature, tag, &tarball)
+        industry_host::verify(&data, &signature, tag, &tarball)
     };
     match upgrade::run(
         r,

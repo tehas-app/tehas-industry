@@ -19,7 +19,7 @@ use hyper::{Method, Request};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use tokio::sync::{broadcast, mpsc};
-use workshop::config::{self, FactoryConfig};
+use workshop::FactoryConfig;
 use workshop::record;
 use workshop::web::{self, App};
 use workshop_auth as auth;
@@ -505,13 +505,13 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // the 2.0 file changes nothing. Read whether or not the annex is
     // on; the demand for one comes with its section, below.
     let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
-    let annex_new = config::secret(&s.secrets.join(&fresh)).ok();
-    let annex_old = config::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
+    let annex_new = workshop::secret(&s.secrets.join(&fresh)).ok();
+    let annex_old = workshop::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
     for v in annex_new.iter().chain(annex_old.iter()) {
         scrub.add(v);
     }
     let secret = |name: &str, problems: &mut Vec<String>| {
-        let value = config::secret(&s.secrets.join(name))
+        let value = workshop::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
             .ok();
         if let Some(v) = &value {
@@ -546,7 +546,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     secret(GATE_KEY, &mut problems);
     // A sender with no key stops the start. Scrubbed like every other
     // secret.
-    let senders = match config::sender_keys(&s.secrets, workshop.senders.keys()) {
+    let senders = match workshop::sender_keys(&s.secrets, workshop.senders.keys()) {
         Ok(keys) => keys
             .into_iter()
             .map(|(name, key)| {
@@ -615,7 +615,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         ),
         None => (None, workshop_sync::obeya::AnnexKeys::new()),
     };
-    let listen = config::loopback(workshop.listen).to_string();
+    let listen = workshop::loopback(workshop.listen).to_string();
 
     let mut known = Known {
         factories: settings.factories.keys().cloned().collect(),
@@ -674,7 +674,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             problems.push(p);
             0
         });
-        let c = match config::factory_config(name, &instance, &millwright, lanes) {
+        let c = match workshop::factory_config(name, &instance, &millwright, lanes) {
             Ok(c) => c,
             Err(p) => {
                 problems.extend(p);
@@ -1152,7 +1152,7 @@ async fn serve(s: Serve) -> ExitCode {
         watched
             .iter()
             .map(|(w, _)| {
-                let c: Arc<dyn workshop::console::Consoles> = Arc::clone(&w.mcp) as _;
+                let c: Arc<dyn workshop::Consoles> = Arc::clone(&w.mcp) as _;
                 (w.name.clone(), c)
             })
             .collect(),
@@ -1162,12 +1162,12 @@ async fn serve(s: Serve) -> ExitCode {
         // one is set, and to OCR after it (#970).
         let vision = r.workshop.vision_model.as_deref().map(|m| {
             let gw = workshop_sync::assistant::through_relay(relay, &r.workshop.pool, m)
-                .timeout(workshop::attach::VISION_WAIT);
-            Box::new(workshop::attach::Vision(gw)) as Box<dyn workshop::attach::See>
+                .timeout(workshop::VISION_WAIT);
+            Box::new(workshop::Vision(gw)) as Box<dyn workshop::See>
         });
-        app.keep_images(workshop::attach::Images {
+        app.keep_images(workshop::Images {
             vision,
-            ocr: Box::new(workshop::attach::Ocr::default()),
+            ocr: Box::new(workshop::Ocr::default()),
         });
         let ask =
             workshop_sync::assistant::through_relay(relay, &r.workshop.pool, &r.workshop.model);

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use industry_host::ops::Op;
+use industry_host::Op;
 use industry_loop::tick::{Memory, tick};
 use industry_loop::usage;
 use net::now;
@@ -1509,7 +1509,7 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
     // The host's record of the skills repositories is the host's to read.
-    let installed = industry_host::skill_repos::installed(skills);
+    let installed = industry_host::installed(skills);
     let skills = service_containers::workshop::Skills {
         dir: skills,
         installed: &installed,
@@ -2061,7 +2061,7 @@ fn status_json<R: provision::create::Runner>(
 ) -> Result<String, String> {
     industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
-        let installed = industry_host::skill_repos::installed(&skills);
+        let installed = industry_host::installed(&skills);
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
         json_value(&view, None)
@@ -2188,8 +2188,7 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
     let skills = provision::layout::Layout::system().skills();
-    let mut view =
-        industry_loop::status::view(snapshot, industry_host::skill_repos::installed(&skills));
+    let mut view = industry_loop::status::view(snapshot, industry_host::installed(&skills));
     // The parts' view lists the workshop's list poll wrote in the
     // workshop's own state, read at this edge as the skills are, on the
     // machine port: the loop does not keep them, the poll's file says them.

@@ -15,32 +15,84 @@
 //! all of `mw-mem` (`mem`). It starts no cycle;
 //! the factory's dispatcher does.
 
-pub mod approvals;
-pub mod audit_agent;
+mod approvals;
+mod audit_agent;
 pub mod check;
-pub mod comment;
+mod comment;
 // The process environment as text (IND-G10 N8-1).
 mod environment;
-pub mod factory;
+mod factory;
 pub mod facts;
-pub mod file_issue;
-pub mod hold;
+mod file_issue;
+mod hold;
 pub mod marker;
 pub mod mem;
-pub mod overlap;
-pub mod pseudonym;
-pub mod pulls;
-pub mod release;
-pub mod reserved;
-pub mod run;
+mod overlap;
+mod pseudonym;
+mod pulls;
+mod release;
+mod reserved;
+mod run;
 // How millwright reaches GitHub through tehas's ports (I4 slice 14).
 mod site;
-pub mod stale;
-pub mod sweep;
+mod stale;
+mod sweep;
 pub mod tickets;
 
 pub use environment::{NotUnicode, process_vars, unicode_vars};
+// The items the binary, the tests and the other crates name, named at the
+// root by list, no glob. A name two modules declare is spelled here with its
+// module's word (the wire crate's `UsageSeconds` precedent); each keeps its
+// declared name in its own module. The batch run's own `run` keeps the bare
+// name: its module word is the name itself.
+pub use approvals::{
+    Digest, Kind as ApprovalsKind, NEVER_EDITED, READ_MAX, SHOWN_MAX, Stop, Waiting, digest,
+    parse_record, read as approvals_read, split, verb,
+};
+pub use audit_agent::{
+    Kept, Kind as AuditAgentKind, Layout, bwrap_args, credential_in,
+    dropped as audit_agent_dropped, environment, forbidden, passed_names, probe, probe_at,
+    refused as audit_agent_refused, run as audit_agent_run,
+};
+pub use comment::{markers, question_of, render};
+pub use factory::read::{
+    Follow, Found as ReadFound, Listed, Part as ReadPart, cycle_lines, cycles, disk_lines, epic,
+    eras_report, held, image_eras, last_end, last_runs, line_time, mark_refused, mark_time,
+    mark_words, part_line, references, refused as read_refused, status_lines,
+};
+pub use factory::{
+    Chain, Env, Next, Park, ParkReads, Sites, SweepReads, chain, park, park_evidence, queued,
+    run as factory_run, stops, sweep,
+};
+pub use file_issue::{
+    BAD_USAGE, Finding, GH_FAILED, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,
+    Settings as FileIssueSettings, TOKEN, USAGE, Verb, comment, file, parse, refused_in_audit,
+    run as file_issue_run, search,
+};
+pub use hold::{line as hold_line, live};
+pub use overlap::{
+    Change, FILES_MAX, Found as OverlapFound, Kind as OverlapKind, LINE_MAX, Line, Running, exit,
+    line as overlap_line, meets, overlap, paths, shared,
+};
+pub use pseudonym::{Places as PseudonymPlaces, run as pseudonym_run};
+pub use pulls::{
+    Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, factorys, is_login, keep, stuck_of,
+};
+pub use release::{
+    Closer, Io, Memory, Part as ReleasePart, Stands, TagFacts, TagState, Tracker,
+    run as release_run, stamp, state_line, tag_reading,
+};
+pub use reserved::{
+    NotDropped, Settings as ReservedSettings, added, dropped as reserved_dropped, rewritten,
+    run as reserved_run, settings,
+};
+pub use run::{DELTA_MAX, HostStart, Report, gateway, run, sync};
 pub use site::{
     API_SETTING, BATCH, OPERATOR, Operator, Said, read_hold, runtime as site_runtime,
     say as say_once,
 };
+pub use stale::{
+    Ask, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, Touch, asks,
+    hours, read as stale_read, stale,
+};
+pub use sweep::run as sweep_run;

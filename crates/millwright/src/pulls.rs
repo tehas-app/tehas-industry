@@ -24,10 +24,8 @@ use tehas_ports::{
 
 use crate::site::{self, OPERATOR, Said};
 
-/// The label whose newest event is when a cycle stopped.
-pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
-
-/// The mark of [`STOP_LABEL`].
+/// The mark of the label whose newest event is when a cycle stopped,
+/// queue's `NEEDS_PERSON`.
 pub const STOP: tehas_ports::Mark = tehas_ports::Mark::State(State::NeedsPerson);
 
 const PROSE: &str = "stopped on the cap `";
