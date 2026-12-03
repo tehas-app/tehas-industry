@@ -9,9 +9,8 @@ use std::sync::Arc;
 
 use factory_api::{History, Status};
 use millwright::Said;
-use millwright::factory::read::{self, Found};
-use millwright::factory::{self, Chain, Park};
 use millwright::facts::{APPROVE, NEEDS_PERSON};
+use millwright::{Chain, Listed, Park, ParkReads, ReadFound, Sites, SweepReads, part_line};
 use tehas_ports::fake::{BoardOp, CodeHostOp, FakeSite, Fault, Faulty, Op, TicketsOp, World};
 use tehas_ports::{
     AccountKind, Act, Actor, At, BlockerState, BoardAsk, ChangeState, Depth, Happened, Item,
@@ -67,15 +66,15 @@ fn item(w: &World, n: u64) -> WorkItem {
 }
 
 async fn stops(site: &Arc<dyn Site>) -> Result<Vec<String>, String> {
-    factory::stops(site, &Said::default()).await
+    millwright::stops(site, &Said::default()).await
 }
 
 async fn chain(w: &World, n: u64) -> Chain {
     chain_with(&site(w), &|_: &str| Err("no other repository".into()), n).await
 }
 
-async fn chain_with(site: &Arc<dyn Site>, sites: &factory::Sites<'_>, n: u64) -> Chain {
-    factory::chain(site, &Said::default(), sites, REPO, n).await
+async fn chain_with(site: &Arc<dyn Site>, sites: &Sites<'_>, n: u64) -> Chain {
+    millwright::chain(site, &Said::default(), sites, REPO, n).await
 }
 
 // The sweep.
@@ -162,11 +161,11 @@ async fn queued_leaves_out_running_stopped_and_held() {
         // A change with the mark is no issue.
         .change(11, "b", |c| c.mark(APPROVE));
     let said = Said::default();
-    let n = factory::queued(&site(&w), &said, &["4".into()]).await;
+    let n = millwright::queued(&site(&w), &said, &["4".into()]).await;
     assert_eq!(n, Ok(2));
-    let n = factory::queued(&site(&w), &said, &[]).await;
+    let n = millwright::queued(&site(&w), &said, &[]).await;
     assert_eq!(n, Ok(3));
-    let cut = factory::queued(
+    let cut = millwright::queued(
         &faulty(&w, Op::Tickets(TicketsOp::List), Fault::Cut),
         &said,
         &[],
@@ -207,7 +206,7 @@ impl Reads {
     /// each after `>` and the read it came after, so a line held to the
     /// end shows.
     fn sweep(&self) -> (u8, String) {
-        self.tagged(|out| factory::sweep(self, "t1", "30", out))
+        self.tagged(|out| millwright::sweep(self, "t1", "30", out))
     }
 
     /// `verb`'s exit code, and the lines it gave out tagged as
@@ -222,7 +221,7 @@ impl Reads {
     }
 }
 
-impl factory::SweepReads for Reads {
+impl SweepReads for Reads {
     fn status(&self) -> Result<Status, String> {
         self.ask("status");
         let mut status: serde_json::Value = serde_json::from_str(include_str!(
@@ -245,13 +244,13 @@ impl factory::SweepReads for Reads {
     fn queued(&self, held: &[String]) -> Result<usize, String> {
         self.ask("queued");
         self.rt
-            .block_on(factory::queued(&self.site, &Said::default(), held))
+            .block_on(millwright::queued(&self.site, &Said::default(), held))
     }
 
     fn stopped(&self) -> Result<Vec<String>, String> {
         self.ask("stopped");
         self.rt
-            .block_on(factory::stops(&self.site, &Said::default()))
+            .block_on(millwright::stops(&self.site, &Said::default()))
     }
 
     fn history(&self) -> Result<History, String> {
@@ -388,7 +387,9 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
     let s = site(&w);
     let ready = s.mark_name(&APPROVE);
     let end = Some(At::new(JAN1 + DAY));
-    let park = factory::park(&s, &Said::default(), 12, end).await.unwrap();
+    let park = millwright::park(&s, &Said::default(), 12, end)
+        .await
+        .unwrap();
     assert_eq!(
         park,
         Park {
@@ -408,7 +409,7 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
             Some(At::new(JAN1 + 4 * DAY)),
         )
     });
-    let park = factory::park(&site(&w), &Said::default(), 12, None)
+    let park = millwright::park(&site(&w), &Said::default(), 12, None)
         .await
         .unwrap();
     assert_eq!(
@@ -424,11 +425,11 @@ async fn park_evidence_names_a_persons_label_changes_since_the_end_and_the_newes
 impl Reads {
     /// park-evidence 12's exit code and its lines, as [`Reads::sweep`].
     fn park_evidence(&self) -> (u8, String) {
-        self.tagged(|out| factory::park_evidence(self, "t1", 12, "30", out))
+        self.tagged(|out| millwright::park_evidence(self, "t1", 12, "30", out))
     }
 }
 
-impl factory::ParkReads for Reads {
+impl ParkReads for Reads {
     fn disk(&self) -> String {
         self.ask("disk");
         "fs /home/tehas 1024 9216 /\n".into()
@@ -443,7 +444,7 @@ impl factory::ParkReads for Reads {
     fn park(&self, n: u64, end: Option<At>) -> Result<Park, String> {
         self.ask("park");
         self.rt
-            .block_on(factory::park(&self.site, &Said::default(), n, end))
+            .block_on(millwright::park(&self.site, &Said::default(), n, end))
     }
 
     fn failing(&self, n: u64, out: &mut dyn FnMut(&str)) -> u8 {
@@ -555,17 +556,21 @@ async fn a_park_comment_is_cut_to_900_characters_and_none_is_none() {
         .ticket(12, |t| t.comment("f-bot", &long))
         .ticket(13, |t| t.comment("alice", "no park here"));
     let s = site(&w);
-    let park = factory::park(&s, &Said::default(), 12, None).await.unwrap();
+    let park = millwright::park(&s, &Said::default(), 12, None)
+        .await
+        .unwrap();
     assert_eq!(park.comment.chars().count(), 900);
     assert_eq!(park.label_changes, ["none"]);
-    let park = factory::park(&s, &Said::default(), 13, None).await.unwrap();
+    let park = millwright::park(&s, &Said::default(), 13, None)
+        .await
+        .unwrap();
     assert_eq!(park.comment, "none");
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn park_evidence_that_is_not_read_is_an_error() {
     let w = parked();
-    let got = factory::park(
+    let got = millwright::park(
         &faulty(&w, Op::Board(BoardOp::WorkItem), Fault::Cut),
         &Said::default(),
         12,
@@ -573,7 +578,7 @@ async fn park_evidence_that_is_not_read_is_an_error() {
     )
     .await;
     assert_eq!(got, Err("#12: the answer is longer than its bound".into()));
-    let got = factory::park(&site(&w), &Said::default(), 99, None).await;
+    let got = millwright::park(&site(&w), &Said::default(), 99, None).await;
     assert_eq!(
         got,
         Err("#99: not found, or not visible to this actor".into())
@@ -760,7 +765,7 @@ async fn a_parts_links_hold_as_the_queue_reads_them() {
     let line = |blocker: tehas_ports::Blocker| {
         let mut one = item(&world().ticket(1, |t| t.title("t").mark(APPROVE)), 1);
         one.ticket.blockers = vec![blocker];
-        read::part_line("#1", &Found::Here(Box::new(one)), REPO, &none)
+        part_line("#1", &ReadFound::Here(Box::new(one)), REPO, &none)
     };
     let elsewhere = Ref::Elsewhere {
         project: ProjectName::new("acme/api"),
@@ -830,7 +835,7 @@ async fn a_parts_marker_reads_as_the_queue_reads_it() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_epic_says_where_its_parts_came_from() {
     let source = |w: World| item(&w, 10);
-    let e = read::epic(
+    let e = millwright::epic(
         &source(world().ticket(10, |t| {
             t.text("- #4")
                 .comment_marked("alice", "", vec![blocked(&[7, 8])])
@@ -842,10 +847,10 @@ async fn an_epic_says_where_its_parts_came_from() {
         "parts: its own blocked marker; it has no sub-issues"
     );
     assert_eq!(
-        e.parts.iter().map(read::Listed::name).collect::<Vec<_>>(),
+        e.parts.iter().map(Listed::name).collect::<Vec<_>>(),
         ["#7", "#8"]
     );
-    let e = read::epic(
+    let e = millwright::epic(
         &source(world().ticket(10, |t| {
             t.text("## Sub-issues (to cut)\n1. the check\n2. use it\n- upstream half")
         })),
@@ -856,22 +861,19 @@ async fn an_epic_says_where_its_parts_came_from() {
         e.source_line(),
         "no parts found: no sub-issues, no blocked marker, and none of the body's 3 list items names an issue"
     );
-    let e = read::epic(
+    let e = millwright::epic(
         &source(world().ticket(10, |t| t.text("```css\n- a: #123\n```\n- part #5"))),
         REPO,
     );
-    assert_eq!(
-        e.parts.iter().map(read::Listed::name).collect::<Vec<_>>(),
-        ["#5"]
-    );
-    let e = read::epic(
+    assert_eq!(e.parts.iter().map(Listed::name).collect::<Vec<_>>(), ["#5"]);
+    let e = millwright::epic(
         &source(world().ticket(10, |t| {
             t.text("1. first #4\n  * second #5 and #6\n- #4 again\nnot a list #9\n2) no #8")
         })),
         REPO,
     );
     assert_eq!(
-        e.parts.iter().map(read::Listed::name).collect::<Vec<_>>(),
+        e.parts.iter().map(Listed::name).collect::<Vec<_>>(),
         ["#4", "#5", "#6"]
     );
 }
@@ -889,22 +891,29 @@ fn a_sub_issue_elsewhere_keeps_its_name() {
         },
         true,
     ));
-    let epic = read::epic(&e, REPO);
+    let epic = millwright::epic(&e, REPO);
     assert_eq!(epic.source_line(), "parts: its sub-issues");
     assert_eq!(
-        epic.parts
-            .iter()
-            .map(read::Listed::name)
-            .collect::<Vec<_>>(),
+        epic.parts.iter().map(Listed::name).collect::<Vec<_>>(),
         ["#3", "trail/pi#1896"]
     );
     let none = BTreeSet::new();
     assert_eq!(
-        read::part_line("trail/pi#1896", &Found::Named { open: true }, REPO, &none),
+        part_line(
+            "trail/pi#1896",
+            &ReadFound::Named { open: true },
+            REPO,
+            &none
+        ),
         "trail/pi#1896 elsewhere: open in another repository, not this factory's to start"
     );
     assert_eq!(
-        read::part_line("trail/pi#1896", &Found::Named { open: false }, REPO, &none),
+        part_line(
+            "trail/pi#1896",
+            &ReadFound::Named { open: false },
+            REPO,
+            &none
+        ),
         "trail/pi#1896 done"
     );
 }
