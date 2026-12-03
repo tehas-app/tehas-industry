@@ -936,7 +936,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
 
 /// The inside of the page's `<main>`, as the server's template writes it.
 fn skeleton() -> String {
-    let page = pages::ticket("acme-web", 398, Some("jules"));
+    let page = pages::ticket("acme-web", 398, Some("jules"), None);
     let main = page.split("<main ").nth(1).unwrap();
     let inside = main.split_once('>').unwrap().1;
     inside.split("</main>").next().unwrap().trim().to_owned()
@@ -979,7 +979,7 @@ fn the_skeleton_holds_every_part_s_place() {
         s.contains("<h1>#398</h1>") && s.contains("<h2>Your chat about #398</h2>"),
         "{s}"
     );
-    let page = pages::ticket("acme-web", 398, Some("jules"));
+    let page = pages::ticket("acme-web", 398, Some("jules"), None);
     assert!(
         page.contains("class=\"tk\"") && page.contains("aria-busy=\"true\""),
         "{page}"

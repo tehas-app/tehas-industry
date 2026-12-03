@@ -1506,7 +1506,11 @@ async fn h_chat_redirect(State(_app): State<Arc<App>>, req: AxumRequest) -> Resp
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     let rest = host.split_once('.').map(|(_, r)| r).unwrap_or("localhost");
-    let at = req.uri().path_and_query().map(|q| q.as_str()).unwrap_or("/chat");
+    let at = req
+        .uri()
+        .path_and_query()
+        .map(|q| q.as_str())
+        .unwrap_or("/chat");
     redirect(&format!("//chat.{rest}{at}"), &[])
 }
 
@@ -2085,7 +2089,8 @@ impl App {
             let entries = &mut entries;
             let mut push = |label: String, href: String| {
                 let chat = format!("{prefix}/chat");
-                let current = path == href || (href == chat && path.starts_with(&format!("{chat}/")));
+                let current =
+                    path == href || (href == chat && path.starts_with(&format!("{chat}/")));
                 entries.push(pages::MenuEntry {
                     label,
                     href,
@@ -2111,7 +2116,10 @@ impl App {
                 .collect();
             views.sort_by_key(|v| (v.place.order, v.title.clone()));
             for v in views {
-                let path_of = v.source.path.replace("{factory}", first.as_deref().unwrap_or_default());
+                let path_of = v
+                    .source
+                    .path
+                    .replace("{factory}", first.as_deref().unwrap_or_default());
                 let href = format!("{prefix}{path_of}");
                 if entries.iter().any(|e| e.label == v.title && e.href == href) {
                     continue;

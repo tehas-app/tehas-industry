@@ -301,7 +301,10 @@ async fn build(
     } else {
         format!(
             "{COOKIE}={}",
-            auth.open_session(Person::new(LOGIN.to_owned(), "tok-oracle".to_owned()), now())?
+            auth.open_session(
+                Person::new(LOGIN.to_owned(), "tok-oracle".to_owned()),
+                now()
+            )?
         )
     };
     app.sign_in_with(auth);
@@ -466,9 +469,7 @@ async fn serve(dir: &Path) -> Result<(), String> {
                         let state = req
                             .uri()
                             .query()
-                            .and_then(|q| {
-                                q.split('&').find_map(|kv| kv.strip_prefix("state="))
-                            })
+                            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("state=")))
                             .unwrap_or("");
                         let r = Response::builder()
                             .status(StatusCode::SEE_OTHER)
@@ -562,12 +563,12 @@ async fn serve(dir: &Path) -> Result<(), String> {
                     match client.request(Request::from_parts(parts, body)).await {
                         Ok(r) => {
                             for c in r.headers().get_all(hyper::header::SET_COOKIE) {
-                                if let Some(v) = c.to_str().ok() {
+                                if let Ok(v) = c.to_str() {
                                     let pair = v.split(';').next().unwrap_or("");
-                                    if let Some((k, val)) = pair.split_once('=') {
-                                        if let Ok(mut j) = jar.lock() {
-                                            j.insert(k.to_owned(), val.to_owned());
-                                        }
+                                    if let Some((k, val)) = pair.split_once('=')
+                                        && let Ok(mut j) = jar.lock()
+                                    {
+                                        j.insert(k.to_owned(), val.to_owned());
                                     }
                                 }
                             }
@@ -589,11 +590,21 @@ async fn serve(dir: &Path) -> Result<(), String> {
 
 /// The list the Obeya stand-in answers for every world: the two views of
 /// the sample, as menu entries of the shell's bar (#2098, fixture book).
-const VIEW_LIST: &str = r#"{"list":1,"part":"obeya","version":"1.1.0-sample","views":[
-{"id":"milestones","title":"Milestones","place":{"kind":"menu","order":10},
- "source":{"kind":"surface","path":"/factory/acme-web/milestones"},"for":"signed-in"},
-{"id":"releases","title":"Releases","place":{"kind":"menu","order":20},
- "source":{"kind":"surface","path":"/factory/acme-web/releases"},"for":"signed-in"}]}"#;
+/// The part is named by the annex module, which owns the annexes' names.
+fn view_list() -> String {
+    json!({
+        "list": 1,
+        "part": settings::view::annex::NAME,
+        "version": "1.1.0-sample",
+        "views": [
+            {"id": "milestones", "title": "Milestones", "place": {"kind": "menu", "order": 10},
+             "source": {"kind": "surface", "path": "/factory/acme-web/milestones"}, "for": "signed-in"},
+            {"id": "releases", "title": "Releases", "place": {"kind": "menu", "order": 20},
+             "source": {"kind": "surface", "path": "/factory/acme-web/releases"}, "for": "signed-in"}
+        ]
+    })
+    .to_string()
+}
 
 /// The part's own server: it answers `/view-list` with the sample's list
 /// and everything else with 404, so the keeper keeps what the sample's
@@ -603,7 +614,9 @@ async fn obeya_stand_in() -> Result<(String, SocketAddr), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("obeya bind: {e}"))?;
-    let addr = listener.local_addr().map_err(|e| format!("obeya addr: {e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("obeya addr: {e}"))?;
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
@@ -612,7 +625,7 @@ async fn obeya_stand_in() -> Result<(String, SocketAddr), String> {
             tokio::spawn(async move {
                 let service = hyper::service::service_fn(|req: Request<Incoming>| async move {
                     let r = if req.uri().path() == "/view-list" {
-                        json_answer(StatusCode::OK, VIEW_LIST)
+                        json_answer(StatusCode::OK, &view_list())
                     } else {
                         error(StatusCode::NOT_FOUND, "no such part")
                     };

@@ -61,6 +61,7 @@ fn landing(s: &View) -> String {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }

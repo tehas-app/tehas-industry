@@ -3421,7 +3421,7 @@ async fn the_page_names_its_home_on_each_site() {
 
     // The host site's page has its files and sign-out at the root, and its
     // API without the factory in the path.
-    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("jules"));
+    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("jules"), None);
     for want in [
         "data-api=\"/api/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
@@ -3466,7 +3466,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
         "import { PressError, press } from \"../../../vendor/tehas/host/fun/kit/press.js\";"
     ));
     assert!(js.contains("import { Kit } from \"./kit.js\";"));
-    let page = pages::ticket(MANAGED, 398, None);
+    let page = pages::ticket(MANAGED, 398, None, None);
     for preload in [
         "/kit.js",
         "/vendor/tehas/host/fun/kit/stream.js",
