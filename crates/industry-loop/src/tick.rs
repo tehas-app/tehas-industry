@@ -308,6 +308,11 @@ pub struct Saved {
     /// the lines written meanwhile nor raises an event twice.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub witness: BTreeMap<String, Witness>,
+    /// The gaps in the gateway's records the loop has seen waiting to be
+    /// reconciled, kept until `gaps.jsonl` shows each one reconciled, so a
+    /// gap the file loses still holds the budgets (tehas-industry#2211).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<gateway::records::Gap>,
 }
 
 /// A factory's `demand.refreshHold`, and when the loop first read it.
@@ -1720,7 +1725,16 @@ pub trait Ledger: Sync {
     /// one, totals still catching up) is `Unreadable`, said as one line: a
     /// budget with totals that cannot be read counts as spent rather than
     /// zero (AGENTS.md rule 2).
-    fn month(&self, records: &Path, at: chrono::DateTime<chrono::Utc>) -> Totals;
+    ///
+    /// `seen` is the loop's own copy of the gaps in the records waiting to
+    /// be reconciled ([`Saved::gaps`]): the ledger adds the gaps it reads
+    /// and lets go of those reconciled.
+    fn month(
+        &self,
+        records: &Path,
+        at: chrono::DateTime<chrono::Utc>,
+        seen: &mut Vec<gateway::records::Gap>,
+    ) -> Totals;
 }
 
 /// The ledger's answer as the turn sees it: the month's totals, or the one
@@ -1824,7 +1838,7 @@ fn spent_totals(
     };
     spent_map(
         &wanted,
-        &ledger.month(&records, at),
+        &ledger.month(&records, at, &mut memory.saved.gaps),
         &day,
         &month,
         log,

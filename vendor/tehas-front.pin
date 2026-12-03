@@ -2,5 +2,5 @@
 # that has no tehas, written by `cargo xtask tehas front <tag>`, which
 # checked its signature with the vendored release key. Never edit this
 # file by hand: run the step with the new tag.
-tag v2.0.0-rc.1
-file 1deefd1c29d1073cf3dd38c99862f19f8ca10b7a18ef7121cb393405792996d2 tehas-front-v2.0.0-rc.1-linux-x86_64
+tag v2.0.0
+file 1deefd1c29d1073cf3dd38c99862f19f8ca10b7a18ef7121cb393405792996d2 tehas-front-v2.0.0-linux-x86_64
