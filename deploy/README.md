@@ -1563,7 +1563,7 @@ the owner's steps, done once and again for each new Obeya release:
    [obeya.release]
    tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
-   key = "obeya-minisign.pub"   # the file of step 1, in this repository
+   key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The

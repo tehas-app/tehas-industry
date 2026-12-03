@@ -38,6 +38,12 @@
 
 use std::process::ExitCode;
 
+/// The oracle's built-pages fixture: the workshop's own router served in
+/// process and seeded with the sample world, for `oracle-fixture` (#2095).
+/// A binary-only module: it is a developer step, not part of xtask's
+/// library surface.
+mod oracle;
+
 use xtask::{
     Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
     kit_pin_refused, pin_refused, pull, pull_commit, pull_front, pull_kit, read_folder, root,
@@ -54,7 +60,8 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask config-check --settings <path> [--render <out>]
-       cargo xtask quick [base]";
+       cargo xtask quick [base]
+       cargo xtask oracle-fixture <scratch-dir>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,6 +87,7 @@ fn main() -> ExitCode {
         ["surface", "check"] => surface(true),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
+        ["oracle-fixture", dir] => oracle(dir),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -328,6 +336,13 @@ fn surface(check: bool) -> Result<(), String> {
 
 /// The light check: format, clippy, and the tests of what changed since the
 /// point where this branch left `base`, committed or not.
+/// `oracle-fixture <scratch-dir>`: the oracle's built-pages fixture, the
+/// workshop's own router served in process and seeded with the sample
+/// world. It answers until the kit ends it.
+fn oracle(dir: &str) -> Result<(), String> {
+    oracle::run(std::path::Path::new(dir))
+}
+
 fn quick(base: &str) -> Result<(), String> {
     use std::process::Command;
     use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};

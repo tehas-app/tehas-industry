@@ -20,6 +20,22 @@ tar.workspace = true
 provision = { path = "../provision" }
 settings = { path = "../settings" }
 site = { path = "../site" }
+# The oracle's built-pages fixture (`oracle-fixture`, #2095): the workshop's
+# own router, served in process and seeded with a sample world. Dev-only:
+# xtask ships nothing, and no route here is reachable outside the fixture.
+bytes.workspace = true
+github-client = { path = "../github-client" }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+queue = { path = "../queue" }
+tehas-ports.workspace = true
+tokio.workspace = true
+wire = { path = "../wire" }
+workshop = { path = "../workshop" }
+workshop-auth = { path = "../workshop-auth" }
+workshop-sessions = { path = "../workshop-sessions" }
+workshop-sync = { path = "../workshop-sync" }
 
 [dev-dependencies]
 # The validator the a2ui tests run the fixtures through. No default
