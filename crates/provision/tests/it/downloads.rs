@@ -56,6 +56,28 @@ fn the_installer_downloads_from_the_root() {
 }
 
 #[test]
+fn fetch_answers_from_inside_a_runtime() {
+    // `industry upgrade` is a `#[tokio::main]` program that calls this
+    // synchronously; 2.0.0 built a current-thread runtime there and
+    // panicked ("Cannot start a runtime from within a runtime"), so the
+    // host could never self-upgrade. It must answer, not panic.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        for _ in 0..2 {
+            let got = provision::layout::release::fetch(
+                "https://example.invalid/x",
+                64,
+                std::time::Duration::from_secs(2),
+            );
+            assert!(got.is_err(), "{got:?}");
+        }
+    });
+}
+
+#[test]
 fn the_readme_checks_the_installer_from_the_root_with_the_release_key() {
     let readme = include_str!("../../../../deploy/README.md");
     let key = include_str!("../../../../deploy/minisign.pub")
