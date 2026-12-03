@@ -264,6 +264,28 @@ fn open_url_is_never_run_by_the_renderer() {
 }
 
 #[test]
+fn a_request_for_more_places_than_the_ceiling_drops_its_element() {
+    // The catalog asks digits of at least zero and sets no maximum,
+    // and the count rides the agent's own stream: a request past the
+    // ceiling is no word. The element falls, its brothers stand.
+    let messages = vec![
+        CREATE.to_string(),
+        components(
+            r#"{"id":"root","component":"Card","children":["big","good"]},
+               {"id":"big","component":"Reply",
+                "label":{"@call":"formatNumber","args":{"value":7,"digits":1001}}},
+               {"id":"good","component":"Reply","label":"Merge it"}"#,
+        ),
+    ];
+    let (_, children) = answer(&messages, 0);
+    assert_eq!(children.len(), 1, "the huge digits fell: {children:?}");
+    let Element::Reply { label, .. } = &children[0] else {
+        panic!("the standing chip: {:?}", children[0])
+    };
+    assert_eq!(label, "Merge it");
+}
+
+#[test]
 fn numbers_come_out_as_the_persons_number_words() {
     let card = |args: &str| {
         vec![
@@ -352,6 +374,33 @@ fn a_moment_comes_out_in_the_persons_date_words() {
         panic!("the card draws")
     };
     assert_eq!(card.text.as_deref(), Some("2025-12-02"));
+}
+
+#[test]
+fn a_moment_written_with_its_zone_offset_reads_too() {
+    // Beside the Z form: 10:51 in a zone three hours east is 07:51
+    // UTC, and 02:51 five hours west is the same moment. The person's
+    // own offset stays 0: the instant carries its zone, not the shell.
+    for text in [
+        r#""2025-12-02T10:51:00+03:00""#,
+        r#""2025-12-02T02:51:00-05:00""#,
+    ] {
+        let messages = vec![
+            CREATE.to_string(),
+            components(&format!(
+                r#"{{"id":"root","component":"Card","text":
+                    {{"@call":"formatDate","args":{{"value":{text},"style":"dateTime"}}}}}}"#
+            )),
+        ];
+        let Drawing::Card(card) = drawn(&messages, 0) else {
+            panic!("the card draws for {text}")
+        };
+        assert_eq!(
+            card.text.as_deref(),
+            Some("2025-12-02 07:51"),
+            "the offset instant reads: {text}"
+        );
+    }
 }
 
 #[test]
