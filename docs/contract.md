@@ -2751,8 +2751,8 @@ industry.toml [annex.<name>] listen`, `setting industry.toml
 [annex.<name>.plant] model`, `pool`, `attachments` and `memory`, and
 `value industry.toml [annex.<name>.plant] memory local` and `vipune`.
 
-Readers: the settings repository of each host that runs Obeya, which the
-owner edits by hand before the upgrade; `industry settings check` and
+Readers: the settings repository of each host that runs Obeya, whose
+path to 2.1 comes with #2335; `industry settings check` and
 `cargo xtask config-check`, which refuse the old names; and Obeya, which
 reads none of these names: the `config.json` industry writes for it is
 the same, byte for byte. The workshop's view list asks Obeya at its
