@@ -1604,7 +1604,7 @@ impl App {
                 Ok(c) => c,
                 Err(r) => return *r,
             };
-            gate_cut = Some(cut);
+            gate_cut = Some(cut.clone());
             if cut.is_none()
                 && let Err(r) = self.state_refusal(f, number, setup, &issue, &action, login)
             {
