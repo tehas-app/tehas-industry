@@ -2,6 +2,91 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## v2.0.0 (2026-12-02)
+
+Industry 2.0.0, the 2.0 release.
+
+Since rc.2 it fixes the three gaps rc.2 listed as known issues
+and moves onto the signed tehas-factory v2.0.0 kit. Nothing else
+changes.
+
+### What 2.0 changes
+
+For a host on industry 1.0.x. docs/contract.md, "Changed in 2.0", lists
+every change with its readers; docs/upgrade-2.0.md gives the steps.
+
+- Industry 2.0 manages tehas factory 2.0 factories only, at v2.0.0-rc.1 or
+  above, and Obeya 1.0.
+- It upgrades from 1.0.x only, through v1.0.1. A setting 2.0 removes
+  loads with a note.
+- The concierge, the industrial engineer and the night guard's patrol
+  are gone.
+- The host's flag is the only pause switch. The control issue is
+  retired.
+- Every millwright start is the factory's own `tehas start`, approved
+  by the person who applied `tehas:ready`.
+- The settings check refuses a value that looks like a secret, not only
+  a name. Move such values into industry's secrets.
+- Every run on a factory's machine and on the host ends at a bound,
+  and names the bound when it fails.
+- Releases download with no credential, checked against their
+  signatures. Drop `--app-id`, `--app-key-file` and `--token-file` from
+  scripts that run `deploy/install`.
+
+### Fixed since rc.2
+
+- The loop sends limit reductions first and holds back an increase
+  that a failed reduction would pay for, so a pool no longer starts
+  more cycles than its ceiling when a reduction fails. A factory it
+  cannot read counts at its last cycles and every limit that may still
+  last (#2169, #2207).
+- When the gateway loses usage records, it keeps the loss as a gap,
+  and the loop holds every budget until a person reconciles the gap
+  with `industry usage reconcile` (deploy/README.md). Lost spend is no
+  longer undercounted (#2170).
+- The gateway bounds an unfinished server-sent event at 1 MiB. Past
+  it the answer passes through unmetered, and its record says the
+  usage is unknown, never zero (#2171).
+- The vendored kit and the
+  front pin move to the signed tehas-factory v2.0.0.
+
+### How to take it
+
+Update the factory host as usual.
+
+### Adopter action
+
+- From v2.0.0-rc.2 or later: nothing beyond the update.
+- From an earlier 2.0 pre-release: follow the rc.2 adopter action
+  first. It retires the control-issue pause and raises the lowest
+  factory release accepted to v2.0.0-rc.1.
+- From industry 1.0.x: follow docs/upgrade-2.0.md and the pause section
+  of docs/contract.md.
+
+### Known issues
+
+This release ships with these known issues:
+
+- A factory left below the rc.1 floor and paused by the old label is
+  shown as running, though it starts nothing. Update it to rc.1 or
+  above, or pause it by the host flag.
+- The pool can briefly run over its ceiling: on a long turn, when a
+  ceiling is lowered while a cut fails, or for one turn when a
+  higher-priority factory takes a busy one's slot (#2213).
+- If the disk fills and the gateway restarts before space is freed, a
+  gap that could not be written is lost and its budget is released
+  (#2211).
+- An unreconciled gap holds the day budgets of the whole month, not
+  only the days it covers (#2173).
+- Past the 1 MiB event bound, part of the usage record the gateway was
+  reading can still reach the caller (#2206).
+
+### Written limits
+
+Unchanged since rc.1: five Incus write bounds are not measured on a
+real host, and the end of support for tehas-factory 1.4.x and
+tehas-obeya 0.6.x is 30 days after the finals.
+
 ## v2.0.0-rc.2 (2026-12-02)
 
 The second 2.0 release candidate: for a test host, not for production.
