@@ -524,14 +524,17 @@ impl Draw<'_> {
             FORMAT_DATE => {
                 let given = args?;
                 let at = self.moment(scope, given.get("value")?)?;
-                match given.get("style").and_then(Json::as_str).unwrap_or("date") {
-                    "date" => Some(self.date_words(at).0),
-                    "time" => Some(self.date_words(at).1),
-                    "dateTime" => {
+                // No style says the day: the read keeps its shape, so
+                // a missing style is a word and a wrong one is none.
+                let style = given.get("style").and_then(Json::as_str);
+                match style {
+                    None | Some("date") => Some(self.date_words(at).0),
+                    Some("time") => Some(self.date_words(at).1),
+                    Some("dateTime") => {
                         let (date, time) = self.date_words(at);
                         Some(format!("{date} {time}"))
                     }
-                    _ => None,
+                    Some(_) => None,
                 }
             }
             FORMAT_NUMBER => {
