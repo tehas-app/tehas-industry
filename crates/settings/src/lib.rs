@@ -3475,28 +3475,58 @@ fn is_credential_char(c: char) -> bool {
 
 /// Whether `word`, written after an `@`, a `:` or a `/` that follows an
 /// expansion, is a part of an address: a host name, a port or a path word.
-/// Those are written in lower case, and a long mix of letters and digits
-/// in one is a host's only with a dot (`db1.example`). Anything else is a
-/// word of the file, glued to the expansion.
+/// Those are written in lower case, and a long run of letters and digits
+/// mixed in one is a host's only with a dot (`db1.example`); a short run
+/// between `-` or `_` (`redis-01`) is an address's. Anything else is a word
+/// of the file, glued to the expansion.
 fn is_address_part(word: &str) -> bool {
-    let digit = word.bytes().any(|b| b.is_ascii_digit());
-    let letter = word.bytes().any(|b| b.is_ascii_alphabetic());
     !word.bytes().any(|b| b.is_ascii_uppercase())
-        && (word.len() < ADDRESS_MIXED_MIN || !digit || !letter || word.contains('.'))
+        && (word.contains('.')
+            || !word
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(is_long_mix))
 }
 
-/// How long a word of letters and digits after an expansion's `@`, `:` or
+/// Whether `run`, letters and digits only, mixes the two and is long enough
+/// to read as a password rather than a path word (`v1`).
+fn is_long_mix(run: &str) -> bool {
+    run.len() >= ADDRESS_MIXED_MIN
+        && run.bytes().any(|b| b.is_ascii_digit())
+        && run.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+/// How long a run of letters and digits after an expansion's `@`, `:` or
 /// `/` is before it reads as a password rather than a path word (`v1`).
 const ADDRESS_MIXED_MIN: usize = 6;
+
+/// Whether the `@` at `at` in `text` ends a URL's userinfo: a `scheme://`
+/// stands before it, and nothing between them ends the userinfo first (a
+/// `/`, `?`, `#` or `@`, a space or a quote). What follows that `@` is the
+/// URL's host, port and path, by its grammar, and no word of the file.
+fn ends_userinfo(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    let Some(sep) = before.rfind("://") else {
+        return false;
+    };
+    let scheme = before[..sep]
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+        .next()
+        .unwrap_or_default();
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !before[sep + 3..].contains(|c: char| {
+            c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '"' | '\'' | '`')
+        })
+}
 
 /// Where the span of `text` that redact ends at `end` stops for
 /// [`is_expansion`]: past the `}` of an expansion redact cut, then on
 /// through the characters a credential word holds, stepping over each
 /// closed `$NAME` or `${NAME}` in the run, and over each `@`, `:` or `/`
 /// with a word after it up to the last such word that is no
-/// [`is_address_part`]. So a word written straight after an expansion, or
-/// after two, counts, and so does `@MadeUpPassw0rd`, while a URL's `@host`,
-/// `:5432` or `/path` and a closing quote do not.
+/// [`is_address_part`], stopping at an `@` that [`ends_userinfo`]. So a
+/// word written straight after an expansion, or after two, counts, and so
+/// does `@MadeUpPassw0rd`, while a URL's `@host`, `:5432` or `/path`, all
+/// that follows its userinfo, and a closing quote do not.
 fn span_end(text: &str, start: usize, end: usize) -> usize {
     let mut end = end;
     let span = &text[start..end];
@@ -3514,6 +3544,9 @@ fn span_end(text: &str, start: usize, end: usize) -> usize {
         let mut at = end;
         let mut glued = None;
         while let Some(rest) = text[at..].strip_prefix(['@', ':', '/']) {
+            if text[at..].starts_with('@') && ends_userinfo(text, at) {
+                break;
+            }
             let from = text.len() - rest.len();
             at = rest
                 .find(|c: char| !is_credential_char(c))
@@ -3709,17 +3742,23 @@ impl<'de> serde::de::Visitor<'de> for WrittenVisitor {
 
 /// The problems of the values in `text`, the file `file` of the settings
 /// repository, that look like a secret. TOML that does not parse has none
-/// here: its own reader says why, masked ([`parse_error`]). JSON that does
-/// not parse is a problem here, as industry's own `models.json` has no
-/// other reader without a `[gateway]`.
+/// here: its own reader says why, masked ([`parse_error`]); TOML that parses
+/// but cannot be walked is a problem here, so the check never skips it.
+/// JSON that does not parse is a problem here, as industry's own
+/// `models.json` has no other reader without a `[gateway]`.
 fn secret_values(file: &str, text: &str, kind: Kind) -> Vec<String> {
     let mut found = Vec::new();
     let tree = match kind {
-        Kind::Toml => text
-            .parse::<toml::Table>()
-            .ok()
-            .and_then(|t| serde_json::to_value(t).ok())
-            .and_then(|v| Written::deserialize(&v).ok()),
+        Kind::Toml => match text.parse::<toml::Table>() {
+            Ok(table) => match serde_json::to_value(table)
+                .map_err(|e| e.to_string())
+                .and_then(|v| Written::deserialize(&v).map_err(|e| e.to_string()))
+            {
+                Ok(tree) => Some(tree),
+                Err(e) => return vec![parse_error(file, e)],
+            },
+            Err(_) => None,
+        },
         Kind::Json => match serde_json::from_str::<Written>(text) {
             Ok(tree) => Some(tree),
             Err(e) => return vec![parse_error(file, e)],

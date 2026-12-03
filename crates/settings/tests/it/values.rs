@@ -541,8 +541,14 @@ fn a_long_mix_of_letters_and_digits_glued_after_an_expansion_counts() {
     // In lower case, a run of six or more letters and digits mixed, in a
     // word without a dot, is the file's own.
     for (line, secret) in [
-        ("NOTE=\"--password ${TEHAS_X}:madeuppassw0rd\"", "madeuppassw0rd"),
-        ("NOTE=\"--password ${TEHAS_X}/made-uppassw0rd\"", "uppassw0rd"),
+        (
+            "NOTE=\"--password ${TEHAS_X}:madeuppassw0rd\"",
+            "madeuppassw0rd",
+        ),
+        (
+            "NOTE=\"--password ${TEHAS_X}/made-uppassw0rd\"",
+            "uppassw0rd",
+        ),
         ("NOTE=\"--password ${TEHAS_X}@xk3j9q2m\"", "xk3j9q2m"),
     ] {
         refused_at(line, "NOTE", secret);
