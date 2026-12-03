@@ -7,7 +7,7 @@ use crate::fake;
 use tehas_ports::{Actor, Outcome, PersonKey, Scope, Secret, Unread};
 
 use super::super::bridge::{Pass, blocking};
-use super::super::replay::{Hook, Player, Recorder, Recording, SCRUBBED, scrub};
+use super::super::replay::{Hook, Player, Recorder, Recording, SCRUBBED, scrub, scrub_shapes};
 use super::super::site::{GitHub, Options};
 use super::super::tokens::Tokens;
 use super::{C, REPO, app, keyring, rig};
@@ -167,6 +167,71 @@ fn github_tokens_are_scrubbed_by_redacts_prefixes_with_any_length() {
             assert!(!kept.contains(&sample.value), "{kept}");
             assert!(kept.contains(SCRUBBED), "{kept}");
         }
+    }
+}
+
+/// From G10 A4 (#2012) a recording takes redact's finder too: after
+/// replay's own rules, every sample of every shape loses its value and
+/// keeps the sentinel, and nothing redact can find stands in what was
+/// scrubbed.
+#[test]
+fn the_whole_corpus_scrubs_through_a_recording() {
+    for sample in redact::secret_samples() {
+        let kept = scrub(&sample.text, &[]);
+        assert!(!kept.contains(&sample.value), "{:?}: {kept}", sample.shape);
+        assert!(kept.contains(SCRUBBED), "{:?}: {kept}", sample.shape);
+        assert!(
+            redact::find(&kept).is_empty(),
+            "{:?} still holds a shape redact finds: {kept}",
+            sample.shape
+        );
+    }
+}
+
+/// The plain lines of the same corpus are no secrets: the redact pass
+/// touches none of them. (Replay's own rules stay stricter than redact
+/// where they always were, and their own test holds that.)
+#[test]
+fn plain_lines_survive_the_redact_pass() {
+    for line in redact::plain_lines() {
+        assert!(redact::find(&line).is_empty(), "{line}");
+        assert_eq!(scrub_shapes(&line), line, "the redact pass took a plain line");
+    }
+}
+
+/// The names the issue lists, each alone in a body: none survives on
+/// its own into a recording.
+#[test]
+fn every_shape_the_issue_names_scrubs_to_the_sentinel() {
+    let values = [
+        "sk-MadeUp0ModelKey01234567",
+        "glpat-MadeUp0Gitlab0Tok1",
+        "xoxb-MadeUp0Slack0Bot0",
+        "xoxp-MadeUp0Slack0User0",
+        "AKIAMadeUp0Aws0Key01",
+        "-----BEGIN PRIVATE KEY-----\nTWFkZVVwMHByaXZhdGUwa2V5bWFkZXVwMA==\n-----END PRIVATE KEY-----",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJNYWRlVXAifQ.MadeUp0Signature01",
+        "https://user:Passw0rdMadeUp@objects.example/file",
+    ];
+    for value in values {
+        let body = format!(r#"{{"note": "here it is: {value}"}}"#);
+        let kept = scrub(&body, &[]);
+        assert!(!kept.contains(value), "the value survived: {kept}");
+        assert!(kept.contains(SCRUBBED), "no sentinel: {kept}");
+    }
+    // Bearer and Authorization values, and the keys that name a secret
+    // though replay's five do not.
+    let named = [
+        ("Authorization: Bearer MadeUp0Tok3nValue01", "MadeUp0Tok3nValue01"),
+        ("Authorization: Basic TUFERVVQMHZhbHVlMDE=", "TUFERVVQMHZhbHVlMDE="),
+        (r#"{"pem": "MadeUp0Key0Material"}"#, "MadeUp0Key0Material"),
+        (r#"{"key": "Ab12Cd34Ef56MadeUp"}"#, "Ab12Cd34Ef56MadeUp"),
+        (r#"{"webhook_secret": "Wh07Secr3tMadeUp01"}"#, "Wh07Secr3tMadeUp01"),
+    ];
+    for (text, value) in named {
+        let kept = scrub(text, &[]);
+        assert!(!kept.contains(value), "{text}: {kept}");
+        assert!(kept.contains(SCRUBBED), "{text}: {kept}");
     }
 }
 
