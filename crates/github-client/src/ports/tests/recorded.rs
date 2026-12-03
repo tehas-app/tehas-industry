@@ -302,7 +302,11 @@ fn the_committed_recordings_read_as_the_scrub_keeps_them() {
                 texts.push(body.clone());
             }
             for t in &texts {
-                assert_eq!(scrub(t, &[]), *t, "a committed text drifted from the scrub's shape");
+                assert_eq!(
+                    scrub(t, &[]),
+                    *t,
+                    "a committed text drifted from the scrub's shape"
+                );
             }
         }
     }

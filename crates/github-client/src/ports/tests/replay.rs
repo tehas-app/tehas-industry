@@ -369,8 +369,15 @@ fn the_link_keeps_the_query_the_location_answer_cuts() {
     assert_eq!(
         headers,
         &vec![
-            ("link".to_owned(), "<https://objects.example/download?token=<scrubbed>&page=2>; rel=\"next\"".to_owned()),
-            ("location".to_owned(), "https://objects.example/download?<scrubbed>".to_owned()),
+            (
+                "link".to_owned(),
+                "<https://objects.example/download?token=<scrubbed>&page=2>; rel=\"next\""
+                    .to_owned()
+            ),
+            (
+                "location".to_owned(),
+                "https://objects.example/download?<scrubbed>".to_owned()
+            ),
         ]
     );
 }
@@ -387,7 +394,9 @@ fn a_link_value_survives_a_second_scrub() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "link",
-        HeaderValue::from_static("<https://user:ghs_a@api.github.com/x?token=gho_b&page=2>; rel=\"next\", <plain part>"),
+        HeaderValue::from_static(
+            "<https://user:ghs_a@api.github.com/x?token=gho_b&page=2>; rel=\"next\", <plain part>",
+        ),
     );
     recorder.record(
         &Ask::new(Method::GET, super::REPO_PATH),
@@ -405,7 +414,11 @@ fn a_link_value_survives_a_second_scrub() {
         panic!("no answer");
     };
     let (_, kept) = &headers[0];
-    assert_eq!(&scrub(kept, &[]), kept, "a kept link value moved under a second scrub");
+    assert_eq!(
+        &scrub(kept, &[]),
+        kept,
+        "a kept link value moved under a second scrub"
+    );
 }
 
 /// The dispatch by name: the two URL headers take the shared cuts, and
@@ -418,13 +431,22 @@ fn kept_headers_treats_the_two_url_headers_by_name() {
     use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
     let recorder = Recorder::new();
     let mut headers = HeaderMap::new();
-    headers.insert("location", HeaderValue::from_static("https://api.github.com/repositories/42"));
+    headers.insert(
+        "location",
+        HeaderValue::from_static("https://api.github.com/repositories/42"),
+    );
     headers.insert(
         "link",
         HeaderValue::from_static("<https://api.github.com/x?b=2>; rel=\"next\""),
     );
-    headers.insert("content-type", HeaderValue::from_static("application/json; charset=utf-8"));
-    headers.insert("etag", HeaderValue::from_static("0123456789abcdef0123456789abcdef"));
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    headers.insert(
+        "etag",
+        HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
+    );
     headers.insert("retry-after", HeaderValue::from_static("1"));
     headers.insert("x-ratelimit-remaining", HeaderValue::from_static("99"));
     recorder.record(
@@ -445,10 +467,22 @@ fn kept_headers_treats_the_two_url_headers_by_name() {
     assert_eq!(
         headers,
         &vec![
-            ("content-type".to_owned(), "application/json; charset=utf-8".to_owned()),
-            ("etag".to_owned(), "0123456789abcdef0123456789abcdef".to_owned()),
-            ("link".to_owned(), "<https://api.github.com/x?b=2>; rel=\"next\"".to_owned()),
-            ("location".to_owned(), "https://api.github.com/repositories/42".to_owned()),
+            (
+                "content-type".to_owned(),
+                "application/json; charset=utf-8".to_owned()
+            ),
+            (
+                "etag".to_owned(),
+                "0123456789abcdef0123456789abcdef".to_owned()
+            ),
+            (
+                "link".to_owned(),
+                "<https://api.github.com/x?b=2>; rel=\"next\"".to_owned()
+            ),
+            (
+                "location".to_owned(),
+                "https://api.github.com/repositories/42".to_owned()
+            ),
             ("retry-after".to_owned(), "1".to_owned()),
             ("x-ratelimit-remaining".to_owned(), "99".to_owned()),
         ]
@@ -468,7 +502,9 @@ fn a_pagination_link_round_trip_matches_its_recorded_follow_up() {
     let mut headers = HeaderMap::new();
     headers.insert(
         "link",
-        HeaderValue::from_static("<https://api.github.com/repos/acme/web/issues?state=open&page=2>; rel=\"next\""),
+        HeaderValue::from_static(
+            "<https://api.github.com/repos/acme/web/issues?state=open&page=2>; rel=\"next\"",
+        ),
     );
     recorder.record(
         &first,
@@ -491,7 +527,12 @@ fn a_pagination_link_round_trip_matches_its_recorded_follow_up() {
     let answer = player.answer(&first).expect("the first page plays");
     // The follow-up as next_page takes it: the kept link's next URL, the
     // API root cut away, handed to the request kept_path matches.
-    let link = answer.headers.get("link").expect("the kept link").to_str().unwrap();
+    let link = answer
+        .headers
+        .get("link")
+        .expect("the kept link")
+        .to_str()
+        .unwrap();
     let url = link
         .split(',')
         .find_map(|part| {
