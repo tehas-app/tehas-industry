@@ -6,10 +6,10 @@ use std::time::Duration;
 use redact::{Known, REMOVED};
 use testing::{TestDir, write_exe};
 use tokio::sync::{broadcast, mpsc};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::{HELD_LABEL, Input, Schedule, UNANSWERED_PROMPT};
-use workshop_sessions::session::{Keep, KeptEnv, Passed, Session, Spec, pi_args};
-use workshop_sessions::shift::{self, NO_HANDOVER, NOTHING_TO_HAND_OVER, Shift};
+use workshop_sessions::{
+    HELD_LABEL, Input, Keep, KeptEnv, Kind, Line, NO_HANDOVER, NOTHING_TO_HAND_OVER, Passed,
+    Schedule, Session, Shift, Spec, UNANSWERED_PROMPT, pi_args,
+};
 
 use super::support::{FACTORY, Kept, REPLY, dir, fake_pi, line, long_shift};
 
@@ -130,7 +130,7 @@ fn start_keeping(program: PathBuf, seed: &[Line], scrub: Known, shift: Shift) ->
 /// A session started over the liveness file `beat` an earlier process left.
 fn start_over(beat: &serde_json::Value) -> Running {
     let dir = dir();
-    let path = workshop_sessions::session::beat_path(&dir.path().join("state"), FACTORY);
+    let path = workshop_sessions::beat_path(&dir.path().join("state"), FACTORY);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, beat.to_string()).unwrap();
     start_in(dir, fake_pi(), &[], Known::default(), long_shift())
@@ -378,7 +378,7 @@ async fn a_senders_message_reaches_pi_framed_as_a_program_not_the_administrator(
         "{records}"
     );
     assert!(
-        !records.contains(workshop_sessions::pacer::HELD_LABEL),
+        !records.contains(workshop_sessions::HELD_LABEL),
         "{records}"
     );
 }
@@ -790,12 +790,12 @@ async fn a_stored_message_reaches_the_next_pi_once_and_never_a_third() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restarted_pi_gets_the_system_prompt_even_when_it_was_removed() {
     let r = start();
-    assert_eq!(r.file("system-1").await, workshop_sessions::session::SYSTEM);
+    assert_eq!(r.file("system-1").await, workshop_sessions::SYSTEM);
     std::fs::remove_file(r.state().join("system.md")).unwrap();
     r.session.input(Input::Admin("die".into()));
     // pi takes a missing file's path as the prompt text, so a pi must never
     // start without it.
-    assert_eq!(r.file("system-2").await, workshop_sessions::session::SYSTEM);
+    assert_eq!(r.file("system-2").await, workshop_sessions::SYSTEM);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -844,7 +844,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
         }
         assert_eq!(
             text,
-            workshop_sessions::session::SYSTEM,
+            workshop_sessions::SYSTEM,
             "{}",
             path.display()
         );
@@ -1120,7 +1120,7 @@ async fn a_known_secret_in_a_handover_stays_out_of_the_shift_record_and_the_next
 #[tokio::test(flavor = "multi_thread")]
 async fn a_known_secret_the_handovers_limit_would_cut_is_still_found() {
     let start = &KEY[..8];
-    let r = handover_of_the_key(shift::HANDOVER_MAX - start.len()).await;
+    let r = handover_of_the_key(workshop_sessions::HANDOVER_MAX - start.len()).await;
     let record = r.shifts_file();
     assert!(!record.contains(start), "{record}");
     let first = r.new_agent_first().await;
@@ -1823,7 +1823,7 @@ impl Running {
         what: &str,
         done: impl Fn(&serde_json::Value) -> bool,
     ) -> serde_json::Value {
-        let path = workshop_sessions::session::beat_path(&self.state(), FACTORY);
+        let path = workshop_sessions::beat_path(&self.state(), FACTORY);
         let mut last = serde_json::Value::Null;
         for _ in 0..200 {
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -1941,7 +1941,7 @@ async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
     let holds = p.holds.expect("the holds were counted");
     assert_eq!(
         Some(holds.day.clone()),
-        workshop_sessions::session::day(p.at)
+        workshop_sessions::day(p.at)
     );
     assert!(holds.count >= 1, "{holds:?}");
     assert_eq!(

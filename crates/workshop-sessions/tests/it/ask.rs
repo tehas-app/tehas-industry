@@ -6,7 +6,7 @@
 //! verb, because the shape this file reads back is the shape that verb
 //! prints, and a test of both against a fixture only agrees with itself.
 
-use workshop_sessions::ask::{
+use workshop_sessions::{
     Ask, OPTIONS_MAX, ROWS_MAX, TEXT_MAX, deck, link, open_row, options, parse_row, waited_seconds,
 };
 

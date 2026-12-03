@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 use wire::View;
 use workshop::liveness_panel::panel;
-use workshop_sessions::session::Beat;
+use workshop_sessions::{Beat, carried};
 use workshop_sync::liveness::due;
 
 const T: i64 = 1_763_000_000;
@@ -122,7 +122,6 @@ fn each_change_after_the_mark_goes_to_the_chat_it_is_about() {
 
 #[test]
 fn a_restart_carries_the_last_pass_the_wait_and_a_start_with_no_pass() {
-    use workshop_sessions::session::carried;
     let fresh = Beat {
         started: T,
         pass: None,

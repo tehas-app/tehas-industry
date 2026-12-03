@@ -3,8 +3,7 @@
 use queue::{Item, State};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Sink};
 
 /// The factory most tests run.
 pub const FACTORY: &str = "acme-web";

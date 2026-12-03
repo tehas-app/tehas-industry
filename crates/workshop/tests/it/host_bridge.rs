@@ -19,7 +19,7 @@ use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
 use workshop_sync::store::Store;
 
 use crate::support::{FACTORY, Quiet, seconds};

@@ -17,9 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::assets::{KIT_JS, MILESTONES_JS};
 use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::{Keep, Sink};
+use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 use workshop_sync::store::Store;
 
 use crate::support::{
@@ -352,7 +350,7 @@ fn feed(s: &Server, text: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let mut held = s.store.waits(FACTORY).unwrap();
-    held.record(workshop_sessions::ask::waits_of(text, at));
+    held.record(workshop_sessions::waits_of(text, at));
     s.store.set_waits(FACTORY, &held).unwrap();
 }
 

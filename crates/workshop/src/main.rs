@@ -23,11 +23,10 @@ use workshop::config::{self, FactoryConfig};
 use workshop::record;
 use workshop::web::{self, App};
 use workshop_auth as auth;
-use workshop_sessions::relay::{self, Relay};
-use workshop_sessions::scratch;
-use workshop_sessions::session::{self, Passed, Reach, Session, Sink, Spec};
-use workshop_sessions::shell::{self as pi_shell, PiShell};
-use workshop_sessions::shift::{self, Shift};
+use workshop_sessions::PiShell;
+use workshop_sessions::Relay;
+use workshop_sessions::Shift;
+use workshop_sessions::{Passed, Reach, Session, Sink, Spec};
 use workshop_sync::board::Known;
 use workshop_sync::store::Store;
 use workshop_sync::watch::{self, Gate, Watched};
@@ -238,7 +237,7 @@ async fn main() -> ExitCode {
         Command::Queue { factory, m } => queue_command(&factory, m).await,
         Command::Serve(s) => serve(s).await,
         Command::Relay(r) => relay_command(r).await,
-        Command::Shell(c) => ExitCode::from(workshop_sessions::shell::run(&c)),
+        Command::Shell(c) => ExitCode::from(workshop_sessions::run(&c)),
     }
 }
 
@@ -254,8 +253,8 @@ fn relay_url(url: &str) -> bool {
 }
 
 async fn relay_command(a: RelayArgs) -> ExitCode {
-    let checked = relay::listen_addr(&a.listen).and_then(|at| {
-        let key = relay::key(&a.key_file)?;
+    let checked = workshop_sessions::listen_addr(&a.listen).and_then(|at| {
+        let key = workshop_sessions::key(&a.key_file)?;
         Ok((at, Relay::new(&a.gateway, &key)?))
     });
     let (at, relay) = match checked {
@@ -597,7 +596,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     // workshop that cannot name itself runs no pi without that bound.
     let shell = match std::env::current_exe() {
         Ok(program) => Some(PiShell {
-            settings: session::pi_settings(&pi_home),
+            settings: workshop_sessions::pi_settings(&pi_home),
             program,
         }),
         Err(e) => {
@@ -678,20 +677,23 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 lanes,
             },
         );
-        let mut env = session::pi_env(name, &reach);
+        let mut env = workshop_sessions::pi_env(name, &reach);
         env.push((LISTEN_ENV.to_owned(), listen.clone()));
         env.push((
             "MW_CHAT_DB".to_owned(),
             s.state.join("chat.db").display().to_string(),
         ));
-        env.push((pi_shell::BOUND_ENV.to_owned(), command_timeout.to_string()));
+        env.push((
+            workshop_sessions::BOUND_ENV.to_owned(),
+            command_timeout.to_string(),
+        ));
         let spec = Spec {
             factory: name.clone(),
             program: s.pi.clone(),
-            args: session::pi_args(&s.state, &workshop.model),
+            args: workshop_sessions::pi_args(&s.state, &workshop.model),
             env,
             state: s.state.clone(),
-            skills: session::skills_dir(&pi_home),
+            skills: workshop_sessions::skills_dir(&pi_home),
             scrub: scrub.clone(),
             passed: Some(passed_tx.clone()),
             shell: shell.clone(),
@@ -716,7 +718,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         id: app_id,
         pem: pem.unwrap_or_default(),
     };
-    let shift = shift::millwright(workshop.shift_hours, workshop.shift_context_tokens);
+    let shift = workshop_sessions::millwright(workshop.shift_hours, workshop.shift_context_tokens);
     let web_flow = WebFlow {
         client_id: client_id.unwrap_or_default(),
         client_secret: redact::Secret::new(client_secret.unwrap_or_default()),
@@ -773,7 +775,7 @@ async fn serve(s: Serve) -> ExitCode {
     // No pi runs yet, so scratch of a factory no longer here is no one's.
     // Each session empties its own as it starts.
     let live: Vec<String> = r.factories.iter().map(|f| f.spec.factory.clone()).collect();
-    for removed in scratch::clear_stale(&scratch::root(&s.state), &live) {
+    for removed in workshop_sessions::clear_stale(&workshop_sessions::root(&s.state), &live) {
         match removed {
             Ok(p) => eprintln!("industry-workshop: removed stale scratch {}", p.display()),
             Err(e) => eprintln!("industry-workshop: stale scratch: {e}"),
@@ -888,7 +890,7 @@ async fn serve(s: Serve) -> ExitCode {
     let mut sessions = Vec::new();
     let mut machines = BTreeMap::new();
     // What pi gets of this process's environment, read once, here.
-    let kept_env = session::KeptEnv::read(|k| std::env::var(k).ok());
+    let kept_env = workshop_sessions::KeptEnv::read(|k| std::env::var(k).ok());
     let of = r.factories.len();
     for (index, ready) in r.factories.into_iter().enumerate() {
         let ReadyFactory {
@@ -904,7 +906,7 @@ async fn serve(s: Serve) -> ExitCode {
         // The App's own touches do not keep a ticket from going stale, and
         // the factory's bot is the same app unless it has one of its own,
         // whose touches do not either.
-        spec.env.extend(session::app_logins(
+        spec.env.extend(workshop_sessions::app_logins(
             &login,
             own_login.as_deref().unwrap_or(&login),
         ));
@@ -1191,8 +1193,8 @@ async fn serve(s: Serve) -> ExitCode {
     tokio::spawn(watch::keep_live(Arc::clone(&app), gate.clone()));
     tokio::spawn(watch::keep_scratch(
         Arc::clone(&app),
-        PathBuf::from(scratch::MEMORY_TMP),
-        scratch::root(&s.state),
+        PathBuf::from(workshop_sessions::MEMORY_TMP),
+        workshop_sessions::root(&s.state),
     ));
     // The gate answers for one factory's settings, so the landing page's
     // token use is read of the first of [workshop] factories: the verb names

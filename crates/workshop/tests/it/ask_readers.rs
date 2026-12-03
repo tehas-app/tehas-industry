@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use workshop_sessions::ask::parse_waits;
+use workshop_sessions::parse_waits;
 
 #[derive(serde::Deserialize, Debug, PartialEq)]
 struct Row {
