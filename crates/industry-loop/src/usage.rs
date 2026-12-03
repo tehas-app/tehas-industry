@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use gateway::records::{Key, Record, Span, Tokens, Total, span_at};
+use gateway::records::{Gap, Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
 pub use wire::{
     Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, SecondsRow,
@@ -290,6 +290,9 @@ pub const UNKNOWN_REQUEST_TOKENS: u64 = 32_768;
 pub struct Spending {
     /// The tokens counted, and the requests whose usage did not read.
     days: BTreeMap<(bool, String, String), (u64, u64)>,
+    /// Tokens of reconciled gaps by day, spent by every factory and every
+    /// pool: a lost record names no one, so each budget counts them.
+    every: BTreeMap<String, u64>,
 }
 
 impl Spending {
@@ -308,12 +311,32 @@ impl Spending {
     }
 
     fn counted(&self, name: &str, as_pool: bool, at: &str) -> (u64, u64) {
+        let every = self
+            .every
+            .iter()
+            .filter(|(day, _)| stamp_in_span(day, at))
+            .fold(0u64, |t, (_, tokens)| t.saturating_add(*tokens));
         self.days
             .iter()
             .filter(|((pool, n, day), _)| *pool == as_pool && n == name && stamp_in_span(day, at))
-            .fold((0, 0), |(t, u), (_, (tokens, unknown))| {
+            .fold((every, 0), |(t, u), (_, (tokens, unknown))| {
                 (t.saturating_add(*tokens), u.saturating_add(*unknown))
             })
+    }
+
+    /// The tokens a person reconciled `gaps` with, each gap that overlaps
+    /// the period from `start` on the day it began, or on `start`'s day
+    /// when it began before.
+    pub(crate) fn add_reconciled(&mut self, gaps: Vec<(Gap, u64)>, start: DateTime<Utc>) {
+        for (gap, tokens) in gaps {
+            if !overlaps(&gap, start) {
+                continue;
+            }
+            let from = DateTime::parse_from_rfc3339(&gap.from)
+                .map_or(start, |f| f.with_timezone(&Utc).max(start));
+            let spent = self.every.entry(day(&from)).or_default();
+            *spent = spent.saturating_add(tokens);
+        }
     }
 
     /// `tokens` spent by `name` on `day`, and `unknown` requests whose usage
@@ -654,6 +677,17 @@ struct FileRecords {
     held: u64,
     #[serde(default)]
     lost: u64,
+    /// The gaps not yet reconciled. Default, as `seconds`.
+    #[serde(default)]
+    gaps: Vec<Gap>,
+}
+
+/// Whether `gap` reaches into the period from `start`. One whose end does
+/// not read is doubt, and reaches it.
+fn overlaps(gap: &Gap, start: DateTime<Utc>) -> bool {
+    gap.to.as_deref().is_none_or(|to| {
+        DateTime::parse_from_rfc3339(to).map_or(true, |to| to.with_timezone(&Utc) >= start)
+    })
 }
 
 /// Whether the gateway's records can be trusted for a budget, by `live.json`
@@ -665,10 +699,59 @@ struct FileRecords {
 /// records say is not all that was spent (issue #1257). No `live.json` at all
 /// is a gateway that has not written one, or one older than the file, and
 /// says nothing either way.
-pub fn records_trusted(text: Option<&str>, path: &Path, now: DateTime<Utc>) -> Result<(), String> {
-    let Some(text) = text else {
-        return Ok(());
-    };
+///
+/// A gap in the records waiting to be reconciled, from `gaps` as
+/// `gaps.jsonl` holds them or from `live.json`, that reaches into the
+/// period from `from` holds it too, until a person reconciles the gap
+/// (`industry usage reconcile`, issue #2170). One wholly before `from` does
+/// not.
+pub fn records_trusted(
+    text: Option<&str>,
+    path: &Path,
+    gaps: &[Gap],
+    from: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let mut gaps = gaps.to_vec();
+    if let Some(text) = text {
+        for g in live_gaps(text, path, now)? {
+            if !gaps.iter().any(|h| h.from == g.from && h.to == g.to) {
+                gaps.push(g);
+            }
+        }
+    }
+    let held: Vec<String> = gaps
+        .iter()
+        .filter(|g| overlaps(g, from))
+        .map(|g| {
+            let lost = match (g.stopped, g.lost) {
+                (true, 0) => "those held when the gateway stopped".to_owned(),
+                (true, n) => format!("{n} and those held when the gateway stopped"),
+                (false, n) => n.to_string(),
+            };
+            format!(
+                "records lost from {} to {} ({lost})",
+                g.from,
+                g.to.as_deref().unwrap_or("now")
+            )
+        })
+        .collect();
+    match held.len() {
+        0 => Ok(()),
+        1 => Err(format!(
+            "{}: the budget is held until the gap is reconciled",
+            held[0]
+        )),
+        _ => Err(format!(
+            "{}: the budget is held until the gaps are reconciled",
+            held.join("; ")
+        )),
+    }
+}
+
+/// The gaps `live.json`'s `text` names, once it says the records can be
+/// trusted otherwise.
+fn live_gaps(text: &str, path: &Path, now: DateTime<Utc>) -> Result<Vec<Gap>, String> {
     let file =
         serde_json::from_str::<LiveFile>(text).map_err(|e| format!("{}: {e}", path.display()))?;
     let age = (now - file.at).num_seconds();
@@ -679,18 +762,18 @@ pub fn records_trusted(text: Option<&str>, path: &Path, now: DateTime<Utc>) -> R
             path.display()
         ));
     }
-    match file.records {
-        Some(FileRecords {
-            failing: Some(failing),
-            since,
-            held,
-            lost,
-        }) => Err(format!(
-            "the gateway cannot write its records since {}: {failing}; {held} held and {lost} lost",
-            since.as_deref().unwrap_or("an unknown time")
-        )),
-        _ => Ok(()),
+    let Some(records) = file.records else {
+        return Ok(Vec::new());
+    };
+    if let Some(failing) = records.failing {
+        return Err(format!(
+            "the gateway cannot write its records since {}: {failing}; {} held and {} lost",
+            records.since.as_deref().unwrap_or("an unknown time"),
+            records.held,
+            records.lost
+        ));
     }
+    Ok(records.gaps)
 }
 
 #[derive(Deserialize)]

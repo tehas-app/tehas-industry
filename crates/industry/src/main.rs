@@ -49,6 +49,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
        industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
                 --state DIR
+       industry usage reconcile --from TIME --tokens N --repo DIR --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits. A factory whose own
@@ -302,6 +303,31 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   exit 78 before anything is written; a module sent before
                   and unchanged since exits 3; a <backlog#> that is not a
                   positive integer exits 64
+  usage reconcile a person's account of a gap in the gateway's records:
+                  records it lost when it could not write them, or held
+                  when it stopped, from the time its failure began (--from,
+                  as the loop names it, RFC 3339) to when it wrote again.
+                  A gap that reaches into this month holds every budget,
+                  the day budgets too, until it is reconciled. Appends to
+                  gaps.jsonl beside the records the tokens the lost
+                  requests cost (--tokens, a count of 0 or more), who ran
+                  it (INDUSTRY_BY, then SUDO_USER, then USER) and when,
+                  with the file locked from its read to its append. They
+                  count against every factory's and pool's budget on the
+                  day the gap began, or the month's first day for a gap
+                  that began before the month, as a lost record names no
+                  one. Of two gaps that begin in the same second, the
+                  oldest still waiting is reconciled. --state is the
+                  loop's, and the records are found as the loop finds them.
+                  Nothing is written unless it exits 0. It exits
+                  78 for malformed settings, or settings that name no
+                  records file the loop reads;
+                  64 for a --from that is not a time, --tokens that is
+                  not a count, or a --from that begins no closed gap
+                  waiting to be reconciled;
+                  75 for a gap still open: try again once it closes;
+                  1 for a gaps file that cannot be read or written, or
+                  whose lock (gaps.jsonl.lock) another held for over 2 s
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -428,6 +454,12 @@ enum Args {
         clone: PathBuf,
         state: Option<PathBuf>,
         json: bool,
+    },
+    UsageReconcile {
+        from: DateTime<Utc>,
+        tokens: u64,
+        repo: PathBuf,
+        state: PathBuf,
     },
     RemanufactureSent {
         name: String,
@@ -626,6 +658,27 @@ fn args() -> Option<Args> {
                     state,
                     json,
                 },
+            });
+        }
+        "usage" if it.next().as_deref() == Some("reconcile") => {
+            let (mut from, mut tokens, mut repo, mut state) = (None, None, None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--from" => {
+                        let at = DateTime::parse_from_rfc3339(&it.next()?).ok()?;
+                        from = Some(at.with_timezone(&Utc));
+                    }
+                    "--tokens" => tokens = Some(it.next()?.parse::<u64>().ok()?),
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::UsageReconcile {
+                from: from?,
+                tokens: tokens?,
+                repo: repo?,
+                state: state?,
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
@@ -878,6 +931,12 @@ async fn main() -> ExitCode {
             clone,
             state,
         } => remanufacture_sent(&name, &module, backlog, &repo, &clone, &state),
+        Args::UsageReconcile {
+            from,
+            tokens,
+            repo,
+            state,
+        } => usage_reconcile(from, tokens, &repo, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -1004,6 +1063,61 @@ fn remanufacture_sent(
             ExitCode::FAILURE
         }
     }
+}
+
+/// `industry usage reconcile`: 78 for the settings, 64 for a gap that is
+/// not one to reconcile, 75 for a gap still open, 1 for the gaps file
+/// failing.
+fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) -> ExitCode {
+    let s = match first_settings(repo) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let setting = s.gateway.as_ref().and_then(|g| g.records.as_deref());
+    let records = match usage::records_path(setting, Some(state))
+        .and_then(|r| industry_loop::usage_db::check_records(&r, Some(state)).map(|()| r))
+    {
+        Ok(records) => records,
+        Err(e) => {
+            log(&format!("usage reconcile: {e}"));
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let by = asked_by();
+    match gateway::records::reconcile(&records, from, tokens, &by, Utc::now()) {
+        Ok(gap) => {
+            println!(
+                "the gap from {} to {} ({} records lost) is reconciled: {tokens} tokens, by {by}",
+                gap.from,
+                gap.to.as_deref().unwrap_or("now"),
+                gap.lost
+            );
+            ExitCode::SUCCESS
+        }
+        Err(gateway::records::Refusal::NoGap(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_USAGE)
+        }
+        Err(gateway::records::Refusal::Open(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_BUSY)
+        }
+        Err(gateway::records::Refusal::Failed(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_FAILED)
+        }
+    }
+}
+
+/// Who asked, as the host command passes it through systemd-run, or as sudo
+/// or the login says.
+fn asked_by() -> String {
+    provision::who(
+        ["INDUSTRY_BY", "SUDO_USER", "USER"]
+            .iter()
+            .find_map(|v| std::env::var(v).ok())
+            .as_deref(),
+    )
 }
 
 /// Settings, or exit 78 as tehas does for missing or malformed ones: checked
@@ -1196,16 +1310,10 @@ async fn factory(
         project: project.clone(),
     };
     let runner = provision::create::OnProject::new(project);
-    // The note a drain or stop keeps: who asked, as the host command passes
-    // it through systemd-run, or as sudo or the login says.
+    // The note a drain or stop keeps: who asked.
     let hold = provision::Hold {
         since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        by: provision::who(
-            ["INDUSTRY_BY", "SUDO_USER", "USER"]
-                .iter()
-                .find_map(|v| std::env::var(v).ok())
-                .as_deref(),
-        ),
+        by: asked_by(),
         reason: reason.map(str::to_owned),
         stopped: false,
     };

@@ -819,8 +819,13 @@ const CATCH_UP_CALLS: usize = 64;
 /// gateway's user, so it can. Any doubt is an error, and the loop holds what
 /// has a budget: no records file, a line that did not read, a replaced file,
 /// totals still catching up, or a `live.json` beside them that says the
-/// gateway's records are not all it answered (`usage::records_trusted`). A line that did not read stays a doubt until
+/// gateway's records are not all it answered (`usage::records_trusted`), a
+/// gap in them not yet reconciled among them. A line that did not read stays a doubt until
 /// `usage.db` is deleted, as it was while the whole file was read each turn.
+/// The gaps are read from `gaps.jsonl` itself, as well as from `live.json`,
+/// and one that does not read is a doubt too. The tokens of the gaps a
+/// person reconciled count against every budget
+/// (`usage::Spending::add_reconciled`).
 pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> {
     if identity(records)?.is_none() {
         return Err(format!("{}: no such file", records.display()));
@@ -835,7 +840,21 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", live.display())),
     };
-    usage::records_trusted(text.as_deref(), &live, now)?;
+    let month = format!("{}-01", usage::month(&now));
+    let start = chrono::NaiveDate::parse_from_str(&month, "%Y-%m-%d")
+        .map_err(|e| format!("{month}: {e}"))?
+        .and_time(chrono::NaiveTime::MIN)
+        .and_utc();
+    // The gaps file is read here, not only through `live.json`: one that
+    // does not read holds the budgets as a gap would, until it reads.
+    let gaps = gateway::records::read_gaps(records)
+        .map_err(|e| format!("{e}: the budget is held until the gaps file reads"))?;
+    let waiting: Vec<gateway::records::Gap> = gaps
+        .iter()
+        .filter(|(_, tokens)| tokens.is_none())
+        .map(|(g, _)| g.clone())
+        .collect();
+    usage::records_trusted(text.as_deref(), &live, &waiting, start, now)?;
     let mut store = Store::open(&dir.join("usage.db"))?;
     let mut reading = store.catch_up(records, MAX_READ_BYTES, now)?;
     for _ in 1..CATCH_UP_CALLS {
@@ -861,7 +880,14 @@ pub fn spending(records: &Path, now: DateTime<Utc>) -> Result<Spending, String> 
             reading.behind_bytes
         ));
     }
-    store.spent_since(&format!("{}-01", usage::month(&now)))
+    let mut spending = store.spent_since(&month)?;
+    spending.add_reconciled(
+        gaps.into_iter()
+            .filter_map(|(g, tokens)| Some((g, tokens?)))
+            .collect(),
+        start,
+    );
+    Ok(spending)
 }
 
 /// The whole of `usage --json` at `now`, for the records file at `records`,
