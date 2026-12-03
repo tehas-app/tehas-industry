@@ -281,7 +281,10 @@ pub(crate) fn exchange_blocking(
 /// runtime of its own, so it may be called from inside another runtime too.
 /// Nothing is kept between calls, so a connection never outlives the runtime
 /// it was made on. None when no runtime could be made or `work` panicked.
-pub(crate) fn blocking<T: Send>(work: impl Future<Output = T> + Send) -> Option<T> {
+/// Public for `provision::downloads::fetch`, which must run its GET the
+/// same way: from a `#[tokio::main]` program, where building a runtime of
+/// one's own panics.
+pub fn blocking<T: Send>(work: impl Future<Output = T> + Send) -> Option<T> {
     std::thread::scope(|s| {
         s.spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
