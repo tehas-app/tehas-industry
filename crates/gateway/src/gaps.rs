@@ -232,17 +232,18 @@ fn lock_path(path: &Path) -> PathBuf {
 /// when `shared`. Held until it is dropped. With no `wait` it is tried once
 /// and nothing sleeps. It is opened read only and never made: only the
 /// gateway makes it, when it starts (`prepare_gaps`), so a reader run as
-/// another user, root among them, leaves none the gateway cannot open. A
-/// lock file missing is a failure.
-fn lock(path: &Path, shared: bool, wait: Duration) -> Result<File, String> {
+/// another user, root among them, leaves none the gateway cannot open.
+/// None when the lock file is not there: the gateway holds it from its
+/// start on, so an absent one is no writer's guard, and the file reads as
+/// it stands and is written in one sync without it, making nothing. A lock
+/// that is there and held by another is still a failure.
+fn lock(path: &Path, shared: bool, wait: Duration) -> Result<Option<File>, String> {
     let at = lock_path(path);
-    let file = File::open(&at).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => format!(
-            "{}: missing: the gateway makes it when it starts",
-            at.display()
-        ),
-        _ => format!("{}: {e}", at.display()),
-    })?;
+    let file = match File::open(&at) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
     let deadline = Instant::now() + wait;
     loop {
         let tried = if shared {
@@ -251,7 +252,7 @@ fn lock(path: &Path, shared: bool, wait: Duration) -> Result<File, String> {
             file.try_lock()
         };
         match tried {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(LOCK_TRY);
             }
@@ -362,7 +363,7 @@ pub fn reconcile(
         Ok(mut file) => {
             let held = lock(&path, false, LOCK_WAIT).map_err(Refusal::Failed)?;
             let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
-            (Some(file), book, Some(held))
+            (Some(file), book, held)
         }
         Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default(), None),
         Err(e) => return Err(failed(e)),
