@@ -2266,7 +2266,7 @@ impl App {
         };
         let key = req
             .headers()
-            .get("x-industry-obeya")
+            .get(ask::OBEYA_KEY_HEADER)
             .and_then(|v| v.to_str().ok());
         if !o.admits(key) {
             return unknown();

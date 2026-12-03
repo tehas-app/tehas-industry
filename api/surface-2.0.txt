@@ -1221,6 +1221,9 @@ section industry.toml [[developer]]
 section industry.toml [[pool.<name>.servers]]
 section industry.toml [[skills]]
 section industry.toml [alerts]
+section industry.toml [annex.<name>.limits]
+section industry.toml [annex.<name>.release]
+section industry.toml [annex.<name>]
 section industry.toml [archive]
 section industry.toml [disk]
 section industry.toml [fleet.<industry>]
@@ -1257,6 +1260,7 @@ setting factory.toml [release] files
 setting factory.toml [release] pattern
 setting factory.toml [release] roll
 setting factory.toml [remanufacture] depth
+setting factory.toml [workshop] annexes
 setting factory.toml [workshop] milestones
 setting factory.toml [workshop] obeya
 setting factory.toml [workshop] tickets
@@ -1280,6 +1284,12 @@ setting industry.toml [[skills]] ref
 setting industry.toml [[skills]] repo
 setting industry.toml [alerts] freeze_after
 setting industry.toml [alerts] pause_after
+setting industry.toml [annex.<name>.limits] messages_per_10_minutes
+setting industry.toml [annex.<name>.limits] tokens_per_person_per_day
+setting industry.toml [annex.<name>.release] key
+setting industry.toml [annex.<name>.release] tag
+setting industry.toml [annex.<name>] grants
+setting industry.toml [annex.<name>] url
 setting industry.toml [archive] dir
 setting industry.toml [disk] hold_above
 setting industry.toml [disk] hold_free_bytes
@@ -1336,6 +1346,7 @@ setting industry.toml [wizard] model
 setting industry.toml [wizard] pool
 setting industry.toml [wizard] url
 setting industry.toml [workshop.senders.<name>] factories
+setting industry.toml [workshop] annexes
 setting industry.toml [workshop] factories
 setting industry.toml [workshop] listen
 setting industry.toml [workshop] model
