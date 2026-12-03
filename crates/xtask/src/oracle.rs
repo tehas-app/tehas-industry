@@ -685,8 +685,9 @@ async fn serve(dir: &Path) -> Result<(), String> {
                         let ask = take_control(addr, public, factory, viewer, &pairs.join("; "));
                         let posting = posting.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = posting.request(ask).await {
-                                eprintln!("oracle-fixture: take control: {e}");
+                            let said = control_said(posting.request(ask).await.map(|r| r.status()));
+                            if let Some(said) = said {
+                                eprintln!("{said}");
                             }
                         });
                     }
@@ -880,6 +881,18 @@ fn take_control(
         .expect("a request of the fixture's own making")
 }
 
+/// What the fixture says on its error output about a Take control it
+/// sent: nothing when the chat granted it, else the refusal's status or the
+/// error that kept the ask from arriving. A refused control is never
+/// silent.
+fn control_said<E: std::fmt::Display>(outcome: Result<StatusCode, E>) -> Option<String> {
+    match outcome {
+        Ok(code) if code.is_success() => None,
+        Ok(code) => Some(format!("oracle-fixture: take control refused: {code}")),
+        Err(e) => Some(format!("oracle-fixture: take control: {e}")),
+    }
+}
+
 /// One world number for the next store under the scratch folder.
 fn next(counter: &AtomicU32) -> u32 {
     counter.fetch_add(1, Ordering::Relaxed)
@@ -911,7 +924,8 @@ fn json_answer(code: StatusCode, body: &str) -> Response<Full<Bytes>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{on_the_fixture, viewer_of};
+    use super::{control_said, on_the_fixture, viewer_of};
+    use hyper::StatusCode;
 
     #[test]
     fn a_redirect_to_a_sample_site_comes_back_to_the_fixture() {
@@ -949,5 +963,23 @@ mod tests {
         assert_eq!(viewer_of("tail=200&viewer=v-2"), Some("v-2"));
         assert_eq!(viewer_of("tail=200"), None);
         assert_eq!(viewer_of("viewer=&tail=200"), None);
+    }
+
+    #[test]
+    fn a_control_the_chat_refuses_is_said() {
+        assert_eq!(control_said::<String>(Ok(StatusCode::OK)), None);
+        assert_eq!(control_said::<String>(Ok(StatusCode::NO_CONTENT)), None);
+        for code in [
+            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
+            StatusCode::CONFLICT,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::FOUND,
+        ] {
+            let said = control_said::<String>(Ok(code)).expect("a refusal is said");
+            assert!(said.contains(code.as_str()), "{said}");
+        }
+        let said = control_said(Err("connection refused")).expect("an error is said");
+        assert!(said.contains("connection refused"), "{said}");
     }
 }
