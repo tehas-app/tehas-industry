@@ -1285,6 +1285,7 @@ impl Dirs {
         settings.factories = BTreeMap::from([(
             "a".to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: "a".to_owned(),
                 dir,
@@ -2606,6 +2607,7 @@ fn newer_orders_release_tags() {
 /// Factory `a` in `[workshop]`, so an upgrade writes its MCP key.
 fn with_workshop(d: &mut Dirs) {
     d.settings.workshop = Some(settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: vec!["a".to_owned()],
         pass_minutes: 10,

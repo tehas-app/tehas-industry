@@ -31,6 +31,7 @@ fn chat() -> settings::Workshop {
         tickets: settings::Tickets::Labels,
         wizard: false,
         obeya: false,
+        annexes: Vec::new(),
         senders: Default::default(),
     }
 }

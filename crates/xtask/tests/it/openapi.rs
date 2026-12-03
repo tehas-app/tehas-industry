@@ -701,13 +701,22 @@ fn the_schemes_name_the_doors_the_code_reads() {
     }
     let web = std::fs::read_to_string(root().join("crates/workshop/src/web.rs"))
         .expect("web.rs is there");
-    for header in [
-        "x-industry-wizard",
-        "x-industry-obeya",
-        "x-industry-session",
+    // Obeya's header is read through the annex module's const (#2260):
+    // the door may name the literal or the const that holds it.
+    for (header, spellings) in [
+        ("x-industry-wizard", &["\"x-industry-wizard\""][..]),
+        (
+            "x-industry-obeya",
+            &[
+                "\"x-industry-obeya\"",
+                "annex::OBEYA_HEADER",
+                "ask::OBEYA_KEY_HEADER",
+            ][..],
+        ),
+        ("x-industry-session", &["\"x-industry-session\""][..]),
     ] {
         assert!(
-            web.contains(&format!("\"{header}\"")),
+            spellings.iter().any(|s| web.contains(s)),
             "the document's header {header} is not read in web.rs",
         );
     }
