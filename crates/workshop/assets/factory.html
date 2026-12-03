@@ -12,10 +12,11 @@
 <script type="module" src="{{ crate::assets::LANDING_JS }}"></script>
 </head>
 <body>
+{% include "shell-bar.html" %}
 <main class="landing">
 <h1 class="factory-name">{{name}}</h1>
 {% if milestones %}<p class="lede"><a href="/factory/{{name}}/milestones">Milestones</a></p>{% endif %}{{ usage|safe }}{{ achievements|safe }}
 </main>
-<footer class="foot">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% include "shell-foot.html" %}
 </body>
 </html>

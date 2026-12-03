@@ -1474,6 +1474,7 @@ function world(sample) {
       { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
     ],
     obeya: ["acme-web"],
+    obeyaUrl: "http://obeya.example.org",
     status: {
       at: NOW - 12,
       pools: [
@@ -1675,8 +1676,9 @@ function factoryRow(f) {
   const problem = f.problem ? `<span class="problem">${esc(f.problem)}</span>` : "";
   let links = `<a href="//${e}.${esc(W.domain)}/" target="_blank" rel="noopener">dashboard ↗</a>`;
   if (W.chat.some((c) => c.name === f.name)) links += `<a href="#/chat/${e}">chat</a>`;
-  // Into Obeya's room: here, its stub.
-  if (W.obeya.includes(f.name)) links += `<a href="#/room">Obeya ↗</a>`;
+  // Into Obeya, on its own site: the build links there, and the room's
+  // stub is the shell's Room entry, not this link (#2098).
+  if (W.obeya.includes(f.name)) links += `<a href="${W.obeyaUrl}/f/${e}/" target="_blank" rel="noopener">Obeya ↗</a>`;
   if (W.known.includes(f.name)) links += `<a href="#/factory/${e}">tokens</a>`;
   return `<tr><td data-label="Factory"><b>${e}</b>${problem}</td><td data-label="Tag">${tag}</td><td data-label="Priority">${esc(f.priority)}</td><td data-label="Running">${f.running}</td><td data-label="Allowance">${allowance(f)}</td><td data-label="Links">${links}</td></tr>\n`;
 }
@@ -2419,13 +2421,11 @@ function wizardSay(text) {
 // The room is Obeya's (one owner). Where an industry page leads into it,
 // this names the room and links to Obeya's prototype. No room here.
 function drawRoom(root) {
-  document.title = "Room · Obeya";
-  root.innerHTML = `<main class="landing room-stub">
-<h1 class="factory-name">Room</h1>
-<section class="panel" id="room"><div class="panel-head"><h2>Obeya's room</h2><span>kept in Obeya's prototype</span></div>
-<p class="lede pad">The room is Obeya's: a factory's tickets, chats and milestones in one place. Its design lives in Obeya's own prototype, not here.</p>
-<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p>
-</section>
+  document.title = "Room · tehas industry";
+  root.innerHTML = `<main class="landing">
+<section class="panel room-stub"><div class="panel-head"><h2>Obeya's room</h2></div>
+<p class="lede pad">The room is kept in Obeya. It is not available here yet.</p>
+<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p></section>
 </main>`;
 }
 // What the server answers for an address it does not know.
@@ -2478,7 +2478,7 @@ function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") 
 // The views a person reaches from the shell's top bar, and the sheets each
 // view's template links (beside the theme, always on).
 const NAV = [
-  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"], ["Ticket #1", "/f/acme-web/ticket/1", "ticket"],
+  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"],
   ["acme-web", "/factory/acme-web", "factory"], ["Milestones", "/factory/acme-web/milestones", "milestones"], ["Releases", "/factory/acme-web/releases", "releases"],
   ["New ticket", "/wizard/acme-web", "wizard"], ["Room", "/room", "room"],
 ];

@@ -27,7 +27,7 @@ use super::*;
 use crate::view_list;
 
 /// The part industry's list poll asks today.
-const PART: &str = "obeya";
+pub(crate) const PART: &str = "obeya";
 
 /// What the list poll keeps: each part's last good list and when it was
 /// read, and each part's last failed ask by kind, so a poll that stays
@@ -69,13 +69,8 @@ impl Kept {
     /// gone and said, as [`crate::fragment`] ages a kept fragment. The
     /// check and the drop are one taking of the lock, so a `get` cannot
     /// drop what the poll just refreshed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the shell that draws views from the kept lists (#2098)"
-        )
-    )]
+    /// The kept list of `part`, if one is held and young: read by the
+    /// shell that draws the menu (#2098, spec 7.2's draw clause).
     pub(crate) fn get(&self, part: &str, now: i64) -> Option<view_list::Read> {
         let mut lists = lock(&self.lists);
         match lists.get(part) {

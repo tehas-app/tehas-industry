@@ -89,6 +89,15 @@ export const Chat = (() => {
       } catch (_) {
         // The last tab is a convenience; without storage the first one opens.
       }
+      // The tab is an address the shell owns (spec 5's table, #2285's
+      // trail): the path names the open factory, so an address copied or
+      // reloaded comes back to this tab and not to the first one.
+      try {
+        const hash = seq ? Talk.hashOf(name, seq) : "";
+        window.history.pushState(null, "", "/chat/" + encodeURIComponent(name) + hash);
+      } catch (_) {
+        // A host that takes no path keeps the tab open all the same.
+      }
       actions.opened(name, seq);
       // A linked line is read from a little before it, however old it is.
       const from = seq ? "&after=" + Math.max(0, seq - Talk.CONTEXT - 1) : "&tail=" + Talk.SHOWN_MAX;
@@ -140,9 +149,21 @@ export const Chat = (() => {
       } catch (_) {
         kept = null;
       }
+      // The address first: a path under /chat/ names the tab to open
+      // (the shell's own spelling for a tab, spec 5's table).
+      const pathName = /^\/chat\/([^/?]+)/.exec((env.location.pathname || "").replace(/^\/w(?=\/|$)/, ""));
+      const named = pathName ? decodeURIComponent(pathName[1]) : "";
       if (names.includes(linked.name)) open(linked.name, linked.seq);
+      else if (names.includes(named)) open(named);
       else open(names.includes(kept) ? kept : names[0]);
       env.every(refreshDots, 30000);
+      // The address owns the tab the other way too: back and forward walk
+      // the tabs the bar pushed (spec 5's table, #2285's trail).
+      window.addEventListener("popstate", () => {
+        const back = /^\/chat\/([^/?]+)/.exec((env.location.pathname || "").replace(/^\/w(?=\/|$)/, ""));
+        const name = back ? decodeURIComponent(back[1]) : "";
+        if (names.includes(name) && name !== state.current) open(name);
+      });
       // A link to a line of this page, followed or pasted in the address bar.
       env.onHash(() => {
         const t = Talk.target(env.location.hash);

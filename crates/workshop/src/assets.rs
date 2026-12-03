@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.c4943ef1.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.832e52da.js";
+pub const CHAT_JS: &str = "/chat.480499df.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
@@ -82,7 +82,7 @@ pub const SWAP_JS: &str = "/swap.bd576b84.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.b7015abb.css";
 /// `theme-industry.css` as the pages name it.
-pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
+pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.9b64e109.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 /// `ticket.js` as the pages name it.

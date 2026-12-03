@@ -48,7 +48,29 @@ export function start(o) {
     if (at.origin !== w.location.origin) at = new URL(at.pathname + (at.search || ""), w.location.origin);
     const i = { ...(init || {}) };
     if (!i.signal) i.signal = ctrl.signal;
-    return baseFetch(at.href, i).catch((e) => {
+    // Sign-in is a chain of redirects whose last hops carry the session:
+    // the walk goes hop by hop, each one through the fixture, which keeps
+    // the cookies it sees as the world's jar (the fixture's book).
+    const walk = async (href, opts) => {
+      let r = await baseFetch(href, opts);
+      for (let hop = 0; hop < 8; hop++) {
+        if (r.status < 300 || r.status >= 400) break;
+        const loc = r.headers.get("location");
+        if (!loc) break;
+        let next;
+        try {
+          next = new URL(loc, href);
+        } catch (_) {
+          break;
+        }
+        if (next.origin !== w.location.origin) {
+          next = new URL(next.pathname + (next.search || ""), w.location.origin);
+        }
+        r = await baseFetch(next.href, { method: "GET", signal: opts.signal });
+      }
+      return r;
+    };
+    return walk(at.href, i).catch((e) => {
       // The page ended: the calls still out simply never come back. The
       // islands then draw nothing further, and nothing throws behind us.
       if (ctrl.signal.aborted) return new Promise(() => {});
@@ -77,11 +99,28 @@ export function start(o) {
   w.setTimeout = track(w.setTimeout.bind(w));
 
   const has = (sel) => !!doc.querySelector(sel);
-  const loaded = new Set();
+  let loaded = new Set();
+  let bootNo = 0;
+  // A render is a page load: the old page's clocks stop, its loaded marks
+  // clear, and the scripts run again on the new document, past a name the
+  // import cache has never seen.
+  const stopPage = () => {
+    for (const t of timers) {
+      try {
+        clearInterval(t);
+        clearTimeout(t);
+      } catch (_) {
+        /* a clock of the other kind */
+      }
+    }
+    timers.clear();
+    loaded = new Set();
+    bootNo++;
+  };
   const once = async (name) => {
     if (loaded.has(name)) return;
     loaded.add(name);
-    await import(ASSETS + name);
+    await import(ASSETS + name + "?boot=" + bootNo);
   };
 
   /** Boot the islands the served document asks for, as its script tags would. */
@@ -92,7 +131,7 @@ export function start(o) {
       // location and the clocks from the window: hand it those first.
       w.sessionStorage || (w.sessionStorage = memoryStore());
       loaded.add("chat.js");
-      await import(ASSETS + "chat.js");
+      await import(ASSETS + "chat.js" + "?boot=" + bootNo);
     }
     if (has("#ticket[data-factory]")) await once("ticket.js");
     if (has("main.milestones")) await once("milestones.js");
@@ -106,6 +145,7 @@ export function start(o) {
       const html = await r.text();
       const fresh = new w.DOMParser().parseFromString(html, "text/html");
       const old = doc.documentElement;
+      stopPage();
       doc.replaceChild(fresh.documentElement, old);
       // The address that goes into the history is the fixture's own:
       // a link's site names its factory, and one origin here stands
@@ -147,17 +187,7 @@ export function start(o) {
   return {
     ready: started,
     stop() {
-      for (const t of timers) {
-        // Node's clocks and the window's: a handle of one kind given to
-        // the other must not throw the stop away.
-        try {
-          clearInterval(t);
-          clearTimeout(t);
-        } catch (_) {
-          /* a clock of the other kind */
-        }
-      }
-      timers.clear();
+      stopPage();
       ctrl.abort();
     },
   };

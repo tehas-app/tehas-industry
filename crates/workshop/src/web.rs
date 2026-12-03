@@ -975,6 +975,10 @@ const P_MILESTONES: &str = "/factory/{name}/milestones";
 const P_MILESTONES_JSON: &str = "/factory/{name}/milestones.json";
 const P_RELEASES: &str = "/factory/{name}/releases";
 const P_RELEASES_JSON: &str = "/factory/{name}/releases.json";
+const P_SIGNIN: &str = "/signin";
+const P_ROOM: &str = "/room";
+const P_CHAT: &str = "/chat";
+const P_CHAT_TAIL: &str = "/chat/{name}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1019,6 +1023,10 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_MILESTONES_JSON,
             P_RELEASES,
             P_RELEASES_JSON,
+            P_SIGNIN,
+            P_ROOM,
+            P_CHAT,
+            P_CHAT_TAIL,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1087,6 +1095,10 @@ fn factory_router() -> Router<Arc<App>> {
 fn landing_router() -> Router<Arc<App>> {
     Router::new()
         .route(P_LANDING, get(h_landing))
+        .route("/signin", get(h_shell_signin))
+        .route("/room", get(h_room))
+        .route("/chat", get(h_chat_redirect))
+        .route("/chat/{*rest}", get(h_chat_redirect))
         .route(P_USAGE_JSON, get(h_usage_json))
         .route(P_LIVE, get(h_landing_live))
         .route(P_FACTORY_PAGE, get(h_factory_page))
@@ -1283,10 +1295,10 @@ async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> 
         Ok(Some(to)) => redirect(&to, &[]),
         Ok(None) => {
             let back = format!("/auth/pass?state={}", auth::form(state));
-            page(pages::signin(&format!(
-                "/auth/signin?back={}",
-                auth::form(&back)
-            )))
+            page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ))
         }
         Err(e) => error(StatusCode::BAD_REQUEST, &e),
     }
@@ -1470,6 +1482,33 @@ async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
     }
 }
 
+/// The shell's sign-in page, at an address of its own (#2098): the card,
+/// whether or not a person is signed in; the shell's menu leads to it.
+async fn h_shell_signin(State(app): State<Arc<App>>) -> Response<Out> {
+    let shell = app.shell_bar("/signin", None, "");
+    page(pages::signin("/auth/signin", Some(&shell)))
+}
+
+/// The room's stub (#2098): the answer spec 7.2's list names plain and not
+/// available until #2103's view replaces it.
+async fn h_room(State(app): State<Arc<App>>) -> Response<Out> {
+    let shell = app.shell_bar("/room", None, "");
+    page(pages::room(Some(&shell)))
+}
+
+/// `/chat` on the landing site leads to the chat's own site (#2285's
+/// trail: the shell's menu names the chat, the site answers at its host).
+async fn h_chat_redirect(State(_app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let rest = host.split_once('.').map(|(_, r)| r).unwrap_or("localhost");
+    let at = req.uri().path_and_query().map(|q| q.as_str()).unwrap_or("/chat");
+    redirect(&format!("//chat.{rest}{at}"), &[])
+}
+
 /// A factory's milestones page, asked only while its setup is there, as
 /// the old arm answered it (#2090).
 async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
@@ -1477,7 +1516,14 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
         return not_found();
     };
     match app.milestone_setup(name) {
-        Some(_) => page(pages::milestones(name, app.factory_origin(name).as_deref())),
+        Some(_) => {
+            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), None, "");
+            page(pages::milestones(
+                name,
+                app.factory_origin(name).as_deref(),
+                Some(&shell),
+            ))
+        }
         None => not_found(),
     }
 }
@@ -1951,9 +1997,10 @@ impl App {
                 "the page's policy is not a header",
             );
         }
+        let shell = self.shell_bar(&format!("/factory/{name}/releases"), None, "");
         page_under(
             &policy,
-            pages::releases(name, self.factory_origin(name).as_deref()),
+            pages::releases(name, self.factory_origin(name).as_deref(), Some(&shell)),
         )
     }
 
@@ -2016,6 +2063,66 @@ impl App {
     /// name together. The container is given nothing new for it.
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
         self.view_lists.set_dir(dir);
+    }
+
+    /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
+    /// the shell's own views and the parts' kept lists make, in the read's
+    /// alphabetical order. `prefix` is empty on the landing site and the
+    /// landing's origin on the chat's and a factory's host, where the
+    /// menu's pages live on the landing site. The room's entry stands where
+    /// spec 7.2's list names it, plain and not available until #2103.
+    fn shell_bar(&self, path: &str, login: Option<&str>, prefix: &str) -> pages::Shell {
+        let mut entries: Vec<pages::MenuEntry> = Vec::new();
+        {
+            let entries = &mut entries;
+            let mut push = |label: String, href: String| {
+                let chat = format!("{prefix}/chat");
+                let current = path == href || (href == chat && path.starts_with(&format!("{chat}/")));
+                entries.push(pages::MenuEntry {
+                    label,
+                    href,
+                    current,
+                });
+            };
+            push("Industry".to_owned(), format!("{prefix}/"));
+            push("Sign in".to_owned(), format!("{prefix}/signin"));
+            push("Chat".to_owned(), "/chat".to_owned());
+            for f in self.board.tabs.keys() {
+                push(f.clone(), format!("{prefix}/factory/{f}"));
+            }
+        }
+        // The parts' kept lists: what a list declares, the shell draws
+        // (spec 7.2's draw clause, #2097 kept the reading).
+        if let Some(read) = self.view_lists.get(view_lists::PART, now()) {
+            let first = self.board.tabs.keys().next().cloned();
+            let mut views: Vec<&wire::view_list::View> = read
+                .list
+                .views
+                .iter()
+                .filter(|v| v.place.kind == wire::view_list::PlaceKind::Menu)
+                .collect();
+            views.sort_by_key(|v| (v.place.order, v.title.clone()));
+            for v in views {
+                let path_of = v.source.path.replace("{factory}", first.as_deref().unwrap_or_default());
+                let href = format!("{prefix}{path_of}");
+                if entries.iter().any(|e| e.label == v.title && e.href == href) {
+                    continue;
+                }
+                let current = path == href;
+                entries.push(pages::MenuEntry {
+                    label: v.title.clone(),
+                    href,
+                    current,
+                });
+            }
+        }
+        let room = format!("{prefix}/room");
+        entries.push(pages::MenuEntry {
+            label: "Room".to_owned(),
+            href: room.clone(),
+            current: path == room,
+        });
+        pages::Shell::bar(login, entries)
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -2136,10 +2243,10 @@ impl App {
                 "/auth/frame?origin={}&challenge={challenge}",
                 auth::form(origin)
             );
-            return page(pages::signin(&format!(
-                "/auth/signin?back={}",
-                auth::form(&back)
-            )));
+            return page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ));
         };
         match auth.frame_code(seat, &person, challenge, at) {
             Ok(code) => frame_page(origin, &code),
@@ -2477,7 +2584,8 @@ impl App {
             });
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
-        Some(page(pages::signin(&href)))
+        let shell = self.shell_bar(path, None, "");
+        Some(page(pages::signin(&href, Some(&shell))))
     }
 
     /// The site's own origin, `here`, that holds its cookie: the tail's
@@ -3059,7 +3167,14 @@ impl App {
     {
         let parts = site::segments(path);
         match (method, parts.as_slice()) {
-            (&Method::GET, [""]) => self.chat_page(self.login(&req)),
+            (&Method::GET, [""]) => self.chat_page(self.login(&req), "/"),
+            // The shell's address for a chat tab (#2098, spec 5's table):
+            // the bar's open() writes the path back as a person moves tabs,
+            // and a reload of it opens that tab again.
+            (&Method::GET, ["chat"]) => self.chat_page(self.login(&req), "/chat"),
+            (&Method::GET, ["chat", f]) if self.board.tabs.contains_key(*f) => {
+                self.chat_page(self.login(&req), path)
+            }
             (&Method::GET, ["api", "factories"]) => self.factories(),
             (&Method::GET, [f, "ticket", n]) if framed(query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
@@ -3653,7 +3768,16 @@ impl App {
 
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/{}/ticket/{n}", setup.factory);
+                page(pages::ticket(
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
             Err(r) => *r,
         }
     }
@@ -3661,12 +3785,17 @@ impl App {
     /// The ticket page of `f` on its host site.
     fn host_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket_at(
-                pages::TicketHome::Host,
-                &setup.factory,
-                n,
-                login.as_deref(),
-            )),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/ticket/{n}");
+                page(pages::ticket_at(
+                    pages::TicketHome::Host,
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
             Err(r) => *r,
         }
     }
@@ -5167,11 +5296,12 @@ impl App {
                 at,
                 achievements_panel::section,
             ),
-            login,
+            login: login.clone(),
             obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
                 origin: o.origin.clone(),
                 factories: o.served().map(str::to_owned).collect(),
             }),
+            shell: Some(self.shell_bar("/", login.as_deref(), "")),
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
@@ -5194,11 +5324,13 @@ impl App {
             at,
             achievements_panel::section,
         );
+        let shell = self.shell_bar(&format!("/factory/{name}"), None, "");
         page(pages::factory(
             name,
             &self.factory_view(name, usage::section),
             &panel,
             self.milestone_setup(name).is_some(),
+            Some(&shell),
         ))
     }
 
@@ -5367,8 +5499,14 @@ impl App {
         r
     }
 
-    fn chat_page(&self, login: Option<String>) -> Response<Out> {
-        page(pages::chat(login.as_deref()))
+    fn chat_page(&self, login: Option<String>, path: &str) -> Response<Out> {
+        // The menu leads to pages of the landing site from here, so its
+        // entries carry that site's origin.
+        let prefix = self.landing_site().unwrap_or_default();
+        page(pages::chat(
+            login.as_deref(),
+            Some(&self.shell_bar(path, login.as_deref(), &prefix)),
+        ))
     }
 
     fn factories(&self) -> Response<Out> {

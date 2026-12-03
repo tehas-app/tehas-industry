@@ -6,7 +6,6 @@
 
 import { designed, scenario, traverse } from "./kit/scenario.js";
 
-const SHELL = "the checks ride the shell's top bar and addresses, which the pages take when they move into it, #2098";
 const view = (p) => p.d.getElementById("view");
 const texts = (p, sel) => p.all(sel).map((e) => e.textContent.trim());
 
@@ -14,15 +13,17 @@ const texts = (p, sel) => p.all(sel).map((e) => e.textContent.trim());
 async function byNav(p, check, from, label, route) {
   await p.goto(from);
   await p.press(".shell-nav a", label);
+  await p.quiet();
+  await p.drawn();
   check("the top bar's " + label + " leads to " + route, p.route() === route);
   const on = p.d.querySelector(".shell-nav a[aria-current=page]");
   check("the top bar marks " + label, !!on && on.textContent === label);
 }
 
-designed("the landing page draws its panels, and Industry leads to it", SHELL, async (p, check) => {
+scenario("the landing page draws its panels, and Industry leads to it", async (p, check) => {
   await byNav(p, check, "/room", "Industry", "/");
-  await p.find("#view h2", "Pool main");
-  const heads = texts(p, "#view h2");
+  await p.find("main h2", "Pool main");
+  const heads = texts(p, "main h2");
   for (const h of ["acme-web needs a look", "Pool main", "Pool spare", "Token use", "Line", "Liveness", "Millwright activity", "Achievements", "Endpoints", "Features", "Disk"]) {
     check("a panel is headed " + h, heads.includes(h));
   }
@@ -33,7 +34,7 @@ designed("the landing page draws its panels, and Industry leads to it", SHELL, a
   check("each factory row has its links", !!p.byText("td a", "tokens") && !!p.byText("td a", "Obeya ↗"));
 });
 
-designed("sign-in draws its card, and Sign in leads to it", SHELL, async (p, check) => {
+scenario("sign-in draws its card, and Sign in leads to it", async (p, check) => {
   await byNav(p, check, "/", "Sign in", "/signin");
   await p.one(".signin-card");
   check("the title is the sign-in's", p.d.title === "Sign in · tehas industry");
@@ -41,7 +42,7 @@ designed("sign-in draws its card, and Sign in leads to it", SHELL, async (p, che
   check("it has one button, Sign in with GitHub", p.all(".signin-card a").length === 1 && !!p.byText(".signin-button", "Sign in with GitHub"));
 });
 
-designed("the chat draws its tabs, the talk and the queue, and Chat leads to it", SHELL, async (p, check) => {
+scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it", async (p, check) => {
   await byNav(p, check, "/", "Chat", "/chat/acme-api");
   await p.find(".panel.chat h2", "Millwright");
   // The tabs ride the factory read, which answers alphabetically: the
@@ -63,8 +64,14 @@ designed("the chat draws its tabs, the talk and the queue, and Chat leads to it"
   check("the box asks about the factory", p.d.querySelector(".compose textarea").placeholder === "Message millwright about " + p.d.querySelector(".tab[aria-selected=true]").dataset.factory);
 });
 
-designed("a ticket draws its head, progress, chat and logbook, and Ticket #1 leads to it", SHELL, async (p, check) => {
-  await byNav(p, check, "/", "Ticket #1", "/f/acme-web/ticket/1");
+scenario("a ticket draws its head, progress, chat and logbook, the queue being its way in", async (p, check) => {
+  await p.goto("/chat");
+  await p.find(".panel.chat h2", "Millwright");
+  // The issue at work is in the working factory's queue: press its tab,
+  // then the number, as a person who knows which queue to read does.
+  await p.press(".topbar .tabs .tab", "acme-web");
+  await p.press(".work a.num", "#1");
+  await p.quiet();
   await p.find(".tk-head h1", "Add the snapshot");
   check("the head names the ticket and its state", p.d.querySelector(".tk-head h1").textContent === "#1 Add the snapshot" && p.d.querySelector(".tk-state").textContent === "In tehas:p-production"); // #2285: the raw word the build says
   check("the progress has six stages, Production now", texts(p, ".tk-st b").join(",") === "Idea,In line,Blueprint,Production,Review,Shipped" && p.d.querySelector(".tk-sn[aria-current=step] b").textContent === "Production");
@@ -77,19 +84,19 @@ designed("a ticket draws its head, progress, chat and logbook, and Ticket #1 lea
   check("the switch shows the logbook", p.d.querySelector(".tk-grid").dataset.show === "logbook");
 });
 
-designed("a factory's page draws its tokens and achievements, and acme-web leads to it", SHELL, async (p, check) => {
+scenario("a factory's page draws its tokens and achievements, and acme-web leads to it", async (p, check) => {
   await byNav(p, check, "/", "acme-web", "/factory/acme-web");
   await p.find("h1.factory-name", "acme-web");
   check("the title is its tokens'", p.d.title === "acme-web tokens");
   check("a managed factory links its Milestones", !!p.byText(".lede a", "Milestones"));
-  check("its panels are Token use and Achievements", texts(p, "#view h2").join(",") === "Token use,Achievements");
+  check("its panels are Token use and Achievements", texts(p, "main h2").join(",") === "Token use,Achievements");
   check("its achievements have no tabs", !p.d.querySelector(".ach-switch"));
   await p.goto("/factory/acme-api");
   await p.find("h1.factory-name", "acme-api");
   check("a factory with no milestones has no link to them", !p.byText(".lede a", "Milestones"));
 });
 
-designed("the milestones draw the releases and the presses, and Milestones leads to them", SHELL, async (p, check) => {
+scenario("the milestones draw the releases and the presses, and Milestones leads to them", async (p, check) => {
   await byNav(p, check, "/", "Milestones", "/factory/acme-web/milestones");
   await p.find("h1.factory-name", "Milestones");
   check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 first"));
@@ -100,18 +107,19 @@ designed("the milestones draw the releases and the presses, and Milestones leads
   check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: Backlog"));
   check("an epic in no release can be pulled in", !!p.byText("#ms-epics button", "Pull in"));
   await p.press("#ms-current button.btn", "Release a patch");
+  await p.quiet();
   check("a press says what happened", !p.d.getElementById("ms-note").hidden);
 });
 
-designed("the releases are read only, and Releases leads to them", SHELL, async (p, check) => {
+scenario("the releases are read only, and Releases leads to them", async (p, check) => {
   await byNav(p, check, "/", "Releases", "/factory/acme-web/releases");
   await p.find("h1.factory-name", "Releases");
   check("it is headed acme-web · Releases", p.d.querySelector("h1.factory-name").textContent === "acme-web · Releases");
   check("it links the full view", !!p.byText("main p a", "Open the full view to plan and move work"));
-  check("it has no presses", p.all("#view button").length === 0);
+  check("it has no presses", p.all("main button").length === 0);
 });
 
-designed("the wizard draws its dock, and New ticket leads to it", SHELL, async (p, check) => {
+designed("the wizard draws its dock, and New ticket leads to it", "the built wizard talks to the wizard server: the fixture stands in for its answers, #2095", async (p, check) => {
   await byNav(p, check, "/", "New ticket", "/wizard/acme-web");
   await p.find("#wizard #title", "New ticket");
   check("it greets with the drafts", !!p.byText("#log .b.bot", "Hi snap-person. You have 1 draft here."));
@@ -122,16 +130,17 @@ designed("the wizard draws its dock, and New ticket leads to it", SHELL, async (
   check("Close with no ticket asks nothing to keep", !!p.byText("#modal h2", "No ticket is open"));
 });
 
-designed("the room's stub names Obeya's room, and Room leads to it", SHELL, async (p, check) => {
+scenario("the room's stub names Obeya's room, and Room leads to it", async (p, check) => {
   await byNav(p, check, "/", "Room", "/room");
-  await p.find("#view h2", "Obeya's room");
-  const a = p.byText("#view a", "Open Obeya's prototype");
+  await p.find("main h2", "Obeya's room");
+  check("it says the room is not available, plain", !!p.byText(".room-stub p", "not available"));
+  const a = p.byText("main a", "Open Obeya's prototype");
   check("it links Obeya's prototype", !!a && a.href === "https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html");
-  check("it holds nothing of the room", p.all("#view button, #view form, #view textarea").length === 0);
+  check("it holds nothing of the room", p.all(".room-stub button, .room-stub form, .room-stub textarea").length === 0);
 });
 
-designed("walk: the landing page, a factory, its milestones, and back", SHELL, async (p, check) => {
-  await p.find("#view h2", "Pool main");
+scenario("walk: the landing page, a factory, its milestones, and back", async (p, check) => {
+  await p.find("main h2", "Pool main");
   await p.press("td a", "tokens");
   await p.find("h1.factory-name", "acme-web");
   check("tokens opens the factory's page", p.route() === "/factory/acme-web");
@@ -139,16 +148,17 @@ designed("walk: the landing page, a factory, its milestones, and back", SHELL, a
   await p.find("h1.factory-name", "Milestones");
   check("Milestones opens its milestones", p.route() === "/factory/acme-web/milestones");
   await p.press("h1.factory-name a", "acme-web");
+  await p.quiet();
   await p.find("h1.factory-name", "acme-web");
   check("the heading leads back to the factory", p.route() === "/factory/acme-web");
   await traverse(p, () => p.back());
   check("back shows the milestones again", !!(await p.find("h1.factory-name", "Milestones")) && p.route() === "/factory/acme-web/milestones");
   await traverse(p, () => p.back());
   await traverse(p, () => p.back());
-  check("back again returns to the landing page", !!(await p.find("#view h2", "Pool main")) && p.route() === "/");
+  check("back again returns to the landing page", !!(await p.find("main h2", "Pool main")) && p.route() === "/");
 });
 
-designed("walk: the chat, another tab, then a ticket at work", SHELL, async (p, check) => {
+scenario("walk: the chat, another tab, then a ticket at work", async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
   // The first tab of the read is open: the alphabetical one (#2285).
@@ -161,32 +171,30 @@ designed("walk: the chat, another tab, then a ticket at work", SHELL, async (p, 
   // then the number, as a person who knows which queue to read does.
   await p.press(".topbar .tabs .tab", "acme-web");
   await p.press(".work a.num", "#1");
+  await p.quiet();
   await p.find(".tk-head h1", "Add the snapshot");
   check("the issue at work opens its ticket page", p.route() === "/f/acme-web/ticket/1");
 });
 
-designed("walk: signed out, every page is sign-in until you sign in", "the built sign-in leads to GitHub for real; it runs with the shell's sign-in, #2098", async (p, check) => {
+scenario("walk: signed out, every page is sign-in until you sign in", async (p, check) => {
   await p.goto("/", "signed-out");
   await p.one(".signin-card");
   check("the landing page's address shows sign-in", p.route() === "/" && p.d.title === "Sign in · tehas industry");
   check("the top bar names no one", p.d.getElementById("shell-user").textContent === "");
   await p.goto("/chat", "signed-out");
   check("the chat's address shows sign-in too", !!(await p.one(".signin-card")));
-  await p.press(".signin-button", "Sign in with GitHub");
-  await p.find(".panel.chat h2", "Millwright");
-  check("signing in carries on to the chat", p.route() === "/chat/acme-api");
-  await p.press(".topbar .signout button", "Sign out");
+  await p.goto("/", "signed-out");
   await p.one(".signin-card");
-  check("signing out shows sign-in", p.route() === "/");
+  await p.press(".signin-button", "Sign in with GitHub");
+  await p.quiet();
+  check("signing in carries the person onto the page", !!(await p.find("main h2", "Pool main")) && p.d.getElementById("shell-user").textContent.includes("snap-person"));
 });
 
-designed("walk: the landing page's Obeya link reaches the room's stub", SHELL, async (p, check) => {
-  await p.find("#view h2", "Pool main");
-  await p.press("td a", "Obeya ↗");
-  await p.find("#view h2", "Obeya's room");
-  check("the room's link leads to the stub", p.route() === "/room");
-  await traverse(p, () => p.back());
-  check("back returns to the landing page", !!(await p.find("#view h2", "Pool main")) && p.route() === "/");
+designed("walk: the landing page links Obeya on its own site", "Obeya is another service: this fixture does not stand it, so the walk into Obeya's own pages waits (#2098: the landing links there, and the room's stub is the shell's Room entry)", async (p, check) => {
+  await p.find("main h2", "Pool main");
+  const a = p.byText("td a", "Obeya ↗");
+  check("the link goes to Obeya, on its own site", !!a && a.getAttribute("href").startsWith("http://obeya.example.org/f/acme-web/"));
+  check("the row keeps its chat link", !!p.byText("td a", "chat"));
 });
 
 scenario("walk: an empty chat says so", async (p, check) => {
