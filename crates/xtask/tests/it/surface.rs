@@ -10,13 +10,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use xtask::root;
 use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
+use xtask::{root, sha256_hex};
 
 use super::retired;
 
 /// The list industry 2.0 released, kept as that release has it.
 const FROZEN: &str = "api/surface-2.0.txt";
+
+/// The SHA-256 of `api/surface-2.0.txt` as industry v2.0.2, the latest
+/// 2.0.x release, has it. The file is never written again: a line taken out
+/// or added by hand changes the hash, and a 2.0 name leaves only by its
+/// line in the departures file.
+const FROZEN_SHA256: &str = "10dc30746434540a37d04475ebd05093634545ea27d306ccd456f93a50bb57d8";
 
 /// The 2.0 names 2.1 removes, each with its issue, written by hand.
 const DEPARTURES: &str = "api/surface-2.1-departures.txt";
@@ -59,6 +65,18 @@ fn departures(text: &str) -> Result<BTreeMap<String, String>, String> {
 
 fn departed() -> BTreeMap<String, String> {
     departures(&read(DEPARTURES)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The 2.0 list is the one 2.0 released, byte for byte: rule 1 holds
+/// against it only while nobody edits it.
+#[test]
+fn the_2_0_list_is_as_released() {
+    let bytes = std::fs::read(root().join(FROZEN)).unwrap_or_else(|e| panic!("{FROZEN}: {e}"));
+    assert!(
+        sha256_hex(&bytes) == FROZEN_SHA256,
+        "{FROZEN} is not the list industry 2.0 released: it is never written \
+         again; a 2.0 name 2.1 removes goes in {DEPARTURES} with its issue"
+    );
 }
 
 /// Rule 1: every name 2.0 released is in the code, or 2.1 removes it by a

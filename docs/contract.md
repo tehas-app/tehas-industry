@@ -2726,8 +2726,9 @@ owner's decision, since Obeya is pre-public and no host but the owner's
 can run it (tehas-obeya is a private repository). The settings check
 refuses each old name with 78 and the sentence that says what to write,
 `industry upgrade` asks that check of the new release and stops with
-nothing changed, and nothing rewrites the files: `deploy/README.md`,
-"Obeya", has the hand edit.
+nothing changed, and nothing rewrites the files. A host that runs Obeya on
+2.0 cannot yet upgrade to 2.1: `deploy/README.md`, "Obeya", says why, and
+the path comes with #2335.
 
 | 2.0 | 2.1 |
 | --- | --- |

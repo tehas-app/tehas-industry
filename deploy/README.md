@@ -1569,21 +1569,26 @@ messages_per_10_minutes = 30
 tokens_per_person_per_day = 2000000
 ```
 
-Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya = true`. 2.1
-reads neither: the settings check refuses each with 78 and the sentence
-that says what to write, and `industry upgrade` stops on it with nothing
-changed. Nothing rewrites the files, so before the upgrade to 2.1 a host
-that runs Obeya edits its settings repository by hand:
+Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
+neither: the settings check refuses each with 78 and the sentence that says
+what to write, and `industry upgrade` stops on it with nothing changed.
+Each 2.0 name has its 2.1 name:
 
-1. Rename `[obeya]` to `[annex.obeya]`, and keep `url` and `listen` in it.
-2. Move `model`, `pool`, `attachments` and `memory` into a new
-   `[annex.obeya.plant]` table.
-3. Rename `[obeya.limits]` and `[obeya.release]` to `[annex.obeya.limits]`
-   and `[annex.obeya.release]`.
-4. In `[workshop]`, in `industry.toml` and in each `factory.toml` that has
-   it, write `annexes = ["obeya"]` where `obeya = true` was, `annexes = []`
-   where `obeya = false` overrode industry's, and take `obeya` out.
-5. Run `industry settings check` on the checkout, then commit, then upgrade.
+- `[obeya]` is `[annex.obeya]`, with `url` and `listen` kept in it.
+- `model`, `pool`, `attachments` and `memory` are in the
+  `[annex.obeya.plant]` table.
+- `[obeya.limits]` and `[obeya.release]` are `[annex.obeya.limits]` and
+  `[annex.obeya.release]`.
+- In `[workshop]`, in `industry.toml` and in a `factory.toml`,
+  `obeya = true` is `annexes = ["obeya"]` and `obeya = false` is
+  `annexes = []`.
+
+A host that runs Obeya on 2.0 cannot yet upgrade to 2.1. Industry 2.0
+refuses the 2.1 names and 2.1 refuses the 2.0 names, and `industry upgrade`
+loads the settings with the release it runs from, so no order of edit and
+upgrade passes. The path comes with issue #2335; until then, such a host
+stays on 2.0. A host whose settings hold neither 2.0 name upgrades as
+before.
 
 Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
