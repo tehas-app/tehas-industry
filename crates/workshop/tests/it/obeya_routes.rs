@@ -1067,7 +1067,7 @@ impl Runs {
     }
 }
 
-impl workshop::console::Consoles for Runs {
+impl workshop::Consoles for Runs {
     fn sessions(&self, n: u64) -> Fut<'_, factory_api::mcp::Sessions> {
         Box::pin(async move { typed(self.page(n)) })
     }
@@ -1238,7 +1238,7 @@ async fn rig_kept(
     let runs = Arc::new(Runs::default());
     app.keep_consoles(BTreeMap::from([(
         FACTORY.to_owned(),
-        Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
+        Arc::clone(&runs) as Arc<dyn workshop::Consoles>,
     )]));
     let bumps = Arc::new(Bumps::default());
     let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
@@ -5834,7 +5834,7 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     // from the first whole line in them.
     let line = |i: usize| format!("line {i:05} of the build\n");
     let long: String = (0..4000).map(line).collect();
-    assert!(long.len() > workshop::console::CHUNK);
+    assert!(long.len() > workshop::CHUNK);
     r.runs
         .logs
         .lock()
@@ -5847,7 +5847,7 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     assert_eq!(body["size"], long.len());
     assert_eq!(body["next"], long.len());
     let text = body["text"].as_str().unwrap();
-    assert!(text.len() <= workshop::console::CHUNK);
+    assert!(text.len() <= workshop::CHUNK);
     assert!(text.ends_with(&line(3999)));
     assert!(text.starts_with("line "), "{}", &text[..40]);
     let offset = body["offset"].as_u64().unwrap() as usize;

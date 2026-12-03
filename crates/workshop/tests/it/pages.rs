@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{
+use workshop::pages;
+use workshop::web::App;
+use workshop::{
     CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, LANDING_JS,
     PAGES_CSS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::pages;
-use workshop::web::App;
 use workshop_sessions::Sink;
 use workshop_sync::achievements;
 use workshop_sync::board::Known;

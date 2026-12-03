@@ -19,13 +19,12 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{
+use workshop::pages;
+use workshop::web::{self, App};
+use workshop::{
     KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
     TICKET_JS,
 };
-use workshop::pages;
-use workshop::ticket_parts;
-use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
 use workshop_sessions::Sink;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
@@ -636,7 +635,7 @@ impl Stream {
     /// a first one, whose every part drops the first's mark.
     async fn view(&mut self) -> BTreeMap<String, String> {
         let mut parts = BTreeMap::new();
-        while parts.len() < ticket_parts::PARTS.len() {
+        while parts.len() < workshop::PARTS.len() {
             let (name, data) = self.event().await;
             let html = data.as_str().expect("a part is HTML").to_owned();
             assert!(parts.insert(name.clone(), html).is_none(), "{name} twice");
@@ -1113,7 +1112,7 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     // The World's link to the note is not GitHub's, so the page links no
     // way out to it; the words are there.
     assert!(chat.contains("In the logbook as jules"), "{chat}");
-    for part in ticket_parts::PARTS {
+    for part in workshop::PARTS {
         assert!(after["parts"][part].is_string(), "{part}");
     }
     // The logbook has it, as jules's.
@@ -1473,7 +1472,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
             .unwrap_or_else(|| panic!("#{n}: the question's comment is marked"));
         assert_eq!(question["id"], "4002", "#{n}");
         assert_eq!(question["html"], "<p>How was this cycle?</p>", "#{n}");
-        let chat = ticket_parts::chat(&v);
+        let chat = workshop::chat(&v);
         // The block holds no button, and its note says why.
         let drawn = format!(
             "<div class=\"tk-choices\"></div><div class=\"tk-note\">{}</div>",
@@ -1539,7 +1538,7 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     assert_eq!(mine["question"], json!({"answers": offered, "why": null}));
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
-    let chat = ticket_parts::chat(&mine);
+    let chat = workshop::chat(&mine);
     let press = json!({"issue": 398, "choice": "update", "by": "jules"}).to_string();
     let escaped = press.replace('"', "&quot;");
     assert!(chat.contains(&escaped), "{chat}");
@@ -1622,7 +1621,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
             {"label": "Leave it parked", "choice": "park"},
         ], "why": null})
     );
-    let chat = ticket_parts::chat(&v);
+    let chat = workshop::chat(&v);
     let press = json!({"issue": 398, "choice": "park", "by": "jules"})
         .to_string()
         .replace('"', "&quot;");
@@ -1815,7 +1814,7 @@ async fn the_logbook_has_no_box_and_no_buttons() {
         );
     }
     // The server renders the logbook as a list with no form, box or button.
-    let logbook = ticket_parts::logbook(&v);
+    let logbook = workshop::logbook(&v);
     assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
     for control in ["<button", "<textarea", "<input", "<form", "<select"] {
         assert!(!logbook.contains(control), "the logbook has a {control}");
@@ -1938,7 +1937,7 @@ async fn a_shaped_answer_never_goes_to_the_logbook() {
     let chat = after["parts"]["chat"].as_str().unwrap();
     let reason = format!(
         "<span class=\"tk-nolog\">{}</span>",
-        ticket_parts::SHAPED_NO_LOG
+        workshop::SHAPED_NO_LOG
     );
     assert!(chat.contains(&reason), "{chat}");
     assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
@@ -2794,7 +2793,7 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
     assert_eq!(book[1]["id"], "77");
     assert_eq!(book[1]["more"], 3000);
     assert_eq!(book[2]["more"], 0);
-    let html = ticket_parts::logbook(&view);
+    let html = workshop::logbook(&view);
     assert_eq!(html.matches("class=\"tk-more\"").count(), 1, "{html}");
     assert!(
         html.contains(
@@ -4003,7 +4002,7 @@ fn file(name: &str, bytes: &[u8]) -> Value {
 /// An image reader that answers with fixed words, or not at all.
 struct Sees(Result<&'static str, &'static str>);
 
-impl workshop::attach::See for Sees {
+impl workshop::See for Sees {
     fn see<'a>(&'a self, _: &'a str, _: &'a [u8]) -> Fut<'a, String> {
         let r = self.0.map(str::to_owned).map_err(str::to_owned);
         Box::pin(async move { r })
@@ -4026,7 +4025,7 @@ async fn say_files(s: &Server, text: &str, files: Vec<Value>) -> (u16, Value) {
 async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_message() {
     let model = Script::new(vec![says("The CSV has one row.")]);
     let s = server_with(Some((model.clone(), status()))).await;
-    s.app.keep_images(workshop::attach::Images {
+    s.app.keep_images(workshop::Images {
         vision: Some(Box::new(Sees(Err("the vision model did not answer")))),
         ocr: Box::new(Sees(Ok("Sign in failed"))),
     });
@@ -4079,7 +4078,7 @@ async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_mess
     );
     assert!(content.ends_with("\n\nWhat do these say?"), "{content}");
     // The page shows chips, not the text.
-    let chat = ticket_parts::chat(&s.view(&s.jules, MANAGED, 398).await);
+    let chat = workshop::chat(&s.view(&s.jules, MANAGED, 398).await);
     assert!(
         chat.contains("<b>data.csv</b>") && !chat.contains("runner,42"),
         "{chat}"

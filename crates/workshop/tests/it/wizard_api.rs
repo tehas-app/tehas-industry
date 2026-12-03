@@ -22,7 +22,7 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, BODY_MAX};
-use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
+use workshop::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
 use workshop_sessions::Sink;
 use workshop_sync::board::Known;
@@ -1308,11 +1308,10 @@ async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
 // --- the typed forms beside the loose body (IND-G4a, tehas-obeya#329) -------------
 
 use wire::Visibility;
-use workshop::wizard_api;
 
 /// The reply of an answer as the routes write it: a status and a body.
-fn answered(status: u16, body: Value) -> wizard_api::Reply {
-    wizard_api::Reply {
+fn answered(status: u16, body: Value) -> workshop::Reply {
+    workshop::Reply {
         status,
         body,
         signed_out: false,
@@ -1343,7 +1342,7 @@ fn the_typed_standing_answers_the_who_samples_as_the_loose_reads_do() {
     assert_eq!(reply.login().as_deref(), Some("jules"));
     assert_eq!(
         reply.who(),
-        Some(wizard_api::Who {
+        Some(workshop::Who {
             login: "jules".into(),
             can_read: true,
             can_file: true,
@@ -1384,7 +1383,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         answered(status, v).token(),
-        Some(wizard_api::Token {
+        Some(workshop::Token {
             token: redact::Secret::new(SCOPED),
             expires_at: SCOPED_EXPIRES.into(),
             expires: 4_070_908_800,
@@ -1406,7 +1405,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(status, v);
     assert_eq!(
         reply.changed(),
-        Some(wizard_api::Changed {
+        Some(workshop::Changed {
             number: 7,
             changed: true,
         })
@@ -1418,7 +1417,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(status, v);
     assert_eq!(
         reply.withdrawn(),
-        Some(wizard_api::Withdrawn {
+        Some(workshop::Withdrawn {
             number: 7,
             closed: true,
         })
@@ -1428,7 +1427,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(200, sample_body("text.json"));
     assert_eq!(
         reply.appended(),
-        Some(wizard_api::Appended {
+        Some(workshop::Appended {
             ok: true,
             url: "https://github.example/acme/acme-web/issues/432".into(),
         })

@@ -6,7 +6,6 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 use testing::TestDir;
-use workshop::activity_panel;
 use workshop::pages::TicketLinks;
 use workshop_sync::activity::{self, Act, Kept, LATEST};
 
@@ -138,7 +137,7 @@ fn no_links() -> TicketLinks<'static> {
 }
 
 fn drawn(acts: Vec<Act>) -> String {
-    activity_panel::section(
+    workshop::activity_section(
         &Kept {
             acts: Some(acts),
             failed: None,
@@ -209,14 +208,14 @@ fn a_factory_with_nothing_logged_says_so() {
 
 #[test]
 fn before_the_first_read_the_panel_says_so() {
-    let html = activity_panel::section(&Kept::default(), &names(&["web"]), &no_links(), 0);
+    let html = workshop::activity_section(&Kept::default(), &names(&["web"]), &no_links(), 0);
     assert!(html.contains("has not been read yet"), "{html}");
     assert!(!html.contains("act-switch"), "{html}");
 }
 
 #[test]
 fn a_failed_read_keeps_the_last_and_says_why() {
-    let html = activity_panel::section(
+    let html = workshop::activity_section(
         &Kept {
             acts: Some(vec![a(1, 1, "web", 1, "label", "kept")]),
             failed: Some("database is locked".to_owned()),
@@ -272,11 +271,11 @@ fn the_panel_leaves_out_what_changed_nothing() {
 #[test]
 fn a_short_why_is_one_line_as_written() {
     assert_eq!(
-        activity_panel::line("queued with tehas:ready"),
+        workshop::line("queued with tehas:ready"),
         ("queued with tehas:ready".to_owned(), false)
     );
     assert_eq!(
-        activity_panel::line("  queued   with\ttehas:ready "),
+        workshop::line("  queued   with\ttehas:ready "),
         ("queued with tehas:ready".to_owned(), true)
     );
 }
@@ -284,11 +283,11 @@ fn a_short_why_is_one_line_as_written() {
 #[test]
 fn a_long_why_is_cut_at_a_word_and_the_rest_is_in_the_title() {
     let long = "word ".repeat(60);
-    let (shown, cut) = activity_panel::line(&long);
+    let (shown, cut) = workshop::line(&long);
     assert!(cut);
-    assert!(shown.chars().count() <= activity_panel::LINE, "{shown}");
+    assert!(shown.chars().count() <= workshop::LINE, "{shown}");
     assert!(shown.ends_with("word…"), "{shown}");
-    let (first, cut) = activity_panel::line("first line\nsecond line");
+    let (first, cut) = workshop::line("first line\nsecond line");
     assert_eq!(first, "first line");
     assert!(cut);
     let html = drawn(vec![a(1, 1, "web", 1, "file", &long)]);
@@ -300,7 +299,7 @@ fn a_long_why_is_cut_at_a_word_and_the_rest_is_in_the_title() {
 
 #[test]
 fn one_long_word_is_cut_too() {
-    let (shown, cut) = activity_panel::line(&"x".repeat(400));
+    let (shown, cut) = workshop::line(&"x".repeat(400));
     assert!(cut);
-    assert_eq!(shown.chars().count(), activity_panel::LINE);
+    assert_eq!(shown.chars().count(), workshop::LINE);
 }
