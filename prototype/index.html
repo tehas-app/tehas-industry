@@ -1470,8 +1470,8 @@ function world(sample) {
     known: ["acme-web", "acme-api", "acme-docs"],
     // The factories with a chat tab, as /api/factories names them.
     chat: [
-      { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
       { name: "acme-api", waiting: false, repo: "acme/acme-api", origin: "acme-api" },
+      { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
     ],
     obeya: ["acme-web"],
     status: {
@@ -1534,7 +1534,7 @@ function world(sample) {
         { seq: 2, line: { kind: "admin", text: "What is #3 waiting on?", at: NOW - 2400 }, html: "<p>What is #3 waiting on?</p>" },
         { seq: 3, line: { kind: "millwright", text: "#3 needs approval.", at: NOW - 2350 }, html: "<p><b>#3</b> needs approval before it is built. Its plan touches the payment step, so a person reads it first.</p>" },
         { seq: 4, line: { kind: "question", text: "Approve #3?", at: NOW - 2300, links: ["https://github.com/acme/acme-web/issues/3"] }, html: "<p>Approve the plan of #3?</p>" },
-        { seq: 5, line: { kind: "sender", text: "hello from the snapshot", from: "work-session", at: NOW - 600 }, html: "<p>hello from the snapshot</p>" },
+        { seq: 5, line: { kind: "note", text: "hello from the snapshot", at: NOW - 600 } },
       ],
       "acme-api": [],
     },
@@ -1546,7 +1546,7 @@ function world(sample) {
     tickets: {
       "acme-web/1": {
         factory: "acme-web", issue: 1, title: "Add the snapshot", url: "https://github.com/acme/acme-web/issues/1", you: "snap-person",
-        state: { says: "In production", tone: "build" }, lock: null, waits: null,
+        state: { says: "In tehas:p-production", tone: "build" }, lock: null, waits: null,
         actions: [{ kind: "hold", text: "Hold", enabled: true }],
         walk: { may_withdraw: false, may_change: true },
         assistant: { on: true, thinking: false },

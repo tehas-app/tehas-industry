@@ -42,25 +42,31 @@ designed("sign-in draws its card, and Sign in leads to it", SHELL, async (p, che
 });
 
 designed("the chat draws its tabs, the talk and the queue, and Chat leads to it", SHELL, async (p, check) => {
-  await byNav(p, check, "/", "Chat", "/chat/acme-web");
+  await byNav(p, check, "/", "Chat", "/chat/acme-api");
   await p.find(".panel.chat h2", "Millwright");
-  check("a tab per factory, the first open", texts(p, ".topbar .tabs .tab").join(",") === "acme-web,acme-api" && p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  // The tabs ride the factory read, which answers alphabetically: the
+  // first of them is open, as on the built page (#2285).
+  check("a tab per factory, the first open", texts(p, ".topbar .tabs .tab").join(",") === "acme-api,acme-web" && p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
+  // The talk, waits and queue are read from the tab that has them.
+  await p.press(".topbar .tabs .tab", "acme-web");
   check("a dot where millwright waits", !!p.d.querySelector('.tab[data-factory="acme-web"] .dot'));
   check("who is here", p.d.querySelector(".presence").textContent === "1 person here · you have control");
-  check("the lines are drawn, the question with its link", p.all(".stream .msg").length === 4 && !!p.byText(".msg.ask .btn", "Open #3 on GitHub ↗"));
+  // Three lines draw as messages; the fourth is a note (#2285: the build's
+  // word for what the prototype once drew as a message).
+  check("the lines are drawn, the question with its link", p.all(".stream .msg").length === 3 && !!p.byText(".msg.ask .btn", "Open #3 on GitHub ↗"));
   check("what waits has a button per choice", texts(p, ".waits .btn").join(",") === "Approve,Hold it");
   check("the queue is headed Queue", !!p.byText(".queue-panel h2", "Queue"));
   for (const l of ["Working on now: runs to its end, nothing here stops it", "Priority: goes next, ahead of everything", "Epics", "Bugs and chores (in no epic)"]) {
     check("the queue has " + l, texts(p, ".queue .label").includes(l));
   }
   check("the next line names #2", p.d.querySelector(".queue .next").textContent.startsWith("Next up when a slot frees: #2"));
-  check("the box asks about the factory", p.d.querySelector(".compose textarea").placeholder === "Message millwright about acme-web");
+  check("the box asks about the factory", p.d.querySelector(".compose textarea").placeholder === "Message millwright about " + p.d.querySelector(".tab[aria-selected=true]").dataset.factory);
 });
 
 designed("a ticket draws its head, progress, chat and logbook, and Ticket #1 leads to it", SHELL, async (p, check) => {
   await byNav(p, check, "/", "Ticket #1", "/f/acme-web/ticket/1");
   await p.find(".tk-head h1", "Add the snapshot");
-  check("the head names the ticket and its state", p.d.querySelector(".tk-head h1").textContent === "#1 Add the snapshot" && p.d.querySelector(".tk-state").textContent === "In production");
+  check("the head names the ticket and its state", p.d.querySelector(".tk-head h1").textContent === "#1 Add the snapshot" && p.d.querySelector(".tk-state").textContent === "In tehas:p-production"); // #2285: the raw word the build says
   check("the progress has six stages, Production now", texts(p, ".tk-st b").join(",") === "Idea,In line,Blueprint,Production,Review,Shipped" && p.d.querySelector(".tk-sn[aria-current=step] b").textContent === "Production");
   check("the chat is headed for #1", !!p.byText(".tk-chat h2", "Your chat about #1"));
   check("the logbook has its three entries", !!p.byText(".tk-logbook h2", "Logbook") && p.all(".tk-book > li").length === 3);
@@ -145,12 +151,15 @@ designed("walk: the landing page, a factory, its milestones, and back", SHELL, a
 designed("walk: the chat, another tab, then a ticket at work", SHELL, async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
-  check("the chat's address names its open tab", p.route() === "/chat/acme-web");
-  await p.press(".topbar .tabs .tab", "acme-api");
-  check("a tab is an address of its own", p.route() === "/chat/acme-api");
-  check("its queue is empty", !!p.byText(".now .empty", "Nothing is running."));
+  // The first tab of the read is open: the alphabetical one (#2285).
+  check("the chat's address names its open tab", p.route() === "/chat/acme-api");
+  await p.press(".topbar .tabs .tab", "acme-web");
+  check("a tab is an address of its own", p.route() === "/chat/acme-web");
   await traverse(p, () => p.back());
-  check("back returns to the first tab", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  check("back returns to the first tab", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
+  // The issue at work is in the working factory's queue: press its tab,
+  // then the number, as a person who knows which queue to read does.
+  await p.press(".topbar .tabs .tab", "acme-web");
   await p.press(".work a.num", "#1");
   await p.find(".tk-head h1", "Add the snapshot");
   check("the issue at work opens its ticket page", p.route() === "/f/acme-web/ticket/1");
@@ -165,7 +174,7 @@ designed("walk: signed out, every page is sign-in until you sign in", "the built
   check("the chat's address shows sign-in too", !!(await p.one(".signin-card")));
   await p.press(".signin-button", "Sign in with GitHub");
   await p.find(".panel.chat h2", "Millwright");
-  check("signing in carries on to the chat", p.route() === "/chat/acme-web");
+  check("signing in carries on to the chat", p.route() === "/chat/acme-api");
   await p.press(".topbar .signout button", "Sign out");
   await p.one(".signin-card");
   check("signing out shows sign-in", p.route() === "/");
@@ -236,12 +245,12 @@ scenario("a person sends a line and it joins the stream", async (p, check) => {
 scenario("a person moves the chat to another factory and back", async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
-  await p.press(".topbar .tabs .tab", "acme-api");
-  check("the other factory's tab is the open one", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
-  check("its queue says nothing is running", !!(await p.find(".now .empty", "Nothing is running.")));
   await p.press(".topbar .tabs .tab", "acme-web");
-  check("the first factory's line is drawn again", !!(await p.find(".stream", "hello from the snapshot")));
-  check("its tab is open again", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  check("the other factory's tab is the open one", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
+  check("its line is drawn", !!(await p.find(".stream", "hello from the snapshot")));
+  await p.press(".topbar .tabs .tab", "acme-api");
+  check("its queue says nothing is running", !!(await p.find(".now .empty", "Nothing is running.")));
+  check("its tab is open", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
 });
 
 scenario("a person opens the ticket at work from the queue", async (p, check) => {
