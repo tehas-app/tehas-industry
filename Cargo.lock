@@ -2842,18 +2842,31 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "a2ui",
+ "bytes",
  "flate2",
+ "github-client",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonschema",
  "minisign-verify",
  "proc-macro2",
  "provision",
+ "queue",
  "serde_json",
  "settings",
  "sha2",
  "site",
  "syn 2.0.119",
  "tar",
+ "tehas-ports",
  "testing",
+ "tokio",
+ "wire",
+ "workshop",
+ "workshop-auth",
+ "workshop-sessions",
+ "workshop-sync",
 ]
 
 [[package]]
