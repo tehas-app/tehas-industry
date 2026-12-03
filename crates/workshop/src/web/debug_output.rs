@@ -45,7 +45,7 @@ use tehas_ports::{
 use super::*;
 use crate::report;
 use mcp::FactoryTool;
-use workshop_sync::flow::{self, Event};
+use workshop_sync::Event;
 use workshop_sync::github::Speaker;
 use workshop_sync::obeya as rules;
 
@@ -150,19 +150,22 @@ impl App {
         let states = if history.is_empty() {
             let (waits, unnamed, _) = self.waits_of(f, n);
             let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
-            vec![flow::state_now(at, rules::kind(&now_is))]
+            vec![workshop_sync::state_now(at, rules::kind(&now_is))]
         } else {
-            flow::state_events(&history)
+            workshop_sync::state_events(&history)
         };
-        let events: Vec<Event> = flow::merge(vec![
-            flow::timeline_events(&timeline, &setup.machine, &|m| site.mark_name(m), &|m| {
-                site.marker_text(m)
-            }),
+        let events: Vec<Event> = workshop_sync::merge(vec![
+            workshop_sync::timeline_events(
+                &timeline,
+                &setup.machine,
+                &|m| site.mark_name(m),
+                &|m| site.marker_text(m),
+            ),
             states,
-            flow::press_events(&presses),
-            flow::factory_events(sessions.as_ref(), status.as_ref(), n, at),
+            workshop_sync::press_events(&presses),
+            workshop_sync::factory_events(sessions.as_ref(), status.as_ref(), n, at),
         ]);
-        let mut v = flow::answer(n, &events, flow::ANSWER_MAX);
+        let mut v = workshop_sync::answer(n, &events, workshop_sync::ANSWER_MAX);
         if more {
             v["capped"] = json!(true);
         }

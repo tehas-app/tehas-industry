@@ -35,10 +35,10 @@ use tehas_ports::{Actor, At, Caller, Scope, Site};
 use workshop::web::App;
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Sink};
-use workshop_sync::board::Known;
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::milestones::{self, Milestone, Setup as MilestoneSetup};
 use workshop_sync::obeya::{Machine, ObeyaAccess};
-use workshop_sync::store::Store;
 use workshop_sync::ticket_chat::Setup as TicketSetup;
 
 /// The two factories of the sample world, as the prototype names them.

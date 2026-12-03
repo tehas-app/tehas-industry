@@ -5,8 +5,8 @@ use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
 use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
-use workshop_sync::store::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
 use workshop_sync::ticket_chat::PENDING_STALE;
+use workshop_sync::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
