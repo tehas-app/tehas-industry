@@ -2494,9 +2494,15 @@ function go(href) {
   try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
   applyRoute(routeFromLocation());
 }
+// The parts' views the bar draws from their kept lists: signed-in views,
+// not drawn signed out or on the sign-in's page; Sign in is offered only
+// to a person not signed in (#2098).
+const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
 function drawShell(r) {
   const nav = $("shell-nav");
-  nav.replaceChildren(...NAV.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  const shown = NAV.filter(([label]) =>
+    !(label === "Sign in" && W.login) && !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
+  nav.replaceChildren(...shown.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
   for (const s of document.querySelectorAll("style[id^=css-]")) {

@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=2879>"
+  "body": "<html title=Millwright chat len=2843>"
  },
  {
   "name": "chat api factories",
@@ -70,7 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=3637>"
+  "body": "<html title=#1 · acme-web len=3581>"
  },
  {
   "name": "chat ticket page framed",
@@ -695,7 +695,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=14730>"
+  "body": "<html title=example.org len=14674>"
  },
  {
   "name": "usage.json",
@@ -756,7 +756,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web tokens len=9282>"
+  "body": "<html title=acme-web tokens len=9245>"
  },
  {
   "name": "factory page gate",
@@ -1005,7 +1005,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=2496>"
+  "body": "<html title=acme-web milestones len=2459>"
  },
  {
   "name": "factory milestones.json",
@@ -3071,7 +3071,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#42 · acme-web len=3633>"
+  "body": "<html title=#42 · acme-web len=3577>"
  },
  {
   "name": "host ticket css",

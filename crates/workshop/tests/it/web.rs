@@ -3390,3 +3390,133 @@ async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
         assert!(!body.contains(debug), "{debug} in {body}");
     }
 }
+
+// --- The shell's routes (#2098) ----------------------------------------------
+
+/// The `(status, location, body)` of a GET of `path` on `host` with
+/// `cookie`, for the shell's routes on either site.
+async fn shell_get(s: &Server, host: &str, path: &str, cookie: &str) -> (u16, String, String) {
+    let stream = TcpStream::connect(s.addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", host);
+    if !cookie.is_empty() {
+        req = req.header("cookie", cookie);
+    }
+    let resp = tx
+        .send_request(req.body(Full::new(Bytes::new())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        location,
+        String::from_utf8_lossy(&body).into_owned(),
+    )
+}
+
+/// The landing site's shell routes with no sign-in set up: the sign-in's
+/// page and the room's stub answer with the bar, and `/chat` has no chat
+/// site to lead to, so it is not found, as a deeper chat path is.
+#[tokio::test]
+async fn the_landing_site_serves_the_shells_pages() {
+    let s = server().await;
+    let (status, _, page) = shell_get(&s, LANDING, "/signin", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("class=\"signin-card\""), "{page}");
+    assert!(page.contains("class=\"shell-bar\""), "{page}");
+    assert!(
+        page.contains("aria-current=\"page\" href=\"/signin\">Sign in</a>"),
+        "{page}"
+    );
+    let (status, _, page) = shell_get(&s, LANDING, "/room", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Obeya's room"), "{page}");
+    assert!(
+        page.contains("aria-current=\"page\" href=\"/room\">Room</a>"),
+        "{page}"
+    );
+    for path in ["/chat", "/chat/acme-web", "/chat/a/b", "/chat/"] {
+        let (status, location, _) = shell_get(&s, LANDING, path, "").await;
+        assert_eq!((status, location.as_str()), (404, ""), "{path}");
+    }
+}
+
+/// Signed in, `/chat` and a tab under it lead to the chat's own site as
+/// the sign-in's sites name it, query and all; a deeper path is not one
+/// of the shell's. The bar names the person and offers no Sign in.
+#[tokio::test]
+async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
+    let (s, _, cookie) = signed_server().await;
+    let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org/chat")
+    );
+    let (status, location, _) = shell_get(&s, LANDING, "/chat/acme-web?x=1", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org/chat/acme-web?x=1")
+    );
+    let (status, location, _) = shell_get(&s, LANDING, "/chat/a/b", &cookie).await;
+    assert_eq!((status, location.as_str()), (404, ""));
+    for path in ["/signin", "/room"] {
+        let (status, _, page) = shell_get(&s, LANDING, path, &cookie).await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(page.contains("<i>J</i>jules"), "{path}: {page}");
+        assert!(!page.contains(">Sign in</a>"), "{path}: {page}");
+    }
+}
+
+/// The chat site's address keeps the landing origin's port: it is the
+/// settings', never guessed from the request's `Host`.
+#[tokio::test]
+async fn the_chat_site_a_redirect_names_keeps_the_settings_port() {
+    let s = server().await;
+    let auth = Arc::new(Auth::new(Sites {
+        origin: "http://industry.example.org:8490".into(),
+    }));
+    s.app.sign_in_with(Arc::clone(&auth));
+    let id = auth
+        .session_for(
+            Person::new("jules".into(), "gho_secret".into()),
+            seconds_now(),
+        )
+        .unwrap();
+    let cookie = format!("industry_session={id}");
+    let (status, location, body) =
+        shell_get(&s, "industry.example.org:8490", "/chat/acme-web", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org:8490/chat/acme-web"),
+        "{body}"
+    );
+}
+
+/// The chat site answers `/chat` and `/chat/<factory>` with the chat page,
+/// its bar marking Chat; a tab no factory has is not found.
+#[tokio::test]
+async fn the_chat_site_answers_its_tab_addresses() {
+    let s = server().await;
+    for path in ["/", "/chat", "/chat/acme-web"] {
+        let (status, _, page) = shell_get(&s, CHAT, path, "").await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(
+            page.contains("aria-current=\"page\" href=\"/chat\">Chat</a>"),
+            "{path}: {page}"
+        );
+    }
+    let (status, _, _) = shell_get(&s, CHAT, "/chat/nope", "").await;
+    assert_eq!(status, 404);
+}

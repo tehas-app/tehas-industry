@@ -9,9 +9,10 @@ import { designed, scenario, traverse } from "./kit/scenario.js";
 const view = (p) => p.d.getElementById("view");
 const texts = (p, sel) => p.all(sel).map((e) => e.textContent.trim());
 
-// Opens `route` from another view by the shell's top bar entry `label`.
-async function byNav(p, check, from, label, route) {
-  await p.goto(from);
+// Opens `route` from another view by the shell's top bar entry `label`,
+// in the fixture's `sample` world when one is named.
+async function byNav(p, check, from, label, route, sample) {
+  await p.goto(from, sample);
   await p.press(".shell-nav a", label);
   await p.quiet();
   await p.drawn();
@@ -56,8 +57,9 @@ scenario("the landing page draws its panels, and Industry leads to it", async (p
   check("each factory row has its links", !!p.byText("td a", "tokens") && !!p.byText("td a", "Obeya ↗"));
 });
 
+// The bar offers Sign in only to a person not signed in (#2098).
 scenario("sign-in draws its card, and Sign in leads to it", async (p, check) => {
-  await byNav(p, check, "/", "Sign in", "/signin");
+  await byNav(p, check, "/", "Sign in", "/signin", "signed-out");
   await p.one(".signin-card");
   check("the title is the sign-in's", p.d.title === "Sign in · tehas industry");
   check("it says what signing in is for", !!p.byText(".signin-card p", "Sign in to see the factories and their work."));
