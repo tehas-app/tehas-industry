@@ -780,9 +780,8 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let tmp_name = tmp.to_string_lossy().into_owned();
-    let got = run("curl", &fetch_args(url, &tmp_name)).and_then(|_| {
-        std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))
-    });
+    let got = run("curl", &fetch_args(url, &tmp_name))
+        .and_then(|_| std::fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display())));
     let _ = std::fs::remove_file(&tmp);
     got
 }
