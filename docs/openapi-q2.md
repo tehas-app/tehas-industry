@@ -56,8 +56,8 @@ The owner's reading, quoted from the comment:
 
 > Reading for Q2: schema-first with typify removes
 > hand-written-duplicate drift for the simple closed-object
-> majority, but the two deliberate choices in our schemas —
-> relative-file refs and conditional rules — are exactly what it
+> majority, but the two deliberate choices in our schemas,
+> relative-file refs and conditional rules, are exactly what it
 > cannot express, it fails those as uncatchable panics rather than
 > errors, and closing the gap means owning a preprocessing shim plus
 > a policy for conditionals, with `regress` and `chrono` dragged
