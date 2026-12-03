@@ -2,7 +2,7 @@
 //! workshop's container on Incus, and the state its workshop keeps there.
 
 use industry::WorkshopProbe;
-use industry_loop::liveness::Probe;
+use industry_loop::Probe;
 use provision::backend::Incus;
 
 #[test]

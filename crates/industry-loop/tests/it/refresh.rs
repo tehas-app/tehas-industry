@@ -2,9 +2,9 @@
 //! answers make of the records.
 
 use factory_api::RefreshAsk;
-use industry_loop::control::refresh::{
-    Answer, Ask, Busy, By, Closing, Held, Line, Open, Outcome, RECHECK, RETRIES, RETRY_AFTER,
-    Record, Records, decide, hold, settle,
+use industry_loop::control::{
+    Ask, Busy, By, Closing, Held, Line, Open, Outcome, RECHECK, RETRIES, RETRY_AFTER, Record,
+    Records, RefreshAnswer, decide, hold, settle,
 };
 use tehas_ports::{Act, Mark, Mergeable, NotMergeable, State};
 
@@ -295,9 +295,9 @@ fn each_head_is_asked_for_once_within_recheck() {
     assert_eq!(d.asks[0].head_sha, "fff0000");
 }
 
-fn answers(asks: &[Ask], result: RefreshAsk) -> Vec<Answer> {
+fn answers(asks: &[Ask], result: RefreshAsk) -> Vec<RefreshAnswer> {
     asks.iter()
-        .map(|a| Answer {
+        .map(|a| RefreshAnswer {
             ask: a.clone(),
             result: result.clone(),
             said: "said".to_owned(),
