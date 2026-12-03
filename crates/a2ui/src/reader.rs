@@ -92,7 +92,19 @@ const SINGLE_AT: &str = "^@([^@]|$)";
 /// The prefix of a reference into the common types, and the shape of a
 /// reference within one document.
 const COMMON_PREFIX: &str = "common_types.json#/$defs/";
+/// The same prefix with the copied documents' own domain spelled out,
+/// as the chat catalog names the common types it borrows.
+const COMMON_URL: &str = "https://a2ui.org/specification/v1_0/common_types.json#/$defs/";
 const LOCAL_DEFS: &str = "#/$defs/";
+
+/// The name of the common type a reference points at, in either
+/// spelling: the relative one of the copied documents, or the full one
+/// of the domain they came from.
+fn common_name(reference: &str) -> Option<&str> {
+    reference
+        .strip_prefix(COMMON_URL)
+        .or_else(|| reference.strip_prefix(COMMON_PREFIX))
+}
 /// The two common types checked by hand: the call, which must be a
 /// member of the catalog, and the child list, which is typed in its own
 /// module.
@@ -167,6 +179,13 @@ impl Catalog {
             .and_then(|items| items.get(name))
     }
 
+    /// The catalog definition of one component kind, as data: the
+    /// renderer reads its `allowedParents` and `allowedChildren`, the
+    /// catalog being the one owner of what may stand where.
+    pub fn component(&self, name: &str) -> Option<&Json> {
+        self.definition(KEY_COMPONENTS, name)
+    }
+
     /// Follow a `$ref` of a catalog or of the common types. A reference
     /// out of both is nothing this reader knows.
     fn resolve<'a>(&'a self, reference: &str) -> Option<&'a Json> {
@@ -180,7 +199,7 @@ impl Catalog {
 /// types. A reference out of every known document is nothing this reader
 /// knows.
 fn resolve<'a>(reference: &str, home: &'a Json) -> Option<&'a Json> {
-    let target = match reference.strip_prefix(COMMON_PREFIX) {
+    let target = match common_name(reference) {
         Some(name) => return walk(common_types(), &format!("$defs/{name}")),
         None if reference.starts_with("#/") => home,
         _ => return None,
@@ -325,7 +344,18 @@ impl Reader {
             .surfaces
             .get_mut(&update.surface_id)
             .expect("checked just above");
-        surface.components = Some(update.components.clone());
+        // The copied protocol sends the pieces of a tree over several
+        // lists and asks the root of the lists of a stream, not of every
+        // message: a list adds its components and takes the ones it
+        // names under their ids, in place, and the rest of the tree
+        // stands.
+        let list = surface.components.get_or_insert_with(Vec::new);
+        for component in &update.components {
+            match list.iter_mut().position(|held| held.id == component.id) {
+                Some(at) => list[at] = component.clone(),
+                None => list.push(component.clone()),
+            }
+        }
         Ok(())
     }
 
@@ -520,7 +550,7 @@ impl Reader {
             // The common types are also named from inside their own
             // document, `#/$defs/FunctionCall`: the two hand-checked
             // shapes are reached by either spelling.
-            if reference.starts_with(COMMON_PREFIX) || reference.starts_with(LOCAL_DEFS) {
+            if common_name(reference).is_some() || reference.starts_with(LOCAL_DEFS) {
                 if reference.ends_with(FUNCTION_CALL) {
                     let call = FunctionCall::parse(data).map_err(|e| e.to_string())?;
                     return self.check_call(&call);
@@ -530,7 +560,7 @@ impl Reader {
                     return Ok(());
                 }
             }
-            let inside = reference.starts_with(COMMON_PREFIX);
+            let inside = common_name(reference).is_some();
             let target =
                 resolve(reference, home).ok_or_else(|| format!("unknown reference {reference}"))?;
             self.check_schema(target, data, if inside { common_types() } else { home })?;
@@ -614,8 +644,17 @@ impl Reader {
                 if fields.get(closed).and_then(Json::as_bool) == Some(false)
                     && let Some(object) = data.as_object()
                 {
+                    // A closed block counts every key the schema and its
+                    // branches declare: the common keys a catalog entry
+                    // borrows through `allOf` and a `$ref` are declared
+                    // keys too, not strays.
+                    let mut declared: BTreeSet<String> = properties
+                        .into_iter()
+                        .flat_map(|given| given.keys().cloned())
+                        .collect();
+                    collect_declared(schema, &mut declared, home);
                     for key in object.keys() {
-                        if properties.is_none_or(|given| !given.contains_key(key)) {
+                        if !declared.contains(key) {
                             return Err(format!("the data has an unknown key {key}"));
                         }
                     }
@@ -657,13 +696,23 @@ impl Reader {
         if let Some(pattern) = fields.get(KEY_PATTERN).and_then(Json::as_str)
             && let Some(text) = data.as_str()
         {
-            // A pattern asks the string to match it; the only one
-            // this protocol holds is the single-@ reference shape,
-            // used by `propertyNames` under a `not`.
+            // A pattern asks the string to match it. The reader runs
+            // the shape this protocol uses: anchors, literals, `.`
+            // for any, `\d` for a digit, and `?`, `+`, `*` on them;
+            // the single-@ reference shape is the special one it
+            // knows by name. A richer pattern is refused as one the
+            // reader cannot run, never guessed past.
             if pattern != SINGLE_AT {
-                return Err(format!("this reader cannot run the pattern {pattern}"));
-            }
-            if !is_single_at(text) {
+                match runs_pattern(pattern, text) {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Err(format!("{text} does not match {pattern}"));
+                    }
+                    None => {
+                        return Err(format!("this reader cannot run the pattern {pattern}"));
+                    }
+                }
+            } else if !is_single_at(text) {
                 return Err(format!("{text} does not reference with a single @"));
             }
         }
@@ -673,6 +722,117 @@ impl Reader {
             return Err("the data is a shape the schema forbids".to_string());
         }
         Ok(())
+    }
+}
+
+/// One atom of a supported pattern: a fixed character, any character,
+/// or a digit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Atom {
+    Lit(char),
+    Any,
+    Digit,
+}
+
+impl Atom {
+    fn fits(self, ch: char) -> bool {
+        match self {
+            Atom::Lit(want) => ch == want,
+            Atom::Any => true,
+            Atom::Digit => ch.is_ascii_digit(),
+        }
+    }
+}
+
+/// How often an atom repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quant {
+    One,
+    Opt,
+    Many,
+    Plus,
+}
+
+/// Whether a pattern of the supported shape matches the text: `^` and
+/// `$` anchors when written, literals, `.` any, `\d` a digit, with
+/// `?`, `+`, `*` on any atom. `None` says the pattern asks more than
+/// this reader runs.
+fn runs_pattern(pattern: &str, text: &str) -> Option<bool> {
+    let atoms = parse_pattern(pattern)?;
+    // Without the closing anchor the pattern asks the shape of the
+    // opening, not the whole: `^https?://` opens a web address.
+    let anchored = pattern.ends_with('$');
+    let chars: Vec<char> = text.chars().collect();
+    Some(match_here(&atoms, &chars, anchored))
+}
+
+fn parse_pattern(pattern: &str) -> Option<Vec<(Atom, Quant)>> {
+    let body = pattern.strip_prefix('^').unwrap_or(pattern);
+    let body = body.strip_suffix('$').unwrap_or(body);
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let atom = match chars[at] {
+            '\\' => {
+                let escaped = *chars.get(at + 1)?;
+                match escaped {
+                    'd' => Atom::Digit,
+                    c if is_meta(c) => return None,
+                    c => Atom::Lit(c),
+                }
+            }
+            '.' => Atom::Any,
+            c if is_meta(c) => return None,
+            c => Atom::Lit(c),
+        };
+        at += if chars[at] == '\\' { 2 } else { 1 };
+        let quant = match chars.get(at) {
+            Some('?') => {
+                at += 1;
+                Quant::Opt
+            }
+            Some('+') => {
+                at += 1;
+                Quant::Plus
+            }
+            Some('*') => {
+                at += 1;
+                Quant::Many
+            }
+            _ => Quant::One,
+        };
+        out.push((atom, quant));
+    }
+    Some(out)
+}
+
+fn is_meta(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' | '*' | '+' | '?'
+    )
+}
+
+/// Walk the atoms against the text, giving any quantifier's surplus
+/// back on the way through.
+fn match_here(atoms: &[(Atom, Quant)], text: &[char], anchored: bool) -> bool {
+    let Some(((atom, quant), rest)) = atoms.split_first() else {
+        return text.is_empty() || !anchored;
+    };
+    let head = !text.is_empty() && atom.fits(text[0]);
+    match quant {
+        Quant::One => head && match_here(rest, &text[1..], anchored),
+        Quant::Opt => {
+            match_here(rest, text, anchored) || (head && match_here(rest, &text[1..], anchored))
+        }
+        Quant::Plus => {
+            head && (match_here(rest, &text[1..], anchored)
+                || match_here(atoms, &text[1..], anchored))
+        }
+        Quant::Many => {
+            match_here(rest, text, anchored) || (head && match_here(atoms, &text[1..], anchored))
+        }
     }
 }
 
@@ -691,7 +851,7 @@ fn collect_declared(schema: &Json, declared: &mut BTreeSet<String>, home: &Json)
         }
     }
     if let Some(reference) = fields.get(KEY_REF).and_then(Json::as_str) {
-        let inside = reference.starts_with(COMMON_PREFIX);
+        let inside = common_name(reference).is_some();
         if let Some(target) = resolve(reference, home) {
             let inside_home = if inside { common_types() } else { home };
             collect_declared(target, declared, inside_home);
