@@ -1039,9 +1039,11 @@ fn landing_binds<'a>(path: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
 }
 
 /// The shell's address of ticket `n` of factory `f` on the landing site
-/// (#2098, spec 5's table).
-fn shell_ticket_path(f: &str, n: u64) -> String {
-    format!("/f/{f}/t/{n}")
+/// (#2098, spec 5's table), written from its shape, `P_SHELL_TICKET`,
+/// the one owner of the spelling. An empty `n` is the address without
+/// its number, which the queue's links end with.
+fn shell_ticket_path(f: &str, n: &str) -> String {
+    P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
 }
 
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
@@ -3437,7 +3439,7 @@ impl App {
         let landing = self.landing_site()?;
         let t = self.tickets.get()?;
         (t.setups.contains_key(f) && self.board.tabs.contains_key(f))
-            .then(|| format!("{landing}/f/{f}/t/"))
+            .then(|| format!("{landing}{}", shell_ticket_path(f, "")))
     }
 
     /// `f`'s host site: the ticket page, its files and its API at the
@@ -3948,7 +3950,7 @@ impl App {
         }
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
-                let path = shell_ticket_path(&setup.factory, n);
+                let path = shell_ticket_path(&setup.factory, &n.to_string());
                 page(pages::ticket_at(
                     pages::TicketHome::Chat,
                     &setup.factory,
