@@ -356,6 +356,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         settings::SOURCE,
         settings::OBEYA_VIEW,
         settings::ARCHIVE_VIEW,
+        settings::ANNEX,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -784,11 +785,19 @@ mod tests {
 }
 
 /// The secrets' names: each string const that names an `INDUSTRY_`
-/// variable, each `*_key_env` of the settings crate as it names one, and
-/// the gateway keys of the parts that are callers by a fixed name.
+/// variable, each `*_key_env` of the settings crate as it names one, the
+/// annex names as the annex module holds them (#2259), and the gateway keys
+/// of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, settings::ARCHIVE_VIEW, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [
+        src,
+        settings::ARCHIVE_VIEW,
+        settings::ANNEX,
+        ANALYTICS,
+        WORKSHOP_RS,
+        CREDS,
+    ] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')

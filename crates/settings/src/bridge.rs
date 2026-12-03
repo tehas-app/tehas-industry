@@ -52,7 +52,7 @@ pub fn obeya_door(s: &Settings) -> Result<SocketAddr, String> {
     if !s.obeya_on() {
         return Err(format!(
             "industry.toml has no {}",
-            crate::annex::OBEYA_SECTION
+            crate::view::annex::OBEYA_SECTION
         ));
     }
     let (b, _) = bridge(s)?;

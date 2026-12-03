@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn the_reader_round_trips_the_sample() {
         let list: ViewList = serde_json::from_str(SAMPLE).expect("a list");
-        assert_eq!(list.part, settings::annex::NAME);
+        assert_eq!(list.part, settings::view::annex::NAME);
         assert_eq!(list.views[0].place.kind, PlaceKind::FactoryTab);
         assert_eq!(list.views[0].source.kind, SourceKind::Surface);
         assert_eq!(list.views[0].audience, Audience::RepositoryReaders);

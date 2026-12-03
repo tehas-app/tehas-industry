@@ -1048,7 +1048,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
         "wizard" => return wizard(rest),
-        settings::annex::NAME => return obeya(rest),
+        settings::view::annex::NAME => return obeya(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)

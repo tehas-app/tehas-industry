@@ -27,7 +27,7 @@ use super::*;
 use crate::view_list;
 
 /// The part industry's list poll asks today.
-const PART: &str = settings::annex::NAME;
+const PART: &str = settings::view::annex::NAME;
 
 /// What the list poll keeps: each part's last good list and when it was
 /// read, and each part's last failed ask by kind, so a poll that stays
@@ -465,9 +465,9 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         let read = kept
-            .get(settings::annex::NAME, NOW)
+            .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
-        assert_eq!(read.list.part, settings::annex::NAME);
+        assert_eq!(read.list.part, settings::view::annex::NAME);
         assert_eq!(read.list.views.len(), 1);
         assert!(read.left_out.is_empty());
     }
@@ -477,7 +477,7 @@ mod tests {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        assert!(kept.get(settings::annex::NAME, NOW).is_some());
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
         *says.lock().unwrap() = Says {
             status: 404,
             body: None,
@@ -485,7 +485,7 @@ mod tests {
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_none(),
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
             "a part that serves no list keeps one"
         );
     }
@@ -499,7 +499,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         let good = kept
-            .get(settings::annex::NAME, NOW)
+            .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
         *says.lock().unwrap() = Says {
             status: 500,
@@ -508,7 +508,7 @@ mod tests {
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert_eq!(
-            kept.get(settings::annex::NAME, NOW)
+            kept.get(settings::view::annex::NAME, NOW)
                 .expect("the last good list"),
             good,
             "a 500 replaced it"
@@ -524,7 +524,7 @@ mod tests {
         let (door, says) = fake_obeya().await;
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
-        assert!(kept.get(settings::annex::NAME, NOW).is_some());
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
         let refused_bodies = [
             "not json".to_owned(),
             format!(
@@ -540,7 +540,7 @@ mod tests {
             };
             kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
             assert!(
-                kept.get(settings::annex::NAME, NOW).is_none(),
+                kept.get(settings::view::annex::NAME, NOW).is_none(),
                 "{body} left a stale list kept"
             );
         }
@@ -555,7 +555,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_some(),
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
         );
         *says.lock().unwrap() = Says {
@@ -581,7 +581,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_some(),
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
         );
         *says.lock().unwrap() = Says {
@@ -591,7 +591,7 @@ mod tests {
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_none(),
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
             "an over-cap body kept the last good list",
         );
         *says.lock().unwrap() = Says {
@@ -604,7 +604,7 @@ mod tests {
         };
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_some(),
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
             "a valid body under the cap was refused",
         );
     }
@@ -615,7 +615,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         let good = kept
-            .get(settings::annex::NAME, NOW)
+            .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
         *says.lock().unwrap() = Says {
             status: 200,
@@ -629,7 +629,7 @@ mod tests {
             "the ask outlived its timeout"
         );
         assert_eq!(
-            kept.get(settings::annex::NAME, NOW)
+            kept.get(settings::view::annex::NAME, NOW)
                 .expect("the last good list"),
             good
         );
@@ -643,7 +643,7 @@ mod tests {
             "test-key".to_owned(),
         );
         kept.apply(PART, ask_view_list(&asker(), &o).await, NOW);
-        assert!(kept.get(settings::annex::NAME, NOW).is_none());
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_none());
     }
 
     /// A view this reader does not know is left out and said, and the
@@ -665,7 +665,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         let read = kept
-            .get(settings::annex::NAME, NOW)
+            .get(settings::view::annex::NAME, NOW)
             .expect("the list is kept");
         assert_eq!(read.list.views.len(), 1);
         assert_eq!(read.list.views[0].id, "room");
@@ -932,7 +932,7 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_some(),
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
             "the good read was not kept"
         );
         assert!(
@@ -954,7 +954,7 @@ mod tests {
             "the good read was not kept"
         );
         assert!(
-            kept.get(settings::annex::NAME, NOW).is_none(),
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
             "a list from ahead of the clock kept its views"
         );
     }
@@ -968,12 +968,12 @@ mod tests {
         let kept = Kept::default();
         kept.apply(PART, ask_view_list(&asker(), &access(door)).await, NOW);
         let good = kept
-            .get(settings::annex::NAME, NOW)
+            .get(settings::view::annex::NAME, NOW)
             .expect("the sample list is kept");
         let broken = fake_obeya_broken_body().await;
         kept.apply(PART, ask_view_list(&asker(), &access(broken)).await, NOW);
         assert_eq!(
-            kept.get(settings::annex::NAME, NOW)
+            kept.get(settings::view::annex::NAME, NOW)
                 .expect("the last good list"),
             good,
             "a body that broke mid-read cleared the kept list"

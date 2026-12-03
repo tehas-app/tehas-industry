@@ -16,7 +16,7 @@ use crate::{Backend, Github, Settings};
 
 /// Obeya's name, `obeya.<domain>`, and its container's. No project may take
 /// it. The name is the annex module's (#2259); this is its old path.
-pub use crate::annex::NAME;
+pub use crate::view::annex::NAME;
 
 /// `[obeya]` in industry.toml, as loaded. Industry writes it into Obeya's
 /// `config.json` as it is.

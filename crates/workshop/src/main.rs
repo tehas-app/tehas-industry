@@ -568,7 +568,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             .map_err(|e| {
                 problems.push(format!(
                     "{}: Obeya's address on the bridge: {e}",
-                    settings::annex::OBEYA_SECTION
+                    settings::view::annex::OBEYA_SECTION
                 ))
             })
             .ok();

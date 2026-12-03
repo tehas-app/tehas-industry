@@ -319,7 +319,6 @@
 //! `TEHAS_REPO` is the one setting every load requires, since industry
 //! builds its own GitHub API paths from it.
 
-pub mod annex;
 pub mod bridge;
 pub mod edit;
 pub mod envfile;
@@ -673,7 +672,7 @@ impl Settings {
             ("millwright", self.millwright.is_some()),
             ("workshop", self.workshop.is_some()),
             ("wizard", self.wizard.is_some()),
-            (crate::annex::NAME, self.obeya_on()),
+            (crate::view::annex::NAME, self.obeya_on()),
             ("developers", !self.developers.is_empty()),
             ("archive", self.archive.is_some()),
             ("om", self.factories.values().any(|f| f.om_outbox.is_some())),
@@ -1169,7 +1168,7 @@ pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 
 /// The variable in industry's secrets that holds the key Obeya sends the
 /// workshop with each request. The name is the annex module's (#2259).
-pub const OBEYA_KEY: &str = crate::annex::OBEYA_KEY;
+pub const OBEYA_KEY: &str = crate::view::annex::OBEYA_KEY;
 
 /// The 1.x concierge's name, under the domain and of its container. No
 /// project or developer may take it while a 1.x host may still hold it.
@@ -4044,8 +4043,8 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
                 if obeya_for(factories.get(name), workshop.as_ref()) {
                     problems.push(format!(
                         "factories/{name}: workshop {} is on for {name}, and industry.toml has no {}",
-                        crate::annex::OBEYA_FLAG,
-                        crate::annex::OBEYA_SECTION
+                        crate::view::annex::OBEYA_FLAG,
+                        crate::view::annex::OBEYA_SECTION
                     ));
                 }
             }
@@ -5737,7 +5736,7 @@ fn obeya(
     if !workshop {
         problems.push(format!(
             "industry.toml: {} needs a [workshop]: the workshop holds the sign-ins it uses",
-            crate::annex::OBEYA_SECTION
+            crate::view::annex::OBEYA_SECTION
         ));
     }
     let listen = o
@@ -5765,7 +5764,7 @@ fn obeya(
     match gateway {
         None => problems.push(format!(
             "industry.toml: {} needs a [gateway]: its model calls go through it",
-            crate::annex::OBEYA_SECTION
+            crate::view::annex::OBEYA_SECTION
         )),
         Some(g) => {
             if !g.has_servers(&o.pool) {
@@ -5824,13 +5823,13 @@ fn obeya_release(
         (Some(_), Some(_), true) => problems.push(format!(
             "industry.toml: {} tag {:?} is below {lowest}, the lowest \
              release of tehas-obeya industry 2.0 runs; set it to {lowest} or later",
-            crate::annex::OBEYA_RELEASE,
+            crate::view::annex::OBEYA_RELEASE,
             r.tag,
             lowest = OBEYA_LOWEST
         )),
         _ => problems.push(format!(
             "industry.toml: {} tag {:?} is not a release tag, vX.Y.Z",
-            crate::annex::OBEYA_RELEASE,
+            crate::view::annex::OBEYA_RELEASE,
             r.tag
         )),
     }
