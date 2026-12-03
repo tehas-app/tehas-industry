@@ -308,15 +308,20 @@ fn a_link_is_kept_with_no_user_and_scrubbed_and_keeps_its_query() {
     use super::super::replay::{Heard, Step};
     use super::super::wire::Ask;
     use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
-    let link = "<https://user:ghs_secret@api.github.com/repos/acme/web/issues?access_token=gho_SECRET&page=2>; \
-                rel=\"next\", <https://api.github.com/repos/acme/web/issues?page=3>; rel=\"last\", \
-                <https://objects.example/ghu_tokenish/file?per_page=100>; rel=\"prev\"";
-    let kept = "<https://api.github.com/repos/acme/web/issues?access_token=<scrubbed>&page=2>; rel=\"next\",\
-                <https://api.github.com/repos/acme/web/issues?page=3>; rel=\"last\",\
-                <https://objects.example/<scrubbed>/file?per_page=100>; rel=\"prev\"";
+    let issues = format!("api.github.com{}/issues", super::REPO_PATH);
+    let link = format!(
+        "<https://user:ghs_secret@{issues}?access_token=gho_SECRET&page=2>; \
+         rel=\"next\", <https://{issues}?page=3>; rel=\"last\", \
+         <https://objects.example/ghu_tokenish/file?per_page=100>; rel=\"prev\""
+    );
+    let kept = format!(
+        "<https://{issues}?access_token=<scrubbed>&page=2>; rel=\"next\",\
+         <https://{issues}?page=3>; rel=\"last\",\
+         <https://objects.example/<scrubbed>/file?per_page=100>; rel=\"prev\""
+    );
     let recorder = Recorder::new();
     let mut headers = HeaderMap::new();
-    headers.insert("link", HeaderValue::from_str(link).unwrap());
+    headers.insert("link", HeaderValue::from_str(&link).unwrap());
     recorder.record(
         &Ask::new(Method::GET, super::REPO_PATH),
         &Ok(Answer {
@@ -332,7 +337,7 @@ fn a_link_is_kept_with_no_user_and_scrubbed_and_keeps_its_query() {
     let Heard::Answer { headers, .. } = &ex.answer else {
         panic!("no answer");
     };
-    assert_eq!(headers, &vec![("link".to_owned(), kept.to_owned())]);
+    assert_eq!(headers, &vec![("link".to_owned(), kept)]);
 }
 
 /// The one written difference, pinned: the same URL kept as a location
@@ -498,13 +503,15 @@ fn a_pagination_link_round_trip_matches_its_recorded_follow_up() {
     use super::super::wire::Ask;
     use crate::{Answer, Bytes, HeaderMap, HeaderValue, Method};
     let recorder = Recorder::new();
-    let first = Ask::new(Method::GET, "/repos/acme/web/issues?state=open");
+    let issues = format!("{}/issues", super::REPO_PATH);
+    let first = Ask::new(Method::GET, format!("{issues}?state=open"));
     let mut headers = HeaderMap::new();
     headers.insert(
         "link",
-        HeaderValue::from_static(
-            "<https://api.github.com/repos/acme/web/issues?state=open&page=2>; rel=\"next\"",
-        ),
+        HeaderValue::from_str(&format!(
+            "<https://api.github.com{issues}?state=open&page=2>; rel=\"next\""
+        ))
+        .unwrap(),
     );
     recorder.record(
         &first,
@@ -514,7 +521,7 @@ fn a_pagination_link_round_trip_matches_its_recorded_follow_up() {
             body: Bytes::from_static(b"[]"),
         }),
     );
-    let follow = Ask::new(Method::GET, "/repos/acme/web/issues?state=open&page=2");
+    let follow = Ask::new(Method::GET, format!("{issues}?state=open&page=2"));
     recorder.record(
         &follow,
         &Ok(Answer {
