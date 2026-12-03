@@ -34,7 +34,7 @@ use tokio::net::TcpListener;
 
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{Actor, At, Caller, Scope, Site};
-use workshop::web::App;
+use workshop::web::{App, ViewListAnnexes};
 use workshop_auth::{Auth, COOKIE, Person, Sites};
 use workshop_sessions::{Input, Sink};
 use workshop_sync::Known;
@@ -289,6 +289,9 @@ async fn build(
                 .with_factories([ACME_WEB.to_owned()]),
         );
     }
+    // The list poll asks the registered annexes (#2262): the stand-in is
+    // the annex, registered at its own origin, reached over its door.
+    app.view_list_annexes(ViewListAnnexes::one_at(obeya.0.clone()));
 
     let auth = Arc::new(
         Auth::new(Sites {
