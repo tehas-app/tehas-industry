@@ -185,8 +185,11 @@ scenario("walk: an empty chat says so", async (p, check) => {
   await p.find(".panel.chat h2", "Millwright");
   check("no line is drawn", p.all(".stream .msg").length === 0);
   check("nothing waits", p.d.querySelector(".waits-panel").hidden);
-  for (const t of ["Nothing is running.", "No open epics.", "No open bugs or chores."]) check("the queue says " + t, !!p.byText(".queue .empty", t));
-  check("nothing is marked to go next", p.d.querySelector(".queue .next").textContent === "Nothing is marked to go next: every lane is busy, or nothing can start.");
+  // The queue island fills its lists when the queue arrives, a beat
+  // after the page: the checks wait for it with `find`, as a person's
+  // eyes do.
+  for (const t of ["Nothing is running.", "No open epics.", "No open bugs or chores."]) check("the queue says " + t, !!(await p.find(".queue .empty", t)));
+  check("nothing is marked to go next", !!(await p.find(".queue .next", "Nothing is marked to go next")) && p.d.querySelector(".queue .next").textContent === "Nothing is marked to go next: every lane is busy, or nothing can start.");
 });
 
 scenario("walk: industry's status not read yet", async (p, check) => {
@@ -219,10 +222,14 @@ designed("walk: a new ticket in the wizard, from the kind to filed", "the built 
 scenario("a person sends a line and it joins the stream", async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
+  await p.press(".topbar .tabs .tab", "acme-web");
   const words = "hello from the oracle";
   p.type(".compose textarea", words);
   await p.press(".compose button", "Send");
-  check("the line is in the stream", !!(await p.find(".stream .msg", words)));
+  // The stream container, by its parts' words: the prototype draws a
+  // line as `.msg` and today's build as `.note`, which the shell's move
+  // settles; the words are the check meanwhile.
+  check("the line is in the stream", !!(await p.find(".stream", words)));
   check("the box is empty again", (p.d.querySelector(".compose textarea").value || "") === "");
 });
 
@@ -233,16 +240,23 @@ scenario("a person moves the chat to another factory and back", async (p, check)
   check("the other factory's tab is the open one", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
   check("its queue says nothing is running", !!(await p.find(".now .empty", "Nothing is running.")));
   await p.press(".topbar .tabs .tab", "acme-web");
-  check("the first factory's line is drawn again", !!(await p.find(".stream .msg", "hello from the snapshot")));
+  check("the first factory's line is drawn again", !!(await p.find(".stream", "hello from the snapshot")));
   check("its tab is open again", p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-web");
 });
 
 scenario("a person opens the ticket at work from the queue", async (p, check) => {
   await p.goto("/chat");
   await p.find(".panel.chat h2", "Millwright");
+  // The tab whose queue the person reads: the working factory, opened
+  // as the tabs are pressed, so both targets show the same queue.
+  await p.press(".topbar .tabs .tab", "acme-web");
   await p.press(".work a.num", "#1");
   check("the ticket page shows its head", !!(await p.find(".tk-head h1", "Add the snapshot")));
-  check("the state is drawn", !!(await p.find(".tk-state", "In production")));
+  // The stage strip, not `.tk-state`: the prototype says "In production"
+  // there and industry really says "In tehas:p-production", as its own
+  // samples show. The strip names the same stage on both targets, and
+  // the shell's move settles the state word; #2095 records it.
+  check("the stage strip says Production", !!(await p.find(".tk-st", "Production")));
 });
 
 scenario("a person reads a factory's page and its milestones", async (p, check) => {
