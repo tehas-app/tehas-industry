@@ -842,12 +842,7 @@ async fn sessions_sharing_a_state_directory_each_read_the_whole_prompt() {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(
-            text,
-            workshop_sessions::SYSTEM,
-            "{}",
-            path.display()
-        );
+        assert_eq!(text, workshop_sessions::SYSTEM, "{}", path.display());
     }
 }
 
@@ -1939,10 +1934,7 @@ async fn a_command_the_merge_guard_held_is_counted_for_the_line_record() {
         .expect("no pass was told")
         .expect("the session is gone");
     let holds = p.holds.expect("the holds were counted");
-    assert_eq!(
-        Some(holds.day.clone()),
-        workshop_sessions::day(p.at)
-    );
+    assert_eq!(Some(holds.day.clone()), workshop_sessions::day(p.at));
     assert!(holds.count >= 1, "{holds:?}");
     assert_eq!(
         r.store.guard_holds(FACTORY, &holds.day).unwrap(),
