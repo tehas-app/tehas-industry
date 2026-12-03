@@ -70,7 +70,7 @@ prints `{"api":1,"lines":null}` and an exit status of 1: the panel then says
 it has no history for that factory, never 0 hours.
 
 This builds a `tehas` argument list in `factory-api`, so the pull request says
-so and tehas-e2e gets its own pull request.
+so and the end-to-end repository gets its own pull request.
 
 ### Tokens
 

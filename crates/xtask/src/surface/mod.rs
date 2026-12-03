@@ -92,7 +92,7 @@ pub const NOT_PUBLIC: [(&str, Why); 38] = [
     // before a `Backend` (provision, fleet, millwright, gate-client), and
     // the mcp binary. They stay `pub` in the code, so no retired.names
     // lines; 2.x drops them once the ports land. `refresh_pr_args` stays
-    // on the surface: e2e's refresh seam runs its words against a real
+    // on the surface: the end-to-end repository's refresh seam runs its words against a real
     // tehas. The plan, tehas-5b's ruling (2026-11-25).
     ("factory-api fn factory::api_args", Why::Internal),
     ("factory-api fn disk::disk_args", Why::Internal),
