@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use queue::View;
 use tokio::sync::broadcast;
-use wire::status::View as Status;
+use wire::View as Status;
 use workshop_sessions::session::Sink;
 use workshop_sync::achievements::Lines;
 use workshop_sync::board::{Board, Change, Usage};
@@ -64,7 +64,7 @@ impl Hub for Hubbed {
         *self.board.status.lock().unwrap() = Some(status);
     }
 
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
         let mut k = self.board.usage.lock().unwrap();
         k.last = Some((read, at));

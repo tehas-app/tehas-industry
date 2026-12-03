@@ -493,7 +493,7 @@ pub async fn read(
 /// --json` prints. A snapshot that does not read, or does not name the
 /// factory, is an error: no ask read is no takeover, never a guess.
 pub fn asks(snapshot: &str, factory: &str) -> Result<Vec<Ask>, String> {
-    let s: wire::status::View =
+    let s: wire::View =
         serde_json::from_str(snapshot).map_err(|e| format!("industry status --json: {e}"))?;
     s.pools
         .into_iter()

@@ -51,7 +51,7 @@ use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
-use wire::status::View as Status;
+use wire::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
 use workshop_sessions::line::{Kind, Line};
@@ -894,7 +894,7 @@ impl workshop_sync::watch::Hub for App {
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
     }
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         App::set_usage(self, answer, at)
     }
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
@@ -2664,7 +2664,7 @@ impl App {
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
-    pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();

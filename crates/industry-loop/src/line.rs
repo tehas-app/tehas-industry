@@ -5,7 +5,7 @@
 
 use queue::line::{Column, Record};
 use settings::Settings;
-pub use wire::line::Line;
+pub use wire::Line;
 
 use crate::liveness::Probe;
 

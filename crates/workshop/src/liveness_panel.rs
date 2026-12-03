@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use wire::status::View;
+use wire::View;
 
 use crate::pages::escape;
 

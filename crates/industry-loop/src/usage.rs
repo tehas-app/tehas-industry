@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use gateway::records::{Key, Record, Span, Tokens, Total, span_at};
 use serde::{Deserialize, Serialize};
-pub use wire::usage::{
-    Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds,
-    SecondsRow,
+pub use wire::{
+    Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON, SecondsRow,
+    UsageSeconds as Seconds,
 };
 
 /// The model column of the report, padded so the counters line up. The

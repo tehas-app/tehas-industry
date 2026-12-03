@@ -107,7 +107,7 @@ fn put_issue(world: &World) {
 
 /// The status the landing page draws its Pool main panel and the factory
 /// rows from, as `industry status --json` would print it.
-fn status() -> wire::status::View {
+fn status() -> wire::View {
     let at = now();
     serde_json::from_value(json!({
         "api": 2,

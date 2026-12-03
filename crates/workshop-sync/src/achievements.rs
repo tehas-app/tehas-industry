@@ -260,7 +260,7 @@ pub type IssueTokens = BTreeMap<u64, Tokens>;
 
 /// One factory's rows of the gate's `by_issue` as tokens by issue. The
 /// caller of [`cards`] reads each factory's rows with this.
-pub fn read_tokens(rows: &BTreeMap<u64, wire::usage::IssueTokens>) -> IssueTokens {
+pub fn read_tokens(rows: &BTreeMap<u64, wire::IssueTokens>) -> IssueTokens {
     rows.iter()
         .map(|(issue, t)| {
             (

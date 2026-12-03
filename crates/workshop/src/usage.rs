@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, Timelike, Utc};
-use wire::usage::{Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, Seconds as LiveSeconds};
+use wire::{Flow, Group, LIVE_SECONDS, LiveLine, NO_PERSON, UsageSeconds as LiveSeconds};
 
 use crate::pages::escape;
 use workshop_sync::board::{Book, SLOTS, USAGE_DAYS, Usage};

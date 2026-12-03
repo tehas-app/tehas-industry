@@ -228,7 +228,7 @@ pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api,
 }
 
 /// Industry's status, as the gate's `status --json` prints it.
-pub async fn industry_status(gate: &Gate) -> Result<wire::status::View, String> {
+pub async fn industry_status(gate: &Gate) -> Result<wire::View, String> {
     let v = ask(gate, &["status", "--json"]).await?;
     v.read()
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
@@ -239,7 +239,7 @@ pub async fn industry_status(gate: &Gate) -> Result<wire::status::View, String> 
 /// because the verb answers for one factory's settings only, so the gate
 /// cannot print a factory the caller was not asking about. An older gate
 /// refuses the form, which is a failed read like any other.
-pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::usage::Answer, String> {
+pub async fn industry_usage(gate: &Gate, project: &str) -> Result<wire::Answer, String> {
     let v = ask(gate, &["usage", "--json", project]).await?;
     v.read()
         .map_err(|_| "the gate's usage is not an answer the workshop reads".to_owned())
