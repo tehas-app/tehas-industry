@@ -1,7 +1,7 @@
 //! The readers of src/attach.rs on real files of each kind (fixtures in
 //! tests/fixtures/attach, made by hand so each holds known text).
 
-use workshop::attach::{Format, format_of, read_document};
+use workshop::{Format, format_of, read_document};
 
 fn read(name: &str) -> String {
     let path = format!(
