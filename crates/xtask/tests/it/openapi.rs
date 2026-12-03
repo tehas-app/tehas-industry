@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use testing::schema::check;
+use testing::check;
 use xtask::root;
 use xtask::surface::ROUTES;
 use xtask::surface::code::Code;

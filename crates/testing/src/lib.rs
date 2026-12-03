@@ -31,7 +31,9 @@ pub mod fake_mcp;
 mod keep_rules;
 pub mod node;
 #[cfg(feature = "schema")]
-pub mod schema;
+mod schema;
+#[cfg(feature = "schema")]
+pub use schema::check;
 
 pub use keep_rules::{Keeper, keeps_as_the_store_does};
 

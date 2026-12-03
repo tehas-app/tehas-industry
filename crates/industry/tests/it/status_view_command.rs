@@ -7,7 +7,7 @@ use std::process;
 use industry_loop::status::{SkillRepo, Snapshot};
 use serde_json::Value;
 use testing::TestDir;
-use testing::schema::check;
+use testing::check;
 
 const SCHEMA: &str = include_str!("../../../../api/status.schema.json");
 const SAMPLE: &str = include_str!("../../../../api/status.sample.json");
