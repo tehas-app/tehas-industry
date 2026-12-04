@@ -159,8 +159,8 @@ pub fn unreadable() -> Entry {
 /// body`), and None when the entry cannot say: no good read and no
 /// fault yet, the ask never made (`cannot ask`, `no door`, `unreadable`),
 /// a kept list just `aged out`, or a kind this copy does not know. The
-/// one owner of the fault words says it, so the poll's words and this
-/// reading cannot part.
+/// workshop's list poll writes these words; a test there ties each way
+/// its ask ends to this reading, so the two cannot part unseen.
 pub fn reached(e: &Entry) -> Option<bool> {
     let Some(fault) = e.fault.as_deref() else {
         return e.at.map(|_| true);
