@@ -1911,6 +1911,10 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    industry settings check --repo <your clone>
    ```
 
+   To go back to 2.0 after this step, first put the settings back as they
+   were after step 2: 2.0 refuses `annexes` and `[annex.obeya]`, so a
+   downgrade with them stops before anything changes.
+
 5. Write Obeya's name and its door into the workshop again. The
    `INDUSTRY_OBEYA_KEY` that 2.0 generated stays as it is:
 
