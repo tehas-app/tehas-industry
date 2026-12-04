@@ -960,9 +960,9 @@ and `docs/specs/parked-protolab.md` records what industry had.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). tehas-e2e does not use it |
-| `Prototype` | `factory-api` struct | The same. tehas-e2e does not use it |
-| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. tehas-e2e does not use them |
+| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). The end-to-end repository does not use it |
+| `Prototype` | `factory-api` struct | The same. The end-to-end repository does not use it |
+| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. The end-to-end repository does not use them |
 
 Not on the list, and gone with it:
 
@@ -2330,7 +2330,7 @@ caller cannot reach for the old name again.
 | --- | --- | --- |
 | `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
 | `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
-| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (tehas-e2e#51), so no run breaks |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (its run 51), so no run breaks |
 | KEEP: `refresh_pr_args` stays public and frozen: its words are run outside a `Backend::run` by two readers, and the `Backend::refresh` default hands a number, not a line | `factory-api` fn (its value) | provision's Incus host step, which adds its own environment around it, and the end-to-end tests' refresh seam, which runs industry's own words against a real tehas |
 
 Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
@@ -3063,9 +3063,9 @@ and are not settled elsewhere on this page:
 - **`[[pool.<name>.servers]] token_env`** names a secret the operator
   chooses. It must be `INDUSTRY_<NAME>`, a variable in industry's secrets;
   any other name is refused with 78.
-- **The host form** (`sudo industry factory ...` without `--repo`, and
-  `workshop|wizard|obeya create`) is a second form of the same
-  commands, not listed apart.
+- **The host form** (`sudo industry factory ...` without `--repo`,
+  `workshop|wizard create` and `annex apply`) is a second form of the
+  same commands, not listed apart.
 - **The wizard's `/wizard/*` routes** are called by `industry-wizard`,
   whose container `wizard create` updates and `industry upgrade` does not.
   The two can skew, which is why the routes are public.

@@ -1842,8 +1842,8 @@ the owner's steps, done once and again for each new Obeya release:
    naming the release to set. The
    two move together at each Obeya release: `industry::COMPATIBLE_OBEYA`
    names it, the one owner of that fact, and the settings repository pins
-   the same tag in the same change (tehas-industry#2105; tehas-e2e's
-   manifest records the sets).
+   the same tag in the same change (tehas-industry#2105; the end-to-end
+   repository's manifest records the sets).
 3. Run it:
 
    ```

@@ -29,8 +29,8 @@ pub fn tag() -> String {
 /// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
 /// (tehas-industry#2105). It is the first Obeya that asks at the annex
 /// door, `/annex/obeya/...` with the annex key (tehas-obeya#473), and the
-/// settings' floor is the same release. tehas-e2e's manifest records the
-/// sets.
+/// settings' floor is the same release. The end-to-end repository's
+/// manifest records the sets.
 pub const COMPATIBLE_OBEYA: &str = "v1.1.0-beta.1";
 
 /// The workshop's container on Incus, as the loop's liveness check and line
