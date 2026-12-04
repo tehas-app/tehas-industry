@@ -1298,14 +1298,16 @@ mod tests {
     /// Each way an ask ends, as the poll words its fault, reads in the
     /// status command as whether the part answered (#2272): a list read,
     /// a 404, any other status, a body refused by the reader or the cap
-    /// say it answered; a timeout, a refused connection and a body that
-    /// broke say it did not; an ask never made, and kept text that hides,
-    /// cannot say. A new way an ask ends fails the match below until it
+    /// say it answered; a timeout, a refused connection, a body that
+    /// broke and a gateway status (502, 503, 504: the door answered for
+    /// a part that did not) say it did not; an ask never made, and kept
+    /// text that hides, cannot say. A new way an ask ends fails the match below until it
     /// is placed.
     #[test]
     fn each_way_an_ask_ends_reads_as_whether_the_part_answered() {
         fn expected(raw: &ask::Raw) -> Option<bool> {
             match raw {
+                ask::Raw::Status(502..=504) => Some(false),
                 ask::Raw::Ok(_) | ask::Raw::NotFound | ask::Raw::Status(_) | ask::Raw::TooLarge => {
                     Some(true)
                 }
@@ -1323,6 +1325,11 @@ mod tests {
             ),
             (ask::Raw::NotFound, Some(true)),
             (ask::Raw::Status(500), Some(true)),
+            (ask::Raw::Status(501), Some(true)),
+            (ask::Raw::Status(502), Some(false)),
+            (ask::Raw::Status(503), Some(false)),
+            (ask::Raw::Status(504), Some(false)),
+            (ask::Raw::Status(505), Some(true)),
             (ask::Raw::TooLarge, Some(true)),
             (ask::Raw::Timeout, Some(false)),
             (ask::Raw::Refused, Some(false)),

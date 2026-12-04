@@ -401,7 +401,8 @@ mod tests {
     }
     /// The poll's words read as whether the part answered (#2272): a good
     /// read and every answer the poll refused say it did, the asks that
-    /// got no answer say it did not, and the rest say not known, a word
+    /// got no answer and a gateway status (the door answered for a part
+    /// that did not) say it did not, and the rest say not known, a word
     /// this copy does not know among them, rather than a guess.
     #[test]
     fn the_fault_says_whether_the_part_answered() {
@@ -414,6 +415,8 @@ mod tests {
         assert_eq!(reached(&with(None, None)), None, "nothing asked yet");
         for answered in [
             "status 500",
+            "status 501",
+            "status 505",
             "status 404",
             "not served",
             "version 2",
@@ -431,7 +434,14 @@ mod tests {
                 "{answered}"
             );
         }
-        for silent in ["timeout", "refused", "broken body"] {
+        for silent in [
+            "timeout",
+            "refused",
+            "broken body",
+            "status 502",
+            "status 503",
+            "status 504",
+        ] {
             assert_eq!(
                 reached(&with(Some(1), Some(silent))),
                 Some(false),
