@@ -141,18 +141,19 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
 /// body when the answer is 200, None when it is 404 or 403 (object storage
 /// refuses a missing object with 403 when listing is off), held
 /// to `limit` bytes and `within` in time. What `Runner::fetch` does unless
-/// a test gives its own.
+/// a test gives its own. The GET runs on a thread and a runtime of its own
+/// (`github_client::blocking`): the CLI is `#[tokio::main]`, and a runtime
+/// built while another is current panics, which stopped `industry upgrade`
+/// at its download step (tehas-industry#2273 found it in 1.0.2; the copy
+/// here is the same, found in 2.0.0).
 pub fn fetch(url: &str, limit: u64, within: Duration) -> Result<Option<Vec<u8>>, String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("{url}: {e}"))?;
-    rt.block_on(async {
+    github_client::blocking(async {
         match tokio::time::timeout(within, get(url, limit)).await {
             Ok(got) => got,
             Err(_) => Err(format!("{url}: no answer within {}s", within.as_secs())),
         }
     })
+    .ok_or_else(|| format!("{url}: the fetch thread gave no answer"))?
 }
 
 async fn get(url: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
