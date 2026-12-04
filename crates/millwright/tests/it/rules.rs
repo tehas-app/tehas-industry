@@ -324,7 +324,7 @@ fn issues_not_parked_or_busy_are_not_millwright_s() {
     assert_eq!(skip(&i), Skip::NotParked);
     for busy in facts::BUSY {
         let mut i = parked();
-        i.labels.push(github_client::ports::text::label_of(&busy));
+        i.labels.push(github_client::ports::label_of(&busy));
         assert_eq!(skip(&i), Skip::Busy(busy));
     }
 }

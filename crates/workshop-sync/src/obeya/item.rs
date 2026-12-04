@@ -86,7 +86,7 @@ fn reads_answers(item: &WorkItem) -> bool {
         item.ticket
             .digest
             .marks
-            .contains(&github_client::ports::text::mark_of(label))
+            .contains(&github_client::ports::mark_of(label))
     };
     ticket_chat::is_open(item) && carries(NEEDS_PERSON) && !BUSY.iter().any(|l| carries(l))
 }

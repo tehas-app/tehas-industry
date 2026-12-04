@@ -12,7 +12,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
 use github_client::fake;
-use github_client::ports::text;
+use github_client::ports::{label_of, mark_of};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
@@ -275,12 +275,12 @@ impl Tracker {
                 )),
                 Write::Mark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.add.push(text::label_of(&mark));
+                        last.1.add.push(label_of(&mark));
                     }
                 }
                 Write::Unmark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.remove.push(text::label_of(&mark));
+                        last.1.remove.push(label_of(&mark));
                     }
                 }
                 Write::Close { ticket, reason } => {
@@ -1864,7 +1864,7 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
 /// A World where #3 is ready, and #4, ready, has `closers` open pull
 /// requests closing it.
 fn closed_by(closers: u64) -> World {
-    let ready = text::mark_of(ticket::READY);
+    let ready = mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -1932,7 +1932,7 @@ async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_o
 
 /// Tickets 3 and 4, ready, for the passes of IND-B82.
 fn two_tickets() -> World {
-    let ready = text::mark_of(ticket::READY);
+    let ready = mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -3117,8 +3117,8 @@ async fn a_comment_key_that_posted_answers_its_url_after_the_ticket_locks() {
     let first = body["url"].as_str().unwrap().to_owned();
     // A cycle begins on the ticket: it is locked now.
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(text::mark_of(ticket::READY))
-            .mark(text::mark_of(ticket::RUNNING))
+        t.mark(mark_of(ticket::READY))
+            .mark(mark_of(ticket::RUNNING))
     });
     // The press whose 200 was lost comes back: the comment is on GitHub,
     // so the key answers its url and nothing is posted again.
@@ -3465,7 +3465,7 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .person_writes()
         .into_iter()
         .filter_map(|(n, w)| match w {
-            Write::Mark { mark, .. } => Some((n, text::label_of(&mark))),
+            Write::Mark { mark, .. } => Some((n, label_of(&mark))),
             _ => None,
         })
         .collect()
@@ -4173,8 +4173,8 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     // sync refuses too.
     r.tracker.track("jules");
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(text::mark_of(ticket::READY))
-            .mark(text::mark_of(ticket::RUNNING))
+        t.mark(mark_of(ticket::READY))
+            .mark(mark_of(ticket::RUNNING))
     });
     let (status, body) = r
         .obeya(
@@ -6046,7 +6046,7 @@ fn at(t: &str) -> i64 {
 
 /// A label put on (`on`) or taken off by `by` at `t`, as the board reads it.
 fn label_event(on: bool, label: &str, by: &str, t: &str) -> tehas_ports::TicketEvent {
-    let m = text::mark_of(label);
+    let m = mark_of(label);
     let mut e = tehas_ports::TicketEvent::new(if on {
         tehas_ports::Happened::Marked(m)
     } else {

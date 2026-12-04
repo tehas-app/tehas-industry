@@ -2435,7 +2435,7 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         }
         let marks = labels
             .iter()
-            .map(|l| github_client::ports::text::mark_of(l))
+            .map(|l| github_client::ports::mark_of(l))
             .collect::<Vec<_>>();
         assert_eq!(
             queue::ticket::read(&marks, &[], false, None),

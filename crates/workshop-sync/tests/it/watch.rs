@@ -1268,7 +1268,7 @@ async fn the_milestones_read_the_epics_through_the_queue_site() {
     let (s, _) = setup_queue_of(Tickets::Labels, None, NEEDED_FEATURES.to_vec());
     s.world.clone().ticket(900, |t| {
         t.title("An epic")
-            .mark(github_client::ports::text::mark_of(queue::ticket::EPIC))
+            .mark(github_client::ports::mark_of(queue::ticket::EPIC))
     });
     let sites = workshop_sync::milestones::Sites {
         queue: s.watched.queue.clone(),

@@ -23,7 +23,7 @@ fn ticket(number: u64, title: &str, state: &str, labels: &[&str], updated: &str)
 /// A comment as the sync writes it: its markers read out of `body` by the
 /// adapter's reader, its park and decision kept beside the text.
 fn comment(number: u64, id: u64, author: &str, at: &str, body: &str) -> TicketComment {
-    let (markers, text) = github_client::ports::text::markers_of(body, number);
+    let (markers, text) = github_client::ports::markers_of(body, number);
     TicketComment {
         number,
         id: id.to_string(),
