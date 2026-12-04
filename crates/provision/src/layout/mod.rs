@@ -78,6 +78,15 @@ impl Layout {
         self.at("var/lib/industry")
     }
 
+    /// Where `industry upgrade` downloads and unpacks a release and copies
+    /// the settings for its check: root's alone. Root runs the programs it
+    /// unpacks, so the folder is not in [`Layout::home`], whose owner, the
+    /// industry user, could rename a folder there and put another in its
+    /// place.
+    pub fn upgrade(&self) -> PathBuf {
+        self.at("var/lib/industry-upgrade")
+    }
+
     /// The gate user's home, which holds only its `authorized_keys`.
     pub fn gate_home(&self) -> PathBuf {
         self.at("var/lib/industry-gate")

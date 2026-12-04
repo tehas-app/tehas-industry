@@ -215,6 +215,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry/obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700 |
+| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
@@ -927,7 +928,10 @@ checkout back to what that release read and run `sudo industry init
 --units-only`, or fix what failed and run the upgrade again. The
 `--project` given to the upgrade is handed over with it.
 
-The release's program has at most
+Root runs the release's program only from `/var/lib/industry-upgrade`,
+and only once it has seen that the program and every folder above it is
+root's, is not a link, and is written by nobody else; otherwise the
+upgrade stops with nothing changed. The release's program has at most
 4 hours to finish what it was handed. When it is ended at that bound,
 the host may be half swapped: some programs in `/usr/local/bin` may be
 the new release's and others the old one's, with the programs before kept

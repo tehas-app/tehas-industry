@@ -51,6 +51,7 @@ fn host() -> (testing::TestDir, Layout, Host) {
         },
     )
     .unwrap();
+    unpacked_by_root(&l);
     let h = Host::default();
     h.answer("uname -m", 0, "x86_64\n");
     h.answer("systemd-creds decrypt", 0, &app_secrets());
@@ -59,6 +60,32 @@ fn host() -> (testing::TestDir, Layout, Host) {
         released(&h, tag);
     }
     (r, l, h)
+}
+
+/// The upgrade's work folder: the release's download, `new` with what it
+/// unpacked, and the skills repositories' copies.
+fn work(l: &Layout) -> std::path::PathBuf {
+    l.upgrade().join("release")
+}
+
+/// The release's program as root's unpack leaves it, which the fake host
+/// does not run: in the upgrade's own folder, every folder from the host's
+/// root down written by its owner alone (the umask of the tests may let
+/// the group write), the owner standing in for root.
+fn unpacked_by_root(l: &Layout) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(work(l).join("new")).unwrap();
+    std::fs::write(unpacked(l), "the new release's program").unwrap();
+    let mode = |p: &Path, m: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let mut at = l.root.clone();
+    mode(&at, 0o755);
+    for c in work(l).join("new").strip_prefix(&l.root).unwrap() {
+        at.push(c);
+        mode(&at, 0o755);
+    }
+    mode(&unpacked(l), 0o755);
 }
 
 /// The release `tag` on the fake object storage, carrying the files for
@@ -87,7 +114,7 @@ const TARBALL: &str = "a file";
 
 /// The files of `tag`'s release for x86_64 the upgrade downloaded.
 fn downloads(l: &Layout, tag: &str) -> Vec<String> {
-    let work = l.home().join("upgrade");
+    let work = work(l);
     provision::layout::files(tag, "x86_64")
         .into_iter()
         .filter(|f| work.join(f).is_file())
@@ -575,7 +602,7 @@ fn the_release_is_downloaded_with_no_credential() {
         .map(|f| format!("{}/v9.0.0/{f}", common::DOWNLOADS))
         .collect();
     assert_eq!(h.2.asked(), want);
-    let work = l.home().join("upgrade");
+    let work = work(&l);
     let [tarball, sha, sig] = provision::layout::files("v9.0.0", "x86_64");
     let read = |f: &str| std::fs::read_to_string(work.join(f)).unwrap();
     assert_eq!(read(&tarball), TARBALL);
@@ -908,7 +935,7 @@ fn paths(l: &Layout) -> (String, String, String) {
     (
         l.bin().display().to_string(),
         l.skills().display().to_string(),
-        l.home().join("upgrade/new").display().to_string(),
+        work(l).join("new").display().to_string(),
     )
 }
 
@@ -1071,7 +1098,7 @@ fn what_an_earlier_upgrade_left_is_cleared_before_the_unpack() {
     std::fs::create_dir_all(format!("{new}/skills/gone")).unwrap();
     std::fs::write(format!("{new}/skills/gone/SKILL.md"), "stale").unwrap();
     run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
-    let work = l.home().join("upgrade").display().to_string();
+    let work = work(&l).display().to_string();
     let calls = h.calls.borrow();
     let at = |line: &str| {
         calls
@@ -1407,7 +1434,7 @@ fn with_skills_repo_tagged(l: &Layout, h: &Host, tagged: bool) {
     let (_, _, new) = paths(l);
     std::fs::create_dir_all(format!("{new}/skills/millwright")).unwrap();
     std::fs::write(format!("{new}/skills/millwright/SKILL.md"), "release").unwrap();
-    let repo = l.home().join("upgrade/repos/0/skills");
+    let repo = work(l).join("repos/0/skills");
     for s in ["deploy", "review"] {
         std::fs::create_dir_all(repo.join(s)).unwrap();
         std::fs::write(repo.join(s).join("SKILL.md"), format!("# {s}\n")).unwrap();
@@ -1434,11 +1461,7 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
     )
     .unwrap();
     let (bin, skills, new) = paths(&l);
-    let repo = l
-        .home()
-        .join("upgrade/repos/0/skills")
-        .display()
-        .to_string();
+    let repo = work(&l).join("repos/0/skills").display().to_string();
     let calls = h.calls.borrow();
     let at = |line: &str| {
         calls
@@ -1451,13 +1474,13 @@ fn an_upgrade_puts_a_repositorys_skills_beside_the_releases() {
     let review = at(&format!("cp -a {repo}/review {skills}/review"));
     let record = at(&format!(
         "install -m 0644 {} {skills}/REPOS",
-        l.home().join("upgrade/REPOS").display()
+        work(&l).join("REPOS").display()
     ));
     assert!(release < deploy && deploy < review && review < record);
     assert!(record < at(&format!("{bin}/industry init --units-only")));
     assert!(!calls.iter().any(|c| c.contains("/notes")), "{calls:#?}");
     drop(calls);
-    let text = std::fs::read_to_string(l.home().join("upgrade/REPOS")).unwrap();
+    let text = std::fs::read_to_string(work(&l).join("REPOS")).unwrap();
     assert_eq!(
         settings::installed_skill_repos(&text),
         vec![settings::InstalledSkillRepo {
@@ -1494,7 +1517,7 @@ fn a_repositorys_skills_are_read_as_the_app_over_it_alone() {
             .iter()
             .any(|(repo, kind)| repo == "acme/skills" && *kind == "app")
     );
-    assert!(l.home().join("upgrade/repos/0.tar.gz").is_file());
+    assert!(work(&l).join("repos/0.tar.gz").is_file());
 }
 
 fn nothing_changed(h: &Host, l: &Layout) {
@@ -1537,7 +1560,7 @@ fn a_tarball_that_does_not_come_stops_before_any_change() {
 fn a_repository_skill_named_as_a_release_skill_stops_before_any_change() {
     let (_r, l, h) = host();
     with_skills_repo(&l, &h);
-    let repo = l.home().join("upgrade/repos/0/skills/millwright");
+    let repo = work(&l).join("repos/0/skills/millwright");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("SKILL.md"), "mine").unwrap();
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -1562,7 +1585,7 @@ fn a_skill_in_two_repositories_stops_before_any_change() {
     std::fs::write(&toml, text).unwrap();
     let commit = h.1.world("other/more").push("main", "theirs", "someone");
     assert_eq!(commit.as_str(), skills_commit());
-    let other = l.home().join("upgrade/repos/1/deploy");
+    let other = work(&l).join("repos/1/deploy");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("SKILL.md"), "theirs").unwrap();
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -1587,7 +1610,7 @@ fn a_changed_skills_repository_upgrades_the_release_in_place_without_force() {
     let same = format!("v{CURRENT}");
     run(&h, &l, CURRENT, Some(&same), false, signed, &mut quiet()).unwrap();
     assert!(
-        l.home().join("upgrade/repos/0.tar.gz").is_file(),
+        work(&l).join("repos/0.tar.gz").is_file(),
         "the tarball came"
     );
 }
@@ -1793,7 +1816,7 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
 
 /// The program an upgrade unpacked, where [`run`] hands the rest to it.
 fn unpacked(l: &Layout) -> std::path::PathBuf {
-    l.home().join("upgrade/new/industry")
+    work(l).join("new/industry")
 }
 
 /// The line this release hands the upgrade over with.
@@ -1867,13 +1890,13 @@ fn settings_only_the_new_release_reads_are_finished_by_its_own_program() {
     h.answer("systemd-creds decrypt", 0, &app_secrets());
     carry_on(&h, &l, Path::new(program), "v9.0.0", from, &mut quiet()).unwrap();
     let bin = l.bin().display().to_string();
-    let new = l.home().join("upgrade/new").display().to_string();
+    let new = work(&l).join("new").display().to_string();
     let calls = h.calls.borrow().clone();
     let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).expect(line);
     let kept = at(&format!("cp -p {bin}/industry {bin}/industry.prev"));
     let put = at(&format!("install -m 0755 {new}/industry {bin}/industry"));
     let units = at(&format!("{bin}/industry init --units-only"));
-    let cleared = at(&format!("rm -rf {}", l.home().join("upgrade").display()));
+    let cleared = at(&format!("rm -rf {}", work(&l).display()));
     assert!(kept < put && put < units && units < cleared, "{calls:#?}");
     assert!(h.2.asked().is_empty(), "nothing downloaded again");
     assert!(
@@ -2065,7 +2088,13 @@ fn an_upgrade_rewrites_a_1_0_configuration_once_its_gates_pass() {
         .find(|c| c.contains("/new/industry settings check"))
         .cloned()
         .unwrap();
-    assert!(checked.contains("upgrade-settings"), "{checked}");
+    assert!(
+        checked.contains(&format!(
+            "--repo {}",
+            l.upgrade().join("settings").display()
+        )),
+        "{checked}"
+    );
 }
 
 #[test]
@@ -2088,7 +2117,7 @@ fn a_refused_upgrade_leaves_the_settings_and_the_secrets_as_they_were() {
             .any(|s| s.contains("rewritten") || s.contains("unset")),
         "{said:#?}"
     );
-    assert!(!l.home().join("upgrade-settings").exists(), "the copy goes");
+    assert!(!l.upgrade().join("settings").exists(), "the copy goes");
 
     h.answer_containing("/new/industry settings check", 78, "");
     let (done, _) = said_by(&h, &l, "v9.0.0");
@@ -2364,4 +2393,91 @@ fn a_hand_over_ended_at_its_bound_says_the_host_may_be_half_swapped() {
     );
     assert!(e.contains("sudo industry doctor"), "{e}");
     assert!(!e.contains("nothing was changed"), "{e}");
+}
+
+/// The release is downloaded and unpacked, and the settings copied for
+/// its check, in a folder of root's alone, not in the industry user's
+/// home, where that user could rename the folder and put another program
+/// at the path root runs.
+#[test]
+fn the_release_is_unpacked_in_a_folder_of_roots_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_r, l, h) = host();
+    h.answer_containing("/new/industry settings check", 78, "a reason");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
+    assert!(!work(&l).starts_with(l.home()), "{}", work(&l).display());
+    let new = work(&l).join("new");
+    let calls = h.calls.borrow().clone();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    let made = at(&format!("install -d -m 0700 {}", new.display()));
+    let unpacked_at = calls
+        .iter()
+        .position(|c| c.starts_with("tar -xzf ") && c.ends_with(&format!(" -C {}", new.display())))
+        .expect("unpacked");
+    let checked = at(&format!(
+        "{} settings check --repo {}",
+        unpacked(&l).display(),
+        l.upgrade().join("settings").display()
+    ));
+    assert!(made < unpacked_at && unpacked_at < checked, "{calls:#?}");
+    let home = l.home().display().to_string();
+    assert!(
+        !calls.iter().any(|c| c.contains(&format!("{home}/upgrade"))),
+        "{calls:#?}"
+    );
+    let mode = std::fs::metadata(l.upgrade()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+/// Root runs no program from a path another user could change: a folder
+/// on the way that others can write, a program others can write, or a
+/// link put in the program's way stops the upgrade before the program
+/// runs, with nothing changed.
+#[test]
+fn a_program_another_user_could_change_is_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path, m: u32| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    let refused = |l: &Layout, h: &Host, at: &Path, why: &str| {
+        let (done, _) = said_by(h, l, "v9.0.0");
+        let e = done.unwrap_err();
+        assert!(
+            e.contains(&format!(
+                "{} {why}: root runs no program another user could change or move; \
+                 nothing was changed",
+                at.display()
+            )),
+            "{e}"
+        );
+        let calls = h.calls.borrow();
+        let program = unpacked(l).display().to_string();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with(&program) || c.contains(".prev")),
+            "{calls:#?}"
+        );
+    };
+
+    let (_r, l, h) = host();
+    mode(&work(&l), 0o777);
+    refused(&l, &h, &work(&l), "can be written by others than root");
+
+    let (_r, l, h) = host();
+    let lib = l.root.join("var/lib");
+    mode(&lib, 0o775);
+    refused(&l, &h, &lib, "can be written by others than root");
+
+    let (_r, l, h) = host();
+    mode(&unpacked(&l), 0o775);
+    refused(&l, &h, &unpacked(&l), "can be written by others than root");
+
+    let (_r, l, h) = host();
+    let new = work(&l).join("new");
+    let elsewhere = l.home().join("new");
+    std::fs::rename(&new, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &new).unwrap();
+    refused(&l, &h, &new, "is a link");
 }

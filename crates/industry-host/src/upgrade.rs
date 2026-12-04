@@ -243,7 +243,8 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
             unset.push((layer_of, names));
         }
     }
-    let copy = Scratch(l.home().join("upgrade-settings"));
+    root_only(&l.upgrade()).map_err(stop)?;
+    let copy = Scratch(l.upgrade().join("settings"));
     let _ = std::fs::remove_dir_all(&copy.0);
     rewrite.copy_to(dir, &copy.0).map_err(stop)?;
     Ok(Pending {
@@ -388,7 +389,7 @@ pub fn run<R: HostRunner>(
         &[],
     )?)?;
 
-    let work = l.home().join("upgrade");
+    let work = work_folder(l);
     let new = work.join("new");
     let tarball = work.join(provision::layout::tarball(&tag, arch));
     run_steps(
@@ -441,7 +442,8 @@ pub fn run<R: HostRunner>(
         "--repo".to_owned(),
         pending.copy.0.display().to_string(),
     ];
-    let checked = r.ask(&new.join("industry").display().to_string(), &check_settings);
+    let program = unpacked_program(l, &new)?;
+    let checked = r.ask(&program, &check_settings);
     match checked {
         Ok(o) if o.ok() => {}
         // Each line the new release's check refused for is said, such as a
@@ -524,7 +526,7 @@ fn hand_over<R: Runner>(
         "{tag} reads the settings and this release does not: {tag}'s own program finishes \
          the upgrade"
     ));
-    let program = path(&new.join("industry"));
+    let program = unpacked_program(l, new)?;
     let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
     if let Some(p) = r.project() {
         args.extend(strs(&["--project", p]));
@@ -550,6 +552,74 @@ fn hand_over<R: Runner>(
         Err(e) => Err(format!(
             "{tag}'s own program did not finish the upgrade: {e}; what it said is above"
         )),
+    }
+}
+
+/// The work folder of an upgrade: the release's download, unpacked in
+/// `new` beside it, and the skills repositories' copies.
+fn work_folder(l: &Layout) -> std::path::PathBuf {
+    l.upgrade().join("release")
+}
+
+/// A folder only root can change, made if it is not there: the upgrade's
+/// own, under `/var/lib`, which the industry user cannot write.
+fn root_only(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The path of the program unpacked in `new`, once it is shown that only
+/// root can change it, right before root runs it: from the host's root
+/// down, the program and every folder above it is root's, is not a link,
+/// and is written by nobody else. A user who could rename or write any of
+/// them could put another program at that path between the signature
+/// check and the run. On the host, root is the owner of `/`; in the
+/// tests, the owner of the folder the host is put under. The owner's
+/// half of the rule needs root to be shown false, so the tests show the
+/// rest.
+fn unpacked_program(l: &Layout, new: &Path) -> Result<String, String> {
+    use std::os::unix::fs::MetadataExt;
+    let program = new.join("industry");
+    let refuse = |at: &Path, why: &str| {
+        format!(
+            "{} {why}: root runs no program another user could change or move; \
+             nothing was changed",
+            at.display()
+        )
+    };
+    let below = program
+        .strip_prefix(&l.root)
+        .map_err(|_| refuse(&program, "is not on this host"))?;
+    let owner = std::fs::metadata(&l.root)
+        .map_err(|e| refuse(&l.root, &e.to_string()))?
+        .uid();
+    let mut at = l.root.clone();
+    let mut parts = below.components();
+    loop {
+        let m = std::fs::symlink_metadata(&at).map_err(|e| refuse(&at, &e.to_string()))?;
+        let last = at == program;
+        if m.file_type().is_symlink() {
+            return Err(refuse(&at, "is a link"));
+        }
+        if m.uid() != owner {
+            return Err(refuse(&at, "is not root's"));
+        }
+        if m.mode() & 0o022 != 0 {
+            return Err(refuse(&at, "can be written by others than root"));
+        }
+        if last {
+            return if m.is_file() {
+                Ok(path(&program))
+            } else {
+                Err(refuse(&at, "is not a file"))
+            };
+        }
+        match parts.next() {
+            Some(std::path::Component::Normal(n)) => at.push(n),
+            _ => return Err(refuse(&program, "is not a plain path")),
+        }
     }
 }
 
@@ -579,7 +649,7 @@ pub fn carry_on<R: HostRunner>(
     from: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let new = l.home().join("upgrade").join("new");
+    let new = work_folder(l).join("new");
     if !unpacked_here(exe, &new.join("industry")) {
         return Err(format!(
             "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
@@ -643,7 +713,7 @@ fn finish<R: HostRunner>(
     back: Rollback,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let work = l.home().join("upgrade");
+    let work = work_folder(l);
     let new = work.join("new");
     let bin = l.bin();
     let fetched = if s.skills.is_empty() {
