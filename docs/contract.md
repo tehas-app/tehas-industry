@@ -2831,8 +2831,10 @@ only from folders of root's alone. The settings: `industry upgrade` reads
 the settings checkout, which is in that user's home, only by copying it
 into `/var/lib/industry-upgrade/settings`, and works out the rewrite from
 that copy. The copy follows no symbolic link and goes into no linked
-folder: a link anywhere in the tree, or the tree itself as a link, is
-refused with `cannot copy the settings: <path> is a symbolic link: the
+folder: a link anywhere in the tree, the tree itself as a link, or a link
+in any folder on the way to it from `/` that another than root can change
+(the settings checkout, and the folders `settings_dir` names in it,
+among them) is refused with `cannot copy the settings: <path> is a symbolic link: the
 settings are copied without following one; put the file or the folder
 itself in its place`, and anything that is neither a file nor a folder
 with `<path> is neither a file nor a folder`. Each open follows no link
@@ -2842,8 +2844,14 @@ more than one name (a hard link): ...`, and a copied file keeps no write
 bit for others. The rewrite is written back into the checkout through the
 folders as they are opened, each seen to be the one the copy read: a
 folder or a file put in another's place since the copy stops it with
-`<path> changed since it was copied; no file was written`, and a link
-with the link's refusal. The upgrade then stops with
+`<path> changed since it was copied; no file was written` (`a folder
+above <path> changed since it was copied; no file was written` for a
+folder on the way to the tree), and a link with the link's refusal. A
+written-back file keeps the owner and the group of the file it replaces,
+and its read and run bits and its owner's write bit, and no longer the
+write bit of its group or of others. Run as root, `industry settings
+check` makes its copy in `/var/lib/industry-upgrade`, root's, mode 700,
+where it used the temporary folder. The upgrade then stops with
 nothing changed; `industry settings check` exits 78 on it, and `cargo
 xtask config-check` fails the instance. Obeya's release: `industry obeya
 create` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode 700,
