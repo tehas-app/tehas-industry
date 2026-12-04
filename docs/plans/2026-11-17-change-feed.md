@@ -94,7 +94,7 @@ when malformed. The decision of whom to wake is a pure function with its
 own tests (rule 4).
 
 **The factory API.** `wake` is a new item of `factory-api` and of tehas's
-API document. tehas-e2e drives `factory-api` at a release tag, so its
+API document. The end-to-end repository drives `factory-api` at a release tag, so its
 manifest is updated in its own pull request once both releases are out.
 
 ## Phase 3: webhooks (industry, after 2.0, #1403)

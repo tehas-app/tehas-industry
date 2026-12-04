@@ -403,7 +403,7 @@ and serving it would put ticket pages in front of the internet.
 Parts 1 to 4 do not need the tehas release: industry's own pages link to the
 factory URL as soon as industry ships. The factory dashboard's own links
 change once the factory runs a tehas release with the bridge, adopted
-through tehas-e2e as AGENTS.md says.
+through the end-to-end repository as AGENTS.md says.
 
 ## Constraints
 

@@ -548,7 +548,7 @@ progress comes from the factory, through its API only (AGENTS.md rule 1):
 - The progress line waits for that release (owner, 2026-11-05): it is built
   against the new fields, and a factory on an older tehas shows the stages
   with the step name only. The `factory-api` crate gains the fields, which
-  changes its public items: the pull request says so, and tehas-e2e is
+  changes its public items: the pull request says so, and the end-to-end repository is
   updated in a pull request of its own.
 - That release is tehas v0.25.0 (tehas#1579). The workshop reads the two
   through industry's gate, which allows `factory status <p>` (the factory's

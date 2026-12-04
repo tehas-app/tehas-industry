@@ -1,11 +1,11 @@
 # Obeya, in its own container: a factory's big room, where a person asks how
 # the work stands and decides where it goes. Its config and its secrets are
-# root's, under /etc, and it reads them through its group: industry obeya
-# create writes them, and the service cannot. The key the workshop takes from
+# root's, under /etc, and it reads them through its group: industry annex
+# apply writes them, and the service cannot. The key the workshop takes from
 # it is in its environment, from a file only root reads, never on a command
 # line. It writes its stores, its own /tmp and /var/tmp, and nothing else. It
 # stops with 78 on a missing or malformed setting and is started again, so
-# the next obeya create is picked up.
+# the next annex apply is picked up.
 #
 # Type=exec, so a sandboxing line this container cannot honour fails the
 # start. The two lines the image's generator overrides are said again in
