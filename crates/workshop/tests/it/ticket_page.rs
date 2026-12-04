@@ -3827,7 +3827,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     assert_eq!(status, 303, "{body}");
     assert_eq!(
         h["location"].to_str().unwrap(),
-        format!("{HOST_ORIGIN}/ticket/398")
+        "https://industry.example.org/f/acme-web/t/398"
     );
     assert!(cookies(&h).is_empty() && !body.contains("acme"), "{body}");
     // The bridge still answers, without a session and without tokens, and
@@ -4573,4 +4573,391 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
         Source::Bot("tehas-app[bot]".into()),
         "{rows:?}"
     );
+}
+
+// --- inside the shell, on the landing site (#2098, spec 2026-12-01-ui-layer.md, section 5)
+
+/// The landing site of [`server`], where the shell's pages are.
+const LANDING: &str = "industry.example.org";
+const LANDING_ORIGIN: &str = "http://industry.example.org";
+const CHAT_ORIGIN: &str = "http://chat.example.org";
+
+impl Server {
+    /// A request to the landing site, with jules's session when `signed`,
+    /// from the page at `origin` when given.
+    async fn shell(
+        &self,
+        method: &str,
+        path: &str,
+        signed: bool,
+        origin: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, hyper::HeaderMap, String) {
+        let cookie = format!("{COOKIE}={}", self.jules);
+        let mut headers = Vec::new();
+        if signed {
+            headers.push(("cookie", cookie.as_str()));
+        }
+        if let Some(o) = origin {
+            headers.push(("origin", o));
+        }
+        self.on(LANDING, method, path, &headers, body).await
+    }
+}
+
+/// Signed in, `/f/<factory>/t/<n>` is the ticket page inside the shell:
+/// the shell's bar, the page as the chat site draws it, and its API on the
+/// same site, which reads the view, follows the stream and takes a line
+/// from the site itself.
+#[tokio::test]
+async fn signed_in_the_shell_serves_a_ticket_page() {
+    let s = server().await;
+    let (status, h, page) = s
+        .shell("GET", &format!("/f/{MANAGED}/t/398"), true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(cookies(&h).is_empty(), "{h:?}");
+    for want in [
+        "<title>#398 · acme-web</title>",
+        "<header class=\"shell-bar\">",
+        "data-factory=\"acme-web\"",
+        "data-issue=\"398\"",
+        "data-login=\"jules\"",
+        "data-api=\"/api/acme-web/ticket/398\"",
+        &format!("src=\"{TICKET_JS}\""),
+        "action=\"/auth/signout\"",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    // The bar's entries are the landing site's own: no origin before them.
+    assert!(page.contains("href=\"/factory/acme-web\""), "{page}");
+    assert!(!page.contains("data-frame"), "{page}");
+
+    let (status, _, body) = s
+        .shell(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            true,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v,
+        s.view(&s.jules, MANAGED, 398).await,
+        "the chat site's view"
+    );
+
+    let (status, _, body) = s
+        .shell(
+            "POST",
+            &format!("/api/{MANAGED}/ticket/398/say"),
+            true,
+            Some(LANDING_ORIGIN),
+            Some(json!({"text": "From the shell."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    assert!(rows.iter().any(|r| r.text == "From the shell."), "{rows:?}");
+
+    // The labels factory's tickets open there too.
+    let (status, _, page) = s
+        .shell("GET", &format!("/f/{LABELS}/t/398"), true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(
+        page.contains("data-api=\"/api/acme-api/ticket/398\""),
+        "{page}"
+    );
+}
+
+/// Signed out, the shell's ticket page is the sign-in, which comes back to
+/// it, and its API is 401: nothing of the ticket is drawn or read, and
+/// nothing is written.
+#[tokio::test]
+async fn signed_out_the_shell_ticket_page_is_the_sign_in() {
+    let s = server().await;
+    let path = format!("/f/{MANAGED}/t/398");
+    let (status, _, page) = s.shell("GET", &path, false, None, None).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(
+        page.contains("href=\"/auth/signin?back=%2Ff%2Facme-web%2Ft%2F398\""),
+        "{page}"
+    );
+    assert!(
+        !page.contains("data-api") && !page.contains("#398"),
+        "{page}"
+    );
+    // A session that is not one is no session.
+    let (status, _, page) = s
+        .on(
+            LANDING,
+            "GET",
+            &path,
+            &[("cookie", &format!("{COOKIE}=not-a-session"))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(!page.contains("data-api"), "{page}");
+    for (method, api) in [
+        ("GET", "/api/acme-web/ticket/398"),
+        ("GET", "/api/acme-web/ticket/398/events"),
+        ("POST", "/api/acme-web/ticket/398/say"),
+        ("POST", "/api/acme-web/ticket/398/act"),
+    ] {
+        let (status, _, body) = s
+            .shell(
+                method,
+                api,
+                false,
+                Some(LANDING_ORIGIN),
+                Some(json!({"text": "x", "kind": "top"})),
+            )
+            .await;
+        assert_eq!(status, 401, "{method} {api}: {body}");
+    }
+    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+    assert!(s.fake.writes().is_empty());
+}
+
+/// The shell's ticket page keeps every check the host site's page has
+/// past the sign-in: a person's standing on the repository decides a
+/// press as it does on the chat site, a session GitHub no longer takes
+/// ends there too, and a press from another site, the chat's among them,
+/// or from none, is refused before it is read.
+#[tokio::test]
+async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
+    let s = server().await;
+    let api = format!("/api/{MANAGED}/ticket/398");
+    // Only a comment: the hold is cut after its note, as on the chat site.
+    let (status, _, body) = s
+        .on(
+            LANDING,
+            "POST",
+            &format!("{api}/act"),
+            &[
+                ("cookie", &format!("{COOKIE}={}", s.reader)),
+                ("origin", LANDING_ORIGIN),
+            ],
+            Some(json!({"kind": "hold", "reason": "not yet"})),
+        )
+        .await;
+    assert_eq!(status, 502, "{body}");
+    let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
+    assert!(body.contains(&says), "{body}");
+    let writes = s.fake.writes();
+    assert!(writes.iter().all(|w| w.1.remove.is_empty()), "{writes:?}");
+    // A token GitHub no longer takes: 401, and the session is gone.
+    let s = server().await;
+    let ghost = format!("{COOKIE}={}", s.ghost);
+    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    let (status, _, body) = s
+        .on(
+            LANDING,
+            "POST",
+            &format!("{api}/act"),
+            &[("cookie", &ghost), ("origin", LANDING_ORIGIN)],
+            Some(json!({"kind": "log", "row": row})),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    let (status, _, page) = s
+        .on(
+            LANDING,
+            "GET",
+            &format!("/f/{MANAGED}/t/398"),
+            &[("cookie", &ghost)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(!page.contains("data-api"), "the sign-in again: {page}");
+    // A press from another site, or with no Origin at all.
+    for origin in [
+        Some(CHAT_ORIGIN),
+        Some(HOST_ORIGIN),
+        Some("http://industry.example.org.evil.example"),
+        None,
+    ] {
+        let (status, _, body) = s
+            .shell(
+                "POST",
+                &format!("{api}/say"),
+                true,
+                origin,
+                Some(json!({"text": "From elsewhere."})),
+            )
+            .await;
+        assert_eq!(status, 403, "{origin:?}: {body}");
+    }
+    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    assert!(rows.iter().all(|r| r.text != "From elsewhere."), "{rows:?}");
+    // The shell has no frame form: the frame's session header signs in
+    // nothing there.
+    for path in [
+        format!("/f/{MANAGED}/t/398?frame=1"),
+        format!("{api}?frame=1"),
+        format!("{api}/events?frame=1"),
+    ] {
+        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+}
+
+/// The factory's name in the address is a factory of `[workshop]` with
+/// ticket pages, as the raw path spells it: anything else is not found,
+/// and a path that climbs or hides a slash is refused before it routes.
+#[tokio::test]
+async fn the_shell_ticket_page_takes_only_a_factory_with_ticket_pages() {
+    let s = server().await;
+    for (path, want) in [
+        ("/f/acme-other/t/398", 404),
+        ("/f/ACME-WEB/t/398", 404),
+        ("/f/acme%2Dweb/t/398", 404),
+        ("/f/api/t/398", 404),
+        ("/f/chat/t/398", 404),
+        ("/f//t/398", 404),
+        ("/f/acme-web/x/398", 404),
+        ("/f/acme-web/ticket/398", 404),
+        ("/f/acme-web", 404),
+        ("/f/acme-web/t/398/x", 404),
+        ("/f/acme-web/../t/398", 400),
+        ("/f/acme-web%2Ft/398", 400),
+        ("/f/%2e%2e/t/398", 400),
+        ("/api/acme-other/ticket/398", 404),
+    ] {
+        let (status, _, body) = s.shell("GET", path, true, None, None).await;
+        assert_eq!(status, want, "{path}: {body}");
+        assert!(!body.contains("data-api"), "{path}: {body}");
+    }
+    // Another method than GET is no page.
+    for method in ["POST", "PUT", "DELETE"] {
+        let (status, _, body) = s
+            .shell(
+                method,
+                "/f/acme-web/t/398",
+                true,
+                Some(LANDING_ORIGIN),
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{method}: {body}");
+    }
+}
+
+/// The number in the address is an issue's, digits from 1 to the most an
+/// issue may have: anything else is a 400 that names no ticket, and the
+/// trailing slash is no number at all.
+#[tokio::test]
+async fn the_shell_ticket_page_takes_only_an_issue_number() {
+    let s = server().await;
+    for n in [
+        "0",
+        "abc",
+        "-1",
+        "+1",
+        "1e3",
+        "1000000000",
+        "%34%32",
+        "398x",
+    ] {
+        let path = format!("/f/{MANAGED}/t/{n}");
+        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
+        assert_eq!(status, 400, "{path}: {body}");
+        assert!(body.contains("the issue number is not a number"), "{body}");
+    }
+    let (status, _, _) = s
+        .shell("GET", &format!("/f/{MANAGED}/t/"), true, None, None)
+        .await;
+    assert_eq!(status, 404);
+    // A number with no ticket draws the page, whose read says not found.
+    let (status, _, body) = s
+        .shell(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/97"),
+            true,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404, "{body}");
+}
+
+/// The factory site's old address keeps answering: a 303 to the ticket's
+/// page in the shell, its whole target from the settings (the landing
+/// origin), the factory the site is and the checked number, whatever the
+/// request carried, and never a cookie. A number that is no issue's, or a
+/// factory with no ticket pages, leads nowhere.
+#[tokio::test]
+async fn the_old_ticket_address_leads_into_the_shell_and_nowhere_else() {
+    let s = server().await;
+    for (host, path) in [
+        ("acme-web.example.org", "/host/ticket/398"),
+        ("acme-web.example.org:8443", "/host/ticket/398"),
+        ("ACME-WEB.example.org", "/host/ticket/398"),
+        ("acme-web.evil.example", "/host/ticket/398"),
+        (
+            "acme-web.example.org",
+            "/host/ticket/398?back=//evil.example",
+        ),
+    ] {
+        let (status, h, body) = s
+            .on(
+                host,
+                "GET",
+                path,
+                &[("origin", "https://evil.example")],
+                None,
+            )
+            .await;
+        assert_eq!(status, 303, "{host} {path}: {body}");
+        assert_eq!(
+            h["location"].to_str().unwrap(),
+            format!("{LANDING_ORIGIN}/f/acme-web/t/398"),
+            "{host} {path}"
+        );
+        assert!(cookies(&h).is_empty(), "{host} {path}");
+    }
+    for path in [
+        "/host/ticket/0",
+        "/host/ticket/0398",
+        "/host/ticket/abc",
+        "/host/ticket/1000000000",
+        "/host/ticket/%2F%2Fevil.example",
+        "/host/ticket/%34%32",
+        "/host/ticket/",
+    ] {
+        let (status, h, body) = s.on("acme-web.example.org", "GET", path, &[], None).await;
+        assert!(status == 404 || status == 400, "{path}: {status} {body}");
+        assert!(h.get("location").is_none(), "{path}");
+    }
+    // The labels factory leads into the shell as well; a host that names
+    // no factory has no site at all.
+    let (status, h, _) = s
+        .on("acme-api.example.org", "GET", "/host/ticket/7", &[], None)
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{LANDING_ORIGIN}/f/acme-api/t/7")
+    );
+    let (status, _, _) = s
+        .on("acme-other.example.org", "GET", "/host/ticket/7", &[], None)
+        .await;
+    assert_eq!(status, 404);
+    // The chat's queue links there too, through /api/factories.
+    let (status, body) = s.ask("GET", "/api/factories", Some(&s.jules), None).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let web = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == MANAGED)
+        .unwrap();
+    assert_eq!(web["tickets"], format!("{LANDING_ORIGIN}/f/acme-web/t/"));
 }

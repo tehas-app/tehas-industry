@@ -1001,6 +1001,9 @@ const P_SIGNIN: &str = "/signin";
 const P_ROOM: &str = "/room";
 const P_CHAT: &str = "/chat";
 const P_CHAT_TAIL: &str = "/chat/{name}";
+/// A factory's ticket page inside the shell (#2098, spec 5's table): the
+/// factory's name, then the issue's number.
+const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1011,20 +1014,36 @@ const P_CHAT_TAIL: &str = "/chat/{name}";
 /// Nothing decodes: the answers go on the raw segments, as `handle` had
 /// them (#2090, read 1 of #2146).
 fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
+    landing_binds(path, pattern).map(|b| b.last().copied().unwrap_or(""))
+}
+
+/// Every `{x}` that `path` binds where it has the shape `pattern`, in
+/// order, as [`landing_shape`] reads them: the raw segments, each one
+/// non-empty, nothing decoded. A shape with two names, the shell's
+/// ticket page (`P_SHELL_TICKET`), reads both here.
+fn landing_binds<'a>(path: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
     let got = site::segments(path);
     let want = site::segments(pattern);
     if got.len() != want.len() {
         return None;
     }
-    let mut name = None;
+    let mut binds = Vec::new();
     for (seg, want) in got.iter().zip(&want) {
         match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
-            Some(_) if !seg.is_empty() => name = Some(*seg),
+            Some(_) if !seg.is_empty() => binds.push(*seg),
             None if want == seg => {}
             _ => return None,
         }
     }
-    Some(name.unwrap_or(""))
+    Some(binds)
+}
+
+/// The shell's address of ticket `n` of factory `f` on the landing site
+/// (#2098, spec 5's table), written from its shape, `P_SHELL_TICKET`,
+/// the one owner of the spelling. An empty `n` is the address without
+/// its number, which the queue's links end with.
+fn shell_ticket_path(f: &str, n: &str) -> String {
+    P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
 }
 
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
@@ -1132,6 +1151,7 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_ROOM,
             P_CHAT,
             P_CHAT_TAIL,
+            P_SHELL_TICKET,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1211,6 +1231,7 @@ fn landing_router() -> Router<Arc<App>> {
         .route(P_MILESTONES_JSON, get(h_milestones_json))
         .route(P_RELEASES, get(h_releases_page))
         .route(P_RELEASES_JSON, get(h_releases_json))
+        .route(P_SHELL_TICKET, get(h_shell_ticket))
         .fallback(|| async { not_found() })
 }
 
@@ -1563,6 +1584,23 @@ async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
     app.landing(domain_of(host).as_deref(), app.login(&req))
+}
+
+/// A factory's ticket page inside the shell (#2098, spec 5's table), as
+/// the factory's host site serves it at `/ticket/<n>`: the gate's layer
+/// asked for a live session first, and the page answers 404 for a name
+/// that is no factory with ticket pages and 400 for a number that is no
+/// issue's (`App::ticket_of`). The handler reads the raw path again, as
+/// the factory's page does. The shell has no frame form: that is the
+/// chat site's alone.
+async fn h_shell_ticket(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    if framed(req.uri().query().unwrap_or("")) {
+        return not_found();
+    }
+    match landing_binds(req.uri().path(), P_SHELL_TICKET).as_deref() {
+        Some([f, n]) => app.shell_ticket_page(f, n, app.login(&req)),
+        _ => not_found(),
+    }
 }
 
 /// The usage file of every factory, from the table (#2090).
@@ -3207,6 +3245,16 @@ impl App {
                     self.press_milestone(&name, req).await
                 }
                 ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                // The shell's ticket page reads and presses through the
+                // same answers as the chat site's, under the same path
+                // (#2098); the frame form stays the chat's.
+                ["api", f, "ticket", n] if get && !framed(&query) => {
+                    self.ticket_json(f, n, req).await
+                }
+                ["api", f, "ticket", n, rest] if !framed(&query) => {
+                    let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), (*rest).to_owned());
+                    self.ticket_route(&f, &n, &rest, &method, req).await
+                }
                 ["factory", name, "live"] if get => {
                     if !lock(&self.board.known).factories.contains(*name) {
                         return not_found();
@@ -3371,13 +3419,27 @@ impl App {
     }
 
     /// The dashboard's ticket link for `n` (tehas's contract takes a path
-    /// under /host/ alone) goes on to the host site.
+    /// under /host/ alone) goes on to the ticket's page in the shell
+    /// (#2098, spec 5: the link keeps redirecting, its target moved into
+    /// the shell). The target is built from the settings alone: the
+    /// landing origin, the factory the door named and a number of digits,
+    /// so no part of it comes from the request but those checked parts.
     fn host_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
-        let to = self.auth.get().and_then(|a| a.host_site(f));
-        match to {
-            Some(to) if digits(n) => redirect(&format!("{to}/ticket/{n}"), &[]),
+        match (self.shell_ticket_base(f), ticket_chat::issue_number(n)) {
+            (Some(base), Some(n)) => redirect(&format!("{base}{n}"), &[]),
             _ => not_found(),
         }
+    }
+
+    /// Where `f`'s tickets open in the shell, without the number: the
+    /// landing origin and `/f/<f>/t/`, once the sign-in is set up and
+    /// while `f` is a factory of `[workshop]` with ticket pages. None
+    /// otherwise, and then nothing links there.
+    fn shell_ticket_base(&self, f: &str) -> Option<String> {
+        let landing = self.landing_site()?;
+        let t = self.tickets.get()?;
+        (t.setups.contains_key(f) && self.board.tabs.contains_key(f))
+            .then(|| format!("{landing}{}", shell_ticket_path(f, "")))
     }
 
     /// `f`'s host site: the ticket page, its files and its API at the
@@ -3484,7 +3546,8 @@ impl App {
     }
 
     /// Refuses a write to a ticket that does not come from the site it was
-    /// sent to, the chat site or a host site, itself. The session cookie
+    /// sent to, the chat site, the landing site (the shell's ticket page)
+    /// or a host site, itself. The session cookie
     /// is SameSite=Lax, so a form on a sibling site would carry it: only the
     /// Origin header tells the two apart.
     fn check_origin<B>(&self, req: &Request<B>) -> Result<(), Box<Response<Out>>> {
@@ -3499,8 +3562,9 @@ impl App {
             .unwrap_or("");
         let site = self.auth.get().and_then(|a| match self.site_of(host)? {
             Site::Chat => Some(a.sites.site(true)),
+            Site::Industry => Some(a.sites.site(false)),
             Site::Host(f) => a.host_site(&f),
-            Site::Factory(_) | Site::Industry => None,
+            Site::Factory(_) => None,
         });
         if site.is_some_and(|s| auth::same_origin(from, &s)) {
             Ok(())
@@ -3870,6 +3934,29 @@ impl App {
                     n,
                     login.as_deref(),
                     Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
+            Err(r) => *r,
+        }
+    }
+
+    /// The ticket page of `f` inside the shell, on the landing site
+    /// (#2098). The gate asked for a live session; a workshop with no
+    /// sign-in has no shell ticket page, as it has no host site. The page
+    /// reads and presses through `/api/<f>/ticket/<n>` on the same site.
+    fn shell_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+        if self.auth.get().is_none() {
+            return not_found();
+        }
+        match self.ticket_of(f, n) {
+            Ok((_, setup, n)) => {
+                let path = shell_ticket_path(&setup.factory, &n.to_string());
+                page(pages::ticket_at(
+                    pages::TicketHome::Chat,
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), "")),
                 ))
             }
             Err(r) => *r,
@@ -5613,9 +5700,12 @@ impl App {
                 Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
             let repo = lock(&self.board.known).repos.get(f).cloned();
-            // Where its tickets link: its own site, null without a sign-in.
+            // Its own site, null without a sign-in.
             let origin = self.factory_origin(f);
-            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin}));
+            // Where its tickets link: the shell's ticket page without the
+            // number, null without a sign-in or ticket pages (#2098).
+            let tickets = self.shell_ticket_base(f);
+            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin, "tickets": tickets}));
         }
         json_answer(StatusCode::OK, &Value::Array(out))
     }
