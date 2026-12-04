@@ -129,8 +129,8 @@ incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry
 
 With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
 container, at its fixed address on the bridge (the one below the wizard's),
-may reach paths that start with `/annex/obeya/`, matched with case, on this
-site and nothing else, and the workshop answers them only with the
+may reach the routes under `/annex/obeya/`, matched with case, on this site
+and nothing else, and the workshop answers them only with the
 `INDUSTRY_ANNEX_OBEYA_KEY` in the header `x-industry-annex-key`, beside
 `x-industry-annex: obeya`. Every other site, the wizard's among them,
 answers Obeya's address with 403, and Obeya's site answers the wizard's with
@@ -1939,15 +1939,18 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo industry obeya create
    ```
 
-8. Unset 2.0's key, which nothing reads since step 5:
+8. Unset 2.0's key, which nothing reads since step 5, and remove the copy
+   of it that 2.0's `workshop create` left in the workshop's container. The
+   workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
+   create` leaves that copy where it is:
 
    ```
    sudo industry secrets unset INDUSTRY_OBEYA_KEY
+   sudo incus exec workshop -- rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY
    ```
 
-   The copy `workshop create` put in the workshop's container under that
-   name in 2.0 is read no more either: the workshop reads
-   `INDUSTRY_ANNEX_OBEYA_KEY` alone, and refuses to start without it.
+   Nothing restarts: the workshop read its key at step 6 and reads no
+   other.
 
 To check, as in "Obeya" above, that Obeya answers the workshop's ask:
 
