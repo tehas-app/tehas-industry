@@ -28,6 +28,8 @@ tokio.workspace = true
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# The fake factory that keeps sessions, for the sandbox's tests.
+factory-api = { path = "../factory-api", features = ["fake"] }
 testing = { path = "../testing", features = ["fakes", "schema"] }
 # The clock a drain test pauses and moves on.
 tokio = { workspace = true, features = ["test-util"] }

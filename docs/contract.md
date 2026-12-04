@@ -631,7 +631,13 @@ generator's `NOT_PUBLIC` as building.
   else reads them yet: they stay building until the release that lets a
   person in, and may change until then. The factory name `sandbox`, the
   front door's `sandbox.<domain>`, is refused whether or not `[sandbox]`
-  is there, as `wizard` and `obeya` are.
+  is there, as `wizard` and `obeya` are. Its sessions on a factory,
+  `tehas session` (tehas-factory #3427 and #3428, building on tehas's side
+  too): `factory_api::session` (the word `sessions`, the answers and the
+  argument builders), `Status::sessions` and the `Factory::session_*`
+  methods, which industry-loop's `place` and `sweep` call (#1848, #1849).
+  `factory_api::fake`, the fake factory their tests use, is behind the
+  crate's `fake` feature and internal.
 
 ## Reserved for a later 2.x release
 

@@ -12,5 +12,10 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[features]
+# A fake factory that keeps sessions as `tehas session` does, for the
+# sandbox's tests (#1848, #1849).
+fake = []
+
 [lints]
 workspace = true

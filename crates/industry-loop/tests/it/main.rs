@@ -11,6 +11,7 @@ mod r#loop;
 mod refresh;
 mod refused;
 mod reviews;
+mod sandbox;
 mod status_view;
 mod tick_refresh;
 mod usage;
