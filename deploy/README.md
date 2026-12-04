@@ -214,8 +214,8 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
-| `/var/lib/industry/obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700 |
-| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace |
+| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path, and root reads the checkout only through this copy |
+| `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
@@ -931,7 +931,14 @@ checkout back to what that release read and run `sudo industry init
 Root runs the release's program only from `/var/lib/industry-upgrade`,
 and only once it has seen that the program and every folder above it is
 root's, is not a link, and is written by nobody else; otherwise the
-upgrade stops with nothing changed. The release's program has at most
+upgrade stops with nothing changed. It reads the settings checkout, which
+the `industry` user can change, only by copying it into
+`/var/lib/industry-upgrade/settings`, and the copy follows no symbolic
+link: a link anywhere in the checkout, or the checkout itself as a link,
+stops the upgrade with its path and nothing changed. Put the file or the
+folder itself in its place. `industry settings check` and `cargo xtask
+config-check` copy the settings they are given the same way. The
+release's program has at most
 4 hours to finish what it was handed. When it is ended at that bound,
 the host may be half swapped: some programs in `/usr/local/bin` may be
 the new release's and others the old one's, with the programs before kept
@@ -1795,7 +1802,8 @@ The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
 alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
 industry's own files, and Obeya's of another tag or architecture, are
 refused. `obeya create` downloads the three files once into
-`/var/lib/industry/obeya/<tag>/` (mode 700), with a read-only token of
+`/var/lib/industry-obeya/<tag>/` (root's, mode 700, outside the `industry`
+user's home), with a read-only token of
 industry's app when the repository is private, as for industry's own
 releases. On every run it checks the tarball twice, each check on its own:
 its SHA-256 is the one the `.sha256` names, which must be the one line
@@ -1805,7 +1813,12 @@ program from the checked tarball each time. The tarball must hold exactly one
 entry, a regular file at the path `tehas-obeya`: another file, a directory, a
 link, a device or a fifo, or another path (`./tehas-obeya`,
 `../tehas-obeya`) is refused before anything is written, and leaves no
-program behind. A release that is missing its `.sha256`, has one that does
+program behind. Right before the program is installed, `obeya create` sees
+that it and every folder above it is root's, is not a link and is written
+by nobody else, and that its bytes are the program of the tarball it just
+checked; otherwise it stops before any container is touched. A release
+kept in `/var/lib/industry/obeya/` by an earlier release is no longer
+read, and may be removed. A release that is missing its `.sha256`, has one that does
 not match, is not signed as Obeya's or holds more than its program stops the
 run before any container is touched.
 

@@ -466,21 +466,14 @@ impl Rewrite {
         write_files(&self.files)
     }
 
-    /// Copy the tree under `root`, the one this rewrite read, to `copy`, all
-    /// but `.git`, and write each file that changed there: what this release
-    /// loads and the new release's check judges. `root` is only read.
-    pub fn copy_to(&self, root: &Path, copy: &Path) -> Result<(), String> {
-        if copy.starts_with(root) {
-            return Err(format!(
-                "{} is inside the settings it copies",
-                copy.display()
-            ));
-        }
-        copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+    /// Write each file that changed in the tree under `root` instead, at
+    /// its path there: the rewrite of a copy ([`rewritten_copy`]) applied to the
+    /// tree it was copied from. As [`Rewrite::write`] otherwise.
+    pub fn write_in(&self, root: &Path) -> Result<(), String> {
         let files: Vec<(String, PathBuf, String)> = self
             .files
             .iter()
-            .map(|(file, _, text)| (file.clone(), copy.join(file), text.clone()))
+            .map(|(file, _, text)| (file.clone(), root.join(file), text.clone()))
             .collect();
         write_files(&files)
     }
@@ -642,37 +635,138 @@ pub fn is_instance(dir: &Path) -> bool {
     dir.join("industry.toml").is_file()
 }
 
-/// Copy the tree under `root` to `copy`, all but `.git`, and rewrite the
-/// copy: what `industry settings check`, the upgrade's check of a new
-/// release and `cargo xtask config-check` load. `root` is only read.
-pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Vec<Change>, String> {
+/// Copy the tree under `root` to `copy`, a folder that must not be there
+/// yet, all but `.git`, and rewrite the copy: what `industry settings
+/// check`, the upgrade's check of a new release and `cargo xtask
+/// config-check` load. The rewrite is read from the copy alone, and its
+/// files are the copy's: its [`Rewrite::write`] writes the copy again, and
+/// [`Rewrite::write_in`] the tree under `root`, which this only reads.
+///
+/// The copy follows no symbolic link: a link anywhere in the tree, or at
+/// `root` itself, and anything that is neither a file nor a folder, stops
+/// it with the path. Root copies a tree the `industry` user can change
+/// (the settings checkout is in that user's home), so a link there could
+/// point it at a file only root may read, or at a folder of root's; root
+/// reads the tree only through this copy, in a folder of its own. Each
+/// folder is opened once and read through what was opened, and each file
+/// is read only once it is seen to be the one that was looked at, so a
+/// name swapped for a link meanwhile is refused, not followed.
+pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Rewrite, String> {
     if copy.starts_with(root) {
         return Err(format!(
             "{} is inside the settings it copies",
             copy.display()
         ));
     }
-    let rewrite = rewrite(root)?;
-    rewrite.copy_to(root, copy)?;
-    Ok(rewrite.changes)
+    copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+    let rewrite = rewrite(copy)?;
+    rewrite.write()?;
+    Ok(rewrite)
 }
 
+/// What the copy found at a path of the tree, from a look that does not
+/// follow a link.
+enum Kind {
+    Folder,
+    File,
+}
+
+/// The tree under `from` copied to `to`, as [`rewritten_copy`] says.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let entries = std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    for e in entries {
-        let e = e.map_err(|e| format!("{}: {e}", from.display()))?;
-        if e.file_name() == ".git" {
+    let top = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    let shown = from.display().to_string();
+    match kind(&top, &shown)? {
+        Kind::Folder => {}
+        Kind::File => return Err(format!("{shown}: not a folder")),
+    }
+    let dir = opened(from, &top, &shown)?;
+    if let Some(above) = to.parent() {
+        std::fs::create_dir_all(above).map_err(|e| format!("{}: {e}", above.display()))?;
+    }
+    std::fs::create_dir(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    copy_folder(&dir, "", to)
+}
+
+/// A file or a folder, or why the copy refuses what is at `shown`.
+fn kind(m: &std::fs::Metadata, shown: &str) -> Result<Kind, String> {
+    let t = m.file_type();
+    if t.is_symlink() {
+        Err(format!(
+            "{shown} is a symbolic link: the settings are copied without following one; \
+             put the file or the folder itself in its place"
+        ))
+    } else if t.is_dir() {
+        Ok(Kind::Folder)
+    } else if t.is_file() {
+        Ok(Kind::File)
+    } else {
+        Err(format!("{shown} is neither a file nor a folder"))
+    }
+}
+
+/// `at` opened, once it is shown to be what `seen`, the look that did not
+/// follow a link, saw there: the same file on the same device. A link put
+/// in its place after the look opens something else, and is refused.
+fn opened(at: &Path, seen: &std::fs::Metadata, shown: &str) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::MetadataExt;
+    let f = std::fs::File::open(at).map_err(|e| format!("{shown}: {e}"))?;
+    let m = f.metadata().map_err(|e| format!("{shown}: {e}"))?;
+    if (m.dev(), m.ino()) != (seen.dev(), seen.ino()) {
+        return Err(format!("{shown} changed while it was copied"));
+    }
+    Ok(f)
+}
+
+/// The folder `dir`, open, at `rel` in the tree, copied into `to`, which
+/// is made. Its entries are read through `dir` itself (its descriptor
+/// under `/proc/self/fd`), never by a path a folder above could be
+/// swapped in.
+fn copy_folder(dir: &std::fs::File, rel: &str, to: &Path) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    let here = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let shown_dir = if rel.is_empty() { "." } else { rel };
+    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&here)
+        .and_then(|it| it.map(|e| e.map(|e| e.file_name())).collect())
+        .map_err(|e| format!("{shown_dir}: {e}"))?;
+    names.sort();
+    for name in names {
+        if name == ".git" {
             continue;
         }
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        if src.is_dir() {
-            copy_tree(&src, &dst)?;
+        let shown = if rel.is_empty() {
+            name.to_string_lossy().into_owned()
         } else {
-            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+            format!("{rel}/{}", name.to_string_lossy())
+        };
+        let (at, dst) = (here.join(&name), to.join(&name));
+        let seen = std::fs::symlink_metadata(&at).map_err(|e| format!("{shown}: {e}"))?;
+        match kind(&seen, &shown)? {
+            Kind::Folder => {
+                let sub = opened(&at, &seen, &shown)?;
+                std::fs::create_dir(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+                copy_folder(&sub, &shown, &dst)?;
+            }
+            Kind::File => {
+                let mut src = opened(&at, &seen, &shown)?;
+                copy_file(&mut src, &seen, &dst).map_err(|e| format!("{shown}: {e}"))?;
+            }
         }
     }
     Ok(())
+}
+
+/// The bytes of the open file `src` into `dst`, made new, with the read,
+/// write and run bits `seen` gave the file and no other.
+fn copy_file(src: &mut std::fs::File, seen: &std::fs::Metadata, dst: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mode = seen.permissions().mode() & 0o777;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(dst)?;
+    std::io::copy(src, &mut out)?;
+    out.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(test)]
@@ -689,6 +783,22 @@ mod tests {
 
     fn read(path: &Path) -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// A name swapped for a link between the look at it and its open is
+    /// refused: what was opened is not what was looked at.
+    #[test]
+    fn a_name_swapped_for_a_link_after_the_look_is_refused() {
+        let dir = testing::TestDir::new("settings-copy-swap");
+        let (at, other) = (dir.join("instance.env"), dir.join("other"));
+        std::fs::write(&at, "A=1\n").unwrap();
+        std::fs::write(&other, "B=2\n").unwrap();
+        let seen = std::fs::symlink_metadata(&at).unwrap();
+        assert!(opened(&at, &seen, "instance.env").is_ok());
+        std::fs::remove_file(&at).unwrap();
+        std::os::unix::fs::symlink(&other, &at).unwrap();
+        let e = opened(&at, &seen, "instance.env").unwrap_err();
+        assert_eq!(e, "instance.env changed while it was copied");
     }
 
     #[test]

@@ -206,7 +206,13 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
             dir.display()
         )
     };
-    let mut rewrite = settings::rewrite(dir).map_err(stop)?;
+    // Root reads the settings checkout, which the industry user can
+    // change, only by copying it, with no link followed, into a folder of
+    // its own; the rewrite is read from that copy and made there.
+    root_only(&l.upgrade()).map_err(stop)?;
+    let copy = Scratch(l.upgrade().join("settings"));
+    let _ = std::fs::remove_dir_all(&copy.0);
+    let mut rewrite = settings::rewritten_copy(dir, &copy.0).map_err(stop)?;
     // Every layer 1.0's `industry secrets set` wrote that a name could be
     // found from: the shared one, industry's own, each factory's, and each
     // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
@@ -243,10 +249,7 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
             unset.push((layer_of, names));
         }
     }
-    root_only(&l.upgrade()).map_err(stop)?;
-    let copy = Scratch(l.upgrade().join("settings"));
-    let _ = std::fs::remove_dir_all(&copy.0);
-    rewrite.copy_to(dir, &copy.0).map_err(stop)?;
+    rewrite.write().map_err(stop)?;
     Ok(Pending {
         rewrite,
         unset,
@@ -265,7 +268,7 @@ fn apply_rewrite<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     p.rewrite
-        .write()
+        .write_in(dir)
         .map_err(|e| format!("rewriting the settings in {}: {e}", dir.display()))?;
     for change in &p.rewrite.changes {
         say(&format!("settings rewritten: {change}"));
@@ -571,56 +574,21 @@ fn root_only(dir: &Path) -> Result<(), String> {
 }
 
 /// The path of the program unpacked in `new`, once it is shown that only
-/// root can change it, right before root runs it: from the host's root
-/// down, the program and every folder above it is root's, is not a link,
-/// and is written by nobody else. A user who could rename or write any of
-/// them could put another program at that path between the signature
-/// check and the run. On the host, root is the owner of `/`; in the
-/// tests, the owner of the folder the host is put under. The owner's
-/// half of the rule needs root to be shown false, so the tests show the
-/// rest.
+/// root can change it, right before root runs it
+/// ([`provision::layout::roots_alone`]). A user who could rename or write
+/// the program or a folder above it could put another program at that
+/// path between the signature check and the run. The owner's half of the
+/// rule needs root to be shown false, so the tests show the rest.
 fn unpacked_program(l: &Layout, new: &Path) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
     let program = new.join("industry");
-    let refuse = |at: &Path, why: &str| {
+    provision::layout::roots_alone(l, &program).map_err(|(at, why)| {
         format!(
             "{} {why}: root runs no program another user could change or move; \
              nothing was changed",
             at.display()
         )
-    };
-    let below = program
-        .strip_prefix(&l.root)
-        .map_err(|_| refuse(&program, "is not on this host"))?;
-    let owner = std::fs::metadata(&l.root)
-        .map_err(|e| refuse(&l.root, &e.to_string()))?
-        .uid();
-    let mut at = l.root.clone();
-    let mut parts = below.components();
-    loop {
-        let m = std::fs::symlink_metadata(&at).map_err(|e| refuse(&at, &e.to_string()))?;
-        let last = at == program;
-        if m.file_type().is_symlink() {
-            return Err(refuse(&at, "is a link"));
-        }
-        if m.uid() != owner {
-            return Err(refuse(&at, "is not root's"));
-        }
-        if m.mode() & 0o022 != 0 {
-            return Err(refuse(&at, "can be written by others than root"));
-        }
-        if last {
-            return if m.is_file() {
-                Ok(path(&program))
-            } else {
-                Err(refuse(&at, "is not a file"))
-            };
-        }
-        match parts.next() {
-            Some(std::path::Component::Normal(n)) => at.push(n),
-            _ => return Err(refuse(&program, "is not a plain path")),
-        }
-    }
+    })?;
+    Ok(path(&program))
 }
 
 /// Whether `exe`, the program running, is the one an upgrade unpacked at

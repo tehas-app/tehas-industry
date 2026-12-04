@@ -119,9 +119,21 @@ fn all_secrets() -> Vec<(&'static str, String)> {
 /// release pinned with the test key's public half in the settings, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
-    common::world(&SUITE, |_l, repo| {
+    common::world(&SUITE, |l, repo| {
         std::fs::write(repo.join("obeya-minisign.pub"), obeya_fixture("key.pub")).unwrap();
+        roots_above(l);
     })
+}
+
+/// The folders above Obeya's releases written by their owner alone, as on
+/// a host, the owner standing in for root: the umask of the tests may let
+/// the group write.
+fn roots_above(l: &provision::layout::Layout) {
+    let lib = l.root.join("var/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    for at in [l.root.clone(), l.root.join("var"), lib] {
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -270,6 +282,89 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     assert!(
         push.contains(&bin.join("tehas-obeya").display().to_string()),
         "{push}"
+    );
+}
+
+/// The release is kept, unpacked and installed from a folder of root's
+/// alone, outside the industry user's home, whose owner could rename a
+/// folder there and put another in its place: nothing is kept under that
+/// home, and the folder is mode 700.
+#[test]
+fn the_release_is_kept_in_a_folder_of_roots_alone() {
+    let w = world();
+    let f = fake();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let roots = w.l.root.join("var/lib/industry-obeya");
+    assert_eq!(obeya::releases(&w.l), roots);
+    assert!(w.kept().starts_with(&roots), "{}", w.kept().display());
+    assert!(!w.kept().starts_with(w.l.home()));
+    assert!(!w.l.home().join("obeya").exists());
+    let mode = std::fs::metadata(&roots).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let ran = f.ran();
+    let push = ran
+        .iter()
+        .find(|l| l.starts_with("install ") && l.contains("tehas-obeya"))
+        .unwrap_or_else(|| panic!("{ran:#?}"));
+    assert!(
+        push.contains(
+            &roots
+                .join(TAG)
+                .join("bin/tehas-obeya")
+                .display()
+                .to_string()
+        ),
+        "{push}"
+    );
+}
+
+/// A program at a path another user could change is not installed: a
+/// folder above it others can write, and a link in place of root's folder
+/// to a folder in the industry user's home, each stop the run with the
+/// path and the reason before any container is touched.
+#[test]
+fn a_program_another_user_could_change_is_not_installed() {
+    let refused = |w: &World| -> String {
+        let f = fake();
+        fresh(&f);
+        let e = match run(&f, w) {
+            Err(Stop::Failed(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        let ran = f.ran();
+        // Nothing was run on the host: no container, no install.
+        assert!(ran.is_empty(), "{ran:#?}");
+        e
+    };
+    let why = ": root installs no program another user could change or move";
+
+    let w = world();
+    let lib = w.l.root.join("var/lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let e = refused(&w);
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        e.contains(&format!(
+            "{} can be written by others than root{why}",
+            lib.display()
+        )),
+        "{e}"
+    );
+
+    let w = world();
+    let home = w.l.home().join("obeya");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(obeya::releases(&w.l).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&home, obeya::releases(&w.l)).unwrap();
+    let e = refused(&w);
+    assert!(
+        e.contains(&format!(
+            "{} is a link{why}",
+            obeya::releases(&w.l).display()
+        )),
+        "{e}"
     );
 }
 

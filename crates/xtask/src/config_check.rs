@@ -205,7 +205,9 @@ struct Loaded {
 /// number, each factory's pushed form is written there once every
 /// factory's is made.
 fn check_one(dir: &Path, copy: &Path, render: Option<(&Path, usize)>) -> Result<Loaded, Failed> {
-    let changes = settings::rewritten_copy(dir, copy).map_err(|e| (Vec::new(), e))?;
+    let changes = settings::rewritten_copy(dir, copy)
+        .map(|r| r.changes)
+        .map_err(|e| (Vec::new(), e))?;
     let s = match settings::load(copy) {
         Ok(s) => s,
         Err(p) => return Err((changes, one_line(&p.to_string()))),

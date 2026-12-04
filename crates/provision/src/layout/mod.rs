@@ -87,6 +87,13 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
+    /// Where `industry obeya create` keeps Obeya's releases, a folder per
+    /// tag: root's alone, for the reason [`Layout::upgrade`] is. Root reads
+    /// the program it unpacks there and installs it in Obeya's container.
+    pub fn obeya_releases(&self) -> PathBuf {
+        self.at("var/lib/industry-obeya")
+    }
+
     /// The gate user's home, which holds only its `authorized_keys`.
     pub fn gate_home(&self) -> PathBuf {
         self.at("var/lib/industry-gate")
@@ -146,5 +153,49 @@ impl Layout {
     /// them: it reads the App's key and ID there.
     pub fn loop_stale(&self) -> PathBuf {
         self.at("etc/industry/loop-stale")
+    }
+}
+
+/// Whether only root can change `path` on the host `l`, right before root
+/// acts on it: from the host's root down, the path and every folder above
+/// it is root's, is not a link, and is written by nobody else, and the
+/// path itself is a file. A user who could rename or write any of them
+/// could put another file at that path between a check of its bytes and
+/// their use. On the host, root is the owner of `/`; in the tests, the
+/// owner of the folder the host is put under. The error is the first path
+/// that fails and why.
+pub fn roots_alone(l: &Layout, path: &Path) -> Result<(), (PathBuf, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let below = path
+        .strip_prefix(&l.root)
+        .map_err(|_| (path.to_owned(), "is not on this host".to_owned()))?;
+    let owner = std::fs::metadata(&l.root)
+        .map_err(|e| (l.root.clone(), e.to_string()))?
+        .uid();
+    let mut at = l.root.clone();
+    let mut parts = below.components();
+    loop {
+        let m = std::fs::symlink_metadata(&at).map_err(|e| (at.clone(), e.to_string()))?;
+        let why = if m.file_type().is_symlink() {
+            Some("is a link")
+        } else if m.uid() != owner {
+            Some("is not root's")
+        } else if m.mode() & 0o022 != 0 {
+            Some("can be written by others than root")
+        } else if at == path && !m.is_file() {
+            Some("is not a file")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err((at, why.to_owned()));
+        }
+        if at == path {
+            return Ok(());
+        }
+        match parts.next() {
+            Some(std::path::Component::Normal(n)) => at.push(n),
+            _ => return Err((path.to_owned(), "is not a plain path".to_owned())),
+        }
     }
 }

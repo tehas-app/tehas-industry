@@ -2824,6 +2824,33 @@ two ways out: put the settings back to what that release read and run
 Readers: operators, and the next release, whose upgrade from 2.1 needs
 no hop for a settings rename.
 
+### Root reads the settings and Obeya's release only from copies of its own
+
+Two places where root read files the `industry` user can change now read
+only from folders of root's alone. The settings: `industry upgrade` reads
+the settings checkout, which is in that user's home, only by copying it
+into `/var/lib/industry-upgrade/settings`, and works out the rewrite from
+that copy. The copy follows no symbolic link and goes into no linked
+folder: a link anywhere in the tree, or the tree itself as a link, is
+refused with `cannot copy the settings: <path> is a symbolic link: the
+settings are copied without following one; put the file or the folder
+itself in its place`, and anything that is neither a file nor a folder
+with `<path> is neither a file nor a folder`. The upgrade then stops with
+nothing changed; `industry settings check` exits 78 on it, and `cargo
+xtask config-check` fails the instance. Obeya's release: `industry obeya
+create` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode 700,
+where it used `/var/lib/industry/obeya/<tag>`, and right before it
+installs the program it sees that the program and every folder above it
+is root's, is not a link and is written by nobody else, and that its
+bytes are the program of the tarball whose sum and signature it just
+checked. Otherwise it stops before any container is touched, with
+`Obeya <tag>: <path> <why>: root installs no program another user could
+change or move` or `Obeya <tag>: <path>: not the program <file> holds, as
+it was checked`. Readers: operators of a host whose settings checkout
+holds a link, which now stops the upgrade and the settings check, and of
+a host that runs Obeya, whose next `obeya create` downloads the release
+once more into the new folder; the old one is no longer read.
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

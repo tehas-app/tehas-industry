@@ -689,7 +689,8 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
 
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
     match settings::rewritten_copy(given, dir) {
-        Ok(changes) => changes
+        Ok(rewrite) => rewrite
+            .changes
             .iter()
             .for_each(|c| say(&format!("industry upgrade rewrites {c}"))),
         Err(e) => {
