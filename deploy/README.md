@@ -915,6 +915,19 @@ release older than v1.0.0, back or forward. It never touches a factory. When
 the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
 
+When this program cannot read the settings and the release's own check
+passes on them, as when a release renames a setting, this program hands
+the rest of the upgrade to the release's program it checked and ran for
+the check (`industry upgrade --continue vX.Y.Z`, the version the host
+ran, which nobody runs by hand: it is refused anywhere but the upgrade's
+work folder). That program reads the settings and does the rest, with the
+same rollback. The release it puts back cannot read those settings, so
+after a failed check its units do not come back: put the settings
+checkout back to what that release read and run `sudo industry init
+--units-only`, or fix what failed and run the upgrade again. The
+`--project` given to the upgrade is not handed over: the release's program
+takes `[backend] project`.
+
 A host that runs Obeya on 2.0 takes Obeya out before it upgrades to 2.1:
 see "Obeya from 2.0".
 

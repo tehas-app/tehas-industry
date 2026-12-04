@@ -390,7 +390,6 @@ pub fn run<R: HostRunner>(
 
     let work = l.home().join("upgrade");
     let new = work.join("new");
-    let bin = l.bin();
     let tarball = work.join(provision::layout::tarball(&tag, arch));
     run_steps(
         r,
@@ -468,22 +467,170 @@ pub fn run<R: HostRunner>(
             ));
         }
     }
-    // The rest needs the settings read here: the workshop, the skills
+    // The rest needs the settings read: the workshop, the skills
     // repositories and the check after the swap. Settings only the new
-    // release reads stop here, as before `[github]`, with nothing changed.
-    let s = loaded.map_err(|e| {
+    // release reads are its own program's to finish with, from here on:
+    // the release is the one checked by its sum and signature above, and
+    // its check has passed.
+    let s = match loaded {
+        Ok(s) => s,
+        Err(_) => {
+            drop(pending);
+            return hand_over(r, &new, &tag, current, say);
+        }
+    };
+    finish(
+        r,
+        l,
+        &dir,
+        &pending,
+        &s,
+        &reach,
+        &tag,
+        current,
+        Rollback::Here,
+        say,
+    )
+}
+
+/// The name of the hand-over entry, `industry upgrade --continue vX.Y.Z`:
+/// what a release runs its successor's program with when it cannot read
+/// the settings that program has checked. The version is the release the
+/// host ran before, the one a rollback puts back.
+pub const CONTINUE: &str = "--continue";
+
+/// How long the new release's program may take to finish an upgrade: the
+/// skills repositories, the swap and the units, each at most a run's
+/// bound, then the workshop's bring-up at its own.
+const HAND_OVER_BOUND: Duration = Duration::from_secs(4 * 60 * 60);
+
+/// The rest of the upgrade run by `tag`'s own program, unpacked in `new`.
+/// Nothing was changed on the host before this: a refusal of the new
+/// program's is the host as it was, a failure after its swap is its own
+/// rollback's to say.
+fn hand_over<R: Runner>(
+    r: &R,
+    new: &Path,
+    tag: &str,
+    current: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    say(&format!(
+        "{tag} reads the settings and this release does not: {tag}'s own program finishes \
+         the upgrade"
+    ));
+    let program = path(&new.join("industry"));
+    let args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
+    match r.run_env_within(&program, &args, &[], HAND_OVER_BOUND) {
+        Ok(o) if o.ok() => Ok(()),
+        Ok(o) => Err(format!(
+            "{tag}'s own program did not finish the upgrade: {}; what it said is above",
+            o.failure()
+        )),
+        Err(e) => Err(format!(
+            "{tag}'s own program did not finish the upgrade: {e}; what it said is above"
+        )),
+    }
+}
+
+/// Whether `exe`, the program running, is the one an upgrade unpacked at
+/// `unpacked`: the same file, both resolved. Either missing is no.
+fn unpacked_here(exe: &Path, unpacked: &Path) -> bool {
+    match (std::fs::canonicalize(exe), std::fs::canonicalize(unpacked)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// `industry upgrade --continue FROM`, run by the release before as
+/// [`hand_over`] says: this program is `tag`, unpacked in the upgrade's
+/// work folder, its sum, signature and settings check passed. It reads
+/// the settings itself and does the rest as [`run`] would: the skills
+/// repositories, the rewrite, the swap, the units and the workshop. `exe`
+/// is the program running; anywhere but the work folder the entry is
+/// refused before it reads anything, as it is with a `from` that is not
+/// a version. A rollback puts `from`'s programs back, which cannot read
+/// these settings: the error says what the host is left with.
+pub fn carry_on<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    exe: &Path,
+    tag: &str,
+    from: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let new = l.home().join("upgrade").join("new");
+    if !unpacked_here(exe, &new.join("industry")) {
+        return Err(format!(
+            "upgrade {CONTINUE} is run by an upgrade alone, as the program it unpacked in {}; \
+             nothing was changed",
+            new.display()
+        ));
+    }
+    version(from).map_err(|e| format!("upgrade {CONTINUE}: {e}; nothing was changed"))?;
+    let current = from.strip_prefix('v').unwrap_or(from);
+    let a = provision::layout::load(l)?.ok_or("init has not run on this host")?;
+    let dir = settings_phase::settings_dir(l, &a);
+    let pending = plan_rewrite(r, l, &dir)?;
+    let s = settings_phase::load(&pending.copy.0).map_err(|e| {
         format!(
-            "{tag} accepts the settings in {}, but this release cannot read them to finish \
-             the upgrade; nothing was changed: {e}",
+            "{tag} cannot read the settings in {} it checked: {e}; nothing was changed",
             dir.display()
         )
     })?;
+    let tokens = creds::read(r, l, &creds::layer(None))?;
+    let refused = settings::refused_secrets(&tokens);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    let reach = github_reach(&tokens, settings::app_id(&s)?)?;
+    finish(
+        r,
+        l,
+        &dir,
+        &pending,
+        &s,
+        &reach,
+        tag,
+        current,
+        Rollback::CannotRead,
+        say,
+    )
+}
 
+/// What the release a rollback puts back makes of the settings.
+#[derive(Clone, Copy, PartialEq)]
+enum Rollback {
+    /// It is the program running, which read them.
+    Here,
+    /// It handed the upgrade over because it cannot read them.
+    CannotRead,
+}
+
+/// The upgrade from the release unpacked in the work folder, once every
+/// check before the download has passed: the skills repositories, the
+/// rewrite, the swap, the units and the workshop, with the rollback.
+#[allow(clippy::too_many_arguments)]
+fn finish<R: HostRunner>(
+    r: &R,
+    l: &Layout,
+    dir: &Path,
+    pending: &Pending,
+    s: &settings::Settings,
+    reach: &provision::github::Reach,
+    tag: &str,
+    current: &str,
+    back: Rollback,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let work = l.home().join("upgrade");
+    let new = work.join("new");
+    let bin = l.bin();
     let fetched = if s.skills.is_empty() {
         Vec::new()
     } else {
         // Each repository is read as the App, by the reader's rule.
-        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), &reach, say)
+        let fetched = skill_repos::fetch(r, &s.skills, &work.join("repos"), reach, say)
             .map_err(|e| format!("{e}\nnothing was changed"))?;
         let release = skill_repos::release_skills(&new.join("skills"))
             .map_err(|e| format!("{tag}'s skills: {e}\nnothing was changed"))?;
@@ -515,8 +662,8 @@ pub fn run<R: HostRunner>(
     };
     // Every gate that refuses has passed: only now are the settings and the
     // secrets rewritten.
-    apply_rewrite(r, l, &dir, &pending, say)?;
-    let (keep, mut put) = swap(l, &new, &tag, &kept, &added);
+    apply_rewrite(r, l, dir, pending, say)?;
+    let (keep, mut put) = swap(l, &new, tag, &kept, &added);
     // In the same list as the release's skills, after them: the release's
     // copy clears the directory, and a failure here puts the old skills,
     // these among them, back from skills.prev.
@@ -534,7 +681,7 @@ pub fn run<R: HostRunner>(
         return Err(format!("{e}; v{current} is back in place"));
     }
     let mut enabled = Vec::new();
-    match settle(r, l, &s, Some(&mut enabled), say) {
+    match settle(r, l, s, Some(&mut enabled), say) {
         Ok(()) => {
             let _ = r.ask("rm", &["-rf".to_owned(), path(&work)]);
             say(&format!("upgraded to {tag}"));
@@ -552,7 +699,7 @@ pub fn run<R: HostRunner>(
             // so the words here claim only that it did not report taking
             // the new release; a create run once the unit is gone settles
             // it either way, as it is safe to repeat.
-            workshop(r, l, &s, &dir, say).map_err(|e| {
+            workshop(r, l, s, dir, say).map_err(|e| {
                 format!(
                     "upgraded to {tag}, but the workshop's container did not report taking it: \
                      {e}\nif {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
@@ -580,8 +727,16 @@ pub fn run<R: HostRunner>(
             let _ = run_steps(r, &off, say);
             // Whether the host came back on the old release decides what a
             // person does next, so a second failure is said with the first.
-            match settle(r, l, &s, None, say) {
+            match settle(r, l, s, None, say) {
                 Ok(()) => Err(failed),
+                Err(again) if back == Rollback::CannotRead => Err(format!(
+                    "{failed}\nv{current} is back in place, but its units did not come back:\n\
+                     {again}\nv{current} cannot read the settings in {}, which only {tag} \
+                     reads: the host stays without its units until the settings are put back \
+                     to what v{current} read and sudo industry init --units-only runs, or the \
+                     cause is fixed and the upgrade runs again",
+                    dir.display()
+                )),
                 Err(again) => Err(format!(
                     "{failed}\nv{current} is back in place, but its units did not come back:\n\
                      {again}\nrun industry doctor"

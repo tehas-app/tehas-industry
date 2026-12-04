@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::Host;
-use industry_host::upgrade::{container_left, newer, run};
+use industry_host::upgrade::{carry_on, container_left, newer, run};
 use provision::layout::Layout;
 use provision::layout::{Answers, save};
 use provision::{
@@ -1765,6 +1765,9 @@ fn settings_this_release_cannot_read_are_judged_by_the_new_release() {
     );
 }
 
+/// Settings the new release accepts and this one cannot read: this
+/// program changes nothing itself, and when the new release's program does
+/// not finish what it was handed, the upgrade says so.
 #[test]
 fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
     let (_r, l, h) = host();
@@ -1775,11 +1778,224 @@ fn settings_the_new_release_accepts_but_this_one_cannot_read_change_nothing() {
         &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
     );
     h.answer_containing("/new/industry settings check", 0, "");
+    h.answer_containing("/new/industry upgrade --continue", 1, "");
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
     assert!(
-        e.contains("v9.0.0 accepts the settings") && e.contains("nothing was changed"),
+        e.contains("v9.0.0's own program did not finish the upgrade"),
         "{e}"
     );
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.contains(".prev")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The program an upgrade unpacked, where [`run`] hands the rest to it.
+fn unpacked(l: &Layout) -> std::path::PathBuf {
+    l.home().join("upgrade/new/industry")
+}
+
+/// The line this release hands the upgrade over with.
+fn hand_over_line(l: &Layout) -> String {
+    format!("{} upgrade --continue v{CURRENT}", unpacked(l).display())
+}
+
+/// Settings only the new release reads (#2337): this release's run checks
+/// the release and has the new release's check judge them, then hands the
+/// rest to the new release's own program, the one it downloaded, checked
+/// and ran for the check, and changes nothing itself. That program then
+/// reads the settings and finishes the upgrade: the programs kept as
+/// `.prev`, its own put in place, the units, the work folder cleared last.
+/// The settings this test gives the second half are read by this code,
+/// standing in for the new release, which reads what this one does not.
+#[test]
+fn settings_only_the_new_release_reads_are_finished_by_its_own_program() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let before = std::fs::read_to_string(&toml).unwrap();
+    with_an_unknown_table(&l);
+    let unreadable = std::fs::read_to_string(&toml).unwrap();
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    assert!(
+        said.iter().any(|s| s
+            == "v9.0.0 reads the settings and this release does not: v9.0.0's own program \
+                finishes the upgrade"),
+        "{said:#?}"
+    );
+    let calls = h.calls.borrow().clone();
+    let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).expect(line);
+    let handed = at(&hand_over_line(&l));
+    assert!(at(&format!("{} settings check", unpacked(&l).display())) < handed);
+    assert_eq!(
+        handed,
+        calls.len() - 1,
+        "this release did nothing after: {calls:#?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains(".prev") || c.contains("--units-only")),
+        "{calls:#?}"
+    );
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), unreadable);
+    let bound = h
+        .bounds
+        .borrow()
+        .iter()
+        .find(|(line, _)| line.starts_with(&hand_over_line(&l)))
+        .map(|(_, b)| *b)
+        .expect("the hand-over is a bounded run");
+    assert!(bound >= Duration::from_secs(2 * 60 * 60), "{bound:?}");
+
+    // The new release's program, at the path the line ran, with the
+    // version the line gave it.
+    let line = calls[handed].clone();
+    let (program, args) = line.split_once(' ').unwrap();
+    let from = args.strip_prefix("upgrade --continue ").unwrap();
+    std::fs::create_dir_all(Path::new(program).parent().unwrap()).unwrap();
+    std::fs::write(program, "the new release's program").unwrap();
+    std::fs::write(&toml, &before).unwrap();
+    let h = Host::default();
+    h.answer("systemd-creds decrypt", 0, &app_secrets());
+    carry_on(&h, &l, Path::new(program), "v9.0.0", from, &mut quiet()).unwrap();
+    let bin = l.bin().display().to_string();
+    let new = l.home().join("upgrade/new").display().to_string();
+    let calls = h.calls.borrow().clone();
+    let at = |line: &str| calls.iter().position(|c| c.starts_with(line)).expect(line);
+    let kept = at(&format!("cp -p {bin}/industry {bin}/industry.prev"));
+    let put = at(&format!("install -m 0755 {new}/industry {bin}/industry"));
+    let units = at(&format!("{bin}/industry init --units-only"));
+    let cleared = at(&format!("rm -rf {}", l.home().join("upgrade").display()));
+    assert!(kept < put && put < units && units < cleared, "{calls:#?}");
+    assert!(h.2.asked().is_empty(), "nothing downloaded again");
+    assert!(
+        !h.ran(&format!("{new}/industry settings check")),
+        "{calls:#?}"
+    );
+    assert!(
+        !h.ran(&format!("install -m 0755 {bin}/industry.prev")),
+        "no rollback: {calls:#?}"
+    );
+}
+
+/// A new release's check that refuses the settings this release cannot
+/// read hands nothing over: the refusal is said, nothing was changed.
+#[test]
+fn a_new_release_check_that_fails_hands_nothing_over() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 78, "a reason");
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("v9.0.0 refuses the settings"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(!h.ran(&hand_over_line(&l)), "{:#?}", h.calls.borrow());
+}
+
+/// A release whose signature does not hold is not run at all, for its
+/// check or to finish an upgrade.
+#[test]
+fn a_release_whose_signature_fails_hands_nothing_over() {
+    let (_r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let unsigned = |_: &Path, _: &str, _: &str| Err("the signature does not hold".to_owned());
+    let e = run(
+        &h,
+        &l,
+        CURRENT,
+        Some("v9.0.0"),
+        false,
+        unsigned,
+        &mut quiet(),
+    )
+    .unwrap_err();
+    assert!(e.contains("the signature does not hold"), "{e}");
+    assert!(
+        !h.calls
+            .borrow()
+            .iter()
+            .any(|c| c.starts_with(&unpacked(&l).display().to_string())),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// The hand-over's entry is refused anywhere but the program an upgrade
+/// unpacked, and with a version that is not one, before it asks anything.
+#[test]
+fn the_hand_over_entry_is_refused_outside_an_upgrades_work_folder() {
+    let (_r, l, h) = host();
+    std::fs::create_dir_all(unpacked(&l).parent().unwrap()).unwrap();
+    std::fs::write(unpacked(&l), "the new release's program").unwrap();
+    let elsewhere = l.home().join("industry");
+    std::fs::write(&elsewhere, "a program").unwrap();
+    for exe in [elsewhere.as_path(), &l.bin().join("industry")] {
+        let e = carry_on(&h, &l, exe, "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+        assert!(e.contains("run by an upgrade alone"), "{e}");
+        assert!(e.ends_with("nothing was changed"), "{e}");
+    }
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "1.2", &mut quiet()).unwrap_err();
+    assert!(e.contains("is not a version"), "{e}");
+    assert!(e.ends_with("nothing was changed"), "{e}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+}
+
+/// A handed-over upgrade whose check fails puts the old programs back, as
+/// any upgrade does. The release put back cannot read these settings, so
+/// its units do not come back: the error says what the host is left with
+/// and the two ways out.
+#[test]
+fn a_handed_over_upgrade_that_fails_its_check_puts_the_old_programs_back() {
+    let (_r, l, h) = host();
+    std::fs::create_dir_all(unpacked(&l).parent().unwrap()).unwrap();
+    std::fs::write(unpacked(&l), "the new release's program").unwrap();
+    let bin = l.bin().display().to_string();
+    h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
+    let units = format!("{bin}/industry init --units-only");
+    h.answer(&units, 78, "");
+    h.until(
+        &format!("install -m 0755 {bin}/industry.prev"),
+        &units,
+        0,
+        "",
+    );
+    let e = carry_on(&h, &l, &unpacked(&l), "v9.0.0", "v1.2.3", &mut quiet()).unwrap_err();
+    let calls = h.calls.borrow().clone();
+    let at = |line: &str| calls.iter().position(|c| c == line).expect(line);
+    let back = at(&format!(
+        "install -m 0755 {bin}/industry.prev {bin}/industry"
+    ));
+    assert!(at(&units) < back, "{calls:#?}");
+    assert!(calls.iter().rposition(|c| c == &units).unwrap() > back);
+    let (first, rest) = e.split_once('\n').expect(&e);
+    assert!(first.contains("industry-loop.service"), "{e}");
+    assert!(rest.contains("v1.2.3 is back in place, but its units did not come back"));
+    assert!(
+        rest.contains(&format!(
+            "v1.2.3 cannot read the settings in {}, which only v9.0.0 reads",
+            l.settings().display()
+        )),
+        "{e}"
+    );
+    assert!(rest.contains("sudo industry init --units-only"), "{e}");
 }
 
 #[test]
