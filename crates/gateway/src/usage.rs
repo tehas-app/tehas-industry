@@ -82,22 +82,79 @@ pub fn prepare(body: &[u8]) -> Prepared {
     }
 }
 
-/// Splits a stream of server-sent events into whole events, each with the
-/// blank line that ends it, byte for byte.
+/// How much an unfinished event may hold the buffer before the answer
+/// stops being metered: one event of a model stream is a small JSON
+/// chunk, so this is well past any honest one and the gateway's memory is
+/// shared by all pools. The JSON answer path is capped by `USAGE_READ_MAX`.
+pub const EVENT_READ_MAX: usize = 1 << 20;
+
+/// Splits a stream of server-sent events into pieces: whole events, each
+/// with the blank line that ends it, byte for byte. An unfinished event
+/// past `EVENT_READ_MAX` ends the metering: it is flushed out as the one
+/// `Piece::Flushed` of that call, and every later byte passes through
+/// untouched.
 #[derive(Debug, Default)]
 pub struct Events {
     buf: Vec<u8>,
+    /// Where the next scan for a boundary starts: the bytes before it were
+    /// searched once and hold no boundary, bar the up-to-three bytes a
+    /// boundary can straddle across the last scan and the new bytes.
+    scan: usize,
+    /// The unfinished event passed `EVENT_READ_MAX`.
+    too_big: bool,
+}
+
+/// What `Events::push_pieces` returns: a whole event with the blank line
+/// that ends it, or the bytes flushed out when the unfinished event passed
+/// `EVENT_READ_MAX`. Only the flush escapes the reading and the strip.
+pub(crate) enum Piece {
+    Whole(Vec<u8>),
+    Flushed(Vec<u8>),
 }
 
 impl Events {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+    /// The pieces a chunk makes, each saying whether it is a whole event
+    /// or the flush of the unfinished event. The flush is the last piece
+    /// of the call that crosses the bound.
+    pub(crate) fn push_pieces(&mut self, chunk: &[u8]) -> Vec<Piece> {
+        if self.too_big {
+            return if chunk.is_empty() {
+                Vec::new()
+            } else {
+                vec![Piece::Flushed(chunk.to_vec())]
+            };
+        }
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some(end) = event_end(&self.buf) {
+        while let Some(end) = event_end(&self.buf, self.scan) {
             let rest = self.buf.split_off(end);
-            out.push(std::mem::replace(&mut self.buf, rest));
+            out.push(Piece::Whole(std::mem::replace(&mut self.buf, rest)));
+            self.scan = 0;
         }
+        if self.buf.len() > EVENT_READ_MAX {
+            self.too_big = true;
+            self.scan = 0;
+            out.push(Piece::Flushed(std::mem::take(&mut self.buf)));
+            return out;
+        }
+        self.scan = self.buf.len().saturating_sub(3);
         out
+    }
+
+    /// `push_pieces`, with each piece as its bytes.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+        self.push_pieces(chunk)
+            .into_iter()
+            .map(|p| match p {
+                Piece::Whole(b) | Piece::Flushed(b) => b,
+            })
+            .collect()
+    }
+
+    /// Whether an unfinished event passed `EVENT_READ_MAX`: nothing after
+    /// it is read for usage.
+    pub(crate) fn too_big(&self) -> bool {
+        self.too_big
     }
 
     /// What is left: an event the stream did not finish.
@@ -106,10 +163,18 @@ impl Events {
     }
 }
 
-/// Where the first event ends: after "\n\n" or "\r\n\r\n".
-fn event_end(buf: &[u8]) -> Option<usize> {
-    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
-    let crlf = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4);
+/// Where the first event ends after `from`: after "\n\n" or "\r\n\r\n".
+fn event_end(buf: &[u8], from: usize) -> Option<usize> {
+    let from = from.min(buf.len());
+    let tail = &buf[from..];
+    let lf = tail
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .map(|i| from + i + 2);
+    let crlf = tail
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| from + i + 4);
     match (lf, crlf) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),

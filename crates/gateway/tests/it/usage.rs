@@ -2,7 +2,7 @@
 
 use chrono::{TimeZone, Utc};
 use gateway::records::{Record, Span, Tokens, Unread, span_at, totals};
-use gateway::usage::{Events, Usage, event_json, is_usage_only, prepare, usage_of};
+use gateway::usage::{EVENT_READ_MAX, Events, Usage, event_json, is_usage_only, prepare, usage_of};
 use serde_json::json;
 
 #[test]
@@ -86,6 +86,61 @@ fn events_split_across_chunks_byte_for_byte() {
     );
     assert!(e.push(b"data: cut").is_empty());
     assert_eq!(e.rest(), b"data: cut");
+}
+
+#[test]
+fn an_event_past_the_read_bound_passes_whole_and_metering_stops() {
+    let mut e = Events::default();
+    let big = vec![b'x'; EVENT_READ_MAX + 1024];
+    let got: Vec<u8> = e.push(&big).into_iter().flatten().collect();
+    assert_eq!(got, big, "an unfinished event past the bound passes whole");
+    let later =
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+    let got: Vec<u8> = e.push(later).into_iter().flatten().collect();
+    assert_eq!(got, later, "later bytes pass as they are, metered by none");
+    assert!(e.rest().is_empty(), "nothing is held past the bound");
+}
+
+#[test]
+fn a_long_stream_of_small_events_is_metered_as_today() {
+    let mut e = Events::default();
+    let mut events = Vec::new();
+    for i in 0..5000 {
+        events.extend(e.push(format!("data: {{\"n\":{i}}}\n\n").as_bytes()));
+    }
+    let usage =
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":9}}\n\n";
+    events.extend(e.push(usage));
+    assert!(e.rest().is_empty());
+    assert_eq!(events.len(), 5001);
+    assert!(events.iter().all(|ev| ev.ends_with(b"\n\n")));
+    assert_eq!(
+        usage_of(&event_json(&events[5000]).unwrap()),
+        Some(Usage {
+            input: 7,
+            output: 9,
+            cached: None
+        })
+    );
+}
+
+#[test]
+fn a_boundary_written_one_byte_at_a_time_splits_right() {
+    let stream = b"data: a\n\ndata: b\r\n\r\ndata: c\n\n";
+    let mut e = Events::default();
+    let mut events = Vec::new();
+    for i in 0..stream.len() {
+        events.extend(e.push(&stream[i..i + 1]));
+    }
+    assert_eq!(
+        events,
+        vec![
+            b"data: a\n\n".to_vec(),
+            b"data: b\r\n\r\n".to_vec(),
+            b"data: c\n\n".to_vec()
+        ]
+    );
+    assert!(e.rest().is_empty());
 }
 
 #[test]
