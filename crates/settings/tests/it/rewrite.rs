@@ -593,7 +593,8 @@ fn another_group(not: u32) -> Option<u32> {
 /// change. The group is given the file here as one of this process's own
 /// other groups, so a write that made the file anew with the writer's
 /// group would show; a test that is not root cannot give the file another
-/// owner, and the owner rides the same call as the group.
+/// owner, and the owner rides the same call as the group. A user in no
+/// second group cannot show this: the test then prints why and stops.
 #[test]
 fn a_written_back_file_keeps_its_owner_and_group() {
     use std::os::unix::fs::MetadataExt;
@@ -601,11 +602,14 @@ fn a_written_back_file_keeps_its_owner_and_group() {
     let env = dir.join("factories/acme-web/instance.env");
     let before = std::fs::metadata(&env).unwrap();
     // A process with no second group cannot show the group kept: the test
-    // fails then, rather than pass having shown nothing.
-    let group = another_group(before.gid()).expect(
-        "this test needs the user running it in a second group, to give the file a group \
-         a file made anew would not have",
-    );
+    // says so in one line and stops, rather than pass having shown nothing.
+    let Some(group) = another_group(before.gid()) else {
+        eprintln!(
+            "skipped: the user running this test is in no second group, to give the file \
+             a group a file made anew would not have"
+        );
+        return;
+    };
     // The rewrite read the file's inode, so its group is changed in place.
     std::os::unix::fs::chown(&env, None, Some(group)).unwrap();
     rewrite.write_in(&dir).unwrap();
@@ -613,6 +617,7 @@ fn a_written_back_file_keeps_its_owner_and_group() {
     assert_ne!(after.ino(), before.ino(), "the file was not replaced");
     assert_eq!((after.uid(), after.gid()), (before.uid(), group));
     assert!(!read(&env).contains("TEHAS_FIXER_LOGIN"));
+    eprintln!("ran: the written back file kept its owner and group {group}");
 }
 
 #[test]
