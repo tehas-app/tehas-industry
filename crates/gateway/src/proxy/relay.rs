@@ -218,8 +218,9 @@ struct Metered {
     strip_usage: bool,
     /// A JSON answer, kept up to `USAGE_READ_MAX`.
     answer: Vec<u8>,
-    /// The JSON answer passed `USAGE_READ_MAX`: `answer` is not all of it,
-    /// so it is never read for usage.
+    /// The answer passed its read bound, `USAGE_READ_MAX` for a JSON one
+    /// or `EVENT_READ_MAX` for a stream: it was not all kept, so it is
+    /// never read for usage, and the record says `Unread::TooBig`.
     too_big: bool,
     /// The server's body ended with an error.
     broke: bool,
@@ -245,8 +246,26 @@ impl Metered {
             }
             return data;
         };
+        if events.too_big() {
+            // Past the event bound: the answer goes to the caller untouched
+            // and its usage is not read, as a JSON answer past
+            // `USAGE_READ_MAX` is not. A usage read before the bound is a
+            // part of an answer not all read: not trusted.
+            self.too_big = true;
+            self.usage = None;
+            return data;
+        }
         let mut out = Vec::with_capacity(data.len());
         for event in events.push(&data) {
+            if events.too_big() {
+                // The flush of the unfinished event: bytes, not an event.
+                // The call that crosses the bound says so itself: a stream
+                // that ends here leaves no later call to set it.
+                self.too_big = true;
+                self.usage = None;
+                out.extend_from_slice(&event);
+                continue;
+            }
             let json = usage::event_json(&event);
             if let Some(u) = json.as_ref().and_then(usage::usage_of) {
                 self.usage = Some(u);
