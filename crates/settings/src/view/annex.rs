@@ -159,7 +159,7 @@ const RETIRED_SINCE: &str = "2.1";
 /// back in 2.1's names. Each sentence of [retired] ends with it, as 2.0's
 /// `industry upgrade` relays them from 2.1's check; the docs test holds
 /// the heading to the guide.
-const HOP: &str = "Obeya from 2.0";
+const GUIDE_FROM_2_0: &str = "Obeya from 2.0";
 
 /// The sentences for 2.0's names of Obeya's settings that `text` still
 /// holds, one per name: `[obeya]` (its `.limits` and `.release` are
@@ -167,7 +167,7 @@ const HOP: &str = "Obeya from 2.0";
 /// and in a factory.toml. 2.1 reads none of them, and none as a
 /// fallback (#2263): the load refuses them, so a host that upgrades
 /// with one is stopped before anything changes. Each says what to write
-/// and where a host on 2.0 reads how to get there ([HOP], #2335). A
+/// and where a host on 2.0 reads how to get there ([GUIDE_FROM_2_0], #2335). A
 /// factory's `obeya = false` is `annexes = []`, not a deleted line: a
 /// factory with no list takes industry.toml's. `file` names the file
 /// in each sentence; `top_level` is whether the file may hold sections
@@ -176,7 +176,7 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     let Ok(top) = text.parse::<toml::Table>() else {
         return Vec::new();
     };
-    let guide = format!("(deploy/README.md, {HOP:?})");
+    let guide = format!("(deploy/README.md, {GUIDE_FROM_2_0:?})");
     let mut out = Vec::new();
     if top_level && top.contains_key(NAME) {
         out.push(format!(
