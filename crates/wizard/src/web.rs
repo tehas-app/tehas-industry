@@ -239,18 +239,18 @@ struct Page<'a> {
     issue: &'a str,
 }
 /// Where the page links an open issue the wizard offers to go to instead,
-/// with `{n}` for its number: the ticket page on the factory's own site
-/// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
-/// link a ticket, or, when the landing site gives no factory site, the issue
-/// on GitHub. Empty when neither is a safe address, and the page then offers
-/// no link.
+/// with `{n}` for its number: the ticket's page in the shell,
+/// `<landing origin>/f/<factory>/t/<n>` (#2098, spec
+/// `docs/specs/2026-12-01-ui-layer.md`), as the workshop's pages link a
+/// ticket, and not the factory site's `/host/ticket/<n>`, which only
+/// redirects there; or, when the landing site is no origin or the factory's
+/// name no part of that address, the issue on GitHub. Empty when neither is a
+/// safe address, and the page then offers no link.
 pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
-    let site = settings::is_name(factory)
-        .then(|| settings::dashboard_origin(landing.trim_end_matches('/'), factory))
-        .flatten()
-        .filter(|o| settings::is_origin(o));
-    match site {
-        Some(origin) => format!("{origin}/host/ticket/{{n}}"),
+    let landing = landing.trim_end_matches('/');
+    let shell = settings::is_name(factory) && settings::is_origin(landing);
+    match shell.then_some(landing) {
+        Some(origin) => format!("{origin}/f/{factory}/t/{{n}}"),
         // A dot in a segment could walk the link off GitHub's repository.
         None if queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
             format!("https://github.com/{repo}/issues/{{n}}")
