@@ -4,7 +4,7 @@
   "title": "industry status --json",
   "description": "What industry status --json prints, and the gate's status --json passes on, version 2: the loop's last turn as a view of its own. The loop's status.json under --state is internal and is not this. Within version 2 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown. Every object is closed, so a field industry adds is added here too. crates/industry-loop/tests/it/status_view.rs checks status.sample.json and status.records.json beside this file against it, and crates/industry/tests/it/status_view_command.rs that the command prints the sample. The times are seconds since the epoch, the spans seconds.",
   "type": "object",
-  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "view_lists", "events"],
+  "required": ["api", "at", "pools", "liveness", "alerts", "features", "lines", "disk", "skill_repos", "view_lists", "annexes", "events"],
   "additionalProperties": false,
   "properties": {
     "api": {"const": 2},
@@ -17,6 +17,7 @@
     "disk": {"description": "Whether the disk guard holds every factory; null from a loop without --state.", "type": ["object", "null"], "$ref": "#/$defs/disk"},
     "skill_repos": {"type": "array", "description": "The skills from other repositories the host has in place, as industry upgrade recorded them.", "items": {"$ref": "#/$defs/skill_repo"}},
     "view_lists": {"type": "array", "description": "The parts' view lists as the workshop's list poll keeps them (docs/specs/2026-12-01-ui-layer.md, section 7.2): what the poll wrote to view-lists.json under --state, read when the command prints the view. Empty when no poll has written one; a file that did not read says so with the one unreadable entry.", "items": {"$ref": "#/$defs/view_list_part"}},
+    "annexes": {"type": "array", "description": "Each registered annex, [annex.<name>] in the settings the command read: the factories it is on for, the release industry runs of it, whether it answered the workshop's last ask for its view list and when that list last read. Empty when the settings register none or none were read.", "items": {"$ref": "#/$defs/annex"}},
     "events": {"type": "array", "description": "The newest events the loop raised, oldest first, at most 64, each with its factory as source: what the workshop's /obeya stream relays (docs/specs/2026-11-23-industry-events.md). Empty from a loop that has raised none since it started.", "items": {"$ref": "#/$defs/event"}},
     "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."}
   },
@@ -298,6 +299,19 @@
         "commit": {"type": "string"},
         "ref": {"type": "string"},
         "skills": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "annex": {
+      "type": "object",
+      "required": ["name", "factories", "release", "reachable", "view_list_at", "fault"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "description": "The annex's name, as its [annex.<name>] entry registers it."},
+        "factories": {"type": "array", "description": "The factories it is on for: each factory's own [workshop] annexes, else industry's.", "items": {"type": "string"}},
+        "release": {"type": ["string", "null"], "description": "The tag of the release industry runs of it; null when industry runs none, the plant running elsewhere."},
+        "reachable": {"type": ["boolean", "null"], "description": "Whether it answered the workshop's last ask for its view list: true when a list read or it answered one the workshop refused, false when no answer came (timeout, refused, broken body), null when that cannot be told."},
+        "view_list_at": {"type": ["integer", "null"], "description": "The second its view list last read; null while none has. Its age is the reader's, against its own clock."},
+        "fault": {"type": ["string", "null"], "description": "The kind of the workshop's last failed ask of it, while it lasts, as its view_lists entry says; null while the asks answer."}
       }
     },
     "view_list_part": {

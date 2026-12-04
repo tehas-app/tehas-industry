@@ -75,6 +75,46 @@ fn no_parts_is_no_panel() {
     assert_eq!(panel(Some(&empty), T), "");
 }
 
+/// The health panel lists each annex after the parts (#2272): whether it
+/// answered, the age of its view list, its release and the factories it
+/// is on for, its words escaped. One that did not answer counts as
+/// failing; one whose answer cannot be told does not.
+#[test]
+fn the_panel_lists_each_annex() {
+    let mut v = serde_json::to_value(status()).unwrap();
+    v["annexes"] = json!([
+        {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
+         "reachable": true, "view_list_at": T - 600, "fault": null},
+        {"name": "yard", "factories": [], "release": null,
+         "reachable": false, "view_list_at": null, "fault": "<timeout>"},
+        {"name": "dock", "factories": ["acme-api"], "release": null,
+         "reachable": null, "view_list_at": null, "fault": null}
+    ]);
+    let s: View = serde_json::from_value(v).unwrap();
+    let html = panel(Some(&s), T);
+    assert!(html.contains("2 of 5 failing"), "{html}");
+    for row in [
+        "<tr><td>annex obeya</td><td>reachable; view list 10 min old; release v1.1.0; \
+         on for acme-web, acme-api</td></tr>",
+        "<tr><td>annex yard</td><td><span class=\"problem\">not reachable: &lt;timeout&gt;</span>; \
+         no view list read; no release run here; on for no factory</td></tr>",
+        "<tr><td>annex dock</td><td>reachable not known; no view list read; \
+         no release run here; on for acme-api</td></tr>",
+    ] {
+        assert!(html.contains(row), "{row} not in {html}");
+    }
+    // Annexes alone still make the panel.
+    let alone: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": [],
+        "annexes": [{"name": "obeya", "factories": [], "release": null,
+                     "reachable": true, "view_list_at": T, "fault": null}]}))
+    .unwrap();
+    assert!(
+        panel(Some(&alone), T).contains("every part working"),
+        "{}",
+        panel(Some(&alone), T)
+    );
+}
+
 #[test]
 fn the_landing_page_carries_the_panel() {
     let opts = workshop::pages::Landing {

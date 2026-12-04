@@ -175,6 +175,16 @@
       "fault": "not served"
     }
   ],
+  "annexes": [
+    {
+      "name": "obeya",
+      "factories": ["acme-web"],
+      "release": "v1.1.0",
+      "reachable": true,
+      "view_list_at": 1793279990,
+      "fault": null
+    }
+  ],
   "events": [
     {"api": 1, "source": "acme-web", "when": "after", "key": "412-1", "at": "2026-10-29T13:10:00Z", "event": "cycle.ended",
      "data": {"cycle": "412-1", "blueprint": 412, "started": "2026-10-29T12:40:00Z", "ended": "2026-10-29T13:10:00Z", "end": "offered", "outcome": "success", "status": 0, "parked": false, "change": 57}},
