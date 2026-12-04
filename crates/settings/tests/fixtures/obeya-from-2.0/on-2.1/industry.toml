@@ -44,5 +44,5 @@ messages_per_10_minutes = 12
 tokens_per_person_per_day = 90000
 
 [annex.obeya.release]
-tag = "v1.0.0"
+tag = "v1.1.0-beta.1"
 key = "obeya-minisign.pub"

@@ -53,6 +53,14 @@ fn main_gives_create_the_pinned_obeya() {
     );
 }
 
+/// The pair's Obeya is the first release of tehas-obeya that serves the
+/// annex door, v1.1.0-beta.1 (tehas-obeya#473): an older Obeya asks
+/// `/obeya/...` with 2.0's key header, which this industry answers no more.
+#[test]
+fn the_pinned_obeya_is_the_first_with_the_annex_door() {
+    assert_eq!(industry::COMPATIBLE_OBEYA, "v1.1.0-beta.1");
+}
+
 /// `industry upgrade` compares a release with this program's version, the
 /// binary's: the host's commands give `upgrade::run` `crate::version()`.
 #[test]
