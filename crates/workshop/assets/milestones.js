@@ -9,7 +9,9 @@ import { Kit } from "./kit.js";
   const main = /** @type {HTMLElement | null} */ (document.querySelector("main.milestones"));
   if (!main) return;
   const factory = main.dataset.factory;
-  const origin = main.dataset.origin || "";
+  // Where the factory's tickets open in the shell, without the number
+  // (#2098); empty where they have no page there.
+  const tickets = main.dataset.tickets || "";
   // In the dashboard's dock: read-only, and links leave the frame.
   const frame = main.dataset.frame === "1";
   const base = "/factory/" + encodeURIComponent(factory) + "/milestones";
@@ -23,10 +25,10 @@ import { Kit } from "./kit.js";
   function issueLink(n, title) {
     const li = el("li");
     const a = el("a", { text: "#" + n });
-    // The ticket page on the factory's own site, which links on to GitHub;
-    // GitHub itself when the page does not know the factory's site.
-    a.href = origin
-      ? origin + "/host/ticket/" + n
+    // The ticket's page in the shell, which links on to GitHub; GitHub
+    // itself where the ticket has no page there.
+    a.href = tickets
+      ? tickets + n
       : "https://github.com/" + repo + "/issues/" + n;
     a.rel = "noopener";
     if (frame) a.target = "_blank";
