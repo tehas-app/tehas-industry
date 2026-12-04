@@ -1,5 +1,8 @@
-//! `cargo xtask surface` writes `api/surface-2.0.txt`: every public name of
-//! industry 2.x, one per line with its kind first, sorted. It reads them
+//! `cargo xtask surface` writes `api/surface-2.1.txt`: every public name of
+//! industry 2.1, one per line with its kind first, sorted. The list of 2.0,
+//! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
+//! written again; `api/surface-2.1-departures.txt` names, by hand, each of
+//! its names 2.1 removes (#2263). It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -25,19 +28,20 @@ pub mod usage;
 
 use code::{Code, VisitNode, fill, literals, matched_literals};
 
-/// The surface list, from the repository's root.
-pub const FILE: &str = "api/surface-2.0.txt";
+/// The surface list the generator writes, from the repository's root.
+pub const FILE: &str = "api/surface-2.1.txt";
 
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
 /// What the file says first, before its names.
 const HEADER: &str = "\
-# The public surface of industry 2.x: one name per line, its kind first.
+# The public surface of industry 2.1: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
-# building. crates/xtask/tests/it/surface.rs fails when a name here is gone
-# from the code, and when this file is not what the generator writes.
+# building. crates/xtask/tests/it/surface.rs fails when this file is not
+# what the generator writes, and when a name of api/surface-2.0.txt is gone
+# from the code without its line in api/surface-2.1-departures.txt.
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 ";
@@ -645,9 +649,9 @@ fn values(
         ),
     ];
     found.push((
-        // The frozen 2.0 surface names this line verbatim (#2259): the
-        // annex module's section name, spelled as the surface file has it.
-        vec!["industry.toml [obeya] memory"],
+        // Obeya's plant table holds the one setting of an annex with
+        // fixed values (#2263), spelled as the surface file has it.
+        vec!["industry.toml [annex.<name>.plant] memory"],
         lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
     ));
     found.push((

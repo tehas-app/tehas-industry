@@ -5,7 +5,7 @@
 //! so no factory is touched here. This is the wizard's container recipe
 //! ([`crate::service`]) with Obeya's names, and one difference: Obeya is
 //! released from its own repository, so its program comes from the release
-//! `[obeya.release]` pins, checked against the public key that names, not
+//! `[annex.obeya.release]` pins, checked against the public key that names, not
 //! from industry's tarball.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
@@ -141,7 +141,7 @@ pub fn page(o: &Obeya, factory: &str) -> String {
 
 /// `config.json`: what `tehas-obeya serve` reads, for the factories Obeya is
 /// on for (the spec's section 2). No secret is in it, and nothing of
-/// `[obeya.release]`, which is industry's. Each factory's dashboard is the
+/// `[annex.obeya.release]`, which is industry's. Each factory's dashboard is the
 /// one origin that may frame its pages. The workshop is reached through Caddy
 /// on the bridge, as the landing site. `industry_version` is the release
 /// industry runs, the binary's, passed in.
@@ -150,7 +150,7 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
     let f = o.workshop.as_ref().ok_or_else(|| {
         setting(&format!(
             "industry.toml: {} needs a [workshop]",
-            settings::view::annex::OBEYA_SECTION
+            settings::view::annex::section(settings::view::annex::NAME, None)
         ))
     })?;
     let landing = f.url.as_deref().ok_or_else(|| {
@@ -196,7 +196,7 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
 /// What is wrong with the names, on a host whose Caddy serves `suffix`:
 /// Obeya sends the workshop's site the landing site's host, so `[workshop]
 /// url` must be `industry.<suffix>`, the name Caddy's door is written for,
-/// and `[obeya] url` must be `obeya.<suffix>`, the name its site has.
+/// and `[annex.obeya] url` must be `obeya.<suffix>`, the name its site has.
 pub fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
     let mut out = Vec::new();
     service::workshop_names(
@@ -208,7 +208,8 @@ pub fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
     let want = format!("{}.{suffix}", settings::view::annex::NAME);
     if service::host_of(&o.section.url) != want {
         out.push(format!(
-            "industry.toml: obeya url {:?} is not on {want}, the name Caddy gives Obeya here",
+            "industry.toml: annex {:?} url {:?} is not on {want}, the name Caddy gives Obeya here",
+            settings::view::annex::NAME,
             o.section.url
         ));
     }
@@ -225,14 +226,14 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
     service::service_secrets(&recipe(), tokens)
 }
 
-/// The release `[obeya.release]` pins, and the public key its file holds,
+/// The release `[annex.obeya.release]` pins, and the public key its file holds,
 /// read from the settings repository `repo` and checked to be a key.
 fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
     let r = o.section.release.as_ref().ok_or_else(|| {
         Stop::Settings(format!(
             "industry.toml: {} is needed for {} create: the tag of tehas-obeya \
              to run and the file of its public key (deploy/README.md, \"Obeya\")",
-            settings::view::annex::OBEYA_RELEASE,
+            settings::view::annex::section(settings::view::annex::NAME, Some("release")),
             settings::view::annex::NAME
         ))
     })?;
@@ -543,7 +544,7 @@ fn ask_served<R: Runner>(
 /// The releases of the pair, as [`create`] is given them.
 /// `industry_version` goes into Obeya's `config.json` ([`config_json`]);
 /// `obeya_pin` is the one tehas-obeya release this industry runs
-/// (`industry::COMPATIBLE_OBEYA`): a `[obeya.release]` tag other than it
+/// (`industry::COMPATIBLE_OBEYA`): a `[annex.obeya.release]` tag other than it
 /// stops the command as a setting (tehas-industry#2105).
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
@@ -585,7 +586,7 @@ pub fn create<R: Runner>(
                     "industry.toml: {} tag {} is not the Obeya release this \
                      industry runs, {}: set the tag to {} \
                      (deploy/README.md, \"Obeya\")",
-                    settings::view::annex::OBEYA_RELEASE,
+                    settings::view::annex::section(settings::view::annex::NAME, Some("release")),
                     rel.tag,
                     pair.obeya_pin,
                     pair.obeya_pin

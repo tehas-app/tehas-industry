@@ -48,7 +48,7 @@ const USAGE: &str =
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
                      when [wizard] is set, and INDUSTRY_OBEYA_KEY when
-                     [obeya] is set. The gateway key must not be
+                     [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -584,7 +584,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
             .map_err(|e| {
                 problems.push(format!(
                     "{}: Obeya's address on the bridge: {e}",
-                    settings::view::annex::OBEYA_SECTION
+                    settings::view::annex::section(settings::view::annex::NAME, None)
                 ))
             })
             .ok();

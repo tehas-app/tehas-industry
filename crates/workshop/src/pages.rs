@@ -715,7 +715,7 @@ pub struct Landing {
     pub shell: Option<Shell>,
 }
 
-/// Where Obeya is, `[obeya] url`, and the factories it is on for.
+/// Where Obeya is, `[annex.obeya] url`, and the factories it is on for.
 pub struct ObeyaLinks {
     pub origin: String,
     pub factories: BTreeSet<String>,

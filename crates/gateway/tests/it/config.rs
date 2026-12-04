@@ -227,7 +227,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             budget: settings::Budget::default(),
             tickets: None,
             wizard: None,
-            obeya: None,
             milestones: None,
             release: None,
             alerts: settings::Alerts::default(),
@@ -441,7 +440,6 @@ fn chat_alone_is_a_gateway_caller() {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

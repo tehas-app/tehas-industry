@@ -20,8 +20,8 @@
 //! `cargo xtask web check` fails when one is not the one it would write.
 //! Both then check the scripts' types with the pinned `tsc`, when it is
 //! there.
-//! `cargo xtask surface` writes `api/surface-2.0.txt`, the public names of
-//! industry 2.x, from the code; `cargo xtask surface check` fails when the
+//! `cargo xtask surface` writes `api/surface-2.1.txt`, the public names of
+//! industry 2.1, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
 //! `cargo xtask config-check --settings <path>` copies each instance of a
 //! settings checkout, rewrites the copy as `industry upgrade` does and loads
@@ -307,7 +307,7 @@ fn web(check: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `api/surface-2.0.txt`, or with `check` only compares it.
+/// Writes `api/surface-2.1.txt`, or with `check` only compares it.
 fn surface(check: bool) -> Result<(), String> {
     use xtask::surface::{FILE, generate, text};
     let root = root();

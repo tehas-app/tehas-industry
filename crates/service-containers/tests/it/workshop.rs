@@ -1394,13 +1394,13 @@ fn with_obeya(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "url = \"http://industry.lan\"\n",
-        "url = \"http://industry.lan\"\nobeya = true\n",
+        "url = \"http://industry.lan\"\nannexes = [\"obeya\"]\n",
     );
     std::fs::write(
         &toml,
         format!(
-            "{text}\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.lan\"\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+            "{text}\n[annex.obeya]\nurl = \"http://obeya.lan\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         ),
     )
     .unwrap();

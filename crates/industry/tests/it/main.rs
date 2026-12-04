@@ -17,6 +17,7 @@ mod secrets_dir;
 mod status;
 mod status_view_command;
 mod supported;
+mod usage_reconcile;
 mod version;
 mod workshop_command;
 mod workshop_probe;

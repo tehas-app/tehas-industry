@@ -7,15 +7,17 @@
 //! `annex-names` counts the names outside this file, at a floor with a
 //! written owner each, and the count can only fall.
 //!
-//! What lives here is the knowledge, not the settings: the `[obeya]`
-//! section type is [`obeya`](super::obeya) as ever, and the container's
-//! recipe is service-containers' own; both read their names from here.
-//! Routes (`/obeya/...`), the `tehas-obeya` project name and the frozen
-//! 2.0 names are not annex names in the sense of this module: they move
-//! when the epic's items 5 and 10 land, through #2261. The registry is
-//! this file's list: [KNOWN] names what industry knows, [GRANTS] is the
-//! grant words a `[annex.<name>]` entry may hold, and [name_refused] is
-//! the word on a name. The per-annex key comes with #2261.
+//! What lives here is the knowledge, not the settings: an entry is
+//! `[annex.<name>]`, its plant's own table is `[annex.<name>.plant]`, and
+//! Obeya's view of them is [`obeya`](super::obeya); the container's recipe
+//! is service-containers' own; both read their names from here. Routes
+//! (`/obeya/...`) and the `tehas-obeya` project name are not annex names
+//! in the sense of this module: they move when the epic's items 5 and 10
+//! land. The registry is this file's list: [KNOWN] names what industry
+//! knows, [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
+//! and [name_refused] is the word on a name. 2.0's names for Obeya's
+//! settings are read no more since 2.1 (#2263): [retired] says what to
+//! write in their place.
 
 use serde::{Deserialize, Serialize};
 
@@ -85,6 +87,10 @@ pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
 pub struct Annex {
     /// `[annex.<name>] url`: the origin the workshop reaches the plant at.
     pub url: String,
+    /// `[annex.<name>] listen`: where the plant listens in the container
+    /// industry runs it in. Any plant industry runs has one; Obeya needs
+    /// it (#2263).
+    pub listen: Option<std::net::SocketAddr>,
     /// `[annex.<name>] grants`: empty unless written; every word from [GRANTS].
     pub grants: Vec<String>,
     /// The pin, present when industry runs the plant.
@@ -95,8 +101,7 @@ pub struct Annex {
 
 /// `[annex.<name>.release]`: the tag of the plant's release industry runs,
 /// and the file in the settings repository that holds the minisign public
-/// key its files are signed with. Obeya's pin is one of these; the
-/// section's old name in 2.0 prose stays at [`obeya`](super::obeya).
+/// key its files are signed with. Obeya's pin is one of these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
@@ -125,9 +130,62 @@ impl Default for Limits {
 
 /// Obeya's name: the annex name, the container's name and the user that
 /// runs its service. No project may take it. It is also the verb
-/// `industry obeya create` answers to, until the epic's item 3 renames
-/// that verb to `annex apply`.
+/// `industry obeya create` answers to, until #2263 renames that verb to
+/// `annex apply`.
 pub const NAME: &str = "obeya";
+
+/// The header of annex `name`'s entry in `industry.toml`, as a person
+/// writes it: `[annex.<name>]`, or `[annex.<name>.<table>]` for one of
+/// its tables. Sentences that name a section build it here, never from a
+/// literal.
+pub fn section(name: &str, table: Option<&str>) -> String {
+    match table {
+        None => format!("[annex.{name}]"),
+        Some(t) => format!("[annex.{name}.{t}]"),
+    }
+}
+
+/// The table of an entry that holds its plant's own settings, those the
+/// plant reads and industry writes for it (#2263): one checker per known
+/// annex reads it, and an annex with none refuses it.
+pub(crate) const PLANT: &str = "plant";
+
+/// The release that first reads none of 2.0's names for Obeya's
+/// settings: the refusals of [retired] say it.
+const RETIRED_SINCE: &str = "2.1";
+
+/// The sentences for 2.0's names of Obeya's settings that `text` still
+/// holds, one per name: `[obeya]` (its `.limits` and `.release` are
+/// inside it) in industry.toml, and `[workshop] obeya` in industry.toml
+/// and in a factory.toml. 2.1 reads none of them, and none as a
+/// fallback (#2263): the load refuses them, so a host that upgrades
+/// with one is stopped before anything changes. `file` names the file
+/// in each sentence; `top_level` is whether the file may hold sections
+/// of industry's own (industry.toml does, a factory.toml does not).
+pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
+    let Ok(top) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if top_level && top.contains_key(NAME) {
+        out.push(format!(
+            "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {} \
+             (deploy/README.md, \"Obeya\")",
+            section(NAME, None)
+        ));
+    }
+    if top
+        .get("workshop")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|w| w.contains_key(NAME))
+    {
+        out.push(format!(
+            "{file}: [workshop] {NAME} is not read since {RETIRED_SINCE}: \
+             where it was true, write annexes = [{NAME:?}]"
+        ));
+    }
+    out
+}
 
 /// The variable in industry's secrets that holds the key Obeya sends the
 /// workshop with each request. One key per annex (the epic's item 4 gives
@@ -160,24 +218,11 @@ pub fn key_env(name: &str) -> String {
     )
 }
 
-/// Obeya's section in `industry.toml`, as a person writes it. Sentences
-/// that name the section build it from this, never from a literal.
-pub const OBEYA_SECTION: &str = "[obeya]";
-
-/// The release pin section: the tag of the plant to run and the file of
-/// its public key, present when industry runs the plant (epic item 2).
-/// Sentences name it from here.
-pub const OBEYA_RELEASE: &str = "[obeya.release]";
-
-/// Obeya's flag under `[workshop]`: the per-factory switch, whose
-/// factory's own value wins, as every `[workshop]` flag does.
-pub(crate) const OBEYA_FLAG: &str = "obeya";
-
 #[cfg(test)]
 mod tests {
     use super::{
-        ANNEX_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA_HEADER, OBEYA_RELEASE, OBEYA_SECTION,
-        key_env, name_refused,
+        ANNEX_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA_HEADER, key_env, name_refused, retired,
+        section,
     };
 
     #[test]
@@ -195,12 +240,47 @@ mod tests {
 
     #[test]
     fn the_section_names_are_the_annex_name_in_its_dress() {
-        // The section and the pin are the annex's name in their brackets;
-        // a reader that knows the name knows where to look, and a rename
-        // of the annex cannot leave a section behind.
-        assert_eq!(OBEYA_SECTION, format!("[{}]", NAME));
-        assert_eq!(OBEYA_RELEASE, format!("[{}.release]", NAME));
+        // The entry and its tables are the annex's name in their brackets
+        // under `annex`; a reader that knows the name knows where to look,
+        // and a rename of the annex cannot leave a section behind.
+        assert_eq!(section(NAME, None), format!("[annex.{}]", NAME));
+        assert_eq!(
+            section(NAME, Some("release")),
+            format!("[annex.{}.release]", NAME)
+        );
         assert_eq!(OBEYA_HEADER, format!("x-industry-{}", NAME));
+    }
+
+    #[test]
+    fn the_retired_names_are_said_once_each_and_nothing_else() {
+        // 2.0's section and its flag, each with the sentence that says
+        // what to write; the old section's own tables are inside it and
+        // say nothing more. A file with neither says nothing.
+        let old = format!(
+            "[{NAME}]\nurl = \"x\"\n[{NAME}.limits]\n[{NAME}.release]\n\
+             [workshop]\n{NAME} = true\n"
+        );
+        let said = retired("industry.toml", &old, true);
+        assert_eq!(
+            said,
+            [
+                format!(
+                    "industry.toml: [{NAME}] is not read since 2.1: write it as \
+                     [annex.{NAME}] (deploy/README.md, \"Obeya\")"
+                ),
+                format!(
+                    "industry.toml: [workshop] {NAME} is not read since 2.1: where it \
+                     was true, write annexes = [\"{NAME}\"]"
+                ),
+            ]
+        );
+        // A factory.toml holds no section of industry's: only its flag is
+        // read for a sentence there.
+        assert_eq!(retired("f/factory.toml", &old, false).len(), 1);
+        let new = format!("[annex.{NAME}]\nurl = \"x\"\n[workshop]\nannexes = [\"{NAME}\"]\n");
+        assert!(retired("industry.toml", &new, true).is_empty());
+        // A file that is no TOML is the parser's to refuse, not this.
+        assert!(retired("industry.toml", "[", true).is_empty());
     }
 
     #[test]

@@ -75,6 +75,11 @@ scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it"
   check("a tab per factory, the first open", texts(p, ".topbar .tabs .tab").join(",") === "acme-api,acme-web" && p.d.querySelector(".tab[aria-selected=true]").dataset.factory === "acme-api");
   // The talk, waits and queue are read from the tab that has them.
   await p.press(".topbar .tabs .tab", "acme-web");
+  // The tab's talk, waits, presence and queue ride its stream, a beat
+  // after the press: wait for the stream's first line, then for the page
+  // to settle.
+  await p.find(".stream .msg");
+  await p.quiet();
   check("a dot where millwright waits", !!p.d.querySelector('.tab[data-factory="acme-web"] .dot'));
   check("who is here", p.d.querySelector(".presence").textContent === "1 person here · you have control");
   // Three lines draw as messages; the fourth is a note (#2285: the build's
@@ -124,12 +129,12 @@ scenario("a factory's page draws its tokens and achievements, and acme-web leads
 scenario("the milestones draw the releases and the presses, and Milestones leads to them", async (p, check) => {
   await byNav(p, check, "/", "Milestones", "/factory/acme-web/milestones");
   await p.find("h1.factory-name", "Milestones");
-  check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 first"));
+  check("the target is said", p.d.getElementById("ms-target").textContent.startsWith("The factory works toward 0.10 Rohkea Karhu first"));
   check("Current and Next name their milestones", p.d.querySelector("#ms-current .panel-head span").textContent === "0.9 Ripeä Ilves" && p.d.querySelector("#ms-next .panel-head span").textContent === "0.10 Rohkea Karhu");
   check("a patch can be released", !!p.byText("#ms-current button.btn", "Release a patch (0.9.2)"));
   const minor = p.byText("#ms-next button.btn", "Release the minor (0.10.0)");
   check("the minor waits on its open issues", !!minor && minor.disabled && minor.title === "2 issues are still open");
-  check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: Backlog"));
+  check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: 0.11 Viisas Ilves"));
   check("an epic in no release can be pulled in", !!p.byText("#ms-epics button", "Pull in"));
   await p.press("#ms-current button.btn", "Release a patch");
   await p.quiet();
@@ -209,7 +214,7 @@ scenario("walk: the chat, another tab, then a ticket at work", async (p, check) 
   await p.press(".work a.num", "#1");
   await p.quiet();
   await p.find(".tk-head h1", "Add the snapshot");
-  check("the issue at work opens its ticket page", p.route() === "/f/acme-web/ticket/1");
+  check("the issue at work opens its ticket page", p.route() === "/f/acme-web/t/1");
 });
 
 scenario("walk: signed out, every page is sign-in until you sign in", async (p, check) => {

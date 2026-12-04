@@ -78,7 +78,6 @@ fn with_workshop() -> settings::Settings {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
     s

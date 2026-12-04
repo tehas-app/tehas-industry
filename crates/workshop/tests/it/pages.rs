@@ -1744,6 +1744,26 @@ fn landing_has_a_sign_out_button_that_posts() {
     );
 }
 
+/// The landing page is drawn in the shell's view, as the prototype's
+/// shell holds every view (#2098): its own top bar and its panels are
+/// inside `#view`, and the page's script is not.
+#[test]
+fn the_landing_page_is_drawn_in_the_shells_view() {
+    let html = landing_drawn(&status());
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {html}"))
+    };
+    let view = at("<div class=\"shell-view\" id=\"view\">");
+    let end = view
+        + html[view..]
+            .find("</main>\n</div>")
+            .expect("the view ends after the page's main");
+    assert!(view < at("<header class=\"topbar\">"), "{html}");
+    assert!(at("<main class=\"landing\">") < end, "{html}");
+    assert!(!html[view..end].contains("<script"), "{html}");
+}
+
 #[test]
 fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
     let html = pages::signin("/auth/signin?back=%2F", None);

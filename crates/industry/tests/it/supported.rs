@@ -297,6 +297,50 @@ fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
     assert_eq!(ignored.count(), 3, "{:#?}", raw.notes);
 }
 
+/// 2.0's names for Obeya's settings are read no more (#2263): the check
+/// refuses a tree that holds `[obeya]` or `[workshop] obeya` with 78, one
+/// sentence each that says what to write, and changes nothing. This is
+/// the check `industry upgrade` asks of the new release before it swaps
+/// anything.
+#[test]
+fn settings_check_refuses_2_0_s_obeya_names_with_78() {
+    let d = TestDir::new("industry-check-obeya-2-0");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = format!(
+        "{text}\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+    );
+    std::fs::write(&toml, &text).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains(
+            "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya] \
+             (deploy/README.md, \"Obeya\")"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("the settings are good"), "{said}");
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text, "only read");
+
+    let factory = repo.join("factories/acme-web/factory.toml");
+    std::fs::write(&toml, text.split("\n[obeya]").next().unwrap()).unwrap();
+    let own = std::fs::read_to_string(&factory).unwrap();
+    std::fs::write(&factory, format!("{own}\n[workshop]\nobeya = true\n")).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    assert!(
+        said.contains(
+            "factories/acme-web/factory.toml: [workshop] obeya is not read since 2.1: \
+             where it was true, write annexes = [\"obeya\"]"
+        ),
+        "{said}"
+    );
+}
+
 /// tehas's repository was renamed. `settings check` refuses a backend that
 /// names the old name with 78, and the line names the new one; the new name
 /// written out passes.

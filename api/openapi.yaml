@@ -130,12 +130,12 @@ paths:
           type: string
     get:
       operationId: getHostTicketN
-      summary: Redirect the dashboard's link for a ticket to the host site.
+      summary: Redirect the dashboard's link for a ticket to its page in the shell.
       responses:
         "303":
-          description: The redirect to the host site's ticket page.
+          description: The redirect to the ticket's page in the shell, /f/<factory>/t/<n> on the landing site.
         "404":
-          description: The factory has no host site, or the ticket is not a number.
+          description: No sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
   /obeya/f/{factory}/activity:
     parameters:
       - name: factory

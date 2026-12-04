@@ -21,9 +21,9 @@
 //! bridge's whatever the url says; the url gives only the `Host`. The
 //! list is a public document and no key is sent with the ask. Each
 //! annex's list is kept, aged and said under its own name, so one that
-//! fails leaves the others' views as they are. Obeya, while it runs from
-//! its 2.0 section with no `[annex.obeya]` entry, has no registered url:
-//! its entry says `unreadable`, as a url that is not an origin does.
+//! fails leaves the others' views as they are. Obeya runs from its
+//! `[annex.obeya]` entry alone since 2.1 (#2263), so it is asked at its
+//! entry's url as any annex is.
 
 use super::ask::{self, Asker};
 use super::*;
@@ -41,39 +41,24 @@ pub(crate) struct Annex {
 }
 
 /// The annexes the list poll asks, by the registry: every annex industry
-/// knows that has an `[annex.<name>]` entry, at its url. The annex the
-/// 2.0 section runs ([`settings::Settings::obeya_on`]) with no entry is
-/// asked too, with no origin, so its entry says it is `unreadable`
-/// rather than leaving it out unsaid.
+/// knows that has an `[annex.<name>]` entry, at its url.
 pub(crate) fn annexes(s: &settings::Settings) -> Vec<Annex> {
-    annexes_of(
-        &settings::view::annex::KNOWN,
-        |name| settings::view::annex::registered(s, name).map(|a| a.url.clone()),
-        s.obeya_on(),
-    )
+    annexes_of(&settings::view::annex::KNOWN, |name| {
+        settings::view::annex::registered(s, name).map(|a| a.url.clone())
+    })
 }
 
-/// [annexes] over its three answers, so the rule is tested without a
+/// [annexes] over its two answers, so the rule is tested without a
 /// settings repository: `known` in its order, each at what `url` answers
-/// for it, and the annex of [`settings::view::annex::NAME`] with no
-/// origin when `section_on` and nothing registers it.
-fn annexes_of(
-    known: &[&str],
-    url: impl Fn(&str) -> Option<String>,
-    section_on: bool,
-) -> Vec<Annex> {
+/// for it, and none that nothing registers.
+fn annexes_of(known: &[&str], url: impl Fn(&str) -> Option<String>) -> Vec<Annex> {
     known
         .iter()
-        .filter_map(|name| match url(name) {
-            Some(origin) => Some(Annex {
+        .filter_map(|name| {
+            url(name).map(|origin| Annex {
                 name: (*name).to_owned(),
                 origin: Some(origin),
-            }),
-            None if section_on && *name == settings::view::annex::NAME => Some(Annex {
-                name: (*name).to_owned(),
-                origin: None,
-            }),
-            None => None,
+            })
         })
         .collect()
 }
@@ -1234,29 +1219,24 @@ mod tests {
     }
 
     /// The registry's rule: each known annex with an entry is asked at its
-    /// url, in the registry's order; the 2.0 section's annex with no entry
-    /// is asked with no url, so it says `unreadable`; a known annex
-    /// neither registers nor runs is not asked.
+    /// url, in the registry's order; a known annex nothing registers is
+    /// not asked, Obeya's name among them (#2263: no 2.0 section stands in
+    /// for its entry).
     #[test]
     fn the_registry_names_the_annexes_asked() {
         let name = settings::view::annex::NAME;
         let url = |n: &str| (n == "plant-a").then(|| "https://plant-a.example.org".to_owned());
         assert_eq!(
-            annexes_of(&["plant-a", name], url, false),
+            annexes_of(&["plant-a", name], url),
             vec![annex("plant-a", Some("https://plant-a.example.org"))]
-        );
-        assert_eq!(
-            annexes_of(&["plant-a", name], url, true),
-            vec![
-                annex("plant-a", Some("https://plant-a.example.org")),
-                annex(name, None)
-            ]
         );
         let registered = |_: &str| Some("https://annex.example.org".to_owned());
         assert_eq!(
-            annexes_of(&[name], registered, true),
-            vec![annex(name, Some("https://annex.example.org"))],
-            "the registry's url wins over the 2.0 section"
+            annexes_of(&["plant-a", name], registered),
+            vec![
+                annex("plant-a", Some("https://annex.example.org")),
+                annex(name, Some("https://annex.example.org"))
+            ]
         );
     }
 

@@ -14,7 +14,8 @@
 // gives the window what a browser gives it: a click on an anchor fetches
 // that address and replaces the document, the way a page load would, and
 // re-boots the islands on it; the back and forward buttons re-render the
-// address in the history. What the islands fetch goes through the
+// address in the history when it is another document's, and leave an
+// address the page itself wrote (the chat's tabs) to the page. What the islands fetch goes through the
 // driver's fetch, so the waits count the calls; a cross-site link
 // (a factory's own origin in a queue row) is taken by its path, which is
 // where the fixture serves it.
@@ -183,8 +184,31 @@ export function start(o) {
       throw e;
     });
 
-  /** A document, whole, from the server's answer for `url`. */
-  async function render(url, push) {
+  // The history as a browser keeps it: every entry belongs to the document
+  // that made it. Going back or forward between entries of one document
+  // loads nothing (the page's own popstate handler redraws, as the chat's
+  // tabs do); only an entry of another document is a page load. So each
+  // entry is marked with its document's number, kept beside the page's own
+  // state and taken off again before the page reads it.
+  const MARK = "__oracleDocument";
+  let documentNo = 0;
+  let documents = 0;
+  const realPush = w.history.pushState.bind(w.history);
+  const realReplace = w.history.replaceState.bind(w.history);
+  const marked = (state, no) => ({ [MARK]: no, state: state === undefined ? null : state });
+  const unmarked = (s) => (s && typeof s === "object" && MARK in s ? s.state : s);
+  const documentOf = (s) => (s && typeof s === "object" && MARK in s ? s[MARK] : 0);
+  w.history.pushState = (state, title, url) => realPush(marked(state, documentNo), title, url);
+  w.history.replaceState = (state, title, url) => realReplace(marked(state, documentNo), title, url);
+  const stateGetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(w.history), "state");
+  if (stateGetter && stateGetter.get) {
+    Object.defineProperty(w.history, "state", { configurable: true, get: () => unmarked(stateGetter.get.call(w.history)) });
+  }
+  // The entry the first document was loaded on is that document's own.
+  realReplace(marked(unmarked(w.history.state), documentNo), "");
+
+  /** A document, whole, from the server's answer for `url`, as document `no`. */
+  async function render(url, push, no) {
     try {
       const r = await fetchPage(url.href);
       const html = await r.text();
@@ -192,13 +216,14 @@ export function start(o) {
       const old = doc.documentElement;
       stopPage();
       doc.replaceChild(fresh.documentElement, old);
+      documentNo = no;
       // The address that goes into the history is the fixture's own:
       // a link's site names its factory, and one origin here stands
       // for every site the fixture serves.
       if (push) {
         const at = url.pathname + (url.search || "");
         try {
-          w.history.pushState({}, "", at);
+          realPush(marked(null, no), "", at);
         } catch (_) {
           // A history the page cannot write changes nothing else.
         }
@@ -225,10 +250,21 @@ export function start(o) {
     }
     e.preventDefault();
     e.stopPropagation();
-    void render(at, true);
+    void render(at, true, ++documents);
   });
-  w.addEventListener("popstate", () => {
-    void render(new URL(w.location.href), false);
+  // Registered before any island boots, so it runs first: the page's own
+  // handlers read the state the page wrote, and only a step onto another
+  // document's entry loads that document again. The event still reaches
+  // every listener, as a browser's does.
+  w.addEventListener("popstate", (e) => {
+    const target = documentOf(e.state);
+    try {
+      Object.defineProperty(e, "state", { configurable: true, value: unmarked(e.state) });
+    } catch (_) {
+      // An event whose state cannot be shadowed still loads the right page.
+    }
+    if (target === documentNo) return;
+    void render(new URL(w.location.href), false, target);
   });
 
   const started = booted();
