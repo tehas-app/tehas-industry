@@ -1067,6 +1067,137 @@ pub mod code_host {
         })
     }
 
+    /// `branch_checks` answers what `branch` then `checks` answer: the
+    /// head of `branch` and its checks of `name`, and None for `missing`,
+    /// a branch the fixture does not hold. `branch` has a head.
+    pub fn branch_checks_are_the_branch_then_its_checks(
+        h: &mut dyn crate::CodeHost,
+        branch: &crate::Branch,
+        missing: &crate::Branch,
+        name: &str,
+    ) -> Law {
+        const LAW: &str = "code_host::branch_checks_are_the_branch_then_its_checks";
+        let Some(head) = got(LAW, "the branch", h.branch(branch))? else {
+            return broken(LAW, "the fixture's branch has no head");
+        };
+        let checks = got(LAW, "the checks", h.checks(&head, Some(name)))?;
+        let both = got(
+            LAW,
+            "the branch's checks",
+            h.branch_checks(branch, Some(name)),
+        )?;
+        hold(both == Some((head, checks)), LAW, || {
+            format!("the one read answered {both:?}")
+        })?;
+        let none = got(
+            LAW,
+            "a missing branch's checks",
+            h.branch_checks(missing, Some(name)),
+        )?;
+        hold(none.is_none(), LAW, || {
+            format!("a missing branch answered {none:?}")
+        })
+    }
+
+    /// `reviews` gives the change's reviews and `review_comments` its
+    /// notes on files, whole and in the order the site holds them, each
+    /// with the number, author, time, text, path and line the site gives
+    /// it. The fixture's change `no` holds exactly `reviews` and `notes`.
+    pub fn a_change_gives_its_reviews_and_notes(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+        reviews: &[(u64, &str, crate::At, &str)],
+        notes: &[(u64, &str, crate::At, &str, &str, u32)],
+    ) -> Law {
+        const LAW: &str = "code_host::a_change_gives_its_reviews_and_notes";
+        let have = got(LAW, "the reviews", h.reviews(no, ALL_MAX))?.into_items();
+        hold(have.len() == reviews.len(), LAW, || {
+            format!("{} reviews, not {}", have.len(), reviews.len())
+        })?;
+        for (have, (id, login, at, body)) in have.iter().zip(reviews) {
+            hold(
+                have.id == *id
+                    && have.at == *at
+                    && have.body == *body
+                    && have.by.as_ref().is_some_and(|a| a.login.as_str() == *login),
+                LAW,
+                || format!("{have:?} is not review {id} by {login}"),
+            )?;
+        }
+        let have = got(LAW, "the notes", h.review_comments(no, ALL_MAX))?.into_items();
+        hold(have.len() == notes.len(), LAW, || {
+            format!("{} notes, not {}", have.len(), notes.len())
+        })?;
+        for (have, (id, login, at, body, path, line)) in have.iter().zip(notes) {
+            hold(
+                have.id == *id
+                    && have.at == *at
+                    && have.body == *body
+                    && have.line == Some(*line)
+                    && have.path.as_ref().is_some_and(|p| p.as_str() == *path)
+                    && have.by.as_ref().is_some_and(|a| a.login.as_str() == *login),
+                LAW,
+                || format!("{have:?} is not the note {id} on {path}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A change with no reviews and no notes answers both whole and empty,
+    /// not a failure: there is nothing to give, which is an answer.
+    pub fn a_change_without_reviews_gives_none(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::a_change_without_reviews_gives_none";
+        hold(
+            got(LAW, "the reviews", h.reviews(no, ALL_MAX))?
+                .into_items()
+                .is_empty(),
+            LAW,
+            || "a change with no reviews gave some".to_string(),
+        )?;
+        hold(
+            got(LAW, "the notes", h.review_comments(no, ALL_MAX))?
+                .into_items()
+                .is_empty(),
+            LAW,
+            || "a change with no notes gave some".to_string(),
+        )
+    }
+
+    /// `conversation` gives the change's conversation comments, whole, the
+    /// same list `change` gives for them. The fixture's change `no` has
+    /// comments.
+    pub fn conversation_is_the_changes_conversation(
+        h: &mut dyn crate::CodeHost,
+        no: crate::ChangeNo,
+    ) -> Law {
+        const LAW: &str = "code_host::conversation_is_the_changes_conversation";
+        let whole = got(LAW, "the conversation", h.conversation(no, ALL_MAX))?.into_items();
+        let change = got(LAW, "the change", h.change(no, ALL_MAX))?;
+        hold(whole == change.comments, LAW, || {
+            "the conversation and the change's comments disagree".to_string()
+        })
+    }
+
+    /// `may_write` answers a name the site knows, true or false; a name
+    /// it does not know is a failure, never false: not knowing is not
+    /// saying no. The fixture knows `known` and holds no account named
+    /// `unknown`.
+    pub fn may_write_never_guesses_a_name_it_does_not_know(
+        h: &mut dyn crate::CodeHost,
+        known: &crate::Login,
+        unknown: &crate::Login,
+    ) -> Law {
+        const LAW: &str = "code_host::may_write_never_guesses_a_name_it_does_not_know";
+        got(LAW, "the write answer", h.may_write(known))?;
+        let answer = h.may_write(unknown);
+        hold(answer != Ok(false), LAW, || {
+            format!("a name the site does not hold answered {answer:?}")
+        })
+    }
+
     /// `ChangeFilter.carrying` takes the changes that carry every one of
     /// the marks, and empty narrows nothing. The fixture holds a change
     /// carrying `marks` and one that does not, within `ALL_MAX`.
@@ -1784,7 +1915,8 @@ pub mod blueprints {
     /// `body_edits_of` and `comment_edits_of` give, in the order asked,
     /// what `body_edits` and `comment_edits` give for each at `bound`, so a
     /// number or an id the site does not know fails alone and the bound
-    /// holds for each item, not for the read. The fixture's `nos` and `ids`
+    /// holds for each item, not for the read; `body_edits_together` gives
+    /// the same, as `Ok`. The fixture's `nos` and `ids`
     /// hold edited, unknown and repeated ones; run it at a bound some item
     /// passes too.
     pub fn several_edits_are_each_ones(
@@ -1798,6 +1930,10 @@ pub mod blueprints {
         let several = h.body_edits_of(nos, bound);
         hold(several == each, LAW, || {
             format!("body_edits_of gave {several:?}, one by one {each:?}")
+        })?;
+        let together = h.body_edits_together(nos, bound);
+        hold(together.as_ref().is_ok_and(|t| *t == each), LAW, || {
+            format!("body_edits_together gave {together:?}, one by one {each:?}")
         })?;
         let each: Vec<_> = ids
             .iter()

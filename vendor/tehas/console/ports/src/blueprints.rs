@@ -22,6 +22,16 @@ pub struct Blueprint {
     pub title: String,
     /// Without our markers: they are in `markers`.
     pub body: String,
+    /// The body as the site holds it, our markers in it, whole at every
+    /// `Depth`. None when the site or the reader gives none. Missing, it
+    /// reads as None. An adapter may fill it from more than one read of the
+    /// site, and two reads of one item may differ in line ends. A rule that
+    /// compares raw texts from two reads compares their sums with carriage
+    /// returns dropped, as core's `approval::body_sum` does, never the
+    /// bytes. The fake keeps one text for every read, so no test on it can
+    /// show the difference.
+    #[serde(default)]
+    pub raw: Option<String>,
     /// It is open.
     pub open: bool,
     /// Who opened it; None where the site names nobody.
@@ -58,6 +68,7 @@ new!(
     },
     title,
     body,
+    raw,
     open,
     author,
     author_relation,
@@ -87,6 +98,10 @@ pub struct Comment {
     pub markers: Vec<Marker>,
     /// What it looked like when read.
     pub revision: Revision,
+    /// The text as it was read, markers and all; None when the reader did
+    /// not keep it. A caller that shows or sums the text shows this, so
+    /// the bytes a person wrote stand.
+    pub raw: Option<String>,
     /// Where a person opens it.
     pub link: WebLink,
 }
@@ -102,7 +117,8 @@ new!(
     editor,
     edited,
     body,
-    markers
+    markers,
+    raw
 );
 
 /// One edit of a body or a comment: who, when, the text after it without
@@ -252,6 +268,19 @@ pub trait Blueprints: Reports + Cites {
         nos.iter()
             .map(|&no| (no, self.body_edits(no, bound)))
             .collect()
+    }
+    /// `body_edits_of`, but a failure the site names no one number for,
+    /// the project's among them, fails the read: `Err`, where
+    /// `body_edits_of` gives it to each number. A caller that holds one
+    /// item on that item's failure tells the two apart by this. The
+    /// default asks `body_edits_of`, so no failure is the read's
+    /// (Decided 131).
+    fn body_edits_together(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        Ok(self.body_edits_of(nos, bound))
     }
     /// The edits of several comments, as `body_edits_of` for bodies.
     fn comment_edits_of(

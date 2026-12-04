@@ -170,6 +170,17 @@
         "limit": {"type": "integer", "minimum": 0}
       }
     },
+    "capacity": {
+      "description": "The counts the last poll ran under: TEHAS_MAX_CYCLES, TEHAS_SLICE_CONTAINERS and one container's memory ceiling in bytes (whole MiB), null when the slice could not be used. Null when no poll has said them in the last ten minutes.",
+      "type": ["object", "null"],
+      "required": ["maxCycles", "sliceContainers", "ceilingBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "maxCycles": {"type": "integer", "minimum": 0},
+        "sliceContainers": {"type": "integer", "minimum": 0},
+        "ceilingBytes": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
     "versions": {
       "type": "object",
       "required": ["platform", "rukas"],

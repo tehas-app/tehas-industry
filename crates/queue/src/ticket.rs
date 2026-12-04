@@ -35,7 +35,8 @@ mod label {
     pub const RUNNING: &str = "tehas:running";
     pub const AWAITING_MERGE: &str = "tehas:awaiting-merge";
     pub const SHIPPED: &str = "tehas:shipped";
-    /// On the control issue: stops all dispatch.
+    /// The retired pause label: tehas 2.0 pauses on the host flag alone,
+    /// and tehas does not delete the label from repositories.
     pub const PAUSE: &str = "tehas:pause";
     /// A cycle parked and a person is needed.
     pub const NEEDS_PERSON: &str = "needs-human-attention";

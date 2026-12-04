@@ -62,6 +62,12 @@ impl Blueprints for Handle {
     fn comments(&mut self, no: BlueprintNo, bound: Bound) -> Got<Whole<Comment>> {
         self.run(Pool::Calls, |s, _| {
             let at = no_blueprint(s, no)?;
+            if s.broken_comments.contains(&no.get()) {
+                return Err(Outcome::Unavailable {
+                    why: crate::Passing::Server,
+                    sent: crate::Sent::Maybe,
+                });
+            }
             whole(comments_of(s, &s.items[at].comments, false), bound)
         })
     }
@@ -207,6 +213,9 @@ pub(crate) fn edit_item(
     if let Some(b) = body {
         item.text = b.to_string();
     }
+    if body.is_some() || *markers != MarkerEdit::default() {
+        item.text_changed();
+    }
     edit_markers(&mut item.markers, markers);
     item.editor = Some(me.clone());
     item.edited = Some(ctx.now);
@@ -232,6 +241,7 @@ impl BlueprintWrites for Handle {
             let item = &mut s.items[at];
             item.title = new.title.clone();
             item.text = body;
+            item.text_changed();
             item.markers = new.markers.clone();
             ctx.wrote(s, Write::OpenBlueprint(new.clone()));
             Ok(Posted {
@@ -279,7 +289,9 @@ impl BlueprintWrites for Handle {
             writable(markers)?;
             let at = no_blueprint(s, no)?;
             let author = Some(ctx.me(s));
-            let id = s.new_comment(author, body, markers.to_vec(), ctx.now);
+            let held = markers.to_vec();
+            let raw = held.is_empty().then(|| body.to_string());
+            let id = s.new_comment(author, body, held, raw, ctx.now);
             s.items[at].comments.push(id.clone());
             s.touch(at, ctx.now);
             ctx.wrote(

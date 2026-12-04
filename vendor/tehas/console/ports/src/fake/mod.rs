@@ -35,6 +35,34 @@ fn same_label(a: &str, b: &str) -> bool {
 // Here, not in `state`, so that every port of the fake may call them
 // and nothing outside the fake may.
 impl state::ItemRec {
+    /// The raw text a read gives, whole at every depth: the one a spec
+    /// set, else the text with its markers. A blueprint read
+    /// (`blueprint`) gives none after a spec's `no_raw`.
+    fn raw_text(&self, blueprint: bool) -> Option<String> {
+        if blueprint && self.no_body {
+            return None;
+        }
+        Some(self.raw.clone().unwrap_or_else(|| self.whole_text()))
+    }
+
+    /// The text, then a blank line and each marker on its line, in the
+    /// fake's own words: the site's are the adapter's.
+    fn whole_text(&self) -> String {
+        let markers: Vec<String> = (self.markers.iter())
+            .map(|m| format!("<!-- {m:?} -->"))
+            .collect();
+        match (self.text.is_empty(), markers.is_empty()) {
+            (_, true) => self.text.clone(),
+            (true, false) => markers.join("\n"),
+            (false, false) => format!("{}\n\n{}", self.text, markers.join("\n")),
+        }
+    }
+
+    /// The text or the markers changed, so a raw text a spec set is gone.
+    fn text_changed(&mut self) {
+        self.raw = None;
+    }
+
     /// Whether the ticket holds a label of this name, by a mark or by
     /// name alone. The site holds a name once.
     fn holds_label(&self, name: &str) -> bool {
