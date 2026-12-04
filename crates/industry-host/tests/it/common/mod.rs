@@ -155,6 +155,8 @@ pub struct Host(
     /// Who and what `ask_as` was asked to run, in order: the user and the
     /// command, its first word the program.
     RefCell<Vec<(String, Vec<String>)>>,
+    /// The Incus project the run names, as a `--project` flag gives it.
+    std::cell::OnceCell<String>,
 );
 
 /// The bridge of the example's `[gateway] listen`.
@@ -177,6 +179,7 @@ impl Default for Host {
             FakeMachines::new(),
             RefCell::default(),
             RefCell::default(),
+            std::cell::OnceCell::new(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -202,6 +205,11 @@ impl Host {
     /// it is recorded, and answers as the real runner does at the bound.
     pub fn times_out(&self, starts: &str) {
         self.4.borrow_mut().push(starts.to_owned());
+    }
+
+    /// The run names the Incus project `name`, as `--project` does.
+    pub fn on_project(&self, name: &str) {
+        self.6.set(name.to_owned()).unwrap();
     }
 
     /// Who and what the host was asked to run as a user, in order: each
@@ -239,6 +247,10 @@ impl Runner for Host {
 
     fn machines(&self) -> impl Machines + '_ {
         &self.3
+    }
+
+    fn project(&self) -> Option<&str> {
+        self.6.get().map(String::as_str)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {

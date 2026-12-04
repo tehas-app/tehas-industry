@@ -81,6 +81,40 @@ fn the_project_flag_parses_on_all_three_commands() {
     assert_eq!(code, Some(77), "past the check, at root: {err}");
 }
 
+/// `industry upgrade --continue vX.Y.Z`, the entry a release hands an
+/// upgrade over with (#2337): it takes a version and `--project`, never
+/// `--version` or `--force`, and asks for root like the upgrade.
+#[test]
+fn the_hand_over_entry_takes_a_version_and_nothing_of_a_first_run() {
+    let run = |args: &[&str]| {
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for args in [
+        vec!["upgrade", "--continue"],
+        vec!["upgrade", "--continue", "v1.2.3", "--force"],
+        vec!["upgrade", "--continue", "v1.2.3", "--version", "v9.0.0"],
+        vec!["upgrade", "--version", "v9.0.0", "--continue", "v1.2.3"],
+    ] {
+        let (code, err) = run(&args);
+        assert_eq!(code, Some(64), "{args:?}: {err}");
+        assert!(err.contains("industry upgrade --continue vX.Y.Z"), "{err}");
+    }
+    let (code, err) = run(&["upgrade", "--continue", "v1.2.3", "--project", "-lab"]);
+    assert_eq!(code, Some(64), "{err}");
+    assert!(err.contains("not a name"), "{err}");
+    let (code, err) = run(&["upgrade", "--continue", "v1.2.3"]);
+    assert_eq!(code, Some(77), "past the parse, at root: {err}");
+    assert!(err.contains("sudo"), "{err}");
+}
+
 /// The run's project: the `--project` flag over `[backend] project`, which
 /// doctor, upgrade and factory create all resolve through this one
 /// function, so the port and the warning agree on one value.
