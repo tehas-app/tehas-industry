@@ -87,7 +87,7 @@ zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-license = "UNLICENSED"
+license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]
