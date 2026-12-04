@@ -1915,7 +1915,11 @@ with millwright's layer, makes the container `obeya`:
 - one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
   its fixed address on the bridge (the one below the wizard's), pinned and
   filtered;
-- its trusted roots and nothing else: Obeya keeps no checkout;
+- its trusted roots and the C++ runtime `vipune` is linked with
+  (`libstdc++6`), and nothing else: Obeya keeps no checkout;
+- with `memory = "vipune"`, `vipune` 0.20.3 as `/usr/local/bin/vipune`,
+  and the embedding model it reads, placed read only under
+  `/var/lib/tehas-obeya/vipune-models/` (below);
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under
   `/etc/tehas-obeya`, read through its group;
@@ -1957,23 +1961,75 @@ record of what was applied is removed. A container that is stopped or gone is
 left as it is.
 
 Obeya never holds the App's key or a tracker token. It acts as each person
-through the workshop's `/annex/obeya/*` routes. Industry installs no `vipune`
-in its container. Obeya v1.1.0-beta.2 is the first whose `memory = "vipune"`
-works (v1.1.0-beta.1 kept every line as "-" and found nothing); before you set
-it, put a `vipune` in the container `obeya` and, as the release's notes say:
+through the workshop's `/annex/obeya/*` routes.
 
-1. Place the embedding model `BAAI/bge-small-en-v1.5`, at the revision
-   tehas-obeya's `crates/obeya/tests/vipune-samples/MANIFEST` names (the
-   same file names the vipune version Obeya speaks, 0.20.3), read only,
-   under `/var/lib/tehas-obeya/vipune-models/hub/` in the container. Its ref file
-   holds the revision with no newline at the end. vipune never downloads a
-   model, and Obeya stops at start with one line naming the folder when the
-   model is not in place.
-2. If the host ran `memory = "vipune"` with v1.1.0-beta.1: stop Obeya and
-   create an empty file `/var/lib/tehas-obeya/shared/changing` in the
-   container. On its next start Obeya rebuilds the shared store from
-   `items.json`. Do not remove `shared/vipune` on its own, or the shared
-   store stays empty. A person's store needs nothing.
+### vipune and its model
+
+Obeya v1.1.0-beta.2 is the first whose `memory = "vipune"` works
+(v1.1.0-beta.1 kept every line as "-" and found nothing). It runs `vipune`
+0.20.3 from its `PATH`, and reads one embedding model placed ahead of time:
+`BAAI/bge-small-en-v1.5`, at the revision tehas-obeya's
+`crates/obeya/tests/vipune-samples/MANIFEST` names, read only, under
+`<state>/vipune-models/hub/` as the Hugging Face hub lays it out, its ref
+file holding the revision with no newline at the end. vipune never
+downloads a model, and Obeya stops at start with one line naming the
+folder when the model is not in place.
+
+`annex apply obeya` installs both when `[annex.obeya.plant] memory` is
+`"vipune"`. With `memory = "local"`, the default, it downloads and installs
+nothing of vipune, and the host needs no route to GitHub's release
+downloads or to `huggingface.co`. Turning `memory = "vipune"` on is a
+settings change alone: it changes Obeya's config, so the next `annex apply`
+downloads and places both. Turning it off again leaves what was placed in
+the container, which nothing runs. Industry pins the
+vipune release and the model's revision, and the SHA-256 of every file it
+takes, in the program (`service_containers::obeya::VIPUNE_PIN`), as it
+pins Obeya's release: vipune's releases carry no signature, so the pinned
+sums are what holds them. Nothing is read from where the files come from
+but their bytes:
+
+- vipune's release tarball for the host's architecture,
+  `vipune-<arch>-unknown-linux-gnu.tar.xz` of the release `v0.20.3` of
+  `randomm/vipune`, read with no credential, is kept in
+  `/var/lib/industry-obeya/vipune-0.20.3/` (root's, mode 700, beside
+  Obeya's releases and outside the `industry` user's home). Its SHA-256
+  must be the pinned one. The host's `xz` unpacks it, and the program
+  `vipune-<arch>-unknown-linux-gnu/vipune` is read from it and must have
+  its own pinned SHA-256.
+- The model's two files, `onnx/model.onnx` and `tokenizer.json`, are
+  downloaded from `https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/<revision>/`
+  into `/var/lib/industry-obeya/vipune-model-<revision>/`, and each must have
+  its pinned SHA-256.
+
+A file is downloaded only when it is not kept with its pinned sum. A file
+whose sum is not the pinned one stops the run before any container is
+touched, naming the file and both sums, and is not kept. Right before
+anything is installed, `annex apply` sees that the program and each model
+file, and every folder above them, is root's, is not a link and is written
+by nobody else, and that their bytes still have their sums.
+
+In the container, `vipune` is put in place by a rename as
+`/usr/local/bin/vipune`, and checked there against its pinned sum. The
+model is put together in `/var/lib/tehas-obeya-vipune-models.new` (root's,
+outside Obeya's state, which Obeya's user writes), made root's and read
+only, its files checked there against the pinned sums with `sha256sum`,
+and only then moved to `/var/lib/tehas-obeya/vipune-models`. A check that
+fails stops the run before Obeya is started with what was written. The
+staging folder is removed at the start of every run, so a run that stopped
+part way leaves nothing there for long. A placed model is left as it is
+only when, seen with `find` before any of it is read, all of it is root's,
+written by no group and no other user, and plain files and folders, and
+then its files have their pinned sums and its ref names the revision;
+anything else, such as a model put there by hand or by Obeya's user, is
+replaced. The model and
+vipune are part of what a second run compares, so a new pin applies again.
+
+A host that ran `memory = "vipune"` with v1.1.0-beta.1, as the release's
+notes say: stop Obeya and create an empty file
+`/var/lib/tehas-obeya/shared/changing` in the container. On its next
+start Obeya rebuilds the shared store from `items.json`. Do not remove
+`shared/vipune` on its own, or the shared store stays empty. A person's
+store needs nothing.
 
 With `memory = "local"`, nothing changes.
 

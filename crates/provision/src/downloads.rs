@@ -147,16 +147,87 @@ fn write_whole(path: &Path, body: &[u8]) -> Result<(), String> {
 /// at its download step (tehas-industry#2273 found it in 1.0.2; the copy
 /// here is the same, found in 2.0.0).
 pub fn fetch(url: &str, limit: u64, within: Duration) -> Result<Option<Vec<u8>>, String> {
-    github_client::blocking(async {
-        match tokio::time::timeout(within, get(url, limit)).await {
+    blocking_within(url, within, async {
+        match get(url, limit).await? {
+            Answer::Body(b) => Ok(Some(b)),
+            Answer::Missing => Ok(None),
+            Answer::Elsewhere(s, _) => Err(format!("{url}: answered {s}")),
+        }
+    })
+}
+
+/// The most redirects [`fetch_following`] follows for one file.
+const REDIRECTS_MAX: usize = 5;
+
+/// [`fetch`], following up to [`REDIRECTS_MAX`] redirects, each to an
+/// `https` URL or a path on the same site: for a file whose bytes the
+/// caller checks against a SHA-256 this program pins, so the site that
+/// serves them decides nothing that is kept. A release on GitHub and a
+/// model on Hugging Face answer each file with a redirect to their
+/// storage. `within` bounds the whole, redirects and all. What
+/// `Runner::fetch_pinned` does unless a test gives its own.
+pub fn fetch_following(url: &str, limit: u64, within: Duration) -> Result<Option<Vec<u8>>, String> {
+    blocking_within(url, within, async {
+        let mut at = url.to_owned();
+        for _ in 0..=REDIRECTS_MAX {
+            match get(&at, limit).await? {
+                Answer::Body(b) => return Ok(Some(b)),
+                Answer::Missing => return Ok(None),
+                Answer::Elsewhere(s @ (301 | 302 | 303 | 307 | 308), to) => {
+                    at = next_url(&at, to.as_deref())
+                        .map_err(|why| format!("{at}: answered {s}, {why}"))?;
+                }
+                Answer::Elsewhere(s, _) => return Err(format!("{at}: answered {s}")),
+            }
+        }
+        Err(format!(
+            "{url}: more than {REDIRECTS_MAX} redirects before the file"
+        ))
+    })
+}
+
+/// Where a redirect from `from` to `location` leads: an `https` URL as it
+/// is, or a path on `from`'s own site. Anything else is refused.
+pub(crate) fn next_url(from: &str, location: Option<&str>) -> Result<String, String> {
+    let to = location.ok_or("with no Location")?;
+    if to.starts_with("https://") {
+        return Ok(to.to_owned());
+    }
+    if to.starts_with('/') && !to.starts_with("//") {
+        let rest = from
+            .strip_prefix("https://")
+            .ok_or("from a URL that is not https")?;
+        let site = rest.split('/').next().unwrap_or(rest);
+        return Ok(format!("https://{site}{to}"));
+    }
+    Err(format!("to {to:?}, which is not https"))
+}
+
+/// `work` on a thread and a runtime of its own, ended at `within`.
+fn blocking_within<F>(url: &str, within: Duration, work: F) -> Result<Option<Vec<u8>>, String>
+where
+    F: std::future::Future<Output = Result<Option<Vec<u8>>, String>> + Send,
+{
+    let shown = url.to_owned();
+    github_client::blocking(async move {
+        match tokio::time::timeout(within, work).await {
             Ok(got) => got,
-            Err(_) => Err(format!("{url}: no answer within {}s", within.as_secs())),
+            Err(_) => Err(format!("{shown}: no answer within {}s", within.as_secs())),
         }
     })
     .ok_or_else(|| format!("{url}: the fetch thread gave no answer"))?
 }
 
-async fn get(url: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+/// What one GET answered.
+enum Answer {
+    Body(Vec<u8>),
+    /// 404 or 403.
+    Missing,
+    /// Any other status, and the Location it named, if any.
+    Elsewhere(u16, Option<String>),
+}
+
+async fn get(url: &str, limit: u64) -> Result<Answer, String> {
     use http_body_util::{BodyExt, Empty, Limited};
     use hyper::body::Bytes;
 
@@ -172,13 +243,48 @@ async fn get(url: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
         .map_err(|e| format!("{url}: {e}"))?;
     match answer.status().as_u16() {
         200 => {}
-        403 | 404 => return Ok(None),
-        s => return Err(format!("{url}: answered {s}")),
+        403 | 404 => return Ok(Answer::Missing),
+        s => {
+            let to = answer
+                .headers()
+                .get(hyper::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            return Ok(Answer::Elsewhere(s, to));
+        }
     }
     let most = usize::try_from(limit).unwrap_or(usize::MAX);
     let body = Limited::new(answer.into_body(), most)
         .collect()
         .await
         .map_err(|e| format!("{url}: {e}"))?;
-    Ok(Some(body.to_bytes().to_vec()))
+    Ok(Answer::Body(body.to_bytes().to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_url;
+
+    #[test]
+    fn a_redirect_leads_to_https_or_a_path_on_the_same_site() {
+        let from = "https://huggingface.co/BAAI/m/resolve/r/tokenizer.json";
+        assert_eq!(
+            next_url(from, Some("https://cdn.example/x?y=1")).unwrap(),
+            "https://cdn.example/x?y=1"
+        );
+        assert_eq!(
+            next_url(from, Some("/api/resolve-cache/x?y=1")).unwrap(),
+            "https://huggingface.co/api/resolve-cache/x?y=1"
+        );
+        for bad in [
+            None,
+            Some("http://cdn.example/x"),
+            Some("//cdn.example/x"),
+            Some("x"),
+            Some("file:///etc/passwd"),
+        ] {
+            assert!(next_url(from, bad).is_err(), "{bad:?}");
+        }
+        assert!(next_url("http://site/x", Some("/y")).is_err());
+    }
 }

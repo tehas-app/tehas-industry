@@ -35,6 +35,10 @@ struct Shared {
     /// standard input, by its line.
     inputs: Vec<(String, String)>,
     envs: Vec<(String, String)>,
+    /// What a GET of each URL answers with ([`Fake::serve`]), and each URL
+    /// asked, in order.
+    served: Vec<(String, Vec<u8>)>,
+    fetched: Vec<String>,
 }
 
 impl Shared {
@@ -65,6 +69,8 @@ pub struct Fake {
     port: FakeMachines,
     /// The one repository the run reads from the code host, and its world.
     code: Option<(&'static str, CodeWorld)>,
+    /// Other repositories the run reads releases from ([`Fake::also`]).
+    more_code: RefCell<Vec<(&'static str, CodeWorld)>>,
     /// Who each site was made to act as.
     pub reaches: RefCell<Vec<&'static str>>,
     /// The containers there before the run: a launch of one is refused,
@@ -117,6 +123,7 @@ impl Fake {
             shared,
             port,
             code,
+            more_code: RefCell::default(),
             reaches: RefCell::default(),
             there: RefCell::default(),
         }
@@ -124,6 +131,21 @@ impl Fake {
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A second repository on the code host, `repo`, and its world.
+    pub fn also(&self, repo: &'static str, world: CodeWorld) {
+        self.more_code.borrow_mut().push((repo, world));
+    }
+
+    /// A GET of `url` answers `body`.
+    pub fn serve(&self, url: &str, body: &[u8]) {
+        self.shared().served.push((url.to_owned(), body.to_vec()));
+    }
+
+    /// Each URL a GET asked, in order.
+    pub fn fetched(&self) -> Vec<String> {
+        self.shared().fetched.clone()
     }
 
     /// A line holding every one of `parts` exits `status` and prints
@@ -370,6 +392,14 @@ impl Runner for Fake {
         repo: &str,
         reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
+        if let Some((_, world)) = self.more_code.borrow().iter().find(|(n, _)| *n == repo) {
+            self.reaches.borrow_mut().push(match reach {
+                provision::github::Reach::App(_) => "app",
+                provision::github::Reach::Operator(_) => "operator",
+                provision::github::Reach::Anonymous => "anonymous",
+            });
+            return Ok(Arc::new(FakeSite::new(world)));
+        }
         let (name, world) = self.code.as_ref().expect("this run reads no repository");
         assert_eq!(repo, *name);
         self.reaches.borrow_mut().push(match reach {
@@ -378,6 +408,20 @@ impl Runner for Fake {
             provision::github::Reach::Anonymous => "anonymous",
         });
         Ok(Arc::new(FakeSite::new(world)))
+    }
+
+    fn fetch_pinned(
+        &self,
+        url: &str,
+        _: u64,
+        _: std::time::Duration,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let mut s = self.shared();
+        s.fetched.push(url.to_owned());
+        Ok(s.served
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, b)| b.clone()))
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
