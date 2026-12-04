@@ -88,10 +88,11 @@ pub fn prepare(body: &[u8]) -> Prepared {
 /// shared by all pools. The JSON answer path is capped by `USAGE_READ_MAX`.
 pub const EVENT_READ_MAX: usize = 1 << 20;
 
-/// Splits a stream of server-sent events into whole events, each with the
-/// blank line that ends it, byte for byte. An unfinished event past
-/// `EVENT_READ_MAX` ends the metering: what is buffered goes out as it is
-/// and every later byte passes through untouched.
+/// Splits a stream of server-sent events into pieces: whole events, each
+/// with the blank line that ends it, byte for byte. An unfinished event
+/// past `EVENT_READ_MAX` ends the metering: it is flushed out as the one
+/// `Piece::Flushed` of that call, and every later byte passes through
+/// untouched.
 #[derive(Debug, Default)]
 pub struct Events {
     buf: Vec<u8>,
@@ -103,30 +104,51 @@ pub struct Events {
     too_big: bool,
 }
 
+/// What `Events::push_pieces` returns: a whole event with the blank line
+/// that ends it, or the bytes flushed out when the unfinished event passed
+/// `EVENT_READ_MAX`. Only the flush escapes the reading and the strip.
+pub(crate) enum Piece {
+    Whole(Vec<u8>),
+    Flushed(Vec<u8>),
+}
+
 impl Events {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+    /// The pieces a chunk makes, each saying whether it is a whole event
+    /// or the flush of the unfinished event. The flush is the last piece
+    /// of the call that crosses the bound.
+    pub(crate) fn push_pieces(&mut self, chunk: &[u8]) -> Vec<Piece> {
         if self.too_big {
             return if chunk.is_empty() {
                 Vec::new()
             } else {
-                vec![chunk.to_vec()]
+                vec![Piece::Flushed(chunk.to_vec())]
             };
         }
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
         while let Some(end) = event_end(&self.buf, self.scan) {
             let rest = self.buf.split_off(end);
-            out.push(std::mem::replace(&mut self.buf, rest));
+            out.push(Piece::Whole(std::mem::replace(&mut self.buf, rest)));
             self.scan = 0;
         }
         if self.buf.len() > EVENT_READ_MAX {
             self.too_big = true;
             self.scan = 0;
-            out.push(std::mem::take(&mut self.buf));
+            out.push(Piece::Flushed(std::mem::take(&mut self.buf)));
             return out;
         }
         self.scan = self.buf.len().saturating_sub(3);
         out
+    }
+
+    /// `push_pieces`, with each piece as its bytes.
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+        self.push_pieces(chunk)
+            .into_iter()
+            .map(|p| match p {
+                Piece::Whole(b) | Piece::Flushed(b) => b,
+            })
+            .collect()
     }
 
     /// Whether an unfinished event passed `EVENT_READ_MAX`: nothing after
