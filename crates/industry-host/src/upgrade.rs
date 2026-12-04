@@ -565,8 +565,9 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
 }
 
 /// A folder only root can change, made if it is not there: the upgrade's
-/// own, under `/var/lib`, which the industry user cannot write.
-fn root_only(dir: &Path) -> Result<(), String> {
+/// own, under `/var/lib`, which the industry user cannot write, and in it
+/// the copy a root-run `industry settings check` judges.
+pub fn root_only(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)
         .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))

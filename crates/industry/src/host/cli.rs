@@ -679,12 +679,34 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     let given = dir?;
     // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
     // so the check never writes the settings it is given.
-    let scratch =
-        std::env::temp_dir().join(format!("industry-settings-check-{}", std::process::id()));
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let scratch = match check_scratch(&status, &Layout::system()) {
+        Ok(scratch) => scratch,
+        Err(e) => {
+            say(&e);
+            return code(EX_FAILED);
+        }
+    };
     let _ = std::fs::remove_dir_all(&scratch);
     let checked = check_rewritten(&given, &scratch, secrets.as_deref());
     let _ = std::fs::remove_dir_all(&scratch);
     checked
+}
+
+/// Where `industry settings check` copies the settings it judges, for the
+/// process `status` (`/proc/self/status`) describes on the host `l`. Run
+/// as root, the copy root writes and loads is put in the upgrade's own
+/// folder ([`Layout::upgrade`]), root's alone and made so
+/// ([`upgrade::root_only`]), never in the temporary folder others may
+/// write; run as another user, in the temporary folder.
+pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
+    let name = format!("industry-settings-check-{}", std::process::id());
+    if !is_root(status) {
+        return Ok(std::env::temp_dir().join(name));
+    }
+    let dir = l.upgrade();
+    upgrade::root_only(&dir)?;
+    Ok(dir.join(name))
 }
 
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
