@@ -48,7 +48,7 @@
 //! With `[annex.obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`), the same holds
 //! for Obeya: `obeya.<suffix>` goes to its own container on `[annex.obeya]
 //! listen`'s port, the workshop's site lets Obeya's one fixed address in on
-//! `/obeya/*` alone, and every other site answers that address with 403.
+//! `/annex/obeya/*` alone, and every other site answers that address with 403.
 //!
 //! Every site but the gateway's sends pages, scripts, styles and JSON
 //! compressed to a client that asks for it; a stream goes out as it is.
@@ -83,7 +83,7 @@ pub const REFUSED: &str = "refused";
 ///
 /// `programs` are the exceptions besides `ip`: each a program's fixed
 /// address, and only for its own paths, the routes it calls with its key:
-/// the wizard's on `/wizard/...`, Obeya's on `/obeya/...`. A regular
+/// the wizard's on `/wizard/...`, Obeya's on `/annex/obeya/...`. A regular
 /// expression, as Caddy's `path` matcher ignores case and would let
 /// `/WIZARD/` through too. Caddy matches the cleaned path, so `/wizard/../x`
 /// is `/x` and refused.

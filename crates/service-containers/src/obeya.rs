@@ -16,7 +16,7 @@
 //!    and Obeya's key, and its program unpacked from it, the one file it may
 //!    hold ([`unpack`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
-//!    `/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
+//!    `/annex/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
 //!    names. With Obeya on for no factory, a container that is there is
 //!    turned off.

@@ -10,10 +10,10 @@
 //! What lives here is the knowledge, not the settings: an entry is
 //! `[annex.<name>]`, its plant's own table is `[annex.<name>.plant]`, and
 //! Obeya's view of them is [`obeya`](super::obeya); the container's recipe
-//! is service-containers' own; both read their names from here. Routes
-//! (`/obeya/...`) and the `tehas-obeya` project name are not annex names
-//! in the sense of this module: they move when the epic's items 5 and 10
-//! land. The registry is this file's list: [KNOWN] names what industry
+//! is service-containers' own; both read their names from here. Obeya's
+//! routes are under `/annex/obeya/` since #2263, the prefix built from
+//! [NAME] at the door; the `tehas-obeya` project name is not an annex name
+//! in the sense of this module. The registry is this file's list: [KNOWN] names what industry
 //! knows, [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
 //! and [name_refused] is the word on a name. 2.0's names for Obeya's
 //! settings are read no more since 2.1 (#2263): [retired] says what to

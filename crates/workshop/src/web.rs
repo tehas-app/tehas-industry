@@ -731,7 +731,7 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// `POST /wizard/take` and `POST /obeya/take`: `seat`'s program trades a
+/// `POST /wizard/take` and `POST /annex/obeya/take`: `seat`'s program trades a
 /// frame's code and its verifier for a frame session.
 async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
 where

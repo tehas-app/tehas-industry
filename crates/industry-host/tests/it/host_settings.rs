@@ -533,10 +533,11 @@ fn init_generates_obeyas_key() {
 
 #[test]
 fn a_second_init_generates_the_annex_key_and_leaves_the_2_0_line() {
-    // design 2335 T4: a host that came from 2.0 by the guide holds 2.0's
-    // INDUSTRY_OBEYA_KEY in its shared layer. Its init on 2.1 generates
-    // the annex's key and says so, and leaves 2.0's line as it was: the
-    // guide's last step unsets it by hand.
+    // A second init on a host that came from 2.0 by the guide ("Obeya
+    // from 2.0"), which holds 2.0's INDUSTRY_OBEYA_KEY in its shared
+    // layer: the init on 2.1 generates the annex's key and says so, and
+    // leaves 2.0's line as it was. The guide's last step unsets it by
+    // hand.
     let (_root, l) = host();
     obeya_in_2_1_names(&l);
     let h = Host::default();
