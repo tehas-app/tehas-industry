@@ -18,9 +18,10 @@ fn duration(seconds: i64) -> String {
     }
 }
 
-/// The state cell of one annex's row, read at `now` (#2272): whether it
-/// answered, the age of its view list, its release and the factories it
-/// is on for. One that did not answer is the panel's problem.
+/// The state cell of one annex's row, read at `now` (#2272): the
+/// factories it is on for, its release, whether it answered and the age
+/// of its view list, in the text status's order. One that did not
+/// answer is the panel's problem.
 fn annex_state(a: &wire::Annex, now: i64) -> String {
     let fault = a.fault.as_deref().map(escape);
     let reached = match (a.reachable, fault) {
@@ -47,7 +48,7 @@ fn annex_state(a: &wire::Annex, now: i64) -> String {
         let names: Vec<String> = a.factories.iter().map(String::as_str).map(escape).collect();
         format!("on for {}", names.join(", "))
     };
-    format!("{reached}; {list}; {release}; {on}")
+    format!("{on}; {release}; {reached}; {list}")
 }
 
 /// The landing page's panel, from the status read at `now`: each part

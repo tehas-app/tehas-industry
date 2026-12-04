@@ -75,9 +75,9 @@ fn no_parts_is_no_panel() {
     assert_eq!(panel(Some(&empty), T), "");
 }
 
-/// The health panel lists each annex after the parts (#2272): whether it
-/// answered, the age of its view list, its release and the factories it
-/// is on for, its words escaped. One that did not answer counts as
+/// The health panel lists each annex after the parts (#2272): the
+/// factories it is on for, its release, whether it answered and the age
+/// of its view list, as the text status says them, its words escaped. One that did not answer counts as
 /// failing; one whose answer cannot be told does not.
 #[test]
 fn the_panel_lists_each_annex() {
@@ -94,12 +94,12 @@ fn the_panel_lists_each_annex() {
     let html = panel(Some(&s), T);
     assert!(html.contains("2 of 5 failing"), "{html}");
     for row in [
-        "<tr><td>annex obeya</td><td>reachable; view list 10 min old; release v1.1.0; \
-         on for acme-web, acme-api</td></tr>",
-        "<tr><td>annex yard</td><td><span class=\"problem\">not reachable: &lt;timeout&gt;</span>; \
-         no view list read; no release run here; on for no factory</td></tr>",
-        "<tr><td>annex dock</td><td>reachable not known; no view list read; \
-         no release run here; on for acme-api</td></tr>",
+        "<tr><td>annex obeya</td><td>on for acme-web, acme-api; release v1.1.0; \
+         reachable; view list 10 min old</td></tr>",
+        "<tr><td>annex yard</td><td>on for no factory; no release run here; \
+         <span class=\"problem\">not reachable: &lt;timeout&gt;</span>; no view list read</td></tr>",
+        "<tr><td>annex dock</td><td>on for acme-api; no release run here; \
+         reachable not known; no view list read</td></tr>",
     ] {
         assert!(html.contains(row), "{row} not in {html}");
     }
