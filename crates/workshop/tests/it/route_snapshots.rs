@@ -273,8 +273,8 @@ impl Rig {
             addr,
             &cookie,
             OBEYA,
-            "/obeya/take",
-            "x-industry-obeya",
+            "/annex/obeya/take",
+            "x-industry-annex-key",
             OBEYA_KEY,
         )
         .await
@@ -283,8 +283,8 @@ impl Rig {
             addr,
             &cookie,
             OBEYA,
-            "/obeya/take",
-            "x-industry-obeya",
+            "/annex/obeya/take",
+            "x-industry-annex-key",
             OBEYA_KEY,
         )
         .await
@@ -503,7 +503,7 @@ fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
 }
 
 /// `origin`'s frame session: the code from `/auth/frame`, then its take.
-/// `header` names the program: `x-industry-wizard` or `x-industry-obeya`.
+/// `header` names the program: `x-industry-wizard` or `x-industry-annex-key`.
 async fn frame_session(
     addr: SocketAddr,
     cookie: &str,
@@ -515,7 +515,7 @@ async fn frame_session(
     let code = frame_page_code(addr, cookie, origin).await?;
     // An annex names itself at the door beside its key (#2261).
     let mut hs = vec![(header, key)];
-    if header == "x-industry-obeya" {
+    if header == "x-industry-annex-key" {
         hs.push(("x-industry-annex", "obeya"));
     }
     let (status, _, body) = raw(
@@ -1000,11 +1000,11 @@ fn cases() -> Vec<Case> {
     ];
     const OB: &[(&str, &str)] = &[
         ("x-industry-annex", "obeya"),
-        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-annex-key", OBEYA_KEY),
     ];
     const OBS: &[(&str, &str)] = &[
         ("x-industry-annex", "obeya"),
-        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-annex-key", OBEYA_KEY),
         ("x-industry-session", "%OBEYA"),
     ];
     const HOSTC: &[(&str, &str)] = &[("cookie", "%HOST")];
@@ -1734,13 +1734,13 @@ fn cases() -> Vec<Case> {
             None,
         ),
         // Obeya's service: the key first, then the session.
-        case("obeya no key", "GET", INDUSTRY, "/obeya/serves", &[], None),
-        case("obeya serves", "GET", INDUSTRY, "/obeya/serves", OB, None),
+        case("obeya no key", "GET", INDUSTRY, "/annex/obeya/serves", &[], None),
+        case("obeya serves", "GET", INDUSTRY, "/annex/obeya/serves", OB, None),
         case(
             "obeya take bad body",
             "POST",
             INDUSTRY,
-            "/obeya/take",
+            "/annex/obeya/take",
             OB,
             Some(json!({"code": "short", "verifier": VERIFIER})),
         ),
@@ -1748,7 +1748,7 @@ fn cases() -> Vec<Case> {
             "obeya take",
             "POST",
             INDUSTRY,
-            "/obeya/take",
+            "/annex/obeya/take",
             OB,
             Some(json!({"code": "%OBEYACODE", "verifier": VERIFIER})),
         ),
@@ -1756,11 +1756,11 @@ fn cases() -> Vec<Case> {
             "obeya who",
             "GET",
             INDUSTRY,
-            "/obeya/who?factory=acme-web",
+            "/annex/obeya/who?factory=acme-web",
             OBS,
             None,
         ),
-        case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
+        case("obeya no session", "GET", INDUSTRY, "/annex/obeya/who", OB, None),
         // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
         // page signed out: what the old gate's fall-through answered
         // (read 2 of #2179).
@@ -1842,7 +1842,7 @@ fn cases() -> Vec<Case> {
             format!("obeya f {m} {rest}"),
             m,
             INDUSTRY,
-            &format!("/obeya/f/{FACTORY}/{rest}"),
+            &format!("/annex/obeya/f/{FACTORY}/{rest}"),
             OBS,
             body.map(|b| serde_json::from_str(b).unwrap()),
         ));
@@ -1852,7 +1852,7 @@ fn cases() -> Vec<Case> {
             "obeya f unknown",
             "GET",
             INDUSTRY,
-            "/obeya/f/acme-web/nonsense",
+            "/annex/obeya/f/acme-web/nonsense",
             OBS,
             None,
         ),
@@ -1860,7 +1860,7 @@ fn cases() -> Vec<Case> {
             "obeya f not served",
             "GET",
             INDUSTRY,
-            "/obeya/f/acme-api/tickets",
+            "/annex/obeya/f/acme-api/tickets",
             OBS,
             None,
         ),
@@ -1869,10 +1869,10 @@ fn cases() -> Vec<Case> {
             "obeya signout",
             "POST",
             INDUSTRY,
-            "/obeya/signout",
+            "/annex/obeya/signout",
             &[
                 ("x-industry-annex", "obeya"),
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", "%OBEYA2"),
             ],
             None,

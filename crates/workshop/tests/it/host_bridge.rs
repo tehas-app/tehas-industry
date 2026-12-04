@@ -565,7 +565,7 @@ async fn fake_obeya() -> (
                         async move {
                             let keyed = req
                                 .headers()
-                                .get("x-industry-obeya")
+                                .get("x-industry-annex-key")
                                 .is_some_and(|k| k == OBEYA_KEY)
                                 && req
                                     .headers()

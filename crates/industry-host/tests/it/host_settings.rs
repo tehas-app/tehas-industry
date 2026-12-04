@@ -477,9 +477,9 @@ fn init_generates_the_wizard_s_key() {
     assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
 }
 
-#[test]
-fn init_generates_obeyas_key() {
-    let (_root, l) = host();
+/// Settings with Obeya in 2.1's names: its entry, its plant table and
+/// the workshop's annex list.
+fn obeya_in_2_1_names(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
@@ -490,8 +490,15 @@ fn init_generates_obeyas_key() {
          \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
-    let factory = dir.join("factories/acme-web");
-    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+#[test]
+fn init_generates_obeyas_key() {
+    // #2263 part 2: the key Obeya and the workshop share is the annex's
+    // variable, INDUSTRY_ANNEX_OBEYA_KEY; 2.0's is generated no more.
+    let (_root, l) = host();
+    obeya_in_2_1_names(&l);
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -500,20 +507,62 @@ fn init_generates_obeyas_key() {
     })
     .unwrap();
     assert!(
-        !needs.secrets.iter().any(|s| s == "INDUSTRY_OBEYA_KEY"),
+        !needs.secrets.iter().any(|s| s.contains("OBEYA")),
         "generated, not asked: {:?}",
         needs.secrets
     );
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
-    let key = settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY")
+    let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
     assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
-    assert!(said.iter().any(|m| m == "generated INDUSTRY_OBEYA_KEY"));
+    assert!(said.iter().any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"));
+    assert!(
+        settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").is_none(),
+        "2.0's variable is not generated: {written}"
+    );
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY").is_none(),
         "no wizard, no wizard key: {written}"
+    );
+}
+
+#[test]
+fn a_second_init_generates_the_annex_key_and_leaves_the_2_0_line() {
+    // design 2335 T4: a host that came from 2.0 by the guide holds 2.0's
+    // INDUSTRY_OBEYA_KEY in its shared layer. Its init on 2.1 generates
+    // the annex's key and says so, and leaves 2.0's line as it was: the
+    // guide's last step unsets it by hand.
+    let (_root, l) = host();
+    obeya_in_2_1_names(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_OBEYA_KEY=legacy-0123456789abcdef0123456789abcdef\n",
+    );
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
+        .unwrap_or_else(|| panic!("no annex key in {written}"));
+    assert_ne!(key, "legacy-0123456789abcdef0123456789abcdef", "a new key");
+    assert!(
+        said.iter().any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"),
+        "{said:?}"
+    );
+    assert_eq!(
+        settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").as_deref(),
+        Some("legacy-0123456789abcdef0123456789abcdef"),
+        "2.0's line is left: {written}"
     );
 }
 

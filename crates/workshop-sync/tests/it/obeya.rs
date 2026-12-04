@@ -10,7 +10,7 @@ use queue::ticket::{self, Hold, Ticket};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 use workshop_sync::milestones::{Shown, View as Milestones};
-use workshop_sync::obeya::{self, Ask, Machine, ObeyaAccess, Rows};
+use workshop_sync::obeya::{self, AnnexKeys, Ask, Machine, ObeyaAccess, Rows};
 
 // The 1.x reads of an issue these tests are written in, as the sync reads
 // them through the board (I4 slice 18), handed to Obeya's readers of the
@@ -1118,10 +1118,26 @@ fn a_ticket_or_an_epic_being_planned_or_built_keeps_its_text() {
 // --- Obeya's access ------------------------------------------------------------
 
 #[test]
-fn obeyas_key_is_compared_whole_and_never_shown() {
+fn obeyas_access_never_shows_its_key() {
     let o = ObeyaAccess::new("http://obeya.tehas".into(), "k-secret".into())
         .with_factories(["acme-web".to_owned()]);
-    assert!(o.admits(Some("k-secret")));
+    assert!(!format!("{o:?}").contains("k-secret"));
+    assert_eq!(o.key(), "k-secret");
+    assert!(o.serves("acme-web"));
+    assert!(!o.serves("acme-api"));
+    assert_eq!(o.served().collect::<Vec<_>>(), ["acme-web"]);
+    let none = ObeyaAccess::new("http://obeya.tehas".into(), String::new());
+    assert!(!none.serves("acme-web"), "none given, none served");
+}
+
+#[test]
+fn the_door_compares_an_annex_key_whole() {
+    // #2311: the door's key table holds what ObeyaAccess's own check held
+    // before it went. The key whole and nothing near it: a prefix, a
+    // trailing space and another case are a wrong key, and an empty key
+    // in the table admits nothing, an empty header included.
+    let keys = AnnexKeys::new().with_key("obeya".into(), "k-secret".into());
+    assert!(keys.admits(Some("obeya"), Some("k-secret")));
     for bad in [
         None,
         Some(""),
@@ -1129,15 +1145,11 @@ fn obeyas_key_is_compared_whole_and_never_shown() {
         Some("k-secret "),
         Some("K-SECRET"),
     ] {
-        assert!(!o.admits(bad), "{bad:?}");
+        assert!(!keys.admits(Some("obeya"), bad), "{bad:?}");
     }
-    assert!(!format!("{o:?}").contains("k-secret"));
-    assert!(o.serves("acme-web"));
-    assert!(!o.serves("acme-api"));
-    assert_eq!(o.served().collect::<Vec<_>>(), ["acme-web"]);
-    let none = ObeyaAccess::new("http://obeya.tehas".into(), String::new());
-    assert!(!none.admits(Some("")), "an empty key admits nothing");
-    assert!(!none.serves("acme-web"), "none given, none served");
+    assert!(!format!("{keys:?}").contains("k-secret"));
+    let none = AnnexKeys::new().with_key("obeya".into(), String::new());
+    assert!(!none.admits(Some("obeya"), Some("")), "an empty key admits nothing");
 }
 
 #[test]
