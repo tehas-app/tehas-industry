@@ -12,5 +12,5 @@
 mod atomic;
 mod lock;
 
-pub use atomic::{TRIES, write_atomic, write_atomic_counted};
+pub use atomic::{TRIES, write_atomic, write_atomic_counted, write_atomic_owned};
 pub use lock::{Held, Lock, Locked, lock_as};

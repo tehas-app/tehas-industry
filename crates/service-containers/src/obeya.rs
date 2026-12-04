@@ -12,9 +12,10 @@
 //! settings, the secrets and the release key. Then:
 //!
 //! 1. With Obeya on for any factory: the pinned release, downloaded once
-//!    into industry's home and checked on every run against its `.sha256`
-//!    and Obeya's key, and its program unpacked from it, the one file it may
-//!    hold ([`unpack`]); [`container_steps`], the container at
+//!    into a folder of root's alone and checked on every run against its
+//!    `.sha256` and Obeya's key, and its program unpacked from it, the one
+//!    file it may hold ([`unpack`]), and seen to be root's alone and those
+//!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
@@ -40,6 +41,7 @@ use crate::workshop::{Put, Stop, asked, strings};
 use provision::Service;
 use provision::create::{self, Runner, Step};
 use provision::layout::Layout;
+use provision::layout::Loaded;
 use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
@@ -228,7 +230,8 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
 }
 
 /// The release `[annex.obeya.release]` pins, and the public key its file holds,
-/// read from the settings repository `repo` and checked to be a key.
+/// read from the tree of the settings `repo`, root's copy of them, and
+/// checked to be a key.
 fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
     let r = o.section.release.as_ref().ok_or_else(|| {
         Stop::Settings(format!(
@@ -251,9 +254,11 @@ fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), S
     Ok((r, key))
 }
 
-/// Where Obeya's releases are kept on the host, a directory per tag.
+/// Where Obeya's releases are kept on the host, a directory per tag: a
+/// folder of root's alone, outside the industry user's home, as root
+/// installs the program it unpacks there.
 pub fn releases(l: &Layout) -> PathBuf {
-    l.home().join(settings::view::annex::NAME)
+    l.obeya_releases()
 }
 
 /// The tarball of `tag` for `arch` in `dir`, once two checks hold, each on
@@ -308,6 +313,7 @@ fn program<R: Runner>(
     } else {
         // A file left from a broken download, or one changed since, goes.
         clear(&dir).map_err(failed)?;
+        make_private(&releases(l)).map_err(failed)?;
         make_private(&dir).map_err(failed)?;
         let reach = release_reach(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
@@ -331,7 +337,33 @@ fn program<R: Runner>(
     clear(&bin).map_err(failed)?;
     say("unpack Obeya's program");
     unpack(&data, &tarball, &bin).map_err(failed)?;
+    as_checked(l, &bin, &data, &tarball).map_err(failed)?;
     Ok(bin)
+}
+
+/// The program [`unpack`] wrote in `bin`, right before root digests it and
+/// installs it: only root can change it or a folder above it
+/// ([`provision::layout::roots_alone`]), and its bytes are the program the
+/// checked tarball `data`, named `name`, holds. So what is installed is
+/// what the signature covers, and nobody else can put another program at
+/// that path before the install reads it.
+pub(crate) fn as_checked(l: &Layout, bin: &Path, data: &[u8], name: &str) -> Result<(), String> {
+    let at = bin.join(PROGRAM);
+    provision::layout::roots_alone(l, &at).map_err(|(path, why)| {
+        format!(
+            "{} {why}: root installs no program another user could change or move",
+            path.display()
+        )
+    })?;
+    let want = program_in(data, name, PROGRAM_MAX)?;
+    let got = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
+    if got != want {
+        return Err(format!(
+            "{}: not the program {name} holds, as it was checked",
+            at.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Obeya's program from its release tarball `data`, named `name`, written
@@ -553,20 +585,22 @@ pub struct Pair<'a> {
     pub obeya_pin: &'a str,
 }
 
-/// Make Obeya's container or bring it up to date. `repo` is the settings
-/// directory, `secrets` industry's secrets (the shared layer with
+/// Make Obeya's container or bring it up to date. `loaded` holds the
+/// settings, loaded as root loads them ([`provision::layout::load_settings`]), and
+/// the release key is read from the tree they were read from, root's copy;
+/// `secrets` is industry's secrets (the shared layer with
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
 /// `pair` carries the releases of the pair ([`Pair`]).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &Settings,
-    repo: &Path,
+    loaded: &Loaded,
     secrets: &Path,
     pair: Pair<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let (s, repo) = (&loaded.settings, loaded.checkout());
     // `s` itself only for Caddy's names, which every container writes.
     let obeya = Obeya::of(s);
     // Everything the settings, the secrets and the release key can refuse,
@@ -581,7 +615,7 @@ pub fn create<R: Runner>(
                     return Err(Stop::Settings(problems.join("\n")));
                 }
             }
-            let (rel, release_key) = release_key(o, repo)?;
+            let (rel, release_key) = release_key(o, loaded.dir())?;
             if rel.tag != pair.obeya_pin {
                 return Err(Stop::Settings(format!(
                     "industry.toml: {} tag {} is not the Obeya release this \

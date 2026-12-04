@@ -9,7 +9,7 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
+    check_scratch, factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
 };
 use industry_host::Op;
 use provision::Output;
@@ -252,6 +252,24 @@ fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
     assert_eq!(upgrade_gated(&f, None, false), Some(ExitCode::from(78)));
     // None of the run's own asking happened: the gate stopped it.
     assert!(!f.ran("uname"), "upgrade::run was reached");
+}
+
+/// A root-run `industry settings check` copies the settings into a folder
+/// of root's alone, the upgrade's own, made at mode 0700 when it is not
+/// there, never into the temporary folder others may write; another user's
+/// check copies them into the temporary folder, as before.
+#[test]
+fn a_root_settings_check_copies_into_a_folder_of_roots_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-check-scratch");
+    let l = Layout::under(&d);
+    let scratch = check_scratch("Uid:\t0\t0\t0\t0\n", &l).unwrap();
+    assert_eq!(scratch.parent(), Some(l.upgrade().as_path()));
+    assert_ne!(scratch.parent(), Some(std::env::temp_dir().as_path()));
+    let mode = std::fs::metadata(l.upgrade()).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700, "{mode:o}");
+    let other = check_scratch("Uid:\t1000\t1000\t1000\t1000\n", &l).unwrap();
+    assert_eq!(other.parent(), Some(std::env::temp_dir().as_path()));
 }
 
 #[test]

@@ -2319,6 +2319,32 @@ fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
     assert_eq!(h.1.sent(), 0);
 }
 
+/// A link in the settings checkout, the industry user's, to a file only
+/// root may read stops the upgrade before anything is asked of the host:
+/// root reads the checkout only by copying it into its own folder, and
+/// the copy follows no link. Nothing of the file is read, and the copy
+/// goes.
+#[test]
+fn a_link_in_the_settings_stops_the_upgrade_and_is_not_followed() {
+    let (_r, l, h) = host();
+    let secret = l.root.join("etc/roots-alone");
+    std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+    std::fs::write(&secret, "TEHAS_ROOTS_ALONE=1\n").unwrap();
+    std::os::unix::fs::symlink(&secret, l.settings().join("factories/acme-web/notes.env")).unwrap();
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    let e = done.unwrap_err();
+    assert!(
+        e.contains(
+            "factories/acme-web/notes.env is a symbolic link: the settings are copied \
+             without following one"
+        ) && e.contains("nothing was changed"),
+        "{e}"
+    );
+    assert!(said.is_empty(), "{said:#?}");
+    assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
+    assert!(!l.upgrade().join("settings").exists(), "the copy goes");
+}
+
 /// Settings only the new release reads, the new release's check passing:
 /// what [`run`] hands over to, as the hand-over tests set it up.
 fn handed_over_host() -> (testing::TestDir, Layout, Host) {

@@ -382,6 +382,9 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
 /// What `upgrade` acts on.
 #[derive(Clone, Copy)]
 pub struct Upgrade<'a> {
+    /// The host, on which the settings are loaded again after a bump as
+    /// root loads them ([`crate::layout::load_settings`]).
+    pub host: &'a crate::layout::Layout,
     pub repo: &'a Path,
     pub secrets: &'a Path,
     pub name: &'a str,
@@ -665,7 +668,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let Upgrade {
-        repo, name, tag, ..
+        host,
+        repo,
+        name,
+        tag,
+        ..
     } = target;
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
@@ -711,11 +718,14 @@ pub async fn upgrade<R: Runner, B: Backend>(
     }
     // The machine follows factory.toml, so the settings are read again after
     // a bump: `install` takes the tag from them too.
-    let current = match tag {
-        Some(_) => settings::load(repo)
-            .map_err(|p| Stop::Settings(format!("the settings now say:\n{p}")))?,
-        None => settings.clone(),
+    let again = match tag {
+        Some(_) => Some(
+            crate::layout::load_settings(host, repo)
+                .map_err(|p| Stop::Settings(format!("the settings now say:\n{p}")))?,
+        ),
+        None => None,
     };
+    let current = again.as_ref().map_or(settings, |a| &a.settings);
     let to = match tag {
         Some(tag) => tag,
         None => current
@@ -730,7 +740,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let done = move_at(
         runner,
         backend,
-        &current,
+        current,
         target,
         to,
         job.as_ref().map(|job| (job, clock)),

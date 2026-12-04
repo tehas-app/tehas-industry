@@ -2947,6 +2947,72 @@ two ways out: put the settings back to what that release read and run
 Readers: operators, and the next release, whose upgrade from 2.1 needs
 no hop for a settings rename.
 
+### Root loads the settings and reads Obeya's release only from copies of its own
+
+Root loads the settings, whose checkout is in the `industry` user's home
+where that user can change it, and reads Obeya's release only from
+folders of root's alone, but where this says otherwise. The settings: every command that acts on the settings loads
+the checkout through one function of the host's layout. Run as root, it copies the checkout into a
+folder of its own, `/var/lib/industry-upgrade/settings-read-<process>-<n>`
+(the folder root's, mode 700), loads the copy, reads from it what the
+command reads of a factory's folder (its `instance.env`, its models, the
+files the workshop starts with, Obeya's release key), and takes it away
+when the command is done. Run as another user, it loads the checkout
+itself, as before. So `init`, `init --units-only` (after every pull and
+at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
+`github setup`, `github check`, `developer key`, every `factory` command,
+`workshop create`, `wizard create`, `annex apply` and every other
+command that takes `--repo` load only root's copy when root runs them, but
+the commands that edit the settings. Root still reads the checkout itself
+where a command edits it, as before: `factory add`, `factory set` and
+`pool set` write the settings in the checkout they are given and load it
+there before and after the edit (commands for a person's own checkout,
+not the host's), and `factory upgrade --tag` writes the new tag into the
+factory's `factory.toml` there the same way; and `workshop create` asks
+git for the checkout's origin and the folder of the settings in it. `industry upgrade` copies the checkout into
+`/var/lib/industry-upgrade/settings` and works out the rewrite from that
+copy. Every copy follows no symbolic link and goes into no linked folder:
+a link anywhere in the tree, the tree itself as a link, or a link in any
+folder on the way to it from `/` that another than root can change (the
+settings checkout, and the folders `settings_dir` names in it, among
+them) is refused with `cannot copy the settings: <path> is a symbolic
+link: the settings are copied without following one; put the file or the
+folder itself in its place`, and anything that is neither a file nor a
+folder with `<path> is neither a file nor a folder`. Each open follows no
+link and waits on nothing, so a pipe or a device put in a file's place is
+refused at once. A file with a second name is refused with `<path> has
+more than one name (a hard link): ...`, and a copied file keeps no write
+bit for others. A command run as root that needs the settings exits 78 on
+a refused copy before it acts on them, as on any setting it cannot use;
+`doctor` names it among its problems, and the upgrade stops with nothing
+changed. The rewrite is written back into the checkout through the
+folders as they are opened, each seen to be the one the copy read: a
+folder or a file put in another's place since the copy stops it with
+`<path> changed since it was copied; no file was written` (`a folder
+above <path> changed since it was copied; no file was written` for a
+folder on the way to the tree), and a link with the link's refusal. A
+written-back file keeps the owner and the group of the file it replaces,
+and its read and run bits and its owner's write bit, and no longer the
+write bit of its group or of others. Run as root, `industry settings
+check` makes its copy in `/var/lib/industry-upgrade`, root's, mode 700,
+where it used the temporary folder; it exits 78 on a refused copy, and
+`cargo xtask config-check` fails the instance. Obeya's release: `industry
+annex apply` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode
+700, where it used `/var/lib/industry/obeya/<tag>`, and right before it
+installs the program it sees that the program and every folder above it
+is root's, is not a link and is written by nobody else, and that its
+bytes are the program of the tarball whose sum and signature it just
+checked. Otherwise it stops before any container is touched, with
+`Obeya <tag>: <path> <why>: root installs no program another user could
+change or move` or `Obeya <tag>: <path>: not the program <file> holds, as
+it was checked`. Readers: operators of a host whose settings checkout
+holds a link, which now stops every command root runs on the settings;
+the adopter action is in the CHANGELOG: the file or the folder itself in
+place of a link, and what a link outside the repository names copied into
+it and committed. And operators of a host that runs Obeya, whose next
+`annex apply` downloads the release once more into the new folder; the
+old one is no longer read.
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

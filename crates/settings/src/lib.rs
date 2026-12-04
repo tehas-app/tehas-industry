@@ -346,7 +346,7 @@ pub use edit::{FactoryChange, Retag, add, pool_set, retag, set};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
-pub use rewrite::{Change, Rewrite, is_instance, rewrite, rewritten_copy, unused_secrets};
+pub use rewrite::{Change, Rewrite, copy, is_instance, rewrite, unused_secrets};
 use secrets::is_industry_env;
 
 use std::collections::{BTreeMap, BTreeSet};

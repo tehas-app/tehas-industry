@@ -1428,6 +1428,7 @@ async fn run_clocked(
         f,
         &d.settings,
         Upgrade {
+            host: &provision::layout::Layout::under(&d.root),
             repo: &d.repo,
             secrets: &d.secrets,
             name: "a",
@@ -3057,4 +3058,31 @@ fn the_archive_lock_makes_the_history_directory() {
     let history = provision::history_dir(&dir, "a");
     let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, provision::HISTORY_DIR_MODE);
+}
+
+/// Run as root, `factory upgrade --tag` loads the settings again after the
+/// bump as root loads them, from a copy of its own: a link in the checkout
+/// is refused with its path before the machine is asked anything. The host
+/// is in a folder of the test's, whose owner stands in for root.
+#[tokio::test]
+async fn upgrade_with_a_tag_loads_the_settings_again_as_root() {
+    let d = Dirs::release("v2.30.0");
+    let env = d.repo.join("factories/a/instance.env");
+    let outside = d.root.join("elsewhere.env");
+    std::fs::rename(&env, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &env).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains("factories/a/instance.env is a symbolic link"),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
 }
