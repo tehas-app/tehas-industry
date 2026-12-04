@@ -27,7 +27,7 @@ or the wrong one.
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
 | REST paths, `/graphql`, the API hosts | should: github-client (`github-rest-paths` 2 since the concierge went in 2.0, 3 since I4 slice 23, every one a written floor; the fake GitHub is the adapter's own, `github_client::fake`, inside the allowed glob) | workshop/src/main.rs:59, the `--github-api` help text naming GitHub's default API root; xtask/src/lib.rs:142, the codeload URL the vendoring fetches tehas's tarball from. At e0c2fdae the callers held 109 (workshop-sync 38, millwright 25, workshop 15 and others); I4 moved each into the adapter. Outside the check's glob: deploy/install:77,81 (the installation and the token mint, a second mint in bash), .github/workflows/release.yml:164,177 and advisories.yml:51 |
-| GraphQL documents | github-client (`github-graphql` 0 since I4 slice 19; 30 at the fork) | none outside the adapter; the adapter's fake routes its documents by query text (github-client/src/fake.rs, `fake-github-shapes` 24) |
+| GraphQL documents | github-client (`github-graphql` 0 since I4 slice 19; 30 at the fork) | none outside the adapter; the adapter's fake routes its documents by query text (github-client/src/fake.rs, `fake-github-shapes` 25) |
 | GitHub's answer shapes (issue node, PR, timeline, repo, release) | github-client, read into tehas-ports' types | none outside the adapter since I4 (the workshop, workshop-sync, millwright, industry and the loop read `WorkItem`, `Change` and the other port types), but the stranger's reads: `anonymous::Anonymous` gives REST's issue and search answers as `Value` to the wizard (wizard/src/issues.rs, tools.rs), the written R2 departure until 2.1 |
 | State and mergeable words (OPEN, CLOSED, MERGED, CONFLICTING, MERGEABLE) | the GitHub adapter, read into tehas-ports' `State` and `Mergeable` | `github-state-words` 0 since I4 (71 at the fork). Open: the check reads upper-case words in `src`; the wizard's stranger's reads compare REST's lower-case `state` (wizard/src/tools.rs:298), with `Anonymous` until 2.1 |
 | The generic call shape `call(method, path, Value)` | none since I4 slice 23: github-client's `Client` went with nothing calling it, and workshop-sync's `Gh::as_person` at slice 20b | `github-calls` 5, the wizard's calls of the workshop's own routes (wizard/src/workshop.rs:135-200), which share the shape and are no GitHub call, and `github-calls-split` 0 (62 and 30 at e0c2fdae, before I4 moved the callers onto tehas's ports) |
@@ -621,7 +621,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | `gh auth token` asked outside github-client | R1 | `gh-token` 1 | #1976 | 2.1 |
 | Remotes parsed to owner/name outside github-client | R1 | `github-remote-parse` 8 | #1977 | 2.1 |
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
-| Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 24, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
+| Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 25, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
 | Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
@@ -677,7 +677,7 @@ that number in place of a measure.
 | `github-web-urls` | R1 | 23 |  | 16 |
 | `gh-token` | R1 | 3 |  | 1 |
 | `tests-github-paths` | R7 | 197 |  | 27 |
-| `fake-github-shapes` | R7 | 0 | 25 | 24 |
+| `fake-github-shapes` | R7 | 0 | 25 | 25 |
 | `mcp-tool-names` | R1 | 38 |  | 0 |
 | `tehas-argv` | R1 | 32 |  | 0 |
 | `factory-one-way` | R2 | 31 |  | 1 |
@@ -796,9 +796,10 @@ fails any count left above its fork value at the end, so each must be
 cleared before readiness. `provision-loop` (0 at the fork, 1 now) is no
 rise but a floor (see Floors). No count is a rise since IND-G1 B1, so the
 table has no row. The one count above its fork value at today's paths is
-`fake-github-shapes` (24): its 0 at the fork is a measure of the file then
+`fake-github-shapes` (25): its 0 at the fork is a measure of the file then
 living elsewhere, and it is 25 at fork-era paths, so the number is the
-fake's own shape, not code added since.
+fake's own shape. Since #1846 the check counts every `/login/` route, and
+one of the 25 is a route added since, the device flow's start.
 
 | Check | At the fork | Max now | Why | Removed by | Rough date |
 | --- | --- | --- | --- | --- | --- |
@@ -867,7 +868,7 @@ the departure is named.
 - decision::Why rendered twice: industry-loop/src/tick.rs:1344-1354, industry-loop/src/control/mod.rs:117-127. A written departure past 2.0 to 2.1 (D2, #2028): one rendering, each caller adding its own prefix.
 - MW_* grammar in bash and Rust: skills/millwright/scripts/mw-env.sh:65-255 against settings/src/lib.rs and millwright's `mem` trait vocabulary (rubrics/src/lib.rs until the engineer went in 2.0). A written departure past 2.0 to 2.1 (D2, #2029): one owner of the grammar, which the script reads or is checked against.
 - ~~Secret token shapes known three times, and the three disagree~~: gone at G10 slice S3 (2026-11-30, #2003 in #2005). crates/redact is the one owner of the shapes, and `token-shapes` is 0 with max 0, so a new table of shapes outside redact fails the gate. S5 (#2004) and S6 (#2006) add none: their exits and settings' value check ask redact and name no prefix. Left, each written down: the audit's any-case, any-length match over a git configuration is its own rule on purpose, over `GITHUB_PREFIXES`; the replay keeps its own rule after GitHub's prefixes and scrubs no other shape (G10 A4, #2012, under "Settings and secrets"). What it was: workshop-sessions/src/scrub.rs `SHAPES` (since I7 step 7; workshop/src/scrub.rs since the workshop prep, console.rs before), 11 prefixes with a least length after them (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` 16, `glpat-` 16, `xoxb-` and `xoxp-` 10, `sk-` 16, `AKIA` 16); millwright/src/audit_agent.rs:438 `TOKEN_PREFIXES` (gone at S3), GitHub's six prefixes with no length; millwright/src/file_issue.rs:305 `TOKEN_RE` (gone at S3), GitHub's prefixes with 20 or more after them, `sk-` with 20 or more, and private key blocks, which neither of the others knows. scrub is the workshop's one owner of its masking rules, not the workspace's. Home: step 7 of I7 (workshop-sessions, which takes scrub) puts the shapes in `settings::secrets`, which both workshop-sessions and millwright depend on, and millwright's two ask it there. Step 7 moved scrub with no change and left the shapes where they were: one table for the three changes what millwright's two refuse, a change of behaviour of its own, so it is a pull request of its own after the move. Since G10 slice S1 the owner is crates/redact, not `settings::secrets`: github-client must ask it too and depends on no settings. It holds scrub.rs's rules with private key blocks and JWTs added, with a test per shape on one corpus. It does not yet take file_issue's match of `gh[pousr]_`, `github_pat_` and `sk-` inside a word, the any-length GitHub prefixes of audit_agent.rs and replay.rs, or audit_agent.rs's lowercasing; S3 and S4 decide those (S3: `holds_secret`, the gate a refusal asks, takes file_issue's prefix inside a word and the mask does not; the audit keeps its any-case, any-length match over a git configuration as its own rule; a name's value, `Bearer` and `Authorization` refuse only when they look like a credential, so prose passes); `token-shapes` counts the shapes still written elsewhere, and slices S2 to S7 move each caller and lower it to 0. S1 changes no caller's behaviour. S2 (8, from 24) takes the workshop's callers to redact and deletes scrub.rs: its three exits that masked now also hide private key blocks and JWTs. S4 (2, from 8) takes github-client's replay to `GITHUB_PREFIXES`. S3 (0, from 2) takes millwright's two: file-issue refuses through `holds_secret` and the audit reads `GITHUB_PREFIXES`.
-- The fake GitHub restates about 40 REST shapes and routes 11 documents by query text: github-client/src/fake.rs (`fake-github-shapes` 24), the adapter's own since I4 slice 23 (testing/src/fake_github.rs before), behind its `fake` feature, which only dev-dependencies turn on. The consumers' tests that mint its tokens still use it: the workshop's serve.rs and wizard_api.rs and workshop-sync's watch.rs. `fake-github-shapes` is a written departure past 2.0 to 2.1 (D2, #1979).
+- The fake GitHub restates about 40 REST shapes and routes 11 documents by query text: github-client/src/fake.rs (`fake-github-shapes` 25, the device flow's start among them since #1846), the adapter's own since I4 slice 23 (testing/src/fake_github.rs before), behind its `fake` feature, which only dev-dependencies turn on. The consumers' tests that mint its tokens still use it: the workshop's serve.rs and wizard_api.rs and workshop-sync's watch.rs. `fake-github-shapes` is a written departure past 2.0 to 2.1 (D2, #1979).
 
 ### R2 Ports in our terms
 

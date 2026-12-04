@@ -4,6 +4,8 @@
 //! under the caller's key, with a nonce of its own, and the login bound in
 //! as associated data: another key, a changed byte or a file moved to
 //! another login's name does not open. A file is replaced whole, 0600.
+//! The key's bytes, a token in clear and a file opened are wiped before
+//! their memory is freed.
 
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use tehas_ports::{At, Login, Secret, Token};
+use zeroize::Zeroizing;
 
 /// The first byte of a file: how it is sealed.
 const VERSION: u8 = 1;
@@ -41,8 +44,8 @@ impl std::fmt::Debug for Kept {
     }
 }
 
-/// `text` as bytes, two hex digits each, or None.
-fn unhex(text: &str) -> Option<Vec<u8>> {
+/// `text` as bytes, two hex digits each, or None: wiped when dropped.
+fn unhex(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -51,10 +54,12 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
             .to_digit(16)
             .and_then(|d| u8::try_from(d).ok())
     };
-    text.as_bytes()
-        .chunks(2)
-        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
-        .collect()
+    // Made whole first, so it never grows and leaves a copy behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() / 2));
+    for pair in text.as_bytes().chunks(2) {
+        bytes.push(digit(pair[0])? << 4 | digit(pair[1])?);
+    }
+    Some(bytes)
 }
 
 impl Kept {
@@ -65,7 +70,7 @@ impl Kept {
         let bytes = unhex(key.expose())
             .filter(|b| b.len() == KEY_LEN)
             .ok_or_else(|| "the key of the kept tokens is not 32 bytes as hex".to_owned())?;
-        let key = UnboundKey::new(&AES_256_GCM, &bytes)
+        let key = UnboundKey::new(&AES_256_GCM, &bytes[..])
             .map_err(|_| "the key of the kept tokens is refused".to_owned())?;
         let shown = dir.display();
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {shown}: {e}"))?;
@@ -110,14 +115,19 @@ impl Kept {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| "the system random source failed".to_owned())?;
-        let mut sealed = refresh.until.secs().to_be_bytes().to_vec();
-        sealed.extend_from_slice(refresh.secret.expose().as_bytes());
+        let token = refresh.secret.expose().as_bytes();
+        // Room for the tag too, so the token in clear is never left behind
+        // in a buffer that grew; wiped when dropped.
+        let mut sealed =
+            Zeroizing::new(Vec::with_capacity(8 + token.len() + AES_256_GCM.tag_len()));
+        sealed.extend_from_slice(&refresh.until.secs().to_be_bytes());
+        sealed.extend_from_slice(token);
         self.inner
             .key
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(Self::aad(&file)),
-                &mut sealed,
+                &mut *sealed,
             )
             .map_err(|_| "a token could not be sealed".to_owned())?;
         let mut bytes = Vec::with_capacity(1 + NONCE_LEN + sealed.len());
@@ -150,18 +160,20 @@ impl Kept {
         };
         let (nonce, sealed) = rest.split_at(NONCE_LEN);
         let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| unopened())?;
-        let mut sealed = sealed.to_vec();
+        // Opened in place, so the token in clear is in this buffer alone,
+        // wiped when dropped.
+        let mut sealed = Zeroizing::new(sealed.to_vec());
         let open = self
             .inner
             .key
-            .open_in_place(nonce, Aad::from(Self::aad(&file)), &mut sealed)
+            .open_in_place(nonce, Aad::from(Self::aad(&file)), &mut sealed[..])
             .map_err(|_| unopened())?;
         if open.len() < 8 {
             return Err(unopened());
         }
         let (until, token) = open.split_at(8);
         let until = i64::from_be_bytes(until.try_into().map_err(|_| unopened())?);
-        let token = String::from_utf8(token.to_vec()).map_err(|_| unopened())?;
+        let token = std::str::from_utf8(token).map_err(|_| unopened())?;
         Ok(Some(Token::new(Secret::new(token), At::new(until))))
     }
 

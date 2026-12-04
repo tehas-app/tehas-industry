@@ -8,8 +8,12 @@
 //! recording keeps none of them. The user code is shown to a person on a
 //! terminal, so one with anything but letters, digits and hyphens is no
 //! code: a terminal would act on it.
+//!
+//! Each request's body and each answer's bytes that held a secret are wiped
+//! before their memory is freed: the body by the wire's `Ask`, the answer
+//! here, where it is held alone.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tehas_ports::{
     Account, At, Holder, HolderId, Outcome, Refusal, Secret, Token, Unread, WebLink,
 };
@@ -20,7 +24,8 @@ use super::super::pools::Asked;
 use super::super::site::Handle;
 use super::super::wire::Ask;
 use super::{User, account_of};
-use crate::Method;
+use crate::{Bytes, Method};
+use zeroize::Zeroize;
 
 /// The device flow's grant type.
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -31,6 +36,56 @@ const LEAST_EVERY: u32 = 5;
 /// How much longer a poll waits after GitHub says it polled too often,
 /// when GitHub names no new interval.
 const SLOWER: u32 = 5;
+
+/// A device flow's start: the client's id alone.
+#[derive(Serialize)]
+struct Start<'a> {
+    client_id: &'a str,
+}
+
+/// A poll of a device flow: no client secret.
+#[derive(Serialize)]
+struct Poll<'a> {
+    client_id: &'a str,
+    device_code: &'a str,
+    grant_type: &'a str,
+}
+
+/// A user token's refresh, with the client's secret.
+#[derive(Serialize)]
+struct Refresh<'a> {
+    client_id: &'a str,
+    client_secret: &'a str,
+    grant_type: &'a str,
+    refresh_token: &'a str,
+}
+
+/// An answer's bytes, wiped when dropped if nothing else holds them: they
+/// may hold a device code or a pair of tokens.
+struct Wiped(Bytes);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        if let Ok(mut bytes) = std::mem::take(&mut self.0).try_into_mut() {
+            bytes.as_mut().zeroize();
+        }
+    }
+}
+
+/// The JSON text of a body whose fields come to about `size` bytes, written
+/// into room made for it first, so no copy of a secret is left behind by a
+/// buffer that grew.
+fn text_of(body: &impl Serialize, size: usize) -> Result<String, Outcome> {
+    let mut out = Vec::with_capacity(size.saturating_mul(2).saturating_add(256));
+    if serde_json::to_writer(&mut out, body).is_err() {
+        out.zeroize();
+        return Err(malformed());
+    }
+    String::from_utf8(out).map_err(|e| {
+        e.into_bytes().zeroize();
+        malformed()
+    })
+}
 
 /// What GitHub answers a device flow's start.
 #[derive(Deserialize)]
@@ -111,10 +166,17 @@ impl Handle {
             ),
         );
         ask.accept = Some("application/json");
-        ask.body = Some(serde_json::json!({ "client_id": client.id }).to_string());
+        ask.body = Some(text_of(
+            &Start {
+                client_id: &client.id,
+            },
+            client.id.len(),
+        )?);
         let answer = self.exchange(Asked::Write, ask, &holder())?;
-        outcome::of(&answer, Asked::Write, net::now())?;
-        let started: Started = serde_json::from_slice(&answer.body).map_err(|_| malformed())?;
+        let read = outcome::of(&answer, Asked::Write, net::now());
+        let body = Wiped(answer.body);
+        read?;
+        let started: Started = serde_json::from_slice(&body.0).map_err(|_| malformed())?;
         if let Some(device) = &started.device_code {
             self.shared.wire.secret(device);
         }
@@ -142,7 +204,9 @@ impl Handle {
         })
     }
 
-    /// One poll of a started flow.
+    /// One poll of a started flow. While the person has not answered, the
+    /// wait is the flow's interval as it stands, and GitHub's `slow_down`
+    /// lengthens it for the rest of the flow: the caller keeps it.
     pub(crate) fn device_poll(
         &mut self,
         client: &DeviceClient,
@@ -150,22 +214,30 @@ impl Handle {
     ) -> Result<Answered, Outcome> {
         self.within()?;
         self.shared.wire.secret(code.device.expose());
-        let body = serde_json::json!({
-            "client_id": client.id,
-            "device_code": code.device.expose(),
-            "grant_type": DEVICE_GRANT,
-        });
-        let granted = self.grant(client, body.to_string())?;
+        let body = text_of(
+            &Poll {
+                client_id: &client.id,
+                device_code: code.device.expose(),
+                grant_type: DEVICE_GRANT,
+            },
+            client.id.len() + code.device.expose().len(),
+        )?;
+        let granted = self.grant(client, body)?;
         match granted.error.as_deref() {
             None => self.pair(granted),
-            Some("authorization_pending") => Ok(Answered::Waiting(code.every)),
+            Some("authorization_pending") => Ok(Answered::Waiting(code.every.max(LEAST_EVERY))),
+            // GitHub's docs: five seconds are added to the least interval,
+            // and it holds from then on. One GitHub names is taken, never
+            // below the flow's own.
             Some("slow_down") => Ok(Answered::Waiting(
                 granted
                     .interval
                     .unwrap_or(code.every.saturating_add(SLOWER))
+                    .max(code.every)
                     .max(LEAST_EVERY),
             )),
-            Some("expired_token") => Ok(Answered::Expired),
+            // GitHub's docs name it both ways.
+            Some("expired_token" | "token_expired") => Ok(Answered::Expired),
             Some("access_denied") => Ok(Answered::Denied),
             Some("device_flow_disabled") => Err(Outcome::Refused(Refusal::Unsupported)),
             Some(_) => Err(Outcome::Refused(Refusal::Invalid)),
@@ -182,13 +254,16 @@ impl Handle {
         self.within()?;
         self.shared.wire.secret(client.secret.expose());
         self.shared.wire.secret(refresh.expose());
-        let body = serde_json::json!({
-            "client_id": client.id,
-            "client_secret": client.secret.expose(),
-            "grant_type": "refresh_token",
-            "refresh_token": refresh.expose(),
-        });
-        let granted = self.grant(client, body.to_string())?;
+        let body = text_of(
+            &Refresh {
+                client_id: &client.id,
+                client_secret: client.secret.expose(),
+                grant_type: "refresh_token",
+                refresh_token: refresh.expose(),
+            },
+            client.id.len() + client.secret.expose().len() + refresh.expose().len(),
+        )?;
+        let granted = self.grant(client, body)?;
         match granted.error.as_deref() {
             None => self.pair(granted),
             Some("bad_refresh_token") => Ok(Answered::Gone),
@@ -208,8 +283,10 @@ impl Handle {
         ask.accept = Some("application/json");
         ask.body = Some(body);
         let answer = self.exchange(Asked::Write, ask, &holder())?;
-        outcome::of(&answer, Asked::Write, net::now())?;
-        let granted: Granted = serde_json::from_slice(&answer.body).map_err(|_| malformed())?;
+        let read = outcome::of(&answer, Asked::Write, net::now());
+        let body = Wiped(answer.body);
+        read?;
+        let granted: Granted = serde_json::from_slice(&body.0).map_err(|_| malformed())?;
         for token in [&granted.access_token, &granted.refresh_token]
             .into_iter()
             .flatten()

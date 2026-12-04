@@ -147,10 +147,11 @@ async fn a_poll_before_the_person_answers_waits_and_keeps_nothing() {
         ("pending", "waiting 5"),
         ("slow", "waiting 10"),
         ("expired", "expired"),
+        ("token-expired", "expired"),
         ("denied", "denied"),
     ];
     for (device, want) in cases {
-        let got = t.poll(&me, &code(device)).await.expect(device);
+        let got = t.poll(&me, &mut code(device)).await.expect(device);
         assert_eq!(said(&got), want, "{device}");
     }
     assert!(bytes_under(&dir).is_empty(), "nothing kept");
@@ -161,13 +162,37 @@ async fn a_poll_before_the_person_answers_waits_and_keeps_nothing() {
     }
 }
 
+/// GitHub's `slow_down` adds five seconds to the least interval for the
+/// rest of the flow: a poll after it that is still pending waits as long,
+/// and the next `slow_down` adds five more. GitHub's answer here names no
+/// interval, so the wait is the flow's own.
+#[tokio::test]
+async fn a_slow_down_keeps_the_longer_interval_for_the_rest_of_the_flow() {
+    let fake = fake::start(fake::Script::default());
+    let dir = TestDir::new("person-tokens");
+    let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
+    let me = login(fake::LOGIN);
+    let mut flow = code("steady");
+    let mut waits = Vec::new();
+    for _ in 0..4 {
+        let got = t.poll(&me, &mut flow).await.expect("a poll");
+        let Polled::Waiting { every } = got else {
+            panic!("not waiting: {got:?}");
+        };
+        waits.push(every);
+    }
+    assert_eq!(waits, [5, 10, 10, 15]);
+    assert_eq!(flow.every, 15, "the flow keeps its interval");
+    assert!(bytes_under(&dir).is_empty(), "nothing kept");
+}
+
 #[tokio::test]
 async fn a_granted_poll_gives_the_access_token_and_keeps_the_refresh_token_sealed() {
     let fake = fake::start(fake::Script::default());
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     let got = t
-        .poll(&login(fake::LOGIN), &code(fake::DEVICE_CODE))
+        .poll(&login(fake::LOGIN), &mut code(fake::DEVICE_CODE))
         .await
         .expect("a granted poll");
     let Polled::Granted(token) = got else {
@@ -209,19 +234,22 @@ async fn a_grant_of_another_account_than_the_login_is_not_them() {
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     let got = t
-        .poll(&login("another-person"), &code(fake::DEVICE_CODE))
+        .poll(&login("another-person"), &mut code(fake::DEVICE_CODE))
         .await
         .unwrap();
     assert_eq!(said(&got), "not them");
-    let got = t.poll(&login(fake::LOGIN), &code("other")).await.unwrap();
+    let got = t
+        .poll(&login(fake::LOGIN), &mut code("other"))
+        .await
+        .unwrap();
     assert_eq!(said(&got), "not them");
     // An App's account of the same name is no person.
-    let got = t.poll(&login(fake::LOGIN), &code("bot")).await.unwrap();
+    let got = t.poll(&login(fake::LOGIN), &mut code("bot")).await.unwrap();
     assert_eq!(said(&got), "not them");
     assert!(bytes_under(&dir).is_empty(), "nothing kept");
 
     let got = t
-        .poll(&login("Signed-In-Person"), &code(fake::DEVICE_CODE))
+        .poll(&login("Signed-In-Person"), &mut code(fake::DEVICE_CODE))
         .await
         .unwrap();
     assert!(matches!(got, Polled::Granted(_)), "{got:?}");
@@ -235,7 +263,7 @@ async fn a_token_that_never_expires_is_refused() {
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     let got = t
-        .poll(&login(fake::LOGIN), &code("forever"))
+        .poll(&login(fake::LOGIN), &mut code("forever"))
         .await
         .map(|p| said(&p));
     assert_eq!(
@@ -252,7 +280,7 @@ async fn text_that_is_no_login_asks_nothing_and_touches_no_file() {
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     for text in ["../escape", "", "a/b", "-lead", "ǅ"] {
-        let got = t.poll(&login(text), &code(fake::DEVICE_CODE)).await;
+        let got = t.poll(&login(text), &mut code(fake::DEVICE_CODE)).await;
         assert!(matches!(got, Err(TokenFault::Kept(_))), "{text}: {got:?}");
         let got = t.fresh(&login(text)).await;
         assert!(matches!(got, Err(TokenFault::Kept(_))), "{text}: {got:?}");
@@ -267,7 +295,7 @@ async fn a_fresh_token_comes_from_the_kept_refresh_token_which_is_rotated() {
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     let me = login(fake::LOGIN);
-    t.poll(&me, &code(fake::DEVICE_CODE)).await.unwrap();
+    t.poll(&me, &mut code(fake::DEVICE_CODE)).await.unwrap();
     let before = sent(&fake);
     let got = fresh_secret(t.fresh(&me).await);
     assert_eq!(got, Ok(fake::USER_TOKEN.to_owned()));
@@ -449,6 +477,8 @@ fn the_tokens_show_no_secret() {
 fn an_access_token_is_due_for_renewal_once_less_than_the_margin_is_left() {
     let now = At::new(1_000_000);
     let at = |left: i64| Token::new(Secret::new("t"), At::new(1_000_000 + left));
+    // Ten minutes, as the factory's own tokens are kept fresh.
+    assert_eq!(RENEW_LEFT, 600);
     let margin = i64::from(RENEW_LEFT);
     assert!(!due(&at(margin + 1), now));
     assert!(due(&at(margin), now));
@@ -476,7 +506,7 @@ async fn a_recording_of_the_flow_holds_no_credential() {
     let t = PersonTokens::over(site, client(&fake, "client-id", "client-secret"), kept);
     let me = login(fake::LOGIN);
     t.start().await.expect("started");
-    t.poll(&me, &code(fake::DEVICE_CODE))
+    t.poll(&me, &mut code(fake::DEVICE_CODE))
         .await
         .expect("granted");
     fresh_secret(t.fresh(&me).await).expect("fresh");

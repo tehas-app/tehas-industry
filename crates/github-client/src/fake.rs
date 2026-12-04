@@ -753,7 +753,10 @@ fn respond(
             // `slow` not yet and too often, `expired` too late, `denied`
             // no, `forever` yes on an App whose user tokens never expire,
             // `other` yes as another account, `bot` yes as an App's account of
-            // the same name; [`DEVICE_CODE`] yes.
+            // the same name; [`DEVICE_CODE`] yes. `token-expired` is too
+            // late in the other name GitHub's docs give it. `steady` is not
+            // yet at each odd poll and too often at each even one, its
+            // `slow_down` naming no interval.
             Some(DEVICE_GRANT) if *client != json!("client-id") || !secret.is_null() => {
                 reply(200, json!({"error": "incorrect_client_credentials"}))
             }
@@ -761,6 +764,21 @@ fn respond(
                 Some("pending") => reply(200, json!({"error": "authorization_pending"})),
                 Some("slow") => reply(200, json!({"error": "slow_down", "interval": 10})),
                 Some("expired") => reply(200, json!({"error": "expired_token"})),
+                Some("token-expired") => reply(200, json!({"error": "token_expired"})),
+                Some("steady") => {
+                    let polls = record
+                        .lock()
+                        .unwrap()
+                        .calls
+                        .iter()
+                        .filter(|(_, _, _, b)| b["device_code"] == json!("steady"))
+                        .count();
+                    if polls % 2 == 0 {
+                        reply(200, json!({"error": "slow_down"}))
+                    } else {
+                        reply(200, json!({"error": "authorization_pending"}))
+                    }
+                }
                 Some("denied") => reply(200, json!({"error": "access_denied"})),
                 Some("forever") => reply(
                     200,
@@ -1659,7 +1677,6 @@ fn with_links(mut page: Value) -> Value {
     page
 }
 
-/// True when the bearer is the fake's user token, the one the sign-in hands out.
 /// A token that expires and its refresh token, as an App that expires its
 /// user tokens grants them; `access` is the access token.
 fn expiring(access: &str, refresh: &str) -> Response<Full<Bytes>> {
@@ -1676,6 +1693,7 @@ fn expiring(access: &str, refresh: &str) -> Response<Full<Bytes>> {
     )
 }
 
+/// True when the bearer is the fake's user token, the one the sign-in hands out.
 fn as_user(auth: &str) -> bool {
     auth == format!("Bearer {USER_TOKEN}")
 }

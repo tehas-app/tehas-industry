@@ -40,9 +40,10 @@ use super::site::{GitHub, Options};
 use tehas_ports::PersonKey;
 
 /// An access token is renewed once it has this many seconds or fewer
-/// left: half an hour, room for a refresh GitHub answers late and for a
-/// push under way when it is handed over.
-pub const RENEW_LEFT: u32 = 1800;
+/// left: ten minutes, as the factory keeps its own tokens fresh, room for
+/// a refresh GitHub answers late and for a push under way when it is
+/// handed over.
+pub const RENEW_LEFT: u32 = 600;
 
 /// Whether `access` is to be renewed at `now`: it has [`RENEW_LEFT`]
 /// seconds or fewer left.
@@ -81,7 +82,9 @@ pub struct DeviceCode {
     pub link: WebLink,
     /// When the flow stops taking an answer.
     pub until: At,
-    /// The least seconds between two polls.
+    /// The least seconds between two polls. GitHub's `slow_down` adds to
+    /// it for the rest of the flow, and [`PersonTokens::poll`] keeps the
+    /// longer wait here.
     pub every: u32,
     /// The flow's own code, which polls send: a secret.
     pub(crate) device: Secret,
@@ -200,10 +203,12 @@ impl PersonTokens {
     }
 
     /// One poll of `code`, for the person `login` names. A grant is
-    /// checked to be of that login, and its refresh token kept.
-    pub async fn poll(&self, login: &Login, code: &DeviceCode) -> Result<Polled, TokenFault> {
+    /// checked to be of that login, and its refresh token kept. While the
+    /// person has not answered, `code.every` is the wait before the next
+    /// poll, longer from GitHub's first `slow_down` on.
+    pub async fn poll(&self, login: &Login, code: &mut DeviceCode) -> Result<Polled, TokenFault> {
         self.kept.file_of(login).map_err(TokenFault::Kept)?;
-        let (client, code, kept, one, who) = (
+        let (client, flow, kept, one, who) = (
             self.client.clone(),
             code.clone(),
             self.kept.clone(),
@@ -214,7 +219,7 @@ impl PersonTokens {
             let _one = lock(&one);
             let answered = pass
                 .handle(&Actor::Anonymous)?
-                .device_poll(&client, &code)?;
+                .device_poll(&client, &flow)?;
             Ok(match answered {
                 Answered::Pair {
                     account,
@@ -230,7 +235,11 @@ impl PersonTokens {
             })
         })
         .await;
-        got.map_err(TokenFault::GitHub)?.map_err(TokenFault::Kept)
+        let polled = got.map_err(TokenFault::GitHub)?.map_err(TokenFault::Kept)?;
+        if let Polled::Waiting { every } = polled {
+            code.every = every;
+        }
+        Ok(polled)
     }
 
     /// A new access token for the person `login` names, from the refresh
