@@ -2115,7 +2115,7 @@ fake GitHub behind the `fake` feature. What changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text: `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
+| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text, whose items 2.1 names through `github_client::ports` with the module private (#1985): `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
 | `testing::fake_github` | Rust API | The crates' tests, and the end-to-end tests. It is `github_client::fake`, the adapter's own, with the same names and behaviour, built for a crate whose dev-dependency on github-client turns on its `fake` feature |
 | The App's 1.x client | Rust API | The crates' code. `github_client::Client` went with nothing calling it, and with it the modules `cache`, `download`, `releases` and `repo`, all of `meter` but GitHub's rate limit headers, which are now the crate's own (`meter` is a crate-private module), `usage`, `refusal`, `WriteFailure`, `parse`, `REST_PAGES_MAX`, `app::token_request` and the hyper types the root re-exported. `Http`, `Answer`, `Failure`, `exchange_blocking`, `blocking`, `encoded`, `limit::said`, `limit::Said`, `limit::SPENT`, `ports::operator_site` and `ports::GH_BOUND` are the crate's own |
 
@@ -2123,7 +2123,7 @@ No public name of the surface changes. The deleted names are in
 `retired.names`; the moved ones that keep their names are not. No
 `factory-api` item changes. Of the items the end-to-end tests import,
 `github_client::legacy::{read, mark_of}` are `github_client::ports::text::{read,
-mark_of}`, and `testing::fake_github` is `github_client::fake`, which
+mark_of}`, `github_client::ports::{read, mark_of}` from 2.1, and `testing::fake_github` is `github_client::fake`, which
 needs the `fake` feature of their github-client dependency.
 
 ### An outage the workshop's loops meet again is said once

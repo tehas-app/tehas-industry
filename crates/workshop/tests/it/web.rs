@@ -1852,7 +1852,7 @@ fn milestones_world(
     }
     world.clone().ticket(40, |t| {
         t.title("An epic")
-            .mark(github_client::ports::text::mark_of(queue::ticket::EPIC))
+            .mark(github_client::ports::mark_of(queue::ticket::EPIC))
             .part(key(41))
             .part(key(42))
     });

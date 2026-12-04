@@ -15,7 +15,7 @@ use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use github_client::ports::text;
+use github_client::ports;
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, World};
 use tehas_ports::{
@@ -188,7 +188,7 @@ fn at(v: &Value) -> Option<At> {
 /// first line, the millwright's decision and the factory's question.
 pub fn read_markers(body: &str) -> (Vec<Marker>, String) {
     let hold = MarkName::new(queue::ticket::HOLD).unwrap();
-    let (mut markers, rest) = text::read(body, &[&hold]);
+    let (mut markers, rest) = ports::read(body, &[&hold]);
     // The blocked markers are the queue's, read from the queue's copy.
     markers.retain(|m| matches!(m, Marker::Project { .. }));
     let mut kept = Vec::new();
@@ -306,8 +306,10 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
         .filter_map(|e| {
             let by = e["actor"]["login"].as_str().map(str::to_owned);
             let what = match e["__typename"].as_str()? {
-                "LabeledEvent" => Happened::Marked(text::mark_of(e["label"]["name"].as_str()?)),
-                "UnlabeledEvent" => Happened::Unmarked(text::mark_of(e["label"]["name"].as_str()?)),
+                "LabeledEvent" => Happened::Marked(ports::mark_of(e["label"]["name"].as_str()?)),
+                "UnlabeledEvent" => {
+                    Happened::Unmarked(ports::mark_of(e["label"]["name"].as_str()?))
+                }
                 "ClosedEvent" => Happened::Closed {
                     reason: CloseReason::Done,
                     closer: None,
@@ -336,7 +338,7 @@ pub fn put(world: &World, v: &Value) -> Vec<(CommentId, String)> {
             t = t.author(a);
         }
         for l in &labels {
-            t = t.mark(text::mark_of(l));
+            t = t.mark(ports::mark_of(l));
         }
         if let Some(m) = &milestone {
             t = t.target(m);
@@ -411,7 +413,7 @@ pub fn set_labels(world: &World, n: u64, labels: &[String]) {
             Vec::new()
         }
     };
-    let want: Vec<Mark> = labels.iter().map(|l| text::mark_of(l)).collect();
+    let want: Vec<Mark> = labels.iter().map(|l| ports::mark_of(l)).collect();
     let mut w = site
         .ticket_writes(&Actor::Ours(Scope::Full), caller)
         .unwrap();

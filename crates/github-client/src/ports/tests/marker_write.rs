@@ -67,7 +67,7 @@ fn millwright_word() -> &'static str {
 fn a_hold_is_written_byte_for_byte_as_one_zero_wrote_it() {
     for waited in [&[][..], &[4, 5][..]] {
         let (text, marker) = queue::ticket::hold("alice", "waits for the review", waited);
-        let want = crate::ports::text::write(&text, std::slice::from_ref(&marker)).unwrap();
+        let want = crate::ports::write(&text, std::slice::from_ref(&marker)).unwrap();
         let got = write(&text, std::slice::from_ref(&marker), Some(no(7))).unwrap();
         assert_eq!(got, want);
         assert_eq!(read(&got, Some(no(7))).markers, [marker]);

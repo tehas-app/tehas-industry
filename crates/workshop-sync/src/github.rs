@@ -20,8 +20,7 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use github_client::app::epoch_of;
-use github_client::ports::text;
-use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
+use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of, mark_of};
 pub use github_client::{agent_scope, split_repo};
 use queue::Mark as PullMark;
 use queue::ticket::{self, Hold, Said};
@@ -302,7 +301,7 @@ fn is_open(item: &WorkItem) -> bool {
 fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
     marks
         .iter()
-        .map(text::label_of)
+        .map(label_of)
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -313,7 +312,7 @@ pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    item.ticket.digest.marks.contains(&text::mark_of(label))
+    item.ticket.digest.marks.contains(&mark_of(label))
 }
 
 /// How many events of `kind` a ticket's history holds.
@@ -651,7 +650,7 @@ pub fn has_sub_issues(item: &WorkItem) -> bool {
 /// [`queue::to_label`]. A history either of whose windows may be cut
 /// is not whole.
 pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
-    let epic = text::mark_of(EPIC);
+    let epic = mark_of(EPIC);
     let events = item
         .ticket
         .history
@@ -761,7 +760,7 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let refreshing = text::mark_of(REFRESHING);
+            let refreshing = mark_of(REFRESHING);
             let pr = i
                 .changes
                 .items
@@ -887,7 +886,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
-            let label = text::label_of(mark);
+            let label = label_of(mark);
             if label.is_empty() {
                 return None;
             }
@@ -1447,7 +1446,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     let all = numbers.clone();
     let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
-        let epic = text::mark_of(EPIC);
+        let epic = mark_of(EPIC);
         // The one mark this pass writes is made sure of first (Decided
         // 127), never the project's whole set; a mark that cannot be made
         // sure of is still put on, and its own answer says what failed.

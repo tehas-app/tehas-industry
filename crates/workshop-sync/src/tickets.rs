@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use github_client::ports::text;
+use github_client::ports::mark_of;
 use queue::ticket::{self, Hold, Source, Ticket};
 use tehas_ports::Outcome;
 
@@ -104,7 +104,7 @@ impl Read {
 const HOLD_SLACK: i64 = 60;
 
 fn state(labels: &BTreeSet<String>, waits: &[u64], unnamed: bool, hold: Option<&Hold>) -> Ticket {
-    let marks: Vec<_> = labels.iter().map(|l| text::mark_of(l)).collect();
+    let marks: Vec<_> = labels.iter().map(|l| mark_of(l)).collect();
     ticket::read(&marks, waits, unnamed, hold)
 }
 
@@ -159,7 +159,7 @@ pub fn history(
         .iter()
         .enumerate()
         .map(|(i, e)| {
-            let source = ticket::source_of(&text::mark_of(&e.label), e.actor.as_ref());
+            let source = ticket::source_of(&mark_of(&e.label), e.actor.as_ref());
             let by = match &source {
                 Source::Person(p) => Some(p.as_str()),
                 _ => None,

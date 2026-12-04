@@ -49,7 +49,7 @@ fn key(login: &str) -> String {
 }
 
 fn mark(label: &str) -> tehas_ports::Mark {
-    github_client::ports::text::mark_of(label)
+    github_client::ports::mark_of(label)
 }
 
 /// Issue #7 as `ticket` makes it from one filed by `author`, its title
@@ -990,7 +990,7 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     // A pull request that names it, or is connected to it.
     let mut named = read_issue(&[], &[]);
     named.ticket.mentioned_by.push(Ref::Here(change(9)));
-    let running = github_client::ports::text::mark_of("tehas:running");
+    let running = github_client::ports::mark_of("tehas:running");
     let ran = read_issue(&[], &[Happened::Marked(running)]);
     for issue in [linked, named, ran] {
         assert_eq!(

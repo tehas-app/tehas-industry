@@ -997,6 +997,41 @@ factory's files itself.
 **`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.** Run
 `tehas update --pending` as the factory's user, then `create` again.
 
+**A factory gave back a slot, and another factory waits a turn or more
+for it.** A slot a factory gives back is given in the same turn when the
+factory takes the lower limit and had nothing waiting. Otherwise the log
+says `<name>: limit held at N:` and why, and the wait keeps the pool under
+its ceiling:
+
+- `<other>'s reduction not yet shown`: `<other>` took a lower limit
+  while it had issues waiting, so it may have started one on its old
+  limit before the new one landed. The slot is given in the next turn,
+  once its status shows the new limit and what it runs.
+- `<other>'s reduction not confirmed` or `<other>'s limit not yet
+  expired`: `<other>` still shows a higher limit. The slot is given in
+  the first turn its status shows a lower one, or once that limit
+  expires.
+- `<other>'s status not read`: the loop cannot see `<other>`, so it
+  counts it at the highest limit it sent it whose send returned in the
+  last two minutes (the `--for` and one loop period), or what it last
+  ran. The slot is given
+  once `<other>` is read again or those limits are older.
+- `<other>'s status not read since the loop started`: for two minutes
+  after the loop starts, no factory in a pool is given more while a
+  factory of that pool cannot be read.
+
+When you lower a pool's ceiling and a factory's lower limit does not
+arrive (`limit not set` in the log), another factory whose limit was sent
+less than a minute ago keeps it, and the pool can run over the new ceiling
+for up to a minute (#2213). Limits sent after that are cut to what the
+factories run until the failed one is taken or expires.
+
+The loop counts limits on the host's clock, which its factories share. A
+step of the clock between turns moves both, so it changes nothing. A
+forward step of more than 30 seconds inside one turn can free a slot early,
+and the pool can run over its ceiling until that limit expires, at most 90
+seconds (#2225).
+
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every
 call of the pool. Set the key right with `industry secrets set`.
