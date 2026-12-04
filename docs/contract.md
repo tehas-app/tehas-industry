@@ -625,6 +625,13 @@ generator's `NOT_PUBLIC` as building.
   may change or move them. `kind` takes `incus` only today: another kind
   is refused, so a new one is an addition. When machine setup moves, its
   names join tehas-infra's contract, not this list.
+- The sandbox, a person's own session on a factory's line (epic #1843):
+  `[sandbox]` (`idle`) in industry.toml and `[sandbox]` (`enabled`) in
+  factory.toml. The settings check reads and checks them, and nothing
+  else reads them yet: they stay building until the release that lets a
+  person in, and may change until then. The factory name `sandbox`, the
+  front door's `sandbox.<domain>`, is refused whether or not `[sandbox]`
+  is there, as `wizard` and `obeya` are.
 
 ## Reserved for a later 2.x release
 

@@ -2,10 +2,11 @@
 //! problem, and every problem is listed.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use decision::Priority;
 use settings::view::annex;
-use settings::view::{Fleet, Memory, Obeya, ObeyaSection, Workshop, model_key_env};
+use settings::view::{Fleet, Memory, Obeya, ObeyaSection, Sandbox, Workshop, model_key_env};
 use settings::{
     Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
 };
@@ -3546,6 +3547,7 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
         "gateway",
         "wizard",
         "obeya",
+        "sandbox",
         "millwright",
         "mcp-caller",
     ] {
@@ -6831,4 +6833,133 @@ fn a_bad_annex_release_is_refused() {
         ),
         "annex \"obeya\" release key \"obeya.pub\" is not a file in the settings repository",
     );
+}
+
+// --- The sandbox's settings: [sandbox] (#1844, epic #1843) ------------------
+
+/// `industry.toml` with `[sandbox]` holding `body`.
+fn with_sandbox(repo: &Repo, body: &str) {
+    repo.write("industry.toml", &format!("{INDUSTRY}\n[sandbox]\n{body}\n"));
+}
+
+/// `factory.toml` of `name` with its own `[sandbox]` holding `body`.
+fn factory_sandbox(repo: &Repo, name: &str, body: &str) {
+    repo.write(
+        &format!("factories/{name}/factory.toml"),
+        &format!("{FACTORY}\n[sandbox]\n{body}\n"),
+    );
+}
+
+#[test]
+fn without_its_section_no_factory_has_a_sandbox() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert_eq!(Sandbox::of(&s), None);
+    assert!(!s.sandbox("acme-web"));
+}
+
+#[test]
+fn the_section_opens_a_sandbox_on_every_factory_with_eight_idle_hours() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_sandbox(&repo, "");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        Sandbox::of(&s),
+        Some(Sandbox {
+            idle: Duration::from_secs(8 * 3600),
+            factories: vec!["acme-api".to_owned(), "acme-web".to_owned()],
+        }),
+        "every factory, and the spec's eight hours when idle is not written"
+    );
+    assert!(s.sandbox("acme-web"));
+    assert!(
+        !s.sandbox("no-such-factory"),
+        "only a factory of factories/"
+    );
+
+    with_sandbox(&repo, "idle = \"90m\"");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        Sandbox::of(&s).map(|b| b.idle),
+        Some(Duration::from_secs(90 * 60))
+    );
+}
+
+#[test]
+fn a_factory_may_turn_its_sandbox_off() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_sandbox(&repo, "idle = \"8h\"");
+    factory_sandbox(&repo, "acme-web", "enabled = false");
+    factory_sandbox(&repo, "acme-api", "enabled = true");
+    let s = repo.load().unwrap();
+    assert!(!s.sandbox("acme-web"), "its own false wins");
+    assert!(s.sandbox("acme-api"), "true is the default written out");
+    assert_eq!(
+        Sandbox::of(&s).map(|b| b.factories),
+        Some(vec!["acme-api".to_owned()])
+    );
+}
+
+#[test]
+fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
+    // Off where nothing is on says nothing wrong; on where industry has
+    // no [sandbox] is a sandbox no one runs, refused as the wizard's is.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    factory_sandbox(&repo, "acme-web", "enabled = false");
+    let s = repo.load().unwrap();
+    assert!(!s.sandbox("acme-web"));
+    factory_sandbox(&repo, "acme-web", "enabled = true");
+    refused(
+        &repo,
+        "factories/acme-web: sandbox is on for acme-web, and industry.toml has no [sandbox]",
+    );
+}
+
+#[test]
+fn a_malformed_sandbox_idle_is_refused() {
+    for idle in ["off", "8 hours", "30s", "31d", "h", "-5m", "", "8H"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, &format!("idle = {idle:?}"));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: sandbox idle {idle:?} is not a span such as \"8h\" or \"90m\" (1m to 30d)"
+            ),
+        );
+    }
+    for (body, at) in [
+        ("idle = 8", "industry.toml"),
+        ("ttl = \"8h\"", "industry.toml"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, body);
+        refused(&repo, at);
+    }
+    // A factory turns it on or off, nothing more: its idle is industry's.
+    for body in ["idle = \"1h\"", "enabled = \"no\""] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, "");
+        factory_sandbox(&repo, "acme-web", body);
+        refused(&repo, "factories/acme-web/factory.toml");
+    }
+}
+
+#[test]
+fn no_factory_may_take_the_front_doors_name() {
+    // The front door is sandbox.<domain>; reserved whether or not
+    // [sandbox] is there, so turning it on never meets such a factory.
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("sandbox");
+    refused(
+        &repo,
+        "factories/sandbox: sandbox.<domain> is industry's own name; pick another project name",
+    );
+    assert_eq!(settings::SANDBOX_NAME, "sandbox");
 }

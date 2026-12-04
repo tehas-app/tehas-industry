@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 38] = [
+pub const NOT_PUBLIC: [(&str, Why); 42] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -129,6 +129,13 @@ pub const NOT_PUBLIC: [(&str, Why); 38] = [
     ("value industry.toml [backend] *", Why::Building),
     ("section factory.toml [machine]", Why::Building),
     ("setting factory.toml [machine] *", Why::Building),
+    // The sandbox, a person's own session on a factory's line (epic
+    // #1843): its settings come first, and nothing reads them until the
+    // front door ships (docs/contract.md, "What is building").
+    ("section industry.toml [sandbox]", Why::Building),
+    ("setting industry.toml [sandbox] *", Why::Building),
+    ("section factory.toml [sandbox]", Why::Building),
+    ("setting factory.toml [sandbox] *", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
