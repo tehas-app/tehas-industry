@@ -600,10 +600,12 @@ fn a_written_back_file_keeps_its_owner_and_group() {
     let (dir, _scratch, rewrite) = copied_with_a_change();
     let env = dir.join("factories/acme-web/instance.env");
     let before = std::fs::metadata(&env).unwrap();
-    let Some(group) = another_group(before.gid()) else {
-        eprintln!("this process has no other group to give the file; the group is not tried");
-        return;
-    };
+    // A process with no second group cannot show the group kept: the test
+    // fails then, rather than pass having shown nothing.
+    let group = another_group(before.gid()).expect(
+        "this test needs the user running it in a second group, to give the file a group \
+         a file made anew would not have",
+    );
     // The rewrite read the file's inode, so its group is changed in place.
     std::os::unix::fs::chown(&env, None, Some(group)).unwrap();
     rewrite.write_in(&dir).unwrap();
