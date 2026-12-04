@@ -42,7 +42,9 @@ pub use assets::{
     THEME_INDUSTRY_CSS, TICKET_CSS, TICKET_JS,
 };
 pub use attach::{Format, Images, Ocr, See, VISION_WAIT, Vision, format_of, read_document};
-pub use config::{FactoryConfig, factory_config, loopback, reserved, secret, sender_keys};
+pub use config::{
+    FactoryConfig, ObeyaBoot, factory_config, loopback, obeya_boot, reserved, secret, sender_keys,
+};
 pub use console::{CHUNK, Consoles, clean};
 pub use issues_kept::IssuesKept;
 pub use liveness_panel::panel;

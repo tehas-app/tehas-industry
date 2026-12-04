@@ -1111,9 +1111,10 @@ async fn obeya_boot_door(
 
 #[tokio::test]
 async fn the_boot_gives_the_door_the_new_key_when_both_are_read() {
-    // #2261 R9: with both variables present the door opens on the new one
-    // alone; the 2.0 file keeps the out-bound asks. Flipping the door's
-    // order breaks the first answer and the second.
+    // #2261 R9, #2263: with both variables present the door opens on the
+    // new one alone, and 2.0's is read nowhere. The workshop's own asks of
+    // Obeya send the new one too:
+    // host_bridge::the_workshops_asks_of_obeya_send_the_annex_key_when_the_2_0_key_is_there_too.
     let answers = obeya_boot_door(
         Some("annex-new-key"),
         Some("legacy-old-key"),
@@ -1166,10 +1167,11 @@ async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
 
 #[tokio::test]
 async fn obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut() {
-    // design 2335 T5: a host that took Obeya out (no [annex.obeya]) and
-    // still holds 2.0's key file, as the guide leaves it until its last
-    // step. The workshop boots, the annex door refuses that key in the
-    // annex key header, and nothing it says names the old file.
+    // Obeya out and the old key left: a host that took Obeya out (no
+    // [annex.obeya]) and still holds 2.0's key file, as the guide leaves
+    // it until its last step. The workshop boots, the annex door refuses
+    // that key in the annex key header, and nothing it says names the old
+    // file.
     let gh = fake::start(fake::Script::default());
     let s = setup("http://127.0.0.1:9/mcp");
     s.fakes();
