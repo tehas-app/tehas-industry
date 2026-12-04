@@ -275,12 +275,12 @@ pub(crate) fn when(at: i64, now: i64) -> String {
 }
 
 /// Where the pages link a factory's ticket. With the landing site's origin,
-/// the ticket page (spec `docs/specs/2026-11-05-ticket-state.md`, "The
-/// ticket page") on the factory's own site, `<factory origin>/host/ticket/<n>`
-/// (spec `docs/specs/2026-11-08-host-bridge.md`), which links on to GitHub.
-/// Without one, as when no sign-in is set up, the issue on GitHub. Only a
-/// factory with a repository in `repos` is in `[workshop]` and so has ticket
-/// pages; any other has no link.
+/// the ticket's page in the shell, `<landing origin>/f/<factory>/t/<n>`
+/// (#2098, spec `docs/specs/2026-12-01-ui-layer.md`), which links on to
+/// GitHub; not the factory site's `/host/ticket/<n>`, which only redirects
+/// there. Without one, as when no sign-in is set up, the issue on GitHub.
+/// Only a factory with a repository in `repos` is in `[workshop]` and so has
+/// ticket pages; any other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
     /// The landing site's origin, as `auth::Sites::site(false)` gives it.
@@ -294,12 +294,10 @@ impl TicketLinks<'_> {
     pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
         let repo = self.repos.get(factory)?;
         match self.landing {
-            Some(landing) => {
-                let origin = settings::is_name(factory).then(|| {
-                    settings::dashboard_origin(landing.trim_end_matches('/'), factory)
-                })??;
-                Some(format!("{origin}/host/ticket/{issue}"))
-            }
+            Some(landing) => settings::is_name(factory).then(|| {
+                let path = crate::web::shell_ticket_path(factory, &issue.to_string());
+                format!("{}{path}", landing.trim_end_matches('/'))
+            }),
             None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
         }
     }
@@ -526,7 +524,9 @@ struct FactoryPage<'a> {
 #[template(path = "milestones.html")]
 struct Milestones<'a> {
     name: &'a str,
-    origin: &'a str,
+    /// Where the factory's tickets open in the shell, without the number;
+    /// empty where they have no page there.
+    tickets: &'a str,
     /// The read-only form the dashboard frames: no presses, and links open
     /// in a new tab.
     frame: bool,
@@ -535,23 +535,25 @@ struct Milestones<'a> {
 
 /// A managed factory's Milestones view. Its script draws it from
 /// `milestones.json`.
-/// `origin` is the factory's own site, where an issue links to its ticket
-/// page under `/host/`; without it an issue links to GitHub.
-pub fn milestones(name: &str, origin: Option<&str>, shell: Option<&Shell>) -> String {
+/// `tickets` is where the factory's tickets open in the shell, the landing
+/// origin and `/f/<factory>/t/` (#2098), which an issue's number ends;
+/// without it an issue links to GitHub.
+pub fn milestones(name: &str, tickets: Option<&str>, shell: Option<&Shell>) -> String {
     render(&Milestones {
         name,
-        origin: origin.unwrap_or(""),
+        tickets: tickets.unwrap_or(""),
         frame: false,
         shell,
     })
 }
 
 /// The read-only Releases view the factory's dashboard frames in its dock.
-/// Its script draws it from `releases.json`.
-pub fn releases(name: &str, origin: Option<&str>, shell: Option<&Shell>) -> String {
+/// Its script draws it from `releases.json`, and links an issue as
+/// [`milestones`] does.
+pub fn releases(name: &str, tickets: Option<&str>, shell: Option<&Shell>) -> String {
     render(&Milestones {
         name,
-        origin: origin.unwrap_or(""),
+        tickets: tickets.unwrap_or(""),
         frame: true,
         shell,
     })

@@ -14,7 +14,7 @@
 </head>
 <body>
 {% include "shell-bar.html" %}
-<main class="landing milestones" data-factory="{{name}}" data-origin="{{origin}}"{% if frame %} data-frame="1"{% endif %}>
+<main class="landing milestones" data-factory="{{name}}" data-tickets="{{tickets}}"{% if frame %} data-frame="1"{% endif %}>
 {% if frame %}<h1 class="factory-name">{{name}} · Releases</h1>
 <p><a href="/factory/{{name}}/milestones" target="_blank" rel="noopener">Open the full view to plan and move work</a></p>
 {% else %}<h1 class="factory-name"><a href="/factory/{{name}}">{{name}}</a> · Milestones</h1>

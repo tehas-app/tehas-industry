@@ -1154,7 +1154,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=2459>"
+  "body": "<html title=acme-web milestones len=2474>"
  },
  {
   "name": "factory milestones.json",
@@ -1200,7 +1200,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web releases len=1876>"
+  "body": "<html title=acme-web releases len=1891>"
  },
  {
   "name": "factory releases.json",
