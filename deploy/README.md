@@ -1963,8 +1963,9 @@ works (v1.1.0-beta.1 kept every line as "-" and found nothing); before you set
 it, put a `vipune` in the container `obeya` and, as the release's notes say:
 
 1. Place the embedding model `BAAI/bge-small-en-v1.5`, at the revision
-   tehas-obeya's `MANIFEST` names, read only, under
-   `/var/lib/tehas-obeya/vipune-models/hub/` in the container. Its ref file
+   tehas-obeya's `crates/obeya/tests/vipune-samples/MANIFEST` names (the
+   same file names the vipune version Obeya speaks, 0.20.3), read only,
+   under `/var/lib/tehas-obeya/vipune-models/hub/` in the container. Its ref file
    holds the revision with no newline at the end. vipune never downloads a
    model, and Obeya stops at start with one line naming the folder when the
    model is not in place.

@@ -3027,7 +3027,7 @@ sentence is unchanged. With `memory = "vipune"`, the model is placed in
 the container before Obeya starts (deploy/README.md, "Obeya"). Readers:
 the operators of each host that runs Obeya; the settings repository of
 each such host, whose tag moves with the release; and the end-to-end
-repository, whose manifest records the pair.
+repository, whose manifest records the pair. (#2363)
 
 ## Contract changes by date
 
