@@ -2725,7 +2725,7 @@ fn export_answer(next: &str) -> String {
 fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
-    d.settings.archive = Some(settings::view::archive::Section { dir: dir.clone() });
+    d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
     user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
@@ -2928,7 +2928,7 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     let dir = archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::archive::Warehouse {
+    d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let env = d.secrets.join("industry.env");
@@ -2952,7 +2952,7 @@ async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::archive::Warehouse {
+    d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let (r, _) = run_tag(&f, &d, "v2.31.1").await;

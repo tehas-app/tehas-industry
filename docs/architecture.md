@@ -106,7 +106,7 @@ or the wrong one.
 | A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
 | instance.env keys | none in settings (no constant); settings/src/lib.rs is the check's `allowed` | `instance-env-keys` 23: factory-api/src/tests/settings_rules.rs 16 (tehas's rules sample), workshop/src/config.rs 3, provision/src/create.rs (industry's before I7 step 12), industry-host/src/github_setup.rs, industry wizard.rs, remanufacture factory.rs (industry/src/remanufacture.rs before I7 step 10); inside settings 14 literals |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:5884, used 10 times outside), millwright.rs:37-43 (a third parser); D2, #2029 |
-| models.json shape | settings Models; since #1607 settings also makes the `models.json` pushed to a factory on the gateway (`settings::view::push::models`, with `relay_models` for the workshop's relay) | provision/src/create.rs `providers` and `endpoint`, which read a provider's names and endpoint for `tehas setup` |
+| models.json shape | settings Models; since #1607 settings also makes the `models.json` pushed to a factory on the gateway (`settings::view::models`, with `relay_models` for the workshop's relay) | provision/src/create.rs `providers` and `endpoint`, which read a provider's names and endpoint for `tehas setup` |
 | GitHub login rules ([bot], case) | queue::login `same_login`, `login_fold`, `bot_login` (since I3; settings at the fork) | 20 code lines elsewhere, among them SQL in mcp/src/main.rs:822,825,1005,1008 |
 | A GitHub login's shape | queue::login `is_login` (since I7 step 4; settings `is_login` before, and a private copy in industry host/github_setup.rs that let `--` through) | millwright `pulls::is_login` asks it for a login with the App's `[bot]` cut; mcp main.rs and workshop github.rs ask it; settings checks the App's slug with it |
 | A secret's file (mode 600 or stricter with no setuid, setgid or sticky bit, a regular file, or 640 and root's for a service's group, never empty), hex, the constant-time compare, random bytes and ids | settings::secrets `secret`, `group_secret`, `owner_mode_ok` (the owner-only mode, since #1210; fleet keys ask it too), `group_mode_ok`, `hex`, `same`, `random`, `random_id` (since I7 step 4; web-kit lib.rs and util.rs before) | asked in 8 files of 5 crates since the concierge, the engineer and the patrol went in 2.0: fleet hex.rs (a pass-through) and keys.rs, industry-host/src/settings_phase.rs, millwright pseudonym.rs, wizard config.rs, workshop auth.rs, config.rs and web.rs (terminal.rs too, until the terminal chat went in #1671) |
@@ -132,7 +132,7 @@ or the wrong one.
 | Obeya's bridge fragment poll | workshop fragment.rs, web/fragments.rs | tehas-obeya writes it |
 | Service config.json (wizard, Obeya) | the readers: wizard/src/config.rs, tehas-obeya | written untyped by service-containers wizard.rs:328, obeya.rs:318 (industry's before I7 step 13) |
 | Event names, the envelope and the dispatcher | tehas_ports::events, re-exported by wire::events (since I4's events pull request; docs/specs/2026-11-23-industry-events.md); wire keeps the witness and a dispatcher that raises with `source` | `event-names` 0: each name is a string in tehas-ports alone |
-| Gateway live.json | gateway/src/live.rs | `live-json` 8: industry-loop/src/usage.rs 5 (a private Deserialize copy), usage_db.rs 2, industry/src/main.rs 1 |
+| Gateway live.json | gateway/src/live.rs | `live-json` 7: industry-loop/src/usage.rs 4 (a private Deserialize copy; the records' health is the gateway's `records::Health` since #2211), usage_db.rs 2, industry/src/main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry-loop usage_db.rs:612-633 and usage.rs:86-98 re-derive the name |
 | Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
@@ -214,7 +214,7 @@ or the wrong one.
 | `om::Tracker` (industry) | find, open, raise a field report | `OnPorts`, tehas's ports (`Tickets::find_marked`, `search`, `TicketWrites::file`, `note`, `mark`) since I4 slice 21 | a unit-test Record | ours |
 | warehouse (no trait) | post analytics copies | Runner("curl") | archive test Runner | the supplier's; named outcomes Taken, Refused, Down |
 | journal (no trait) | host journal lines | Runner("logger") | journal test Runner | the supplier's |
-| `tick::Ledger` (industry-loop, since IND-G10 S1) | what the budgets are read from: the gateway's month totals, as one typed answer (`Totals::{Known, Unreadable}`) | `usage_db::UsageDb` (rusqlite, `usage.db` beside the records file, its rotated files and the gateway's `live.json`) | loop tests' `FakeLedger`; the budget tests also drive the real one | ours: `usage::Spending` |
+| `tick::Ledger` (industry-loop, since IND-G10 S1) | what the budgets are read from: the gateway's month totals, as one typed answer (`Totals::{Known, Unreadable}`), keeping the loop's own copy of the gaps waiting (`Saved::gaps`, #2211) | `usage_db::UsageDb` (rusqlite, `usage.db` beside the records file, its rotated files and the gateway's `live.json`) | loop tests' `FakeLedger`; the budget tests also drive the real one | ours: `usage::Spending` |
 | `usage_db::Store` (industry, no trait) | token totals | rusqlite | real files | ours |
 | ~~millwright `GitHub` (github.rs:23)~~ | gone at I4 slice 14: the batch run reads `WorkItem`s and writes through tehas's ports | | | |
 | ~~millwright `pulls::Titles`~~ | gone at I4 slice 16: titles and marks are the code host's writes on tehas's ports | | | |
@@ -621,7 +621,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 24, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
-| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 8, `pi-wire` 8 | #1981 | 2.1 |
+| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
@@ -698,7 +698,7 @@ that number in place of a measure.
 | `tag-order` | R1 | 11 |  | 8 |
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
-| `live-json` | R1 | 8 |  | 8 |
+| `live-json` | R1 | 8 |  | 7 |
 | `foreign-sql` | R1 | 14 | 15 | 12 |
 | `pi-wire` | R1 | 23 |  | 8 |
 | `chat-wire` | R2 | 52 |  | 14 |
@@ -851,7 +851,7 @@ the departure is named.
 - Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
-- live.json read through a private copy (`live-json` 8): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
+- live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
 - Foreign SQL (`foreign-sql` 12; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): mcp/src/main.rs:872-1133, workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
 - pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs. A written departure past 2.0 to 2.1 (D2, #1981): read them in rpc.rs, pi's wire module.
 - x-industry headers as literals (`industry-headers` 12, by line in Floors: four floors, eight open). The eight are a written departure past 2.0 to 2.1 (D2, #1980).

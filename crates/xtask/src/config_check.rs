@@ -23,12 +23,12 @@
 //! `--render <out>` also writes, for each factory of each instance that
 //! loads, what provision pushes into its container into `<out>/<factory>/`:
 //! the files of its directory tehas reads (`settings::instance_files`), with
-//! `instance.env` as `settings::view::push::instance_env` makes it for `factory
+//! `instance.env` as `settings::view::instance_env` makes it for `factory
 //! create` and `factory upgrade`, and for a factory on the gateway the
 //! `models.json` `factory create` writes for it, each chosen by
-//! `settings::view::push::files`. Beside them, `env.redacted` names each
+//! `settings::view::files`. Beside them, `env.redacted` names each
 //! secret industry pushes into the factory's `~/.config/tehas/env` that the
-//! settings name (`settings::view::push::secret_names`), one `NAME=<redacted>`
+//! settings name (`settings::view::secret_names`), one `NAME=<redacted>`
 //! line each, never quoted and never a value. tehas's own config check can
 //! then run on each directory, with `--env <out>/<factory>/env.redacted`.
 //! A token a person keeps in industry's secrets for the factory is not
@@ -238,21 +238,21 @@ type Form = Vec<(String, Vec<u8>)>;
 /// The files provision pushes into factory `f`'s instance, by name: those
 /// of its directory tehas reads, `instance.env` as industry pushes it, and
 /// for a factory on the gateway industry's `models.json`
-/// ([`settings::view::push::models`]).
+/// ([`settings::view::models`]).
 fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, String> {
     let at = |e: String| format!("{}: {e}", f.name);
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
-    let app_id = settings::view::push::acting_app_id(s, f).map_err(at)?;
+    let app_id = settings::view::acting_app_id(s, f).map_err(at)?;
     let size = &f.limits;
-    let env = settings::view::push::instance_env(
+    let env = settings::view::instance_env(
         &text,
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models: &models,
             app_id,
             // Due exactly when the factory has an app of its own
-            // (`settings::view::push::Pushed::millwright`).
+            // (`settings::view::Pushed::millwright`).
             millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
             concurrency: size.concurrency,
             slice_containers: f.cycles,
@@ -267,8 +267,8 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             secrets.join(", ")
         )));
     }
-    let gateway = settings::view::push::models(s, f).map_err(at)?;
-    let mut form: Form = settings::view::push::files(f, true)
+    let gateway = settings::view::models(s, f).map_err(at)?;
+    let mut form: Form = settings::view::files(f, true)
         .into_iter()
         .map(|name| {
             let bytes = match (name.as_str(), &gateway) {
@@ -281,10 +281,10 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
         .collect::<Result<_, String>>()?;
     // The secrets industry pushes into ~/.config/tehas/env, by name with no
     // value, for tehas's `config-check --env`, which counts each as set.
-    let names = settings::view::push::secret_names(s, f).map_err(at)?;
+    let names = settings::view::secret_names(s, f).map_err(at)?;
     form.push((
         ENV_REDACTED.to_owned(),
-        settings::view::push::redacted(&names).into_bytes(),
+        settings::view::redacted(&names).into_bytes(),
     ));
     Ok(form)
 }

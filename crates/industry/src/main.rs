@@ -319,15 +319,24 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   one. Of two gaps that begin in the same second, the
                   oldest still waiting is reconciled. --state is the
                   loop's, and the records are found as the loop finds them.
+                  A --from that begins no gap in gaps.jsonl but one the
+                  loop holds in its state (loop.json), as a gap the
+                  gateway could not write, writes that gap, closed and
+                  stopped, with its reconcile.
                   Nothing is written unless it exits 0. It exits
                   78 for malformed settings, or settings that name no
                   records file the loop reads;
                   64 for a --from that is not a time, --tokens that is
                   not a count, or a --from that begins no closed gap
-                  waiting to be reconciled;
-                  75 for a gap still open: try again once it closes;
-                  1 for a gaps file that cannot be read or written, or
-                  whose lock (gaps.jsonl.lock) another held for over 2 s
+                  waiting to be reconciled and none the loop holds;
+                  75 for a gap still open, or for a gap the loop holds
+                  while live.json says the gateway's records fail or is
+                  stale: try again once it closes, or once the gateway
+                  writes its records again;
+                  1 for a gaps file that cannot be read or written, or is
+                  missing where the loop holds the gap, or whose lock
+                  (gaps.jsonl.lock, made by the gateway alone) another held
+                  for over 2 s
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -394,7 +403,7 @@ enum Args {
     Edit {
         edit: Edit,
         repo: PathBuf,
-        change: settings::edit::FactoryChange,
+        change: settings::FactoryChange,
     },
     Loop {
         repo: PathBuf,
@@ -769,7 +778,7 @@ fn edit_args(
     name: String,
     mut it: impl Iterator<Item = String>,
 ) -> Option<Args> {
-    let mut change = settings::edit::FactoryChange::default();
+    let mut change = settings::FactoryChange::default();
     let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
     // A budget, as the flags gave it: `Some(..)` means the person asked for
     // one to be set or cleared. `none` says it was cleared.
@@ -825,7 +834,7 @@ fn edit_args(
         (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
         _ => return None,
     };
-    let change = settings::edit::FactoryChange {
+    let change = settings::FactoryChange {
         budget,
         app,
         ..change
@@ -1084,7 +1093,34 @@ fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) 
         }
     };
     let by = asked_by();
-    match gateway::records::reconcile(&records, from, tokens, &by, Utc::now()) {
+    // The gaps the loop holds that the file may lack. A loop.json that does
+    // not read stops the loop, which says so; here it gives none.
+    let held = industry_loop::load(state)
+        .map(|saved| saved.gaps)
+        .unwrap_or_default();
+    let now = Utc::now();
+    // Why the gateway's records are not trusted now, by live.json as the
+    // loop reads it: the loop's latch is not closed then.
+    let untrusted = match gateway::live::path(&records).map(|live| {
+        let text = std::fs::read_to_string(&live);
+        (live, text)
+    }) {
+        Ok((_, Err(e))) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok((live, Err(e))) => Some(format!("{}: {e}", live.display())),
+        Ok((live, Ok(text))) => {
+            usage::records_trusted(Some(&text), &live, Some(&[]), &mut Vec::new(), now, now).err()
+        }
+        Err(e) => Some(e),
+    };
+    match gateway::records::reconcile(
+        &records,
+        from,
+        tokens,
+        &by,
+        now,
+        &held,
+        untrusted.as_deref(),
+    ) {
         Ok(gap) => {
             println!(
                 "the gap from {} to {} ({} records lost) is reconciled: {tokens} tokens, by {by}",
@@ -2220,29 +2256,27 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
-fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChange) -> ExitCode {
+fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> ExitCode {
     let done = match edit {
-        Edit::Add { name, instance } => {
-            settings::edit::add(repo, name, instance, change).map(|left| {
-                for file in left {
-                    log(&format!(
-                        "{name}: not copied: {file}, not a file a factory has"
-                    ));
-                }
+        Edit::Add { name, instance } => settings::add(repo, name, instance, change).map(|left| {
+            for file in left {
                 log(&format!(
-                    "{name}: added in {}/factories/{name}",
-                    repo.display()
+                    "{name}: not copied: {file}, not a file a factory has"
                 ));
-            })
-        }
-        Edit::Set { name } => settings::edit::set(repo, name, change)
+            }
+            log(&format!(
+                "{name}: added in {}/factories/{name}",
+                repo.display()
+            ));
+        }),
+        Edit::Set { name } => settings::set(repo, name, change)
             .map(|path| log(&format!("{name}: changed {}", path.display()))),
         Edit::Pool {
             name,
             ceiling,
             max_wait,
             budget,
-        } => settings::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
+        } => settings::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
     };
     match done {

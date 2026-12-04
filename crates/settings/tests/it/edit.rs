@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use settings::edit::{FactoryChange, Retag, add, pool_set, retag, set};
+use settings::{FactoryChange, Retag, add, pool_set, retag, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [github]
