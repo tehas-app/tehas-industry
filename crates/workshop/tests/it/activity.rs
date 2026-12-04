@@ -184,10 +184,13 @@ fn a_ticket_links_to_its_ticket_page_when_its_factory_has_one() {
         a(2, 2, "api", 9, "label", "y"),
         a(3, 3, "api", 0, "limit", "cleared the limit"),
     ]);
+    // The ticket's page in the shell, on the landing site, and not the
+    // factory site's old address, which only redirects there (#2098).
     assert!(
-        html.contains("href=\"https://web.example.org/host/ticket/12\""),
+        html.contains("href=\"https://industry.example.org/f/web/t/12\""),
         "{html}"
     );
+    assert!(!html.contains("/host/ticket/"), "{html}");
     assert!(
         html.contains("<span class=\"act-ticket\">#9</span>"),
         "{html}"

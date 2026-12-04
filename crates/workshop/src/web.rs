@@ -1043,7 +1043,7 @@ fn landing_binds<'a>(path: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
 /// (#2098, spec 5's table), written from its shape, `P_SHELL_TICKET`,
 /// the one owner of the spelling. An empty `n` is the address without
 /// its number, which the queue's links end with.
-fn shell_ticket_path(f: &str, n: &str) -> String {
+pub(crate) fn shell_ticket_path(f: &str, n: &str) -> String {
     P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
 }
 
@@ -1671,7 +1671,7 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
             let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
             page(pages::milestones(
                 name,
-                app.factory_origin(name).as_deref(),
+                app.shell_ticket_base(name).as_deref(),
                 Some(&shell),
             ))
         }
@@ -2153,7 +2153,7 @@ impl App {
         // and its own dock: a frame passes no shell and draws no bar.
         page_under(
             &policy,
-            pages::releases(name, self.factory_origin(name).as_deref(), None),
+            pages::releases(name, self.shell_ticket_base(name).as_deref(), None),
         )
     }
 

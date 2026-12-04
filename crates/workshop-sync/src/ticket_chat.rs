@@ -2,11 +2,12 @@
 //! ticket page"): one person's chat about one ticket, the ticket's logbook,
 //! and what may be pressed on it.
 //!
-//! Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
-//! (spec `docs/specs/2026-11-08-host-bridge.md`), where every link to a
-//! ticket leads, through `/host/ticket/<n>` on the factory's own site; the
-//! chat site keeps it at `/<factory>/ticket/<n>`, which the wizard's frame
-//! shows.
+//! It is drawn on the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
+//! (spec `docs/specs/2026-11-08-host-bridge.md`), and in the shell on the
+//! landing site, `/f/<factory>/t/<n>` (#2098), where industry's own pages
+//! link a ticket and where `/host/ticket/<n>` on the factory's own site
+//! leads; the chat site keeps it at `/<factory>/ticket/<n>`, which the
+//! wizard's frame shows.
 //!
 //! What the page shows is worked out here from what was read, with no
 //! network, clock or store (AGENTS.md rule 4): the ticket as the board

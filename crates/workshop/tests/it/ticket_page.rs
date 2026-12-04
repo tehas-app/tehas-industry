@@ -4961,3 +4961,40 @@ async fn the_old_ticket_address_leads_into_the_shell_and_nowhere_else() {
         .unwrap();
     assert_eq!(web["tickets"], format!("{LANDING_ORIGIN}/f/acme-web/t/"));
 }
+
+/// The milestones and the Releases view the dashboard frames link an issue
+/// straight to its page in the shell, `/f/<factory>/t/<n>` on the landing
+/// site, and not to the factory site's old address, which only redirects
+/// there (#2098).
+#[tokio::test]
+async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
+    let s = server().await;
+    s.app.keep_milestones(
+        vec![workshop_sync::milestones::Setup {
+            factory: MANAGED.to_owned(),
+            repo: "acme/acme-web".to_owned(),
+            release: None,
+            mode: settings::Milestones::Industry,
+            control: None,
+        }],
+        Default::default(),
+    );
+    let tickets = format!("data-tickets=\"{LANDING_ORIGIN}/f/acme-web/t/\"");
+    let (status, _, page) = s
+        .shell("GET", "/factory/acme-web/milestones", true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(&tickets), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
+    // The Releases view has no sign-in, as the dashboard has none.
+    let (status, _, page) = s
+        .shell("GET", "/factory/acme-web/releases", false, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(&tickets), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
+    // The script puts the number after that address, and has no other.
+    let js = include_str!("../../assets/milestones.js");
+    assert!(js.contains("? tickets + n"), "{js}");
+    assert!(!js.contains("/host/"), "{js}");
+}

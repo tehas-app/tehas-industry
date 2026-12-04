@@ -136,6 +136,14 @@ scenario("the milestones draw the releases and the presses, and Milestones leads
   check("the minor waits on its open issues", !!minor && minor.disabled && minor.title === "2 issues are still open");
   check("After next lists the backlog", !!p.byText("#ms-later h3", "Backlog: 0.11 Viisas Ilves"));
   check("an epic in no release can be pulled in", !!p.byText("#ms-epics button", "Pull in"));
+  // An issue's number opens its ticket in the shell, and not at the old
+  // address on the factory's own site, which only redirects there (#2098).
+  const opens = (sel, n) => {
+    const a = p.byText(sel + " a", "#" + n);
+    return !!a && new RegExp("/f/acme-web/t/" + n + "$").test(a.getAttribute("href"));
+  };
+  check("an epic's number opens its ticket in the shell", opens("#ms-next .ms-list", 1));
+  check("an epic in no release opens its ticket in the shell", opens("#ms-epics .ms-list", 40));
   await p.press("#ms-current button.btn", "Release a patch");
   await p.quiet();
   check("a press says what happened", !p.d.getElementById("ms-note").hidden);
