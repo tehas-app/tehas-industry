@@ -42,7 +42,7 @@ use crate::machines::{
 };
 use crate::systemd;
 use settings::envfile::{sets, value_of};
-use settings::view::push::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
+use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
 /// A command on the host: a program and its arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1528,9 +1528,9 @@ impl FactoryApp {
     /// For `f` at `tag`, from its tokens: its own `[github]` with
     /// [`settings::FACTORY_APP_KEY`], else industry's app. Both logins are
     /// looked up only for a factory with an app of its own, whose slug must
-    /// be its key's. The ID it acts as is [`settings::view::push::acting_app_id`]'s, and
+    /// be its key's. The ID it acts as is [`settings::view::acting_app_id`]'s, and
     /// the millwright's login is due exactly when the factory has an app of
-    /// its own ([`settings::view::push::Pushed::millwright`]).
+    /// its own ([`settings::view::Pushed::millwright`]).
     pub fn of<R: Runner>(
         r: &R,
         s: &settings::Settings,
@@ -1546,7 +1546,7 @@ impl FactoryApp {
             });
         };
         let app = crate::github::App::from(
-            settings::view::push::acting_app_id(s, f)?,
+            settings::view::acting_app_id(s, f)?,
             &settings::factory_app_key(tokens, &f.name)?,
         )?;
         // The slug in the settings is what the workshop knows the factory's
@@ -1820,7 +1820,7 @@ pub fn instance_push_steps(
 }
 
 /// The files an upgrade from a release pushes before `tehas update`, chosen
-/// where the install chooses them ([`settings::view::push::files`]): the same set, minus
+/// where the install chooses them ([`settings::view::files`]): the same set, minus
 /// industry's gateway `models.json`, which is built from industry's own
 /// models and the pool's servers, and no cycle runs between the two pushes
 /// to read the old one.
@@ -1848,9 +1848,9 @@ pub fn upgrade_files(
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
-    let sized = settings::view::push::instance_env(
+    let sized = settings::view::instance_env(
         &text,
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models,
             app_id,
             millwright,
@@ -1899,7 +1899,7 @@ pub fn upgrade_files(
     Ok(UpgradeFiles {
         work,
         dir: f.dir.clone(),
-        files: settings::view::push::files(f, false),
+        files: settings::view::files(f, false),
     })
 }
 
@@ -2702,10 +2702,7 @@ pub fn factory_tokens(
             ));
         }
         for p in providers {
-            out.push_str(&format!(
-                "{}={key}\n",
-                settings::view::push::model_key_env(p)
-            ));
+            out.push_str(&format!("{}={key}\n", settings::view::model_key_env(p)));
         }
     }
     Ok(out)
@@ -2927,7 +2924,7 @@ pub fn upgrade_tokens(
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let gateway = match settings::view::push::models(settings, f)? {
+    let gateway = match settings::view::models(settings, f)? {
         Some(text) => Some(providers(&text)?),
         None => None,
     };
@@ -2997,7 +2994,7 @@ pub fn install<R: Runner>(
         ..
     } = &settings.backend;
     pool_has_servers(settings, f)?;
-    let models = settings::view::push::models(settings, f)?;
+    let models = settings::view::models(settings, f)?;
     let gateway_providers = match &models {
         Some(text) => Some(providers(text)?),
         None => None,
@@ -3008,7 +3005,7 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
-    let env_text = settings::view::push::with_lines(&repo_text, &model_lines);
+    let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or
     // GitHub.
@@ -3028,7 +3025,7 @@ pub fn install<R: Runner>(
         industry_version,
     )?;
     let mcp = mcp_readers(settings, name);
-    let instance_files = settings::view::push::files(f, true);
+    let instance_files = settings::view::files(f, true);
     let m = Machine {
         name,
         user,
@@ -3073,9 +3070,9 @@ pub fn install<R: Runner>(
     let write_instance_env = || {
         std::fs::write(
             &instance_env_file,
-            settings::view::push::instance_env(
+            settings::view::instance_env(
                 &repo_text,
-                &settings::view::push::Pushed {
+                &settings::view::Pushed {
                     models: &model_lines,
                     app_id: app.id,
                     millwright: apps.millwright.as_deref(),

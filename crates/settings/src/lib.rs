@@ -331,7 +331,7 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
-pub mod edit;
+mod edit;
 pub mod envfile;
 mod rewrite;
 pub mod secrets;
@@ -340,6 +340,7 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
+pub use edit::{FactoryChange, Retag, add, pool_set, retag, set};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
@@ -586,27 +587,27 @@ pub struct Settings {
     /// Obeya, when industry runs it: built by the load from its
     /// `[annex.obeya]` entry and the entry's plant table. Its two
     /// consumers, Obeya's container and the workshop, read it through
-    /// [`view::obeya`], and any other reader asks [`Settings::obeya_on`].
+    /// [`view::Obeya`], and any other reader asks [`Settings::obeya_on`].
     /// Private: the view is the only way in.
-    pub(crate) obeya: Option<view::obeya::Section>,
+    pub(crate) obeya: Option<view::ObeyaSection>,
     /// The registered annexes by name, as `[annex.<name>]` entries say
     /// (epic #2155 item 2). The annex module's view reads them.
     pub(crate) annexes: BTreeMap<String, view::annex::Annex>,
     /// The people who call the gateway from their own machines, by name.
     pub developers: BTreeMap<String, Developer>,
     /// The archive's directory, when industry sets one.
-    pub archive: Option<view::archive::Section>,
+    pub archive: Option<view::ArchiveSection>,
     /// Where the analytics copies go, when industry sets one.
-    pub warehouse: Option<view::archive::Warehouse>,
-    /// `[fleet]`'s industries by name, when set. [`view::fleet`] is the only
+    pub warehouse: Option<view::Warehouse>,
+    /// `[fleet]`'s industries by name, when set. [`view::Fleet`] is the only
     /// way in.
-    pub(crate) fleet: Option<BTreeMap<String, view::fleet::Industry>>,
+    pub(crate) fleet: Option<BTreeMap<String, view::Industry>>,
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
-    /// [`view::disk::Section::default`].
-    pub disk: view::disk::Section,
+    /// [`view::DiskSection::default`].
+    pub disk: view::DiskSection,
     /// `[front]`: the domain the front proxy serves under and the address
     /// it binds, as this load read and checked them. The file is read for
     /// the front once, here; [`front`] is its only reader.
@@ -1605,7 +1606,7 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         INDUSTRY_NAME,
         GATEWAY_NAME,
         WIZARD_NAME,
-        view::obeya::NAME,
+        view::annex::NAME,
     ]
     .contains(&name)
     {
@@ -2371,7 +2372,7 @@ struct PlantFile {
     model: String,
     pool: String,
     attachments: Option<bool>,
-    memory: Option<view::obeya::Memory>,
+    memory: Option<view::Memory>,
 }
 
 #[derive(Deserialize)]
@@ -5035,7 +5036,7 @@ pub fn factory_mcp_url(millwright_env: &str, domain: Option<&str>) -> Option<Str
 fn key_url_problems(
     gateway: Option<&Gateway>,
     workshop: Option<&Workshop>,
-    warehouse: Option<&view::archive::Warehouse>,
+    warehouse: Option<&view::Warehouse>,
     factories: &BTreeMap<String, Factory>,
 ) -> Vec<String> {
     let names = safe_hosts::Names::Under(safe_hosts::local_suffix(
@@ -5630,7 +5631,7 @@ fn millwright(
 /// as `millwright tickets` is, so a reader of part 2 canonicalises the path and
 /// checks the directory. Per spec "What is kept, and where", millwright's
 /// `tickets.db` lives in the archive too.
-fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<view::archive::Section> {
+fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<view::ArchiveSection> {
     let start = problems.len();
     if !a.dir.is_absolute() {
         problems.push(format!(
@@ -5638,21 +5639,20 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<view::archive::
             a.dir
         ));
     }
-    (problems.len() == start).then_some(view::archive::Section { dir: a.dir })
+    (problems.len() == start).then_some(view::ArchiveSection { dir: a.dir })
 }
 
-/// The disk guard's lines: `[disk]` with [`view::disk::Section::default`] for what it does
+/// The disk guard's lines: `[disk]` with [`view::DiskSection::default`] for what it does
 /// not set. Each problem names the step, so the owner knows which line to move.
-fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::disk::Section {
-    let def = view::disk::Section::default();
-    let line = |above: Option<u8>, undo: Option<u8>, free: Option<u64>, def: view::disk::Line| {
-        view::disk::Line {
+fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::DiskSection {
+    let def = view::DiskSection::default();
+    let line =
+        |above: Option<u8>, undo: Option<u8>, free: Option<u64>, def: view::Line| view::Line {
             above: above.unwrap_or(def.above),
             undo: undo.unwrap_or(def.undo),
             free_bytes: free.unwrap_or(def.free_bytes),
-        }
-    };
-    let out = view::disk::Section {
+        };
+    let out = view::DiskSection {
         pool: d.pool.unwrap_or(def.pool),
         prune: line(d.prune_above, d.prune_undo, d.prune_free_bytes, def.prune),
         hold: line(d.hold_above, d.hold_undo, d.hold_free_bytes, def.hold),
@@ -5713,7 +5713,7 @@ fn warehouse(
     w: WarehouseFile,
     archive: bool,
     problems: &mut Vec<String>,
-) -> Option<view::archive::Warehouse> {
+) -> Option<view::Warehouse> {
     let start = problems.len();
     let url = w.url.trim_end_matches('/');
     if !is_server_url(url) {
@@ -5728,19 +5728,19 @@ fn warehouse(
                 .to_owned(),
         );
     }
-    (problems.len() == start).then(|| view::archive::Warehouse {
+    (problems.len() == start).then(|| view::Warehouse {
         url: url.to_owned(),
     })
 }
 
-/// `[fleet]`: see [`view::fleet`]. Every problem of the section is listed, and the
+/// `[fleet]`: see [`view::Fleet`]. Every problem of the section is listed, and the
 /// section gives nothing back when it has one (AGENTS.md rule 2).
 fn fleet(
     f: FleetFile,
     factories: &BTreeMap<String, Factory>,
     refused: &Refused,
     problems: &mut Vec<String>,
-) -> Option<BTreeMap<String, view::fleet::Industry>> {
+) -> Option<BTreeMap<String, view::Industry>> {
     let start = problems.len();
     if f.industries.is_empty() {
         problems.push(
@@ -5807,7 +5807,7 @@ fn fleet(
         .industries
         .into_iter()
         .map(|(name, i)| {
-            let industry = view::fleet::Industry {
+            let industry = view::Industry {
                 factories: i.factories.unwrap_or_default(),
                 tag: i.tag,
             };
@@ -5947,7 +5947,7 @@ fn annex_registry(
     problems: &mut Vec<String>,
 ) -> (
     BTreeMap<String, view::annex::Annex>,
-    Option<view::obeya::Section>,
+    Option<view::ObeyaSection>,
 ) {
     let mut out = BTreeMap::new();
     let mut obeya_section = None;
@@ -6089,7 +6089,7 @@ fn obeya(
     gateway: Option<&Gateway>,
     workshop: bool,
     problems: &mut Vec<String>,
-) -> Option<view::obeya::Section> {
+) -> Option<view::ObeyaSection> {
     let name = view::annex::NAME;
     let entry = view::annex::section(name, None);
     if !workshop {
@@ -6137,7 +6137,7 @@ fn obeya(
             ));
         }
     }
-    Some(view::obeya::Section {
+    Some(view::ObeyaSection {
         listen: a.listen?,
         url: a.url.clone(),
         model: p.model,

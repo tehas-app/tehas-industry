@@ -195,7 +195,7 @@ fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 

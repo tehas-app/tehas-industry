@@ -359,7 +359,7 @@ fn known() -> Known {
             (ACME_WEB.to_owned(), "acme/acme-web".to_owned()),
             (ACME_API.to_owned(), "acme/acme-api".to_owned()),
         ]),
-        endpoints: vec![settings::view::workshop::Endpoint {
+        endpoints: vec![settings::view::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.example.org/main/v1".to_owned(),
             models: vec!["m".to_owned(), "large".to_owned()],
