@@ -376,9 +376,9 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
 /// "Obeya from 2.0", steps 1 and 2): the settings hold neither of 2.0's
 /// names, and industry's secrets still hold 2.0's Obeya key. The upgrade
 /// goes through to the new release's units, nothing refuses or says the
-/// key, and the secrets are not written: the key is unset by hand, as the
-/// guide's last step says. The settings are the guide's own state, the
-/// tree the gate also holds to the released 2.0 program.
+/// key, and the secrets are not written: the key stays as it is, as the
+/// guide's step 5 says. The settings are the guide's own state, the tree
+/// the gate also holds to the released 2.0 program.
 #[test]
 fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
     let (_r, l, h) = host();
