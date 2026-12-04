@@ -13,3 +13,8 @@ priority = "normal"
 # [machine]
 # packages = ["sqlite3"]
 # ssh_keys = ["ssh-ed25519 AAAA... name"]
+
+# A person's own session on this factory's line is on once industry.toml has
+# [sandbox]. This turns it off for this factory alone.
+# [sandbox]
+# enabled = false

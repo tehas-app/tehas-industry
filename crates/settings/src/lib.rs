@@ -252,10 +252,31 @@
 //! obeya`. 2.1 reads neither, and refuses a file that holds one, with
 //! the sentence that says what to write (#2263).
 //!
-//! No factory may be named `chat`, `industry`, `gateway`, `wizard` or
-//! `obeya`: those are the chat's, the landing page's, the gateway's, the
-//! ticket wizard's and Obeya's names under the domain. Nor `concierge`: the
-//! 1.x concierge's container and site may still hold that name.
+//! The sandbox's part is optional too, and building: a person's own
+//! session on a factory's line (epic #1843), entered through the front
+//! door at `sandbox.<domain>`. With the section there, every factory may
+//! have one; a factory's own `[sandbox] enabled = false` turns it off for
+//! that factory, and `enabled = true` where industry.toml has no
+//! `[sandbox]` is refused. `idle` is a span as `[alerts]` writes one (1m
+//! to 30d, in s, m, h or d), never `"off"`. Nothing reads the section yet:
+//! the parts that let a person in come after it ([`view::Sandbox`]).
+//!
+//! ```toml
+//! [sandbox]
+//! idle = "8h"                    # optional, this is the default: no screen
+//!                                # activity this long, saved and removed
+//!
+//! # factories/<project>/factory.toml
+//! [sandbox]
+//! enabled = false                # optional; true unless written
+//! ```
+//!
+//! No factory may be named `chat`, `industry`, `gateway`, `wizard`,
+//! `obeya` or `sandbox`: those are the chat's, the landing page's, the
+//! gateway's, the ticket wizard's, Obeya's and the sandbox's front door's
+//! names under the domain, `sandbox` whether or not `[sandbox]` is there.
+//! Nor `concierge`: the 1.x concierge's container and site may still hold
+//! that name.
 //!
 //! The archive's part is optional too, and read by nothing yet. `dir` is where
 //! industry writes the export of `tehas export`: the directory a factory's
@@ -610,6 +631,9 @@ pub struct Settings {
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
+    /// `[sandbox]`, when industry.toml has it. [`view::Sandbox`] is the
+    /// only way in.
+    pub(crate) sandbox: Option<view::SandboxSection>,
     /// `[front]`: the domain the front proxy serves under and the address
     /// it binds, as this load read and checked them. The file is read for
     /// the front once, here; [`front`] is its only reader.
@@ -663,6 +687,17 @@ impl Settings {
     /// `[workshop] wizard`, else industry's, else not.
     pub fn wizard(&self, factory: &str) -> bool {
         wizard_on(self.factories.get(factory), self.workshop.as_ref())
+    }
+
+    /// Whether `factory` may have a sandbox: industry.toml has
+    /// `[sandbox]`, `factory` is one of the settings' factories, and its
+    /// own `[sandbox] enabled` is not false.
+    pub(crate) fn sandbox(&self, factory: &str) -> bool {
+        self.sandbox.is_some()
+            && self
+                .factories
+                .get(factory)
+                .is_some_and(|f| f.sandbox != Some(false))
     }
 
     /// Whether industry runs Obeya: `[annex.obeya]` is there. The one answer to
@@ -1073,9 +1108,9 @@ pub fn schedule(
 
 /// A pass this many intervals old says the millwright stopped, when
 /// `MW_PASS_MAX_AGE` is not set.
-pub const PASS_MAX_AGE_INTERVALS: u32 = 3;
+pub(crate) const PASS_MAX_AGE_INTERVALS: u32 = 3;
 /// The most `MW_PASS_MAX_AGE` may be, in seconds: a day.
-pub const PASS_MAX_AGE_MAX: u32 = 86_400;
+pub(crate) const PASS_MAX_AGE_MAX: u32 = 86_400;
 
 /// The age in seconds past which a factory's last millwright pass says its
 /// millwright stopped (spec `2026-11-06-liveness.md`): `MW_PASS_MAX_AGE`
@@ -1605,6 +1640,7 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         GATEWAY_NAME,
         WIZARD_NAME,
         view::annex::NAME,
+        SANDBOX_NAME,
     ]
     .contains(&name)
     {
@@ -1884,6 +1920,9 @@ pub struct Factory {
     /// drafts `industry om intake` files on its repository. None: it takes
     /// no field reports.
     pub om_outbox: Option<PathBuf>,
+    /// Its own `[sandbox] enabled`. None and true are the same: on when
+    /// industry.toml has `[sandbox]` ([`Settings::sandbox`]).
+    pub sandbox: Option<bool>,
 }
 
 /// A factory's own `[github]`: its app's ID and slug. The slug is written
@@ -1984,7 +2023,7 @@ const RELEASE_PATTERN_MAX: usize = 200;
 
 /// A path in a repository a release may write: relative, of plain parts, no
 /// `.` or `..`, at most 200 bytes.
-pub fn is_repo_path(p: &str) -> bool {
+pub(crate) fn is_repo_path(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 200
         && p.split('/').all(|part| {
@@ -2174,6 +2213,7 @@ struct IndustryFile {
     archive: Option<ArchiveFile>,
     disk: Option<DiskFile>,
     warehouse: Option<WarehouseFile>,
+    sandbox: Option<SandboxFile>,
     fleet: Option<FleetFile>,
     alerts: Option<AlertsFile>,
     models: Option<BTreeMap<String, String>>,
@@ -2230,6 +2270,13 @@ struct FleetIndustryFile {
 #[serde(deny_unknown_fields)]
 struct ArchiveFile {
     dir: PathBuf,
+}
+
+/// `[sandbox]` as written: its one key is optional, [`sandbox`] checks it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SandboxFile {
+    idle: Option<String>,
 }
 
 /// `[disk]` as written. Every key is optional; [`disk`] fills in the rest
@@ -2471,6 +2518,7 @@ struct FactoryFile {
     models: Option<BTreeMap<String, String>>,
     github: Option<FactoryGithubFile>,
     om: Option<FactoryOmFile>,
+    sandbox: Option<FactorySandboxFile>,
 }
 
 /// `FactoryFile`'s ignored keys.
@@ -2482,6 +2530,14 @@ const FACTORY_FILE_GONE: [Ignored; 1] = [("[patrol]", PATROL_WHY)];
 #[serde(deny_unknown_fields)]
 struct FactoryOmFile {
     outbox: PathBuf,
+}
+
+/// A factory's `[sandbox]` as written: whether a sandbox may be had on
+/// it. Its idle span is industry's.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactorySandboxFile {
+    enabled: Option<bool>,
 }
 
 /// A factory's `[github]` as written.
@@ -4290,6 +4346,19 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
     let archive = file.archive.and_then(|a| archive(a, &mut problems));
     let disk = disk(file.disk.unwrap_or_default(), &mut problems);
+    let sandbox = match file.sandbox {
+        Some(b) => Some(sandbox(b, &mut problems)),
+        None => {
+            for (name, f) in &factories {
+                if f.sandbox == Some(true) {
+                    problems.push(format!(
+                        "factories/{name}: sandbox is on for {name}, and industry.toml has no [sandbox]"
+                    ));
+                }
+            }
+            None
+        }
+    };
     let warehouse = file
         .warehouse
         .and_then(|w| warehouse(w, archive.is_some(), &mut problems));
@@ -4356,6 +4425,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             developers,
             skills,
             disk,
+            sandbox,
             front: file.front.map(|f| FrontSection {
                 domain: f.domain,
                 // Checked by front_problems: this arm builds with no problems.
@@ -4951,6 +5021,7 @@ fn factory(
         models: fmodels,
         app,
         om_outbox,
+        sandbox: file.sandbox.and_then(|s| s.enabled),
     };
     Ok((factory, ignored))
 }
@@ -5640,6 +5711,24 @@ fn archive(a: ArchiveFile, problems: &mut Vec<String>) -> Option<view::ArchiveSe
     (problems.len() == start).then_some(view::ArchiveSection { dir: a.dir })
 }
 
+/// `[sandbox]` checked: `idle` a span as `[alerts]` writes one, never
+/// `off`, since a sandbox that is never removed holds its room for good.
+fn sandbox(b: SandboxFile, problems: &mut Vec<String>) -> view::SandboxSection {
+    let idle = match b.idle {
+        None => view::SANDBOX_IDLE_DEFAULT,
+        Some(v) => match alert_span(&v) {
+            Some(Some(seconds)) => std::time::Duration::from_secs(seconds.unsigned_abs()),
+            _ => {
+                problems.push(format!(
+                    "industry.toml: sandbox idle {v:?} is not a span such as \"8h\" or \"90m\" (1m to 30d)"
+                ));
+                view::SANDBOX_IDLE_DEFAULT
+            }
+        },
+    };
+    view::SandboxSection { idle }
+}
+
 /// The disk guard's lines: `[disk]` with [`view::DiskSection::default`] for what it does
 /// not set. Each problem names the step, so the owner knows which line to move.
 fn disk(d: DiskFile, problems: &mut Vec<String>) -> view::DiskSection {
@@ -6227,6 +6316,9 @@ pub const INDUSTRY_NAME: &str = "industry";
 /// The ticket wizard's name, `wizard.<domain>`, and its container's. No
 /// project may take it.
 pub const WIZARD_NAME: &str = "wizard";
+/// The sandbox's front door, `sandbox.<domain>` (epic #1843). No project
+/// may take it, whether or not `[sandbox]` is there.
+pub(crate) const SANDBOX_NAME: &str = "sandbox";
 
 /// What the front proxy needs: industry.toml's `[front]` and, per factory,
 /// its repository and whether its dashboard is public.

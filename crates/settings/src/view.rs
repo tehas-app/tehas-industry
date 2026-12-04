@@ -17,6 +17,7 @@ mod fleet;
 mod names;
 mod obeya;
 mod push;
+mod sandbox;
 mod workshop;
 
 pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
@@ -28,4 +29,6 @@ pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
     models, providers, redacted, relay_models, secret_names, with_lines,
 };
+pub use sandbox::Sandbox;
+pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub use workshop::{Endpoint, endpoints};

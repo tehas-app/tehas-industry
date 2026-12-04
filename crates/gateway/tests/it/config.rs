@@ -234,6 +234,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             domain: None,
             remanufacture: settings::Remanufacture::default(),
             om_outbox: None,
+            sandbox: None,
             app: None,
         }
     };

@@ -100,6 +100,15 @@ url = "http://192.0.2.1:8480"
 # [warehouse]
 # url = "http://192.0.2.1:7480"
 
+# A person's own session on a factory's line, entered through the front
+# door at sandbox.<domain>. Optional, and building: nothing lets a person in
+# yet. With the section here every factory may have one, unless its own
+# factory.toml says [sandbox] enabled = false. idle is a span (1m to 30d, in
+# s, m, h or d), never "off"; this is the default. No factory may be named
+# sandbox.
+# [sandbox]
+# idle = "8h"           # no screen activity this long: saved and removed
+
 # People who call the gateway from their own machines over the tailnet, at
 # gateway.<suffix>. Optional. What each uses counts toward one project, and
 # against no budget. A person's key is made by `sudo industry developer key
