@@ -734,11 +734,27 @@ fn the_schemes_name_the_doors_the_code_reads() {
 /// The door each operation stands behind is written into it: the
 /// messages take the sender key, the wizard and Obeya families their
 /// own key with a person's session, all but the four seats' entries.
+/// The four reads an annex may make as itself (`factory.read`, #2271)
+/// declare the annex's key alone as a second alternative.
 #[test]
 fn every_operation_declares_the_key_of_its_door() {
     let ops = doc_ops(&doc_text());
+    let as_itself = ["tickets", "queue", "releases", "activity"]
+        .map(|r| format!("GET /annex/obeya/f/<factory>/{r}"));
     let mut checked = 0;
     for (route, op) in &ops {
+        if as_itself.contains(route) {
+            assert_eq!(
+                op.security,
+                vec![
+                    vec!["obeyaKey".to_owned(), "session".to_owned()],
+                    vec!["obeyaKey".to_owned()],
+                ],
+                "{route} does not declare the person's door and the annex's own",
+            );
+            checked += 1;
+            continue;
+        }
         let want: &[&str] = if route.contains(" /api/") {
             &["senderKey"]
         } else if route == "POST /wizard/take" || route == "GET /wizard/serves" {

@@ -30,12 +30,15 @@ use crate::milestones;
 use crate::ticket_chat;
 use workshop_auth::Served;
 
+/// What an annex's grants must hold for each route under its door.
+mod grants;
 /// The same readers of one ticket as the board reads it for its page.
 mod item;
 /// The sentences tehas-obeya matches in an answer's `"error"`, named here.
 mod says;
+pub use grants::{Admit, Asks, Grant, Grants, asks};
 pub use item::{item_ask_candidates, item_millwright_acts, item_open_ask, item_open_pulls};
-pub use says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+pub use says::{GRANT_REFUSED, KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
 
 /// The kind of a ticket's state, the variant of `queue::ticket::Ticket` in
 /// snake case, so Obeya need not read the sentence that says it.
@@ -935,18 +938,21 @@ impl fmt::Debug for ObeyaAccess {
 }
 
 /// The door's key table (epic #2155 item 4, #2261): each annex the boot
-/// served, with the key read for it at boot. One key opens one annex's
-/// routes: a name with no entry and a wrong key answer alike, so nothing
-/// here says which names the table holds. Its `Debug` shows no key.
+/// served, with the key read for it at boot and the grants its entry
+/// holds (#2271). One key opens one annex's routes: a name with no entry
+/// and a wrong key answer alike, so nothing here says which names the
+/// table holds. Its `Debug` shows no key.
 #[derive(Debug, Default)]
 pub struct AnnexKeys {
     keys: BTreeMap<String, Secret>,
+    grants: BTreeMap<String, Grants>,
 }
 
 impl AnnexKeys {
     pub fn new() -> AnnexKeys {
         AnnexKeys {
             keys: BTreeMap::new(),
+            grants: BTreeMap::new(),
         }
     }
 
@@ -954,6 +960,24 @@ impl AnnexKeys {
     pub fn with_key(mut self, name: String, key: String) -> AnnexKeys {
         self.keys.insert(name, Secret::new(key));
         self
+    }
+
+    /// The same table with annex `name` holding `grants`, its entry's
+    /// `grants`. An annex given none holds none: every route but the
+    /// key's own is refused to it.
+    pub fn with_grants(mut self, name: String, grants: Grants) -> AnnexKeys {
+        self.grants.insert(name, grants);
+        self
+    }
+
+    /// What the door does with `asks` for annex `name`, asked with a
+    /// person's session or without one. Asked only once [`Self::admits`]
+    /// took the key; a name with no grants holds none.
+    pub fn admit(&self, name: &str, asks: Asks, person: bool) -> Admit {
+        match self.grants.get(name) {
+            Some(g) => g.admit(asks, person),
+            None => Grants::default().admit(asks, person),
+        }
     }
 
     /// Whether `header` holds the key of annex `name`, in a time that
