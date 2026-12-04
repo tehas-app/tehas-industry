@@ -20,13 +20,21 @@ use std::path::Path;
 use syn::visit::Visit;
 use syn::{Expr, Lit};
 
-pub mod code;
-pub mod factory_api;
-pub mod routes;
+mod code;
+mod factory_api;
+mod routes;
 mod settings;
-pub mod usage;
+mod usage;
 
-use code::{Code, VisitNode, fill, literals, matched_literals};
+// The reading modules are private; what the tests name from them is named
+// here. `commands` is spelled with its module's word: this module has its own
+// `commands`, the step that reads the usage texts.
+pub use code::{Code, Function, fill};
+pub use factory_api::{MODULES, lines};
+pub use routes::routes;
+pub use usage::commands as usage_commands;
+
+use code::{VisitNode, literals, matched_literals};
 
 /// The surface list the generator writes, from the repository's root.
 pub const FILE: &str = "api/surface-2.1.txt";

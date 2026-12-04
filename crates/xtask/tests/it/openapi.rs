@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use testing::check;
 use xtask::root;
+use xtask::surface::Code;
 use xtask::surface::ROUTES;
-use xtask::surface::code::Code;
 use xtask::surface::generate;
 use xtask::surface::routes;
 
@@ -465,7 +465,7 @@ fn route_owners() -> BTreeMap<String, Vec<(String, String)>> {
     let code = Code::load(&root(), &sources).expect("the route files parse");
     let mut owners: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for s in ROUTES.iter().filter(|s| s.kind == "route") {
-        let set = routes::routes(&code, s.file, s.func, s.prefix).unwrap_or_else(|e| panic!("{e}"));
+        let set = routes(&code, s.file, s.func, s.prefix).unwrap_or_else(|e| panic!("{e}"));
         for r in set {
             owners
                 .entry(r)
