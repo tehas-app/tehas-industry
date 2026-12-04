@@ -345,6 +345,7 @@ pub async fn tick<B: Backend + Sync>(
     memory: &mut Memory,
     now: Seconds,
 ) -> Vec<String> {
+    let began = tokio::time::Instant::now();
     let mut log = Vec::new();
     let names: Vec<&str> = settings.factories.keys().map(String::as_str).collect();
     memory.events.polled.clear();
@@ -762,9 +763,11 @@ pub async fn tick<B: Backend + Sync>(
     let (first, mut rest): (Vec<_>, Vec<_>) = due
         .into_iter()
         .partition(|(n, l)| is_reduction(l.cycles, held.get(n.as_str()).copied()));
-    let results = set_limits(backend, &first).await;
-    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) =
-        first.iter().zip(&results).partition(|(_, r)| r.is_ok());
+    let results = set_limits(backend, &first, began).await;
+    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) = first
+        .iter()
+        .zip(&results)
+        .partition(|(_, (r, _))| r.is_ok());
     let confirmed: BTreeMap<&str, u32> = confirmed
         .into_iter()
         .map(|((n, l), _)| (n.as_str(), l.cycles))
@@ -794,7 +797,17 @@ pub async fn tick<B: Backend + Sync>(
             } else if unconfirmed.contains(n) {
                 (Role::Unconfirmed, held.get(n).copied())
             } else if let Some(&cycles) = confirmed.get(n) {
-                (Role::Kept, Some(cycles))
+                // One with issues in line may start on its old limit before
+                // the new one lands, so its slot waits for the next read.
+                let in_line = statuses
+                    .get(n)
+                    .and_then(|s| s.demand.as_ref())
+                    .is_some_and(|d| d.waiting > 0);
+                if in_line {
+                    (Role::Lowered, held.get(n).copied())
+                } else {
+                    (Role::Kept, Some(cycles))
+                }
             } else if statuses.contains_key(n) {
                 (Role::Kept, held.get(n).copied())
             } else {
@@ -819,7 +832,7 @@ pub async fn tick<B: Backend + Sync>(
         &mut rest,
         &mut log,
     );
-    let results = set_limits(backend, &rest).await;
+    let results = set_limits(backend, &rest, began).await;
     record_limits(&mut log, memory, now, &rest, results, &cut);
     log.extend(land_refreshes(settings, memory));
     if memory.refresh_flight.is_none() {
@@ -828,20 +841,24 @@ pub async fn tick<B: Backend + Sync>(
     log
 }
 
-/// Send each limit, all at once.
+/// Send each limit, all at once. Each result comes with the whole seconds
+/// from `began`, the turn's start, to when its send returned.
 async fn set_limits<B: Backend + Sync>(
     backend: &B,
     limits: &[(&String, factory_api::LimitSet)],
-) -> Vec<Result<(), String>> {
+    began: tokio::time::Instant,
+) -> Vec<(Result<(), String>, Seconds)> {
     join_all(limits.iter().map(|(name, limit)| async move {
-        match Factory::new(backend, name.as_str()).limit_set(limit) {
+        let result = match Factory::new(backend, name.as_str()).limit_set(limit) {
             Some(asked) => match asked.run().await {
                 Ok(out) if out.ok() => Ok(()),
                 Ok(out) => Err(out.failure()),
                 Err(e) => Err(e.to_string()),
             },
             None => Err("tehas would refuse this limit".to_owned()),
-        }
+        };
+        let returned = Seconds::try_from(began.elapsed().as_secs()).unwrap_or(Seconds::MAX);
+        (result, returned)
     }))
     .await
 }
@@ -849,21 +866,25 @@ async fn set_limits<B: Backend + Sync>(
 /// Keep what was set. A limit not set, or `cut` below the allowance, is
 /// not kept as sent, so it is sent again next turn. Until then the factory
 /// keeps its last limit, which expires.
+///
+/// A limit lands before its send returns, so it may last from then: that
+/// is when it is counted from. It is due again from the turn's `now`, the
+/// earlier of the two.
 fn record_limits(
     log: &mut Vec<String>,
     memory: &mut Memory,
     now: Seconds,
     limits: &[(&String, factory_api::LimitSet)],
-    results: Vec<Result<(), String>>,
+    results: Vec<(Result<(), String>, Seconds)>,
     cut: &BTreeSet<String>,
 ) {
-    for ((name, limit), result) in limits.iter().zip(results) {
+    for ((name, limit), (result, returned)) in limits.iter().zip(results) {
         let may_last = memory.may_last.entry((*name).clone()).or_default();
         may_last.retain(|s| lasting(*s, now).is_some());
         may_last.push(Sent {
             cycles: limit.cycles,
             plan: limit.plan,
-            at: now,
+            at: now.saturating_add(returned),
         });
         match result {
             Ok(()) => {
@@ -961,6 +982,7 @@ fn held_by(order: &[(&settings::Factory, &Allowance, Place)], hold: bool) -> Str
     };
     [
         (Role::Unconfirmed, false, "reduction not confirmed"),
+        (Role::Lowered, false, "reduction not yet shown"),
         (Role::Unread, hold, unread),
         (Role::Kept, false, "limit not yet expired"),
     ]
@@ -989,6 +1011,9 @@ enum Role {
     Sent,
     /// Sent a reduction this turn that was not confirmed.
     Unconfirmed,
+    /// Sent a reduction this turn that was confirmed, with issues in line:
+    /// it counts at the limit it held until a read shows the new one.
+    Lowered,
     /// Not read this turn: down, refused or not managed. It may hold the
     /// last limit sent to it.
     Unread,
@@ -1040,9 +1065,12 @@ fn is_reduction(cycles: u32, holds: Option<u32>) -> bool {
 /// reduction was not confirmed, one not read, one whose limit is fresh.
 /// What those keep above what the decision gave them is taken back from
 /// the limits being sent, the last in the order first, and none below what
-/// it holds or runs now. A factory sent nothing is never cut. Only that
-/// excess is cut; a pool over its ceiling by what runs is the decision's to
-/// hold. On a start `hold` every limit being sent is cut to its floor.
+/// it holds or runs now. What is still over then, as when the ceiling was
+/// lowered while a reduction failed, is cut from them below what they hold,
+/// to what they run, so their old limits are not renewed. A factory sent
+/// nothing is never cut. Only that excess is cut; a pool over its ceiling by
+/// what runs is the decision's to hold. On a start `hold` every limit being
+/// sent is cut to its floor.
 fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
     let planned: u64 = places.iter().map(|p| u64::from(p.planned())).sum();
     let keeps: u64 = places.iter().map(|p| u64::from(p.keeps())).sum();
@@ -1060,6 +1088,18 @@ fn fit(ceiling: u32, places: &[Place], hold: bool) -> Vec<u32> {
         };
         *cycles -= cut;
         over = over.saturating_sub(u64::from(cut));
+    }
+    for (p, cycles) in places.iter().zip(out.iter_mut()).rev() {
+        if over == 0 {
+            break;
+        }
+        if p.role != Role::Sent {
+            continue;
+        }
+        let floor = p.running.min(*cycles);
+        let cut = u32::try_from(over.min(u64::from(*cycles - floor))).unwrap_or(0);
+        *cycles -= cut;
+        over -= u64::from(cut);
     }
     out
 }
