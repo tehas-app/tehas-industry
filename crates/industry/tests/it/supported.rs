@@ -318,8 +318,9 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     assert_eq!(code, Some(78), "{said}");
     assert!(
         said.contains(
-            "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya] \
-             (deploy/README.md, \"Obeya\")"
+            "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
+             a host on 2.0 takes Obeya out before the upgrade \
+             (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"
     );
@@ -335,7 +336,9 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     assert!(
         said.contains(
             "factories/acme-web/factory.toml: [workshop] obeya is not read since 2.1: \
-             where it was true, write annexes = [\"obeya\"]"
+             where it was true, write annexes = [\"obeya\"]; where it was false, write \
+             annexes = [], as without a list the factory takes industry.toml's; a host on \
+             2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")"
         ),
         "{said}"
     );

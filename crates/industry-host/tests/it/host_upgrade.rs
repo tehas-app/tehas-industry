@@ -355,8 +355,9 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     let why = settings::load(&l.settings()).unwrap_err().to_string();
     assert_eq!(
         why,
-        "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya] \
-         (deploy/README.md, \"Obeya\")"
+        "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya]; \
+         a host on 2.0 takes Obeya out before the upgrade \
+         (deploy/README.md, \"Obeya from 2.0\")"
     );
     h.answer_containing("/new/industry settings check", 78, &why);
     let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
@@ -367,6 +368,45 @@ fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
     assert!(
         !h.calls.borrow().iter().any(|c| c.contains(".prev")),
         "{:#?}",
+        h.calls.borrow()
+    );
+}
+
+/// A host on 2.0 that took Obeya out before the upgrade (deploy/README.md,
+/// "Obeya from 2.0", steps 1 and 2): the settings hold neither of 2.0's
+/// names, and industry's secrets still hold 2.0's Obeya key. The upgrade
+/// goes through to the new release's units, nothing refuses or says the
+/// key, and the secrets are not written: the key stays as it is, as the
+/// guide's step 5 says. The settings are the guide's own state, the tree
+/// the gate also holds to the released 2.0 program.
+#[test]
+fn settings_with_obeya_taken_out_upgrade_with_the_2_0_key_left() {
+    let (_r, l, h) = host();
+    std::fs::remove_dir_all(l.settings().join("factories")).unwrap();
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/obeya-from-2.0/out"),
+        &l.settings(),
+    );
+    let loaded = settings::load(&l.settings()).unwrap_or_else(|p| panic!("{p}"));
+    assert!(!loaded.obeya_on());
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_OBEYA_KEY=k\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    let (done, said) = said_by(&h, &l, "v9.0.0");
+    done.unwrap();
+    let bin = l.bin().display().to_string();
+    assert!(h.ran(&format!("{bin}/industry init --units-only")));
+    assert!(
+        !said.iter().any(|s| s.contains("OBEYA")),
+        "nothing says the key: {said:#?}"
+    );
+    assert!(
+        !h.ran("systemd-creds encrypt"),
+        "the secrets are not written: {:#?}",
         h.calls.borrow()
     );
 }

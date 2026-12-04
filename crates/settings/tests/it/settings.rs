@@ -3882,13 +3882,24 @@ const OBEYA: &str = "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0
 const OBEYA_2_0: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
 model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 
-/// The sentence that refuses 2.0's section.
+/// The sentence that refuses 2.0's section, naming the guide a host on
+/// 2.0 follows (#2335).
 const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
-[annex.obeya] (deploy/README.md, \"Obeya\")";
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
+(deploy/README.md, \"Obeya from 2.0\")";
 
-/// The sentence that refuses 2.0's flag, after the file's name.
-const FLAG_2_0_SAYS: &str =
-    "[workshop] obeya is not read since 2.1: where it was true, write annexes = [\"obeya\"]";
+/// The sentence that refuses 2.0's flag in industry.toml.
+const FLAG_2_0_SAYS: &str = "industry.toml: [workshop] obeya is not read since 2.1: \
+where it was true, write annexes = [\"obeya\"]; where it was false, delete it; \
+a host on 2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// The sentence that refuses 2.0's flag in acme-web's factory.toml: there
+/// a false flag is an empty list, as a factory with no list takes
+/// industry.toml's.
+const FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-web/factory.toml: [workshop] obeya is \
+not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
+write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
+takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
 
 /// `workshop_repo` with `[annex.obeya]` and Obeya on for every factory.
 fn obeya_repo() -> Repo {
@@ -3988,7 +3999,7 @@ fn the_2_0_workshop_obeya_flag_is_refused_in_industry_toml() {
             &format!("pass_minutes = 10\nobeya = {value}\n"),
         );
         let problems = repo.load().unwrap_err();
-        assert_eq!(problems, [format!("industry.toml: {FLAG_2_0_SAYS}")]);
+        assert_eq!(problems, [FLAG_2_0_SAYS]);
     }
 }
 
@@ -4003,10 +4014,7 @@ fn the_2_0_workshop_obeya_flag_is_refused_in_a_factory_toml() {
             &format!("{FACTORY}\n[workshop]\nobeya = {value}\n"),
         );
         let problems = repo.load().unwrap_err();
-        assert_eq!(
-            problems,
-            [format!("factories/acme-web/factory.toml: {FLAG_2_0_SAYS}")]
-        );
+        assert_eq!(problems, [FACTORY_FLAG_2_0_SAYS]);
         let s = settings::load_each(repo.path()).unwrap();
         assert!(s.refused.contains_key("acme-web"), "{:?}", s.refused);
     }
@@ -4119,6 +4127,113 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
          \"limits\":{\"messages_per_10_minutes\":12,\"tokens_per_person_per_day\":9},\
          \"attachments\":true,\"memory\":\"vipune\"}"
     );
+}
+
+// --- Obeya from 2.0: the states of the guide (#2335) --------------------------
+
+/// One state of deploy/README.md, "Obeya from 2.0", as a settings
+/// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
+/// industry.toml's flag, acme-api off by its own), `off` after step 1,
+/// `out` after step 2 and `on-2.1` after step 4. The gate's hop step
+/// holds the same trees to the released 2.0 program.
+fn hop(state: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/obeya-from-2.0")
+        .join(state)
+}
+
+/// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
+/// kept): 2.1 refuses both with the sentences that name the guide, so a
+/// host on 2.0 that upgrades too early is told where to read.
+#[test]
+fn obeya_from_2_0_is_refused_until_its_names_are_out() {
+    for state in ["on-2.0", "off"] {
+        let problems = load(&hop(state)).unwrap_err().0;
+        assert_eq!(problems, [OBEYA_2_0_SAYS, FLAG_2_0_SAYS], "{state}");
+        for p in &problems {
+            assert!(p.ends_with("(deploy/README.md, \"Obeya from 2.0\")"), "{p}");
+        }
+    }
+    // A factory's own flag names the guide too, once industry.toml loads.
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    assert_eq!(repo.load().unwrap_err(), [FACTORY_FLAG_2_0_SAYS]);
+}
+
+/// The headings of deploy/README.md, without their marks.
+fn deploy_headings() -> Vec<String> {
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md");
+    std::fs::read_to_string(&readme)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix('#'))
+        .map(|l| l.trim_start_matches('#').trim().to_owned())
+        .collect()
+}
+
+/// Each refusal of a 2.0 name sends a host to a heading deploy/README.md
+/// has: a guide renamed or moved fails here, not on a host that follows
+/// the sentence.
+#[test]
+fn the_refusals_name_a_heading_of_the_deploy_guide() {
+    let headings = deploy_headings();
+    let mut said = load(&hop("on-2.0")).unwrap_err().0;
+    said.push(FACTORY_FLAG_2_0_SAYS.to_owned());
+    for s in &said {
+        let (_, named) = s
+            .rsplit_once("(deploy/README.md, \"")
+            .unwrap_or_else(|| panic!("names no guide: {s}"));
+        let named = named.strip_suffix("\")").unwrap();
+        assert!(headings.iter().any(|h| h == named), "no heading {named:?}");
+    }
+}
+
+/// After step 2, with 2.0's names out, 2.1 loads the settings as they are:
+/// Obeya off, no annex listed for any factory. So the upgrade, run by
+/// 2.0, passes its check, and a rollback to 2.0 reads them too.
+#[test]
+fn obeya_taken_out_loads_with_obeya_off() {
+    let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
+    assert!(!s.obeya_on());
+    assert_eq!(Obeya::of(&s), None);
+    for f in ["acme-web", "acme-api"] {
+        assert!(annex::listed(&s, f).is_empty(), "{f}");
+        assert!(!s.obeya(f), "{f}");
+    }
+}
+
+/// After step 4, 2.1's names give Obeya what 2.0's meant on the same host:
+/// the section, written out here as 2.0 loaded it, and acme-web alone,
+/// as acme-api's `obeya = false` became `annexes = []`.
+#[test]
+fn obeya_in_2_1_names_is_what_2_0_meant() {
+    let s = load(&hop("on-2.1")).unwrap_or_else(|p| panic!("{p}"));
+    let o = Obeya::of(&s).unwrap();
+    assert_eq!(
+        o.section,
+        ObeyaSection {
+            listen: "0.0.0.0:8493".parse().unwrap(),
+            url: "http://obeya.tehas".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            limits: annex::Limits {
+                messages_per_10_minutes: 12,
+                tokens_per_person_per_day: 90_000,
+            },
+            attachments: true,
+            memory: Memory::Vipune,
+            release: Some(annex::Release {
+                tag: "v1.0.0".to_owned(),
+                key: "obeya-minisign.pub".to_owned(),
+            }),
+        }
+    );
+    assert_eq!(o.factories, ["acme-web"]);
+    assert!(s.obeya("acme-web"));
+    assert!(!s.obeya("acme-api"));
 }
 
 #[test]

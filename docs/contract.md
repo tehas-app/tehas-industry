@@ -2726,9 +2726,12 @@ owner's decision, since Obeya is pre-public and no host but the owner's
 can run it (tehas-obeya is a private repository). The settings check
 refuses each old name with 78 and the sentence that says what to write,
 `industry upgrade` asks that check of the new release and stops with
-nothing changed, and nothing rewrites the files. A host that runs Obeya on
-2.0 cannot yet upgrade to 2.1: `deploy/README.md`, "Obeya", says why, and
-the path comes with #2335.
+nothing changed, and nothing rewrites the files. Each sentence names
+`deploy/README.md`, "Obeya from 2.0", the path of a host that runs Obeya
+on 2.0 (#2335): on 2.0, Obeya turned off and 2.0's names taken out; the
+signed upgrade, unchanged; on 2.1, the entry written and Obeya started
+again. A `[workshop] obeya = false` in a factory.toml is `annexes = []`
+there, as a factory with no list takes industry.toml's.
 
 | 2.0 | 2.1 |
 | --- | --- |
@@ -2737,6 +2740,7 @@ the path comes with #2335.
 | `[obeya.limits]` | `[annex.obeya.limits]` |
 | `[obeya.release]` | `[annex.obeya.release]` |
 | `[workshop] obeya = true`, in industry.toml or a factory.toml | `annexes = ["obeya"]` in the same `[workshop]` |
+| `[workshop] obeya = false`, in a factory.toml | `annexes = []` in the same `[workshop]` |
 
 The 17 departures: `section industry.toml [obeya]`, `[obeya.limits]` and
 `[obeya.release]`; `setting industry.toml [obeya] url`, `listen`,
@@ -2752,7 +2756,7 @@ industry.toml [annex.<name>] listen`, `setting industry.toml
 `value industry.toml [annex.<name>.plant] memory local` and `vipune`.
 
 Readers: the settings repository of each host that runs Obeya, whose
-path to 2.1 comes with #2335; `industry settings check` and
+path to 2.1 is `deploy/README.md`, "Obeya from 2.0"; `industry settings check` and
 `cargo xtask config-check`, which refuse the old names; and Obeya, which
 reads none of these names: the `config.json` industry writes for it is
 the same, byte for byte. The workshop's view list asks Obeya at its
