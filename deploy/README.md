@@ -720,6 +720,13 @@ Two settings on the app's page are a person's to change, once:
   as GitHub sets it for a new app. With it off, GitHub's tokens never
   expire and come with no refresh token, and industry refuses them.
 
+The refresh tokens are sealed with a key of industry's own,
+`INDUSTRY_SANDBOX_TOKENS_KEY`, 32 random bytes as hex. `sudo industry init`
+generates it into `industry.env`, which only root reads, once industry.toml
+has `[sandbox]`, and says `generated INDUSTRY_SANDBOX_TOKENS_KEY`. A later
+init keeps it: a new key would open none of the tokens kept, and every
+person would approve the app again.
+
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips

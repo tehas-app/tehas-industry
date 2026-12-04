@@ -635,7 +635,10 @@ generator's `NOT_PUBLIC` as building.
   the person, `ports::PersonTokens` with `person_tokens`, `DeviceClient`,
   `DeviceCode`, `Polled`, `Fresh`, `TokenFault`, `Kept`, `due` and
   `RENEW_LEFT` (#1846), is building with them: nothing calls it yet, and
-  its first caller, the front door, may change it.
+  its first caller, the front door, may change it. So is the secret
+  `INDUSTRY_SANDBOX_TOKENS_KEY`, the key the people's refresh tokens are
+  sealed with, which `industry init` generates once industry.toml has
+  `[sandbox]` (the generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
