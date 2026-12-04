@@ -1645,9 +1645,11 @@ fn with_the_landing_site_known_the_title_links_to_the_ticket_page() {
         tabs: false,
         now: now(),
     });
-    // On the factory's own site, under the host bridge.
-    let page = format!("href=\"https://{WEB}.example.org/host/ticket/1\"");
+    // The ticket's page in the shell, on the landing site, and not the
+    // factory site's old address, which only redirects there (#2098).
+    let page = format!("href=\"https://industry.example.org/f/{WEB}/t/1\"");
     assert!(html.contains(&page), "{html}");
+    assert!(!html.contains("/host/ticket/"), "{html}");
     assert!(!html.contains("github.com"), "{html}");
 }
 

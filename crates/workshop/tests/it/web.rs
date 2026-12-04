@@ -1671,8 +1671,9 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
             .unwrap(),
         "{page}"
     );
-    // Without a sign-in it knows no factory site, so issues link to GitHub.
-    assert!(page.contains("data-origin=\"\""), "{page}");
+    // Without a sign-in there is no shell to open a ticket in, so issues
+    // link to GitHub.
+    assert!(page.contains("data-tickets=\"\""), "{page}");
     for script in [MILESTONES_JS, KIT_JS, "/kit.js"] {
         let (status, _) = s.industry("GET", script, None).await;
         assert_eq!(status, 200, "{script}");
@@ -3323,10 +3324,10 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
     assert_eq!(status, 401);
 }
 
-// --- Ticket links go to the factory's own site (spec 2026-11-08-host-bridge.md)
+// --- Ticket links go to the ticket's page in the shell (#2098, spec 2026-12-01-ui-layer.md)
 
 #[tokio::test]
-async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
+async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     let (s, _, cookie) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
@@ -3339,12 +3340,17 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     )
     .await;
     assert_eq!(status, 200, "{page}");
-    assert!(
-        page.contains("data-origin=\"http://acme-web.example.org\""),
-        "{page}"
-    );
+    // Signed in, but the factory has no ticket pages: no address in the
+    // shell, so the issues link to GitHub, as the chat's queue does
+    // (the shell's address is pinned in ticket_page.rs).
+    assert!(page.contains("data-tickets=\"\""), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
     let js = include_str!("../../assets/milestones.js");
-    assert!(js.contains("origin + \"/host/ticket/\" + n"), "{js}");
+    assert!(js.contains("? tickets + n"), "{js}");
+    assert!(
+        js.contains(": \"https://github.com/\" + repo + \"/issues/\" + n"),
+        "{js}"
+    );
     let js = include_str!("../../assets/industry-chat-queue.model.js");
     assert!(js.contains("f.tickets ? f.tickets + n"));
     // Pull requests stay on GitHub.
