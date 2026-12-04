@@ -278,6 +278,11 @@ impl Setup {
     /// Asks an annex route at the door, naming the annex and giving one
     /// key (#2261). The status and the body, as the door answered.
     async fn door_ask(&self, key: &str) -> (u16, String) {
+        self.door_ask_at(key, "/annex/obeya/serves").await
+    }
+
+    /// `GET path` at Obeya's door with `key`, as Obeya asks with no session.
+    async fn door_ask_at(&self, key: &str, path: &str) -> (u16, String) {
         let stream = TcpStream::connect(("127.0.0.1", self.port()))
             .await
             .unwrap();
@@ -287,7 +292,7 @@ impl Setup {
         tokio::spawn(conn);
         let req = Request::builder()
             .method("GET")
-            .uri("/annex/obeya/serves")
+            .uri(path)
             .header("host", "industry.tehas")
             .header("x-industry-annex", "obeya")
             .header("x-industry-annex-key", key)
@@ -1107,6 +1112,52 @@ async fn obeya_boot_door(
     }
     served.stop().await;
     out
+}
+
+/// Serves a workshop whose `[annex.obeya]` entry holds `grants` (a TOML
+/// line, empty for none), and asks the door `GET path` with the key.
+async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n{grants}\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    write_mode(
+        &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
+        "annex-key",
+        0o600,
+    );
+    let served = s.serve(&secrets, &gh.url).await;
+    s.up().await;
+    let answer = s.door_ask_at("annex-key", path).await;
+    served.stop().await;
+    answer
+}
+
+#[tokio::test]
+async fn the_boot_gives_the_door_the_entry_s_grants() {
+    // #2271: the grants written in [annex.obeya] reach the door. With
+    // `person`, `who` asks a session as before; with none written (the
+    // default) it is refused with the one sentence; the key's own route
+    // answers either way.
+    let (status, body) = obeya_granted_door("grants = [\"person\"]", "/annex/obeya/who").await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("sign in first"), "{body}");
+    let (status, body) = obeya_granted_door("", "/annex/obeya/who").await;
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        body.contains("The annex holds no grant for this route."),
+        "{body}"
+    );
+    let (status, body) = obeya_granted_door("", "/annex/obeya/serves").await;
+    assert_eq!(status, 200, "{body}");
 }
 
 #[tokio::test]

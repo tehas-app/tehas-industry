@@ -10,7 +10,9 @@ use queue::ticket::{self, Hold, Ticket};
 use queue::{Epic, Item, Order, Pin, State, View};
 use serde_json::{Value, json};
 use workshop_sync::milestones::{Shown, View as Milestones};
-use workshop_sync::obeya::{self, AnnexKeys, Ask, Machine, ObeyaAccess, Rows};
+use workshop_sync::obeya::{
+    self, Admit, AnnexKeys, Ask, Asks, Grant, Grants, Machine, ObeyaAccess, Rows,
+};
 
 // The 1.x reads of an issue these tests are written in, as the sync reads
 // them through the board (I4 slice 18), handed to Obeya's readers of the
@@ -1246,5 +1248,200 @@ fn a_mixed_case_person_s_own_press_shows_once() {
         texts,
         ["JuleS assigned this", "mallory held this"],
         "{items:?}"
+    );
+}
+
+#[test]
+fn each_grant_is_the_annex_module_s_word_at_its_place() {
+    // #2271: the words are settings::view::annex::GRANTS's, read by
+    // place; the list's order is the enum's.
+    let words: Vec<&str> = Grant::ALL.into_iter().map(Grant::word).collect();
+    assert_eq!(words, settings::view::annex::GRANTS);
+    assert_eq!(Grant::Person.word(), "person");
+    assert_eq!(Grant::QueueWrite.word(), "queue.write");
+    assert_eq!(Grant::FactoryRead.word(), "factory.read");
+    for g in Grant::ALL {
+        assert_eq!(Grant::of(g.word()), Some(g));
+    }
+    assert_eq!(Grant::of("factories.read"), None);
+    assert_eq!(Grant::of(""), None);
+}
+
+/// Every route of `api/surface-2.1.txt` under Obeya's door, as (method,
+/// the path under `/annex/obeya/`), each `<placeholder>` filled in.
+fn surface_annex_routes() -> Vec<(String, String)> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/surface-2.1.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    text.lines()
+        .filter_map(|l| l.strip_prefix("route "))
+        .filter_map(|r| r.split_once(' '))
+        .filter_map(|(m, p)| {
+            p.strip_prefix("/annex/obeya/")
+                .map(|rest| (m.to_owned(), rest.to_owned()))
+        })
+        .map(|(m, rest)| {
+            let filled: Vec<String> = rest
+                .split('/')
+                .map(|s| {
+                    if s.starts_with('<') {
+                        "x".to_owned()
+                    } else {
+                        s.to_owned()
+                    }
+                })
+                .collect();
+            (m, filled.join("/"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_route_under_the_annex_door_asks_its_grants() {
+    // #2271: the table, pinned whole against the surface's routes, so a
+    // route cannot be added under the door without its grant.
+    let f = |grant, as_itself| Some(Asks::Factory { grant, as_itself });
+    let want: BTreeMap<(&str, &str), Option<Asks>> = BTreeMap::from([
+        (("GET", "serves"), Some(Asks::Key)),
+        (("POST", "take"), Some(Asks::Person)),
+        (("GET", "who"), Some(Asks::Person)),
+        (("POST", "signout"), Some(Asks::Person)),
+        (("GET", "f/x/tickets"), f(Grant::TicketsRead, true)),
+        (("GET", "f/x/activity"), f(Grant::TicketsRead, true)),
+        (("GET", "f/x/ticket/x"), f(Grant::TicketsRead, false)),
+        (
+            ("GET", "f/x/ticket/x/entry/x"),
+            f(Grant::TicketsRead, false),
+        ),
+        (("GET", "f/x/ticket/x/debug"), f(Grant::TicketsRead, false)),
+        (
+            ("GET", "f/x/ticket/x/session"),
+            f(Grant::TicketsRead, false),
+        ),
+        (("POST", "f/x/ticket/x/act"), f(Grant::TicketsWrite, false)),
+        (
+            ("POST", "f/x/ticket/x/comment"),
+            f(Grant::TicketsWrite, false),
+        ),
+        (
+            ("POST", "f/x/ticket/x/withdraw"),
+            f(Grant::TicketsWrite, false),
+        ),
+        (
+            ("POST", "f/x/ticket/x/change"),
+            f(Grant::TicketsWrite, false),
+        ),
+        (("POST", "f/x/ticket/x/text"), f(Grant::TicketsWrite, false)),
+        (("POST", "f/x/file"), f(Grant::TicketsWrite, false)),
+        (("GET", "f/x/queue"), f(Grant::QueueRead, true)),
+        (("POST", "f/x/queue"), f(Grant::QueueWrite, false)),
+        (("GET", "f/x/releases"), f(Grant::ReleasesRead, true)),
+        (
+            ("POST", "f/x/releases/plan"),
+            f(Grant::ReleasesWrite, false),
+        ),
+        (
+            ("POST", "f/x/releases/prepare"),
+            f(Grant::ReleasesWrite, false),
+        ),
+        (
+            ("POST", "f/x/releases/move"),
+            f(Grant::ReleasesWrite, false),
+        ),
+        (
+            ("POST", "f/x/releases/apply"),
+            f(Grant::ReleasesWrite, false),
+        ),
+        (
+            ("POST", "f/x/releases/release"),
+            f(Grant::ReleasesWrite, false),
+        ),
+        (("GET", "f/x/events"), f(Grant::Events, false)),
+        (("GET", "f/x/skills"), f(Grant::Person, false)),
+        (("GET", "f/x/report"), f(Grant::Person, false)),
+        (("POST", "f/x/report"), f(Grant::Person, false)),
+    ]);
+    let routes = surface_annex_routes();
+    let listed: BTreeSet<(&str, &str)> = routes
+        .iter()
+        .map(|(m, p)| (m.as_str(), p.as_str()))
+        .collect();
+    let table: BTreeSet<(&str, &str)> = want.keys().copied().collect();
+    assert_eq!(listed, table, "the surface's annex routes are the table's");
+    for ((method, rest), asks) in &want {
+        assert_eq!(obeya::asks(method, rest), *asks, "{method} {rest}");
+    }
+    // What is no route asks nothing, and is answered as before.
+    for (method, rest) in [
+        ("GET", "f/x/nothing"),
+        ("DELETE", "f/x/queue"),
+        ("POST", "f/x/tickets"),
+        ("GET", "f/x/ticket/x/act"),
+        ("GET", "f/x"),
+        ("GET", ""),
+        ("GET", "serves/x"),
+    ] {
+        assert_eq!(obeya::asks(method, rest), None, "{method} {rest}");
+    }
+}
+
+#[test]
+fn the_grants_admit_a_route_as_the_door_asks() {
+    // #2271, the matrix: a factory's route wants its grant, and `person`
+    // for a person's session; with no session `factory.read` stands for
+    // `person` on the reads that allow it, and an annex that may act for
+    // a person is asked for a session as before.
+    let read = Asks::Factory {
+        grant: Grant::TicketsRead,
+        as_itself: true,
+    };
+    let own = Asks::Factory {
+        grant: Grant::TicketsRead,
+        as_itself: false,
+    };
+    let g = |gs: &[Grant]| Grants::of(gs.iter().copied());
+    let none = g(&[]);
+    let person = g(&[Grant::Person]);
+    let tickets = g(&[Grant::TicketsRead]);
+    let both = g(&[Grant::Person, Grant::TicketsRead]);
+    let annex = g(&[Grant::FactoryRead, Grant::TicketsRead]);
+    let all = g(&Grant::ALL);
+    // The key's route asks no grant.
+    assert_eq!(none.admit(Asks::Key, false), Admit::AsBefore);
+    assert_eq!(none.admit(Asks::Key, true), Admit::AsBefore);
+    // `person` alone opens take, who and signout.
+    assert_eq!(none.admit(Asks::Person, false), Admit::Refused);
+    assert_eq!(tickets.admit(Asks::Person, true), Admit::Refused);
+    assert_eq!(person.admit(Asks::Person, false), Admit::AsBefore);
+    // A factory's route with a session: its grant and `person`.
+    assert_eq!(person.admit(read, true), Admit::Refused);
+    assert_eq!(tickets.admit(read, true), Admit::Refused);
+    assert_eq!(annex.admit(read, true), Admit::Refused);
+    assert_eq!(both.admit(read, true), Admit::AsBefore);
+    assert_eq!(all.admit(read, true), Admit::AsBefore);
+    // Without one: `factory.read` serves the annex as itself where the
+    // route allows; else a person's session is asked of one that may act
+    // for a person, and the rest are refused.
+    assert_eq!(annex.admit(read, false), Admit::AsItself);
+    assert_eq!(all.admit(read, false), Admit::AsItself);
+    assert_eq!(annex.admit(own, false), Admit::Refused);
+    assert_eq!(all.admit(own, false), Admit::AsBefore);
+    assert_eq!(both.admit(read, false), Admit::AsBefore);
+    assert_eq!(tickets.admit(read, false), Admit::Refused);
+    assert_eq!(
+        g(&[Grant::FactoryRead]).admit(read, false),
+        Admit::Refused,
+        "factory.read asks the route's grant too"
+    );
+    // The table holds them per annex; a name with none holds none.
+    let keys = AnnexKeys::new()
+        .with_key("obeya".into(), "k".into())
+        .with_grants("obeya".into(), both);
+    assert_eq!(keys.admit("obeya", read, true), Admit::AsBefore);
+    assert_eq!(keys.admit("yokoten", read, true), Admit::Refused);
+    assert_eq!(keys.admit("yokoten", Asks::Key, false), Admit::AsBefore);
+    assert_eq!(
+        Grants::of_words(&["person", "factories.read", "tickets.read"]),
+        g(&[Grant::Person, Grant::TicketsRead]),
+        "a word that is no grant gives none"
     );
 }
