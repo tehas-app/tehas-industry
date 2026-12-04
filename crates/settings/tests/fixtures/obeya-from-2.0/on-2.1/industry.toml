@@ -32,6 +32,8 @@ annexes = ["obeya"]
 [annex.obeya]
 url = "http://obeya.tehas"
 listen = "0.0.0.0:8493"
+grants = ["person", "tickets.read", "tickets.write", "releases.read",
+          "releases.write", "events"]
 
 [annex.obeya.plant]
 model = "qwen3.8-flash-next"

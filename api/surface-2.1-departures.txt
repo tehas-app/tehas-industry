@@ -56,3 +56,10 @@ route POST /obeya/f/<factory>/ticket/<n>/withdraw	#2263
 route POST /obeya/signout	#2263
 route POST /obeya/take	#2263
 secret INDUSTRY_OBEYA_KEY	#2263
+
+# industry annex apply takes the place of industry obeya create (#2263):
+# the verb and its two flags.
+command industry obeya	#2263
+command industry obeya create	#2263
+flag industry obeya create --repo	#2263
+flag industry obeya create --secrets	#2263

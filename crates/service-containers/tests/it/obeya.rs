@@ -464,7 +464,12 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
         e.contains(&format!("not as \"tehas-obeya v1.1.0-beta.2 {tarball}\"")),
         "{e}"
     );
-    assert!(!obeya::releases(&w.l).join("v1.1.0-beta.2").join("bin").exists());
+    assert!(
+        !obeya::releases(&w.l)
+            .join("v1.1.0-beta.2")
+            .join("bin")
+            .exists()
+    );
 }
 
 /// Refused before any container, with nothing unpacked.
@@ -540,7 +545,12 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     let f = fake();
     let [tarball, _, sig] = provision::layout::obeya_files("v1.1.0-beta.2", "x86_64");
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
-    released(&f, "v1.1.0-beta.2", &obeya_fixture(&sig), Some(sum.as_bytes()));
+    released(
+        &f,
+        "v1.1.0-beta.2",
+        &obeya_fixture(&sig),
+        Some(sum.as_bytes()),
+    );
     fresh(&f);
     let e = refused_before_any_container(&f, &w, "v1.1.0-beta.2");
     assert!(

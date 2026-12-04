@@ -45,7 +45,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry wizard create --repo DIR --secrets DIR
-       industry obeya create --repo DIR --secrets DIR
+       industry annex apply [NAME] --repo DIR --secrets DIR
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
        industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
                 --state DIR
@@ -257,20 +257,23 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   secrets it needs missing or malformed exit 78 before any
                   machine is touched, a missing program exits 1. Safe to run
                   again
-  obeya create    make Obeya's container, or bring it up to date, as wizard
-                  create does: tehas-obeya from the release
-                  [annex.obeya.release] pins, downloaded once into industry's home and checked
-                  against the public key it names on every run, its
-                  config.json, INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of
-                  mode 640, INDUSTRY_ANNEX_OBEYA_KEY in a file only root
-                  reads for its unit's environment, and its unit; then
-                  Caddy's names.
+  annex apply     make an annex's container, or bring it up to date: the
+                  annex NAME names, or with none every annex industry
+                  knows. A name the registry does not hold exits 78. For
+                  obeya, as wizard create does: tehas-obeya from the
+                  release [annex.obeya.release] pins, downloaded once into
+                  industry's home and checked against the public key it
+                  names on every run, its config.json,
+                  INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of mode 640,
+                  INDUSTRY_ANNEX_OBEYA_KEY in a file only root reads for
+                  its unit's environment, and its unit; then Caddy's names.
                   The Obeya item reaches each dashboard whose [workshop]
-                  annexes hold Obeya through the host bridge, so no factory is
-                  touched; a factory the running workshop does not serve
+                  annexes hold obeya through the host bridge, so no factory
+                  is touched; a factory the running workshop does not serve
                   Obeya for yet is named and makes the exit 1. With it off
                   everywhere the container is turned off. Settings, secrets
-                  or a release key missing or malformed exit 78 before any
+                  or a release key missing or malformed, or a tag other than
+                  the Obeya release this industry runs, exit 78 before any
                   machine is touched or anything downloaded; a release that
                   is not signed with that key exits 1. Safe to run again
   remanufacture count
@@ -454,10 +457,13 @@ enum Args {
         repo: PathBuf,
         secrets: PathBuf,
     },
-    ObeyaCreate {
+    AnnexApply {
+        names: Vec<&'static str>,
         repo: PathBuf,
         secrets: PathBuf,
     },
+    /// A name on the command line the registry refuses: its sentence, 78.
+    AnnexRefused(String),
     Remanufacture {
         name: String,
         repo: PathBuf,
@@ -616,18 +622,33 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
             });
         }
-        settings::view::annex::NAME if it.next().as_deref() == Some("create") => {
-            let (mut repo, mut secrets) = (None, None);
+        "annex" if it.next().as_deref() == Some("apply") => {
+            let (mut name, mut repo, mut secrets) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                    _ if name.is_none() && !a.starts_with('-') => name = Some(a),
                     _ => return None,
                 }
             }
-            return Some(Args::ObeyaCreate {
-                repo: repo?,
-                secrets: credentials(secrets)?,
+            let (repo, secrets) = (repo?, credentials(secrets)?);
+            // With a name, that annex; with none, every annex industry
+            // knows, each by its own recipe: Obeya's today.
+            let names = match name {
+                None => settings::view::annex::KNOWN.to_vec(),
+                Some(n) => match settings::view::annex::name_refused(&n) {
+                    Some(why) => return Some(Args::AnnexRefused(why)),
+                    None => settings::view::annex::KNOWN
+                        .into_iter()
+                        .filter(|k| *k == n)
+                        .collect(),
+                },
+            };
+            return Some(Args::AnnexApply {
+                names,
+                repo,
+                secrets,
             });
         }
         "remanufacture" => {
@@ -925,7 +946,15 @@ async fn main() -> ExitCode {
             skills,
         } => workshop_create(&repo, &secrets, &skills),
         Args::WizardCreate { repo, secrets } => wizard_create(&repo, &secrets),
-        Args::ObeyaCreate { repo, secrets } => obeya_create(&repo, &secrets),
+        Args::AnnexApply {
+            names,
+            repo,
+            secrets,
+        } => annex_apply(&names, &repo, &secrets),
+        Args::AnnexRefused(why) => {
+            log(&why);
+            ExitCode::from(EX_CONFIG)
+        }
         Args::Remanufacture {
             name,
             repo,
@@ -1699,9 +1728,25 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `obeya create`: 78 for a setting, a secret, the release key or a tag
-/// that is not the pinned Obeya release, before any machine.
-fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
+/// `annex apply`: each annex of `names` by its own recipe, in the
+/// registry's order; the first that does not end well ends the command
+/// with its status. Obeya's is the one recipe today.
+fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+    for name in names {
+        let code = match *name {
+            settings::view::annex::NAME => obeya_apply(repo, secrets),
+            _ => ExitCode::from(EX_FAILED),
+        };
+        if code != ExitCode::SUCCESS {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `annex apply obeya`: 78 for a setting, a secret, the release key or a
+/// tag that is not the pinned Obeya release, before any machine.
+fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
     let s = match first_settings(repo) {
         Ok(s) => s,
         Err(code) => return code,
@@ -2484,7 +2529,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     };
 
     // The events the loop raises from its polls. The log listens first; the
-    // snapshot keeps the newest for the workshop's /obeya stream.
+    // snapshot keeps the newest for the workshop's /annex/obeya stream.
     let recent = industry_loop::status::Recent::default();
     let events = {
         let mut b = wire::events::Builder::new();

@@ -60,7 +60,7 @@ fn the_2_0_obeya_verb_is_an_unknown_command_and_runs_nothing() {
         assert!(err.starts_with("usage:"), "{err}");
         // The settings were not read: a read of this empty directory says
         // that industry.toml is not there.
-        assert!(!err.contains("industry.toml"), "{err}");
+        assert!(!err.contains("industry: industry.toml: "), "{err}");
     }
 }
 

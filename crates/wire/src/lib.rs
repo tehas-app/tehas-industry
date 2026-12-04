@@ -7,7 +7,7 @@
 //!   with it the payloads, the dispatcher and the witness that builds the
 //!   events from the loop's reads. They sit here so that the three crates
 //!   that name them, industry-loop (which raises), the industry binary
-//!   (which wires the dispatcher) and the workshop (whose `/obeya` stream
+//!   (which wires the dispatcher) and the workshop (whose `/annex/obeya` stream
 //!   relays the envelopes the status view carries), share one copy below
 //!   them all.
 //! - The words the workshop's wizard routes and the wizard's client of
