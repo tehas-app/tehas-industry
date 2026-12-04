@@ -2787,7 +2787,8 @@ rewrite, the swap, the units and the workshop. The new flag
 keeps it, since the release before hands over with it. It is refused,
 with nothing changed, from any program but the one an upgrade unpacked,
 and with a version that is not one; it takes `--project` and neither
-`--version` nor `--force`. A new release whose check refuses the
+`--version` nor `--force`. The running release hands over the
+`--project` it was given. A new release whose check refuses the
 settings, or whose signature does not hold, is not handed anything, as
 before. When the handed-over upgrade fails its check, the old programs
 go back as in any upgrade; the release put back cannot read the

@@ -925,8 +925,7 @@ same rollback. The release it puts back cannot read those settings, so
 after a failed check its units do not come back: put the settings
 checkout back to what that release read and run `sudo industry init
 --units-only`, or fix what failed and run the upgrade again. The
-`--project` given to the upgrade is not handed over: the release's program
-takes `[backend] project`.
+`--project` given to the upgrade is handed over with it.
 
 A host that runs Obeya on 2.0 takes Obeya out before it upgrades to 2.1:
 see "Obeya from 2.0".

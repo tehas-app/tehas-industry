@@ -507,7 +507,9 @@ const HAND_OVER_BOUND: Duration = Duration::from_secs(4 * 60 * 60);
 /// The rest of the upgrade run by `tag`'s own program, unpacked in `new`.
 /// Nothing was changed on the host before this: a refusal of the new
 /// program's is the host as it was, a failure after its swap is its own
-/// rollback's to say.
+/// rollback's to say. The project of this run goes with it: this program
+/// could not read `[backend] project`, so a `--project` given here is the
+/// only project it knows.
 fn hand_over<R: Runner>(
     r: &R,
     new: &Path,
@@ -520,7 +522,10 @@ fn hand_over<R: Runner>(
          the upgrade"
     ));
     let program = path(&new.join("industry"));
-    let args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
+    let mut args = strs(&["upgrade", CONTINUE, &format!("v{current}")]);
+    if let Some(p) = r.project() {
+        args.extend(strs(&["--project", p]));
+    }
     match r.run_env_within(&program, &args, &[], HAND_OVER_BOUND) {
         Ok(o) if o.ok() => Ok(()),
         Ok(o) => Err(format!(

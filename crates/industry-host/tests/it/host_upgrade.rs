@@ -2289,3 +2289,47 @@ fn settings_the_rewrite_cannot_read_stop_the_upgrade_before_anything() {
     assert!(h.calls.borrow().is_empty(), "{:#?}", h.calls.borrow());
     assert_eq!(h.1.sent(), 0);
 }
+
+/// Settings only the new release reads, the new release's check passing:
+/// what [`run`] hands over to, as the hand-over tests set it up.
+fn handed_over_host() -> (testing::TestDir, Layout, Host) {
+    let (r, l, h) = host();
+    with_an_unknown_table(&l);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!("INDUSTRY_GITHUB_APP_ID=123456\n{}", app_secrets()),
+    );
+    h.answer_containing("/new/industry settings check", 0, "");
+    (r, l, h)
+}
+
+/// The project a run is given goes with the hand-over (#2337). This
+/// release cannot read `[backend] project`, so a `--project` given to it is
+/// the only project it knows, and the new release's program asks that
+/// project's machines too. With no project, none is named.
+#[test]
+fn the_hand_over_takes_the_project_of_the_run() {
+    let (_r, l, h) = handed_over_host();
+    h.on_project("industry-p");
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    let handed: Vec<String> = h
+        .calls
+        .borrow()
+        .iter()
+        .filter(|c| c.starts_with(&hand_over_line(&l)))
+        .cloned()
+        .collect();
+    assert_eq!(
+        handed,
+        vec![format!("{} --project industry-p", hand_over_line(&l))]
+    );
+
+    let (_r, l, h) = handed_over_host();
+    run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap();
+    assert!(
+        h.calls.borrow().iter().any(|c| c == &hand_over_line(&l)),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
