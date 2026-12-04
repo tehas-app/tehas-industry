@@ -175,21 +175,29 @@ fn parse(path: &Path, file: &mut File) -> Result<Book, String> {
 }
 
 /// The gaps file beside `records`, read under its lock. None there is no
-/// gap. A lock not won within [`LOCK_WAIT`] is a failure.
-pub(crate) fn read(records: &Path) -> Result<Book, String> {
+/// gap. A lock not won within `wait` is a failure: [`LOCK_WAIT`] for a
+/// reader that may block, none for the gateway's writer, which runs on the
+/// async runtime and tries again at its next tend.
+pub(crate) fn read(records: &Path, wait: Duration) -> Result<Book, String> {
+    Ok(read_there(records, wait)?.unwrap_or_default())
+}
+
+/// The gaps file beside `records`, read under its lock, or None when there
+/// is none.
+fn read_there(records: &Path, wait: Duration) -> Result<Option<Book>, String> {
     let path = &path(records);
     let mut file = match File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Book::default()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let _lock = lock(path, true)?;
-    parse(path, &mut file)
+    let _lock = lock(path, true, wait)?;
+    parse(path, &mut file).map(Some)
 }
 
-/// Append `event` to `file` in one write and sync it, so a gap outlives the
+/// Append `events` to `file` in one write and sync it, so a gap outlives the
 /// gateway. A last line cut off is ended first, so this one reads.
-fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
+fn put(file: &mut File, events: &[Event]) -> std::io::Result<()> {
     let mut line = Vec::new();
     let len = file.metadata()?.len();
     if len > 0 {
@@ -199,8 +207,10 @@ fn put(file: &mut File, event: &Event) -> std::io::Result<()> {
             line.push(b'\n');
         }
     }
-    serde_json::to_writer(&mut line, event).map_err(std::io::Error::other)?;
-    line.push(b'\n');
+    for event in events {
+        serde_json::to_writer(&mut line, event).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+    }
     file.write_all(&line)?;
     file.sync_data()
 }
@@ -218,19 +228,23 @@ fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The lock beside the gaps file at `path`, made 0600 if missing, taken
-/// within [`LOCK_WAIT`], shared when `shared`. Held until it is dropped.
-fn lock(path: &Path, shared: bool) -> Result<File, String> {
+/// The lock beside the gaps file at `path`, taken within `wait`, shared
+/// when `shared`. Held until it is dropped. With no `wait` it is tried once
+/// and nothing sleeps. It is opened read only and never made: only the
+/// gateway makes it, when it starts (`prepare_gaps`), so a reader run as
+/// another user, root among them, leaves none the gateway cannot open.
+/// None when the lock file is not there: the gateway holds it from its
+/// start on, so an absent one is no writer's guard, and the file reads as
+/// it stands and is written in one sync without it, making nothing. A lock
+/// that is there and held by another is still a failure.
+fn lock(path: &Path, shared: bool, wait: Duration) -> Result<Option<File>, String> {
     let at = lock_path(path);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&at)
-        .map_err(|e| format!("{}: {e}", at.display()))?;
-    let deadline = Instant::now() + LOCK_WAIT;
+    let file = match File::open(&at) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+    };
+    let deadline = Instant::now() + wait;
     loop {
         let tried = if shared {
             file.try_lock_shared()
@@ -238,15 +252,18 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
             file.try_lock()
         };
         match tried {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(LOCK_TRY);
+            }
+            Err(TryLockError::WouldBlock) if wait.is_zero() => {
+                return Err(format!("{}: held by another", at.display()));
             }
             Err(TryLockError::WouldBlock) => {
                 return Err(format!(
                     "{}: held by another for over {} s",
                     at.display(),
-                    LOCK_WAIT.as_secs()
+                    wait.as_secs()
                 ));
             }
             Err(TryLockError::Error(e)) => return Err(format!("{}: {e}", at.display())),
@@ -256,21 +273,23 @@ fn lock(path: &Path, shared: bool) -> Result<File, String> {
 
 /// Append `event` to the gaps file beside `records`, under its lock. The
 /// file is made when the gateway starts (`prepare_gaps`): one gone since is
-/// a failure, not made again empty.
+/// a failure, not made again empty. Only the gateway's writer appends, so
+/// the lock is tried once: a line that misses it waits for the next tend.
 pub(crate) fn append(records: &Path, event: &Event) -> Result<(), String> {
     let path = &path(records);
-    let _lock = lock(path, false)?;
+    let _lock = lock(path, false, Duration::ZERO)?;
     std::fs::OpenOptions::new()
         .read(true)
         .append(true)
         .open(path)
-        .and_then(|mut file| put(&mut file, event))
+        .and_then(|mut file| put(&mut file, std::slice::from_ref(event)))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Make the gaps file beside `records`, and its lock file, 0600, where they
-/// are missing, so a first gap only appends. The gateway does this before
-/// it listens and refuses to start when it cannot.
+/// Make the gaps file beside `records`, with the mode the umask gives, and
+/// its lock file, 0600, where they are missing, so a first gap only
+/// appends. The gateway does this before it listens and refuses to start
+/// when it cannot. Nothing else makes the lock file.
 pub fn prepare_gaps(records: &Path) -> Result<(), String> {
     let path = path(records);
     std::fs::OpenOptions::new()
@@ -289,16 +308,22 @@ pub fn prepare_gaps(records: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Gaps, each with the tokens it was reconciled with, if it was.
+type Kept = Vec<(Gap, Option<u64>)>;
+
 /// The gaps beside `records` that hold or held a budget, oldest first, each
 /// with the tokens a person said it cost, or none while it waits to be
 /// reconciled. One closed with nothing lost is not among them. The loop
-/// reads them here, not only from `live.json`.
-pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
-    Ok(read(records)?
-        .0
-        .into_iter()
-        .filter(|(g, done)| done.is_some() || waits(g))
-        .collect())
+/// reads them here, not only from `live.json`. None when there is no file:
+/// the gateway makes it when it starts, so the reader decides what that
+/// means (issue #2211).
+pub fn read_gaps(records: &Path) -> Result<Option<Kept>, String> {
+    Ok(read_there(records, LOCK_WAIT)?.map(|book| {
+        book.0
+            .into_iter()
+            .filter(|(g, done)| done.is_some() || waits(g))
+            .collect()
+    }))
 }
 
 /// Record that the gap beside `records` that began at `from` cost `tokens`,
@@ -308,12 +333,23 @@ pub fn read_gaps(records: &Path) -> Result<Vec<(Gap, Option<u64>)>, String> {
 /// oldest not yet reconciled is. The file's lock is held from the read to
 /// the append, so two at once reconcile it once, and a lock not won within
 /// [`LOCK_WAIT`] is a failure.
+///
+/// `held` is the loop's own copy of the gaps it holds the budgets for. One
+/// of them that begins at `from`, where the file has no gap that does, is a
+/// gap the file lost or never got: it is written, closed and stopped, with
+/// its reconcile, in one write. An open one, the loop's latch, ends at
+/// `at`, but not while `untrusted` says why the gateway's records are not
+/// trusted now (failing, or `live.json` stale): that gateway may still
+/// write the gap itself, and its tokens would count twice. That is
+/// [`Refusal::Open`], as for a gap still open (issue #2211).
 pub fn reconcile(
     records: &Path,
     from: DateTime<Utc>,
     tokens: u64,
     by: &str,
     at: DateTime<Utc>,
+    held: &[Gap],
+    untrusted: Option<&str>,
 ) -> Result<Gap, Refusal> {
     let path = path(records);
     let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
@@ -323,28 +359,54 @@ pub fn reconcile(
         .open(&path);
     // Locked from the read to the append: of two at once, the second finds
     // the gap reconciled.
-    let (file, mut book, _lock) = match opened {
+    let (mut file, mut book, _lock) = match opened {
         Ok(mut file) => {
-            let held = lock(&path, false).map_err(Refusal::Failed)?;
+            let held = lock(&path, false, LOCK_WAIT).map_err(Refusal::Failed)?;
             let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
-            (Some(file), book, Some(held))
+            (Some(file), book, held)
         }
         Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default(), None),
         Err(e) => return Err(failed(e)),
     };
     let from = stamp(from);
-    if let (Some((gap, _)), Some(mut file)) = (book.due(&from, true), file) {
+    let reconciled = |from: &str| Event::Reconciled {
+        from: from.to_owned(),
+        tokens,
+        by: by.to_owned(),
+        at: stamp(at),
+    };
+    if let (Some((gap, _)), Some(file)) = (book.due(&from, true), file.as_mut()) {
         let gap = gap.clone();
-        put(
-            &mut file,
-            &Event::Reconciled {
-                from,
-                tokens,
-                by: by.to_owned(),
-                at: stamp(at),
-            },
-        )
-        .map_err(failed)?;
+        put(file, &[reconciled(&from)]).map_err(failed)?;
+        return Ok(gap);
+    }
+    let known = held.iter().find(|g| g.from == from);
+    if let Some(known) = known.filter(|_| !book.0.iter().any(|(g, _)| g.from == from)) {
+        if let (None, Some(why)) = (&known.to, untrusted) {
+            return Err(Refusal::Open(format!(
+                "{why}: the gap from {from} is not reconciled while the gateway may still \
+                 write it; reconcile it once the gateway writes its records again"
+            )));
+        }
+        let Some(file) = file.as_mut() else {
+            return Err(Refusal::Failed(format!(
+                "{} is missing: the gateway makes it when it starts; start it, then reconcile again",
+                path.display()
+            )));
+        };
+        let gap = Gap {
+            from: from.clone(),
+            to: Some(known.to.clone().unwrap_or_else(|| stamp(at))),
+            lost: known.lost,
+            stopped: known.stopped || known.lost == 0 || known.to.is_none(),
+        };
+        let closed = Event::Closed {
+            from: from.clone(),
+            to: gap.to.clone().unwrap_or_default(),
+            lost: gap.lost,
+            stopped: gap.stopped,
+        };
+        put(file, &[closed, reconciled(&from)]).map_err(failed)?;
         return Ok(gap);
     }
     if book.due(&from, false).is_some() {
