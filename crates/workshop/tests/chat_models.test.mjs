@@ -18,7 +18,7 @@ const queue = (order) => ({
   next: [2],
   paused: null,
 });
-const web = { name: "acme-web", repo: "acme/acme-web", origin: "https://acme-web.example.org" };
+const web = { name: "acme-web", repo: "acme/acme-web", origin: "https://acme-web.example.org", tickets: "https://industry.example.org/f/acme-web/t/" };
 
 test("the bar has a tab per factory and the open one's dashboard", () => {
   const m = barView([{ name: "a", waiting: true }, { name: "b" }], "b", "example.org", "jules");
@@ -47,7 +47,7 @@ test("a queue sorts its rows into the lists", () => {
   assert.equal(m.epics[0].meta, "2 open parts · next #2");
   // Pinned and running issues leave Bugs and chores.
   assert.deepEqual(m.loose.map((r) => r.n), [9]);
-  assert.equal(m.loose[0].href, "https://acme-web.example.org/host/ticket/9");
+  assert.equal(m.loose[0].href, "https://industry.example.org/f/acme-web/t/9");
   // Every row is named by what it is and where it sits, so a new queue
   // keeps the row.
   assert.equal(new Set([...m.prio, ...m.epics, ...m.loose].map((r) => r.key)).size, 3);
@@ -99,11 +99,17 @@ test("a pill says the state, and asks link to where someone is needed", () => {
 });
 
 test("links go to the ticket page, a pull request and another repository to GitHub", () => {
-  assert.equal(issueUrl(web, 9), "https://acme-web.example.org/host/ticket/9");
+  assert.equal(issueUrl(web, 9), "https://industry.example.org/f/acme-web/t/9");
   assert.equal(issueUrl({ repo: "acme/acme-web" }, 9), "https://github.com/acme/acme-web/issues/9");
+  // A factory with its own site but no ticket page in the shell links to
+  // GitHub, never to the factory's old address.
+  assert.equal(
+    issueUrl({ repo: "acme/acme-web", origin: "https://acme-web.example.org", tickets: null }, 9),
+    "https://github.com/acme/acme-web/issues/9",
+  );
   assert.equal(issueUrl({ name: "x" }, 9), null);
   assert.equal(pullUrl(web, 4), "https://github.com/acme/acme-web/pull/4");
-  assert.equal(waitUrl(web, "acme/acme-web/issues/7"), "https://acme-web.example.org/host/ticket/7");
+  assert.equal(waitUrl(web, "acme/acme-web/issues/7"), "https://industry.example.org/f/acme-web/t/7");
   assert.equal(waitUrl(web, "acme/other/issues/7"), "https://github.com/acme/other/issues/7");
   assert.equal(waitUrl(web, "acme/acme-web/pull/7"), "https://github.com/acme/acme-web/pull/7");
 });

@@ -127,7 +127,7 @@ incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<s
 incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
 ```
 
-With `[obeya]` the door has one more exception of the same kind. Obeya's
+With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
 container, at its fixed address on the bridge (the one below the wizard's),
 may reach paths that start with `/obeya/`, matched with case, on this site
 and nothing else, and the workshop answers them only with
@@ -989,6 +989,100 @@ space there; the gateway tries the records it holds again every 5 seconds,
 and the hold lifts on the loop's next turn after they are written. A
 gateway that is stopped holds the budgets the same way until it starts.
 
+**The loop says `records lost from <time> to <time> (<n>): the budget is
+held until the gap is reconciled`.** The gateway could not write records it
+had answered: it held them, up to 1024, and lost the rest, or it stopped or
+crashed while it held some. Their tokens were spent and no record counts
+them. The gateway keeps each such gap in `gaps.jsonl` beside its records,
+past a restart: it opens the gap with the first record it holds and closes
+it once every held record is written. A gap closed with none lost holds
+nothing. One a stop or a crash left open is closed when the gateway starts
+again, and the message says `(those held when the gateway stopped)`, or
+`(<n> and those held when the gateway stopped)` when it had counted some
+lost: how many were lost is not known. The gateway makes `gaps.jsonl` and
+its lock file `gaps.jsonl.lock` (0600) when it starts, and does not start
+when it cannot (`records: cannot make ...`, exit 78), so a first gap only
+appends. The loop reads `gaps.jsonl` itself, and `live.json` names the
+gaps too.
+
+A full disk can lose a gap: a gateway whose records are failing may not be
+able to write the gap's line either, and keeps it in memory until it can.
+Free the disk before you stop or restart a gateway whose records are
+failing, or that gap is lost with it
+([#2211](https://github.com/tehas-app/tehas-industry/issues/2211)). A gap that reaches into this month holds
+every factory's and pool's budget, the day budgets too, until a person says
+what it cost. Estimate the tokens from the gap's length and the mesh's
+usual rate (Token use shows the hours around it), then run, as the
+gateway's user:
+
+```
+sudo -u industry industry usage reconcile --from <time> --tokens <n> \
+  --repo /var/lib/industry/settings --state /var/lib/industry/state/loop
+```
+
+`--from` is the gap's first time, as the message names it. Two gaps may
+begin in the same second, as across a restart: `--from` then names the
+oldest still waiting, and running it again reconciles the next. The
+command appends a line with the tokens, who ran it and when. Who is a
+note, not a check: it is `INDUSTRY_BY`, then `SUDO_USER`, then `USER`,
+which under `sudo -u industry` is the administrator who ran it. The
+command holds the lock file from its read to its append, so of two run at
+once the second finds the gap reconciled and exits 64. Every reader and
+writer of `gaps.jsonl` tries the lock for at most 2 seconds: the command
+exits 1 when it cannot take it, the loop holds the budgets, and the
+gateway keeps the gap in memory and in `live.json` and writes its line
+later. The tokens count against
+every factory's and pool's budget on the day the gap began, or on the
+month's first day for a gap that began before the month, since a lost
+record names no one. The hold lifts within a few seconds, on the loop's
+next turn. A gap that ended before this month holds nothing. Nothing is
+written unless it exits 0. Its exit statuses:
+
+- 78: the settings are malformed, or name no records file the loop reads.
+- 64: `--from` is not a time, `--tokens` is not a count of 0 or more, or
+  `--from` begins no closed gap waiting to be reconciled (one already
+  reconciled, or one closed with none lost, included).
+- 75: the gap is still open, as the gateway is still losing records. Free
+  the disk and try again once it writes again.
+- 1: `gaps.jsonl` cannot be read or written, or its lock was held by
+  another for over 2 seconds.
+
+**The loop says `.../gaps.jsonl line <n>: ...: the budget is held until
+the gaps file reads`.** A line of the gaps file does not read, most often
+one cut off when the gateway crashed or the disk filled as it wrote. Every
+budget is held, and `usage reconcile` exits 1, until it reads. The gateway
+says `cannot read the gaps` in its journal when it tries to read the file,
+when that begins or changes and every 10 minutes while it lasts. (Said of
+`gaps.jsonl.lock` instead, the lock was held by another for over 2
+seconds, as by a reconcile that hangs: it clears when that ends.)
+
+A gateway that is running when the file is mended may take a gap left open
+in it for its own and close it at its next record written, with the records
+lost in its own failure then, usually none, and then that gap holds
+nothing; or leave it open. A gateway that starts closes every gap left
+open, its loss not known, and that gap waits to be reconciled. So mend the
+file with the gateway stopped. To recover:
+
+1. If the gateway's records are failing too (`records: cannot write ...`),
+   free the disk first and wait until it writes again, so it can write
+   the gaps it holds in memory (see the full disk above).
+2. `sudo systemctl stop industry-gateway`, then, as the gateway's user, copy
+   the file aside: `cp gaps.jsonl gaps.jsonl.broken` in
+   `/var/lib/industry/state/gateway`.
+3. Mend the line named as the kind it was, never as another kind:
+   - the start of an `opened` line: a gap began then. Complete it as
+     `{"event":"opened","from":"<time>","lost":0}`, with the `from` the cut
+     line shows, or the failure's start from the gateway's journal, so the
+     gap is kept.
+   - the start of a `closed` line: delete it. The gap's own `opened` line is
+     still there, so the gap stays open; an `opened` line in its place
+     would make a second gap of the same time.
+   - the start of a `reconciled` line: delete it, and run `usage reconcile`
+     again once the gateway is back.
+4. Save the file with a newline at its end, and `sudo systemctl start
+   industry-gateway`. It closes each gap left open, and the gap waits to be
+   reconciled.
+
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.
 A file that cannot be renamed keeps taking records up to 128 MiB, and past
@@ -1322,10 +1416,12 @@ when it is `http` under a suffix of more than one label: there a preview
 could set a cookie the host site is sent. Use https there.
 
 The factory's own name keeps `/host/bridge.json`, and sends
-`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
-there, and no session. The dashboard's ticket links keep working through
-that. A person signs in on the host site once, through the
-same hand-off from the landing site.
+`/host/ticket/<n>` on to the ticket's page in the shell,
+`/f/<factory>/t/<n>` on the landing site; nothing else of the workshop's
+is there, and no session. The dashboard's ticket links keep working
+through that. The host site's own `/ticket/<n>` keeps its page, and a
+person signs in there once, through the same hand-off from the landing
+site.
 
 The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
@@ -1541,12 +1637,54 @@ its own pull request.
 
 ## Obeya
 
-With `[obeya]` and `[workshop] obeya = true` (or a factory's own
-`[workshop] obeya` in its `factory.toml`), each factory's dashboard gets an
-Obeya item in its menu (tehas-obeya's spec `docs/specs/2026-11-18-obeya.md`).
-It needs `[workshop]` with `url`, the landing site Obeya signs people in
-through, and `[gateway]`: Obeya shares millwright's pool and gateway key, as
-the wizard does.
+Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
+entry's plant table. With the entry and `annexes = ["obeya"]` under
+`[workshop]` (or a factory's own `annexes` in its `factory.toml`), each
+factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
+`docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
+landing site Obeya signs people in through, and `[gateway]`: Obeya shares
+millwright's pool and gateway key, as the wizard does.
+
+```toml
+[workshop]
+# ...
+annexes = ["obeya"]
+
+[annex.obeya]
+url = "http://obeya.tehas"       # an origin, not the wizard's
+listen = "0.0.0.0:8493"          # where Obeya listens in its container
+
+[annex.obeya.plant]              # Obeya's own settings, written into its config.json
+model = "qwen3.8-flash-next"     # a model of industry's models.json
+pool = "main"                    # millwright's pool
+attachments = false              # optional, this is the default
+memory = "local"                 # optional, "local" (the default) or "vipune"
+
+[annex.obeya.limits]             # optional, each one; these are the defaults
+messages_per_10_minutes = 30
+tokens_per_person_per_day = 2000000
+```
+
+Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
+neither: the settings check refuses each with 78 and the sentence that says
+what to write, and `industry upgrade` stops on it with nothing changed.
+Each 2.0 name has its 2.1 name:
+
+- `[obeya]` is `[annex.obeya]`, with `url` and `listen` kept in it.
+- `model`, `pool`, `attachments` and `memory` are in the
+  `[annex.obeya.plant]` table.
+- `[obeya.limits]` and `[obeya.release]` are `[annex.obeya.limits]` and
+  `[annex.obeya.release]`.
+- In `[workshop]`, in `industry.toml` and in a `factory.toml`,
+  `obeya = true` is `annexes = ["obeya"]` and `obeya = false` is
+  `annexes = []`.
+
+A host that runs Obeya on 2.0 cannot yet upgrade to 2.1. Industry 2.0
+refuses the 2.1 names and 2.1 refuses the 2.0 names, and `industry upgrade`
+loads the settings with the release it runs from, so no order of edit and
+upgrade passes. The path comes with issue #2335; until then, such a host
+stays on 2.0. A host whose settings hold neither 2.0 name upgrades as
+before.
 
 Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
@@ -1560,7 +1698,7 @@ the owner's steps, done once and again for each new Obeya release:
 2. Pin the release in `industry.toml`, and commit it:
 
    ```toml
-   [obeya.release]
+   [annex.obeya.release]
    tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
@@ -1604,7 +1742,7 @@ not match, is not signed as Obeya's or holds more than its program stops the
 run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
-`[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
+`[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
 create` refuses anything else before it touches a machine.
 
 `init` generates `INDUSTRY_OBEYA_KEY`, and writes Obeya's name,
@@ -1627,7 +1765,7 @@ with millwright's layer, makes the container `obeya`:
 
 The workshop asks Obeya for each factory's part of the host bridge (its
 menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
-own address, port 80, with `Host` set to `[obeya] url`'s name and
+own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
 `INDUSTRY_OBEYA_KEY`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
 workshop never asks at Obeya's own address. The request stays on the host's
@@ -1641,7 +1779,7 @@ incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<su
 # expect 401 without the key
 ```
 
-`config.json` holds `[obeya]` without `[obeya.release]`, the gateway's URL,
+`config.json` holds Obeya's settings without `[annex.obeya.release]`, the gateway's URL,
 the workshop as Obeya reaches it, industry's version, and each factory Obeya
 is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a

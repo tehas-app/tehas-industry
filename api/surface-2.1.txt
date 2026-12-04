@@ -1,0 +1,1379 @@
+# The public surface of industry 2.1: one name per line, its kind first.
+# Written by `cargo xtask surface` from the code; do not edit it by hand.
+# docs/contract.md says what each kind means, what is internal and what is
+# building. crates/xtask/tests/it/surface.rs fails when this file is not
+# what the generator writes, and when a name of api/surface-2.0.txt is gone
+# from the code without its line in api/surface-2.1-departures.txt.
+#
+# A placeholder is written <like-this>. ANY is a route that takes any method.
+
+bridge-menu-item obeya
+bridge-menu-item releases
+bridge-menu-item ticket
+command industry bootstrap
+command industry developer
+command industry developer key
+command industry disk
+command industry disk guard
+command industry doctor
+command industry factory
+command industry factory add
+command industry factory adopt
+command industry factory archive
+command industry factory create
+command industry factory destroy
+command industry factory drain
+command industry factory grow
+command industry factory set
+command industry factory start
+command industry factory stop
+command industry factory undrain
+command industry factory upgrade
+command industry fleet
+command industry fleet status
+command industry fleet unlock
+command industry github
+command industry github check
+command industry github setup
+command industry init
+command industry loop
+command industry millwright
+command industry millwright-gate
+command industry obeya
+command industry obeya create
+command industry pool
+command industry pool set
+command industry remanufacture
+command industry remanufacture count
+command industry remanufacture sent
+command industry secrets
+command industry secrets list
+command industry secrets set
+command industry secrets unset
+command industry settings
+command industry settings check
+command industry status
+command industry upgrade
+command industry usage
+command industry usage reconcile
+command industry version
+command industry wizard
+command industry wizard create
+command industry workshop
+command industry workshop create
+exit industry 0
+exit industry 1
+exit industry 3
+exit industry 64
+exit industry 75
+exit industry 77
+exit industry 78
+factory-api const ANALYTICS
+factory-api const ANSWER
+factory-api const API
+factory-api const CAP_DISK
+factory-api const CLEAN
+factory-api const CYCLE_WRITES
+factory-api const DISK
+factory-api const HISTORY
+factory-api const HOST_MESSAGES_MAX
+factory-api const HOST_MESSAGE_TEXT_MAX
+factory-api const HOST_START
+factory-api const ISSUE_MAX
+factory-api const LOWEST
+factory-api const MCP_DASHBOARD_KEYS
+factory-api const NEEDED
+factory-api const OPTIONAL
+factory-api const ORDER_MAX
+factory-api const QUESTION
+factory-api const SETTINGS_RULES
+factory-api const START_ORDER
+factory-api const STATE_MOVE
+factory-api const STORE_CHECK
+factory-api const factory::REFRESH_TIMEOUT
+factory-api const factory::TEXT_MAX
+factory-api const settings_rules::CONSOLE
+factory-api enum CycleKind
+factory-api enum Cycles
+factory-api enum Error
+factory-api enum HostMessageLevel
+factory-api enum How
+factory-api enum KnownLimitState
+factory-api enum LimitState
+factory-api enum OrderState
+factory-api enum RefreshAsk
+factory-api enum StartAsk
+factory-api enum factory::AnswerOutcome
+factory-api enum factory::ApiOutcome
+factory-api enum factory::Choice
+factory-api enum factory::HistoryFailure
+factory-api enum factory::OrderAsk
+factory-api enum factory::QuestionKind
+factory-api enum factory::QuestionOutcome
+factory-api enum factory::ReadFailure
+factory-api enum mcp::DecisionKind
+factory-api field Api::repo
+factory-api field Api::tehas
+factory-api field Cycle::by
+factory-api field Cycle::cap
+factory-api field Cycle::change
+factory-api field Cycle::cursor
+factory-api field Cycle::cycle
+factory-api field Cycle::end
+factory-api field Cycle::ended
+factory-api field Cycle::failure_cause
+factory-api field Cycle::failure_kind
+factory-api field Cycle::how
+factory-api field Cycle::issue
+factory-api field Cycle::kind
+factory-api field Cycle::outcome
+factory-api field Cycle::park_reason
+factory-api field Cycle::parked
+factory-api field Cycle::pr
+factory-api field Cycle::provider
+factory-api field Cycle::recorded
+factory-api field Cycle::repeat
+factory-api field Cycle::round
+factory-api field Cycle::signalled
+factory-api field Cycle::started
+factory-api field Cycle::status
+factory-api field Cycle::step
+factory-api field Cycle::step_number
+factory-api field Cycle::step_total
+factory-api field Cycle::turn
+factory-api field CycleWrites::block_written_bytes
+factory-api field CycleWrites::container
+factory-api field CycleWrites::issue
+factory-api field CycleWrites::why
+factory-api field CycleWrites::writable_bytes
+factory-api field Demand::refresh_hold
+factory-api field Demand::waiting
+factory-api field DiskCycles::cycles
+factory-api field Drain::drained
+factory-api field Drain::running
+factory-api field Export::next
+factory-api field History::cycles
+factory-api field History::next
+factory-api field HistoryLines::cycles
+factory-api field HistoryLines::next
+factory-api field Hold::text
+factory-api field Hold::why
+factory-api field HostMessage::id
+factory-api field HostMessageSet::id
+factory-api field HostMessageSet::level
+factory-api field HostMessageSet::link
+factory-api field HostMessageSet::text
+factory-api field HostMessages::messages
+factory-api field Limit::cycles
+factory-api field Limit::plan
+factory-api field Limit::reason
+factory-api field Limit::state
+factory-api field Limit::until
+factory-api field LimitSet::cycles
+factory-api field LimitSet::for_seconds
+factory-api field LimitSet::plan
+factory-api field LimitSet::reason
+factory-api field LimitShow::limit
+factory-api field Order::issues
+factory-api field Order::only
+factory-api field Order::reason
+factory-api field Order::state
+factory-api field OrderSet::for_seconds
+factory-api field OrderSet::issues
+factory-api field OrderSet::only
+factory-api field OrderSet::reason
+factory-api field OrderShow::order
+factory-api field Paused::label
+factory-api field Paused::local
+factory-api field Planning::issue
+factory-api field Planning::since
+factory-api field Planning::turn
+factory-api field PlatformVersion::behind
+factory-api field PlatformVersion::latest
+factory-api field PlatformVersion::release
+factory-api field Preview::number
+factory-api field Preview::state
+factory-api field Preview::url
+factory-api field Room::cycles
+factory-api field Room::limit
+factory-api field Room::refreshes
+factory-api field Room::slice
+factory-api field RukasVersion::behind
+factory-api field RukasVersion::latest
+factory-api field RukasVersion::version
+factory-api field Running::by
+factory-api field Running::cycle
+factory-api field Running::how
+factory-api field Running::issue
+factory-api field Running::round
+factory-api field Running::round_limit
+factory-api field Running::since
+factory-api field Running::step
+factory-api field Running::step_number
+factory-api field Running::step_since
+factory-api field Running::step_total
+factory-api field Status::demand
+factory-api field Status::hold
+factory-api field Status::limit
+factory-api field Status::order
+factory-api field Status::paused
+factory-api field Status::planning
+factory-api field Status::previews
+factory-api field Status::reasons
+factory-api field Status::room
+factory-api field Status::running
+factory-api field Status::stale
+factory-api field Status::state
+factory-api field Status::versions
+factory-api field Versions::platform
+factory-api field Versions::rukas
+factory-api field factory::Output::status
+factory-api field factory::Output::stderr
+factory-api field factory::Output::stderr_bytes
+factory-api field factory::Output::stdout
+factory-api field mcp::Decision::decision
+factory-api field mcp::Decision::reason
+factory-api field mcp::Event::kind
+factory-api field mcp::Event::text
+factory-api field mcp::Events::events
+factory-api field mcp::LogChunk::offset
+factory-api field mcp::LogChunk::size
+factory-api field mcp::LogChunk::text
+factory-api field mcp::Planning::issue
+factory-api field mcp::Planning::turn
+factory-api field mcp::Queue::building
+factory-api field mcp::Queue::in_line
+factory-api field mcp::Session::ended
+factory-api field mcp::Session::failure_cause
+factory-api field mcp::Session::failure_kind
+factory-api field mcp::Session::id
+factory-api field mcp::Session::issue
+factory-api field mcp::Session::logs
+factory-api field mcp::Session::park_reason
+factory-api field mcp::Session::pr_url
+factory-api field mcp::SessionAnswer::session
+factory-api field mcp::SessionDetail::attempt
+factory-api field mcp::SessionDetail::failed_step
+factory-api field mcp::SessionDetail::failure_kind
+factory-api field mcp::SessionDetail::how
+factory-api field mcp::SessionDetail::logs
+factory-api field mcp::SessionDetail::outcome
+factory-api field mcp::SessionDetail::park_reason
+factory-api field mcp::SessionDetail::roles
+factory-api field mcp::SessionDetail::seconds
+factory-api field mcp::SessionDetail::steps
+factory-api field mcp::SessionDetail::tehas_version
+factory-api field mcp::SessionDetail::tool_calls
+factory-api field mcp::SessionDetail::tool_errors
+factory-api field mcp::SessionLines::next
+factory-api field mcp::SessionLines::sessions
+factory-api field mcp::SessionLog::file
+factory-api field mcp::SessionRole::input
+factory-api field mcp::SessionRole::model
+factory-api field mcp::SessionRole::ms
+factory-api field mcp::SessionRole::output
+factory-api field mcp::SessionRole::role
+factory-api field mcp::SessionRole::tool_calls
+factory-api field mcp::SessionRole::tool_errors
+factory-api field mcp::SessionRole::turns
+factory-api field mcp::SessionStep::round
+factory-api field mcp::SessionStep::seconds
+factory-api field mcp::SessionStep::step
+factory-api field mcp::Sessions::next
+factory-api field mcp::Sessions::sessions
+factory-api field mcp::Status::cycles
+factory-api field mcp::Status::demand
+factory-api field mcp::Status::limit
+factory-api field mcp::Status::output
+factory-api field mcp::Status::queue
+factory-api field mcp::Status::repo
+factory-api field mcp::StatusCycle::issue
+factory-api field mcp::StatusCycle::running
+factory-api field mcp::StatusCycle::started_at
+factory-api field mcp::StatusCycle::status
+factory-api field mcp::StatusCycle::step
+factory-api field mcp::StatusCycle::time
+factory-api field mcp::StatusDemand::waiting
+factory-api field mcp::StatusLines::cycles
+factory-api field mcp::StatusLines::demand
+factory-api field mcp::StatusLines::generated_at
+factory-api field mcp::StatusLines::limit
+factory-api field mcp::StatusLines::output
+factory-api field mcp::StatusLines::paused
+factory-api field mcp::StatusLines::planning
+factory-api field mcp::StatusLines::platform
+factory-api field mcp::StatusLines::queue
+factory-api field mcp::StatusLines::repo
+factory-api field mcp::StatusLines::stale
+factory-api field store::StoreCheck::rows
+factory-api field store::StoreCheck::schema
+factory-api fn cursor_seq
+factory-api fn cursor_shaped
+factory-api fn factory::api_read_ok
+factory-api fn factory::clean_args
+factory-api fn factory::shown
+factory-api fn host_message_link_ok
+factory-api fn host_message_text
+factory-api fn issue_list
+factory-api fn line_ended
+factory-api fn refresh_pr_args
+factory-api fn settings_rules::valid_answers
+factory-api fn settings_rules::valid_input
+factory-api fn speaks_v1
+factory-api fn store::store_check_args
+factory-api method Api::check_manageable
+factory-api method Api::has
+factory-api method Api::parse
+factory-api method Api::read
+factory-api method DiskCycles::parse
+factory-api method DiskCycles::read
+factory-api method Drain::parse
+factory-api method Export::read
+factory-api method History::parse
+factory-api method History::read
+factory-api method HistoryLines::parse
+factory-api method HistoryLines::read
+factory-api method HostMessageSet::shown_by
+factory-api method HostMessages::parse
+factory-api method Limit::lasts
+factory-api method LimitShow::parse
+factory-api method OrderShow::holds
+factory-api method OrderShow::parse
+factory-api method RefreshAsk::from_exit
+factory-api method RefreshAsk::read
+factory-api method Room::least
+factory-api method Start::approved
+factory-api method Start::parse
+factory-api method StartAsk::from_exit
+factory-api method StartAsk::recorded
+factory-api method Status::is_paused
+factory-api method Status::last_start
+factory-api method Status::parse
+factory-api method Status::read
+factory-api method disk::Disk::lines
+factory-api method disk::Disk::parse
+factory-api method disk::Disk::read
+factory-api method factory::AnswerAsk::by
+factory-api method factory::AnswerAsk::choice
+factory-api method factory::AnswerAsk::issue
+factory-api method factory::AnswerAsk::new
+factory-api method factory::AnswerAsk::outcome
+factory-api method factory::Asked::run
+factory-api method factory::Asked::run_answer
+factory-api method factory::Asked::run_history
+factory-api method factory::Asked::run_history_lines
+factory-api method factory::Asked::run_question
+factory-api method factory::Choice::from_word
+factory-api method factory::Choice::word
+factory-api method factory::Factory::answer
+factory-api method factory::Factory::api
+factory-api method factory::Factory::api_outcome
+factory-api method factory::Factory::api_read
+factory-api method factory::Factory::disk
+factory-api method factory::Factory::drain
+factory-api method factory::Factory::drain_read
+factory-api method factory::Factory::drain_wait
+factory-api method factory::Factory::drain_wait_read
+factory-api method factory::Factory::history
+factory-api method factory::Factory::history_after
+factory-api method factory::Factory::history_issue
+factory-api method factory::Factory::history_read
+factory-api method factory::Factory::host_message_clear
+factory-api method factory::Factory::host_message_list
+factory-api method factory::Factory::host_message_list_read
+factory-api method factory::Factory::host_message_set
+factory-api method factory::Factory::limit
+factory-api method factory::Factory::limit_clear
+factory-api method factory::Factory::limit_clear_ok
+factory-api method factory::Factory::limit_read
+factory-api method factory::Factory::limit_set
+factory-api method factory::Factory::new
+factory-api method factory::Factory::order
+factory-api method factory::Factory::question
+factory-api method factory::Factory::refresh
+factory-api method factory::Factory::start
+factory-api method factory::Factory::status
+factory-api method factory::Factory::status_read
+factory-api method factory::Factory::status_read_any
+factory-api method factory::Factory::status_text
+factory-api method factory::Offered::choice
+factory-api method factory::Offered::label
+factory-api method factory::Output::answered
+factory-api method factory::Output::failure
+factory-api method factory::Output::not_yet
+factory-api method factory::Output::ok
+factory-api method factory::Output::status
+factory-api method factory::Question::asked_at
+factory-api method factory::Question::choices
+factory-api method factory::Question::comment
+factory-api method factory::Question::id
+factory-api method factory::Question::issue
+factory-api method factory::Question::kind
+factory-api method factory::QuestionOutcome::read
+factory-api method mcp::Decision::at
+factory-api method mcp::Decisions::newest
+factory-api method mcp::Decisions::read
+factory-api method mcp::Event::is_done
+factory-api method mcp::Event::of
+factory-api method mcp::Events::cursor
+factory-api method mcp::Events::read
+factory-api method mcp::Session::is_work
+factory-api method mcp::Session::outcome
+factory-api method mcp::Session::refused_start
+factory-api method mcp::SessionDetail::has_log
+factory-api method mcp::SessionLines::read
+factory-api method mcp::Sessions::read
+factory-api method mcp::Status::building
+factory-api method mcp::Status::health
+factory-api method mcp::Status::is_paused
+factory-api method mcp::Status::is_stale
+factory-api method mcp::Status::read
+factory-api method mcp::Status::running
+factory-api method mcp::StatusAnswer::cycle_issues
+factory-api method mcp::StatusAnswer::issue_lines
+factory-api method mcp::StatusAnswer::lines
+factory-api method mcp::StatusAnswer::overview
+factory-api method mcp::StatusAnswer::repo
+factory-api method mcp::StatusAnswer::status
+factory-api method mcp::StatusAnswer::time
+factory-api method mcp::StatusLimit::stops
+factory-api method mcp::StatusLines::health
+factory-api method mcp::StatusLines::more
+factory-api method mcp::StatusLines::read
+factory-api method settings_rules::Rules::parse
+factory-api method settings_rules::Rules::read
+factory-api method settings_rules::Rules::to_check
+factory-api method settings_rules::Rules::unset_required
+factory-api method store::StoreCheck::parse
+factory-api struct Api
+factory-api struct Cycle
+factory-api struct CycleWrites
+factory-api struct Demand
+factory-api struct DiskCycles
+factory-api struct Drain
+factory-api struct Export
+factory-api struct History
+factory-api struct HistoryLines
+factory-api struct Hold
+factory-api struct HostMessage
+factory-api struct HostMessageSet
+factory-api struct HostMessages
+factory-api struct Limit
+factory-api struct LimitSet
+factory-api struct LimitShow
+factory-api struct Order
+factory-api struct OrderSet
+factory-api struct OrderShow
+factory-api struct Paused
+factory-api struct Planning
+factory-api struct PlatformVersion
+factory-api struct Preview
+factory-api struct Room
+factory-api struct RukasVersion
+factory-api struct Running
+factory-api struct Start
+factory-api struct Status
+factory-api struct Versions
+factory-api struct disk::Disk
+factory-api struct factory::AnswerAsk
+factory-api struct factory::Asked
+factory-api struct factory::Factory
+factory-api struct factory::Offered
+factory-api struct factory::Output
+factory-api struct factory::Question
+factory-api struct mcp::Decision
+factory-api struct mcp::Decisions
+factory-api struct mcp::Event
+factory-api struct mcp::Events
+factory-api struct mcp::LogChunk
+factory-api struct mcp::Planning
+factory-api struct mcp::Queue
+factory-api struct mcp::Session
+factory-api struct mcp::SessionAnswer
+factory-api struct mcp::SessionDetail
+factory-api struct mcp::SessionLines
+factory-api struct mcp::SessionLog
+factory-api struct mcp::SessionRole
+factory-api struct mcp::SessionStep
+factory-api struct mcp::Sessions
+factory-api struct mcp::Status
+factory-api struct mcp::StatusAnswer
+factory-api struct mcp::StatusCycle
+factory-api struct mcp::StatusDemand
+factory-api struct mcp::StatusLimit
+factory-api struct mcp::StatusLines
+factory-api struct settings_rules::Rules
+factory-api struct store::StoreCheck
+factory-api trait factory::Backend
+factory-api variant CycleKind::Plan
+factory-api variant CycleKind::Unknown
+factory-api variant CycleKind::Work
+factory-api variant Cycles::Read
+factory-api variant Cycles::Unknown
+factory-api variant Cycles::Unreadable
+factory-api variant Error::Json
+factory-api variant Error::Missing
+factory-api variant HostMessageLevel::Alert
+factory-api variant HostMessageLevel::Info
+factory-api variant HostMessageLevel::Unknown
+factory-api variant HostMessageLevel::Warn
+factory-api variant How::Answer
+factory-api variant How::Approved
+factory-api variant How::Hand
+factory-api variant How::Host
+factory-api variant How::Millwright
+factory-api variant How::OutageRetry
+factory-api variant How::Refresh
+factory-api variant How::Reply
+factory-api variant How::Unknown
+factory-api variant KnownLimitState::Expired
+factory-api variant KnownLimitState::None
+factory-api variant KnownLimitState::Ok
+factory-api variant KnownLimitState::Unreadable
+factory-api variant LimitState::Expired
+factory-api variant LimitState::None
+factory-api variant LimitState::Ok
+factory-api variant LimitState::Unknown
+factory-api variant LimitState::Unreadable
+factory-api variant OrderState::Expired
+factory-api variant OrderState::None
+factory-api variant OrderState::Ok
+factory-api variant OrderState::Unknown
+factory-api variant OrderState::Unreadable
+factory-api variant RefreshAsk::Broken
+factory-api variant RefreshAsk::Declined
+factory-api variant RefreshAsk::Retry
+factory-api variant RefreshAsk::Written
+factory-api variant StartAsk::Approved
+factory-api variant StartAsk::Broken
+factory-api variant StartAsk::Refused
+factory-api variant factory::AnswerOutcome::BadArgument
+factory-api variant factory::AnswerOutcome::NotAllowed
+factory-api variant factory::AnswerOutcome::NothingWaits
+factory-api variant factory::AnswerOutcome::Recorded
+factory-api variant factory::AnswerOutcome::StoreFailed
+factory-api variant factory::ApiOutcome::Broken
+factory-api variant factory::ApiOutcome::Named
+factory-api variant factory::ApiOutcome::Silent
+factory-api variant factory::Choice::End
+factory-api variant factory::Choice::Option
+factory-api variant factory::Choice::Park
+factory-api variant factory::Choice::Retry
+factory-api variant factory::Choice::RetryText
+factory-api variant factory::Choice::Text
+factory-api variant factory::Choice::Update
+factory-api variant factory::HistoryFailure::Cursor
+factory-api variant factory::HistoryFailure::Failed
+factory-api variant factory::HistoryFailure::Unreadable
+factory-api variant factory::OrderAsk::Clear
+factory-api variant factory::OrderAsk::Set
+factory-api variant factory::OrderAsk::Show
+factory-api variant factory::QuestionKind::Park
+factory-api variant factory::QuestionKind::Plan
+factory-api variant factory::QuestionKind::Unknown
+factory-api variant factory::QuestionOutcome::NothingWaits
+factory-api variant factory::QuestionOutcome::Waits
+factory-api variant factory::ReadFailure::Failed
+factory-api variant factory::ReadFailure::Unreadable
+factory-api variant mcp::DecisionKind::Drop
+factory-api variant mcp::DecisionKind::Finish
+factory-api variant mcp::DecisionKind::Hold
+factory-api variant mcp::DecisionKind::Skip
+factory-api variant mcp::DecisionKind::Start
+factory-api variant mcp::DecisionKind::Unknown
+factory-api variant mcp::DecisionKind::Wait
+feature-word analytics
+feature-word answer
+feature-word clean
+feature-word cycle-writes
+feature-word disk
+feature-word history
+feature-word host-message
+feature-word host-start
+feature-word limit
+feature-word mcp-dashboard-keys
+feature-word question
+feature-word refresh-pr
+feature-word settings-rules
+feature-word start-order
+feature-word state-move
+feature-word status
+feature-word status-previews
+field GET /host/bridge.json bridge
+field GET /host/bridge.json host
+field GET /host/bridge.json menu
+field GET /host/bridge.json menu[].id
+field GET /host/bridge.json menu[].label
+field GET /host/bridge.json menu[].url
+field GET /host/bridge.json ticketLink
+field GET /host/bridge.json ticketNotes
+field GET /host/bridge.json ticketNotes[].issue
+field GET /host/bridge.json ticketNotes[].link
+field GET /host/bridge.json ticketNotes[].text
+field GET /host/bridge.json time
+file secrets <project>.env
+file secrets industry.env
+file secrets millwright.env
+file settings factories/<project>/factory.toml
+file settings factories/<project>/instance.env
+file settings factories/<project>/millwright.env
+file settings factories/<project>/millwright.md
+file settings factories/<project>/models.json
+file settings factories/<project>/sandbox.Dockerfile
+file settings factories/<project>/settings.json
+file settings industry.toml
+file settings models.json
+flag industry bootstrap --preseed
+flag industry bootstrap --version
+flag industry disk guard --once
+flag industry disk guard --repo
+flag industry disk guard --state
+flag industry doctor --project
+flag industry factory add --app-id
+flag industry factory add --app-slug
+flag industry factory add --instance
+flag industry factory add --no-app
+flag industry factory add --no-budget
+flag industry factory add --pool
+flag industry factory add --priority
+flag industry factory add --repo
+flag industry factory add --size
+flag industry factory add --tag
+flag industry factory add --tokens-per-day
+flag industry factory add --tokens-per-month
+flag industry factory adopt --from
+flag industry factory adopt --rehearse
+flag industry factory adopt --repo
+flag industry factory archive --repo
+flag industry factory archive --secrets
+flag industry factory create --project
+flag industry factory create --repo
+flag industry factory create --secrets
+flag industry factory destroy --delete-disk
+flag industry factory destroy --repo
+flag industry factory drain --reason
+flag industry factory drain --repo
+flag industry factory grow --repo
+flag industry factory set --app-id
+flag industry factory set --app-slug
+flag industry factory set --no-app
+flag industry factory set --no-budget
+flag industry factory set --pool
+flag industry factory set --priority
+flag industry factory set --repo
+flag industry factory set --size
+flag industry factory set --tag
+flag industry factory set --tokens-per-day
+flag industry factory set --tokens-per-month
+flag industry factory start --repo
+flag industry factory stop --reason
+flag industry factory stop --repo
+flag industry factory undrain --repo
+flag industry factory upgrade --no-drain
+flag industry factory upgrade --repo
+flag industry factory upgrade --secrets
+flag industry factory upgrade --tag
+flag industry fleet unlock --force
+flag industry github check --factory
+flag industry github setup --app-id
+flag industry github setup --app-key-file
+flag industry github setup --existing
+flag industry github setup --factory
+flag industry github setup --name
+flag industry github setup --owner
+flag industry init --dump
+flag industry init --preseed
+flag industry init --units-only
+flag industry loop --once
+flag industry loop --repo
+flag industry loop --secrets
+flag industry loop --state
+flag industry millwright --repo
+flag industry millwright --secrets
+flag industry millwright --state
+flag industry millwright-gate --repo
+flag industry millwright-gate --state
+flag industry obeya create --repo
+flag industry obeya create --secrets
+flag industry pool set --ceiling
+flag industry pool set --max-wait
+flag industry pool set --no-budget
+flag industry pool set --repo
+flag industry pool set --tokens-per-day
+flag industry pool set --tokens-per-month
+flag industry remanufacture count --clone
+flag industry remanufacture count --json
+flag industry remanufacture count --repo
+flag industry remanufacture count --state
+flag industry remanufacture sent --clone
+flag industry remanufacture sent --repo
+flag industry remanufacture sent --state
+flag industry secrets list --factory
+flag industry secrets set --factory
+flag industry secrets unset --factory
+flag industry settings check --repo
+flag industry settings check --secrets
+flag industry status --json
+flag industry status --line
+flag industry status --records
+flag industry status --repo
+flag industry status --state
+flag industry upgrade --force
+flag industry upgrade --project
+flag industry upgrade --version
+flag industry usage reconcile --from
+flag industry usage reconcile --repo
+flag industry usage reconcile --state
+flag industry usage reconcile --tokens
+flag industry wizard create --repo
+flag industry wizard create --secrets
+flag industry workshop create --repo
+flag industry workshop create --secrets
+flag industry workshop create --skills
+gateway-content-type application/json
+gateway-content-type application/problem+json
+gateway-header authorization
+gateway-header x-tehas-issue
+gateway-passthrough model-status
+gateway-route ANY /<pool>/v1/<path>
+gateway-route GET /<pool>/v1/models
+gateway-status 400
+gateway-status 401
+gateway-status 404
+gateway-status 413
+gateway-status 502
+gateway-status 503
+header x-industry-annex
+header x-industry-obeya
+header x-industry-session
+header x-industry-wizard
+label tehas:millwright-escalated
+marker <!-- industry:hold by=<login> -->
+marker <!-- industry:hold by=<login> waited_on=<n>,<n> -->
+marker <!-- tehas:blocked by=<n>,<n> -->
+marker <!-- tehas:millwright asked=<key> -->
+marker <!-- tehas:millwright issue=<n> action=<action> -->
+marker-action ask
+marker-action person
+marker-action retry
+milestone-adjective aamuinen
+milestone-adjective ahkera
+milestone-adjective antelias
+milestone-adjective arvoituksellinen
+milestone-adjective aurinkoinen
+milestone-adjective avulias
+milestone-adjective eloisa
+milestone-adjective erinomainen
+milestone-adjective eteläinen
+milestone-adjective etevä
+milestone-adjective harkitseva
+milestone-adjective harmaa
+milestone-adjective hauska
+milestone-adjective hehkuva
+milestone-adjective hellä
+milestone-adjective helmeilevä
+milestone-adjective hento
+milestone-adjective herttainen
+milestone-adjective hieno
+milestone-adjective hiljainen
+milestone-adjective hilpeä
+milestone-adjective hohtava
+milestone-adjective hopeinen
+milestone-adjective huolehtiva
+milestone-adjective hupaisa
+milestone-adjective hurja
+milestone-adjective huurteinen
+milestone-adjective hyvä
+milestone-adjective hyväntahtoinen
+milestone-adjective ihana
+milestone-adjective ikuinen
+milestone-adjective iloinen
+milestone-adjective iltainen
+milestone-adjective innokas
+milestone-adjective itäinen
+milestone-adjective jalo
+milestone-adjective joustava
+milestone-adjective jykevä
+milestone-adjective jäinen
+milestone-adjective jämäkkä
+milestone-adjective jäntevä
+milestone-adjective järkevä
+milestone-adjective kapea
+milestone-adjective karvainen
+milestone-adjective kaukainen
+milestone-adjective kaunis
+milestone-adjective kekseliäs
+milestone-adjective kelpo
+milestone-adjective keltainen
+milestone-adjective kepeä
+milestone-adjective kesy
+milestone-adjective kesäinen
+milestone-adjective ketterä
+milestone-adjective keveä
+milestone-adjective kevyt
+milestone-adjective keväinen
+milestone-adjective kiireinen
+milestone-adjective kiltti
+milestone-adjective kimalteleva
+milestone-adjective kimmeltävä
+milestone-adjective kirjava
+milestone-adjective kirkas
+milestone-adjective komea
+milestone-adjective korkea
+milestone-adjective kultainen
+milestone-adjective kuohuva
+milestone-adjective kuulas
+milestone-adjective kärsivällinen
+milestone-adjective leikkisä
+milestone-adjective lempeä
+milestone-adjective leppoisa
+milestone-adjective leveä
+milestone-adjective levollinen
+milestone-adjective liekehtivä
+milestone-adjective liukas
+milestone-adjective loistava
+milestone-adjective luja
+milestone-adjective luminen
+milestone-adjective lumoava
+milestone-adjective lystikäs
+milestone-adjective läheinen
+milestone-adjective lämmin
+milestone-adjective läntinen
+milestone-adjective mahtava
+milestone-adjective mainio
+milestone-adjective metsäinen
+milestone-adjective musta
+milestone-adjective nokkela
+milestone-adjective nopea
+milestone-adjective notkea
+milestone-adjective nuori
+milestone-adjective nöyrä
+milestone-adjective oikeamielinen
+milestone-adjective oivallinen
+milestone-adjective onnellinen
+milestone-adjective oppinut
+milestone-adjective ovela
+milestone-adjective palava
+milestone-adjective pehmeä
+milestone-adjective pieni
+milestone-adjective pirteä
+milestone-adjective pitkä
+milestone-adjective pohjoinen
+milestone-adjective punainen
+milestone-adjective pyöreä
+milestone-adjective pörröinen
+milestone-adjective raidallinen
+milestone-adjective raikas
+milestone-adjective rauhallinen
+milestone-adjective rautainen
+milestone-adjective rehti
+milestone-adjective reilu
+milestone-adjective reipas
+milestone-adjective riemukas
+milestone-adjective ripeä
+milestone-adjective rohkea
+milestone-adjective roteva
+milestone-adjective ruskea
+milestone-adjective ryhdikäs
+milestone-adjective salaperäinen
+milestone-adjective sileä
+milestone-adjective sininen
+milestone-adjective sinnikäs
+milestone-adjective siro
+milestone-adjective sitkeä
+milestone-adjective soinen
+milestone-adjective solakka
+milestone-adjective sopuisa
+milestone-adjective sorja
+milestone-adjective sulava
+milestone-adjective suloinen
+milestone-adjective sumuinen
+milestone-adjective suora
+milestone-adjective suuri
+milestone-adjective syksyinen
+milestone-adjective syvä
+milestone-adjective säihkyvä
+milestone-adjective sävyisä
+milestone-adjective söpö
+milestone-adjective taipuisa
+milestone-adjective taitava
+milestone-adjective talvinen
+milestone-adjective tanakka
+milestone-adjective tarkka
+milestone-adjective tarkkaavainen
+milestone-adjective tasainen
+milestone-adjective terävä
+milestone-adjective tietävä
+milestone-adjective tiivis
+milestone-adjective tomera
+milestone-adjective tuima
+milestone-adjective tukeva
+milestone-adjective tulinen
+milestone-adjective tuore
+milestone-adjective tuuhea
+milestone-adjective tuulinen
+milestone-adjective tyyni
+milestone-adjective tyytyväinen
+milestone-adjective täplikäs
+milestone-adjective uhkea
+milestone-adjective uljas
+milestone-adjective unelias
+milestone-adjective uninen
+milestone-adjective untuvainen
+milestone-adjective upea
+milestone-adjective uskollinen
+milestone-adjective usvainen
+milestone-adjective utelias
+milestone-adjective uuras
+milestone-adjective uusi
+milestone-adjective uuttera
+milestone-adjective vahva
+milestone-adjective vakaa
+milestone-adjective valkoinen
+milestone-adjective vallaton
+milestone-adjective valpas
+milestone-adjective valveutunut
+milestone-adjective vanha
+milestone-adjective vankka
+milestone-adjective vapaa
+milestone-adjective varma
+milestone-adjective vaskinen
+milestone-adjective veikeä
+milestone-adjective verkkainen
+milestone-adjective vetreä
+milestone-adjective viekas
+milestone-adjective vihreä
+milestone-adjective viileä
+milestone-adjective viisas
+milestone-adjective vikkelä
+milestone-adjective vilkas
+milestone-adjective villi
+milestone-adjective vireä
+milestone-adjective virkeä
+milestone-adjective virtaava
+milestone-adjective välkkyvä
+milestone-adjective ylpeä
+milestone-adjective ylväs
+milestone-adjective ystävällinen
+milestone-adjective yöllinen
+milestone-animal ahma
+milestone-animal ahven
+milestone-animal alli
+milestone-animal amiraali
+milestone-animal ampuhaukka
+milestone-animal ankerias
+milestone-animal apolloperhonen
+milestone-animal haahka
+milestone-animal haapana
+milestone-animal haarapääsky
+milestone-animal halli
+milestone-animal harakka
+milestone-animal harjus
+milestone-animal harmaahaikara
+milestone-animal harmaalokki
+milestone-animal harmaapäätikka
+milestone-animal hauki
+milestone-animal helmipöllö
+milestone-animal hepokatti
+milestone-animal hiirihaukka
+milestone-animal hiiripöllö
+milestone-animal hilleri
+milestone-animal hippiäinen
+milestone-animal hirvi
+milestone-animal huuhkaja
+milestone-animal hämähäkki
+milestone-animal hömötiainen
+milestone-animal ilves
+milestone-animal isokoskelo
+milestone-animal isokuovi
+milestone-animal isolepinkäinen
+milestone-animal jokirapu
+milestone-animal joutsen
+milestone-animal jänis
+milestone-animal järripeippo
+milestone-animal kaakkuri
+milestone-animal kalalokki
+milestone-animal kalasääski
+milestone-animal kalatiira
+milestone-animal kampela
+milestone-animal kanahaukka
+milestone-animal kapustarinta
+milestone-animal karhu
+milestone-animal kaulushaikara
+milestone-animal kauris
+milestone-animal kehrääjä
+milestone-animal keltasirkku
+milestone-animal kettu
+milestone-animal kiiruna
+milestone-animal kiiski
+milestone-animal kimalainen
+milestone-animal kirjosieppo
+milestone-animal kiuru
+milestone-animal kivitasku
+milestone-animal kontiainen
+milestone-animal korppi
+milestone-animal korvayökkö
+milestone-animal kottarainen
+milestone-animal kuha
+milestone-animal kuikka
+milestone-animal kultarinta
+milestone-animal kuningaskalastaja
+milestone-animal kuore
+milestone-animal kurki
+milestone-animal kuukkeli
+milestone-animal kuusitiainen
+milestone-animal kyy
+milestone-animal käenpiika
+milestone-animal käki
+milestone-animal käpylintu
+milestone-animal käpytikka
+milestone-animal kärppä
+milestone-animal lahna
+milestone-animal lapinpöllö
+milestone-animal lapinsirkku
+milestone-animal lapintiira
+milestone-animal laulurastas
+milestone-animal lehtokerttu
+milestone-animal lehtokurppa
+milestone-animal leppäkerttu
+milestone-animal leppälintu
+milestone-animal liito-orava
+milestone-animal lohi
+milestone-animal lumikko
+milestone-animal maakotka
+milestone-animal made
+milestone-animal majava
+milestone-animal mehiläinen
+milestone-animal merihanhi
+milestone-animal merikotka
+milestone-animal metso
+milestone-animal metsähanhi
+milestone-animal metsähiiri
+milestone-animal metsämyyrä
+milestone-animal metsäpeura
+milestone-animal muikku
+milestone-animal mustalintu
+milestone-animal mustarastas
+milestone-animal muurahainen
+milestone-animal muuttohaukka
+milestone-animal mäyrä
+milestone-animal naakka
+milestone-animal naali
+milestone-animal nahkiainen
+milestone-animal naurulokki
+milestone-animal nieriä
+milestone-animal nokkosperhonen
+milestone-animal norppa
+milestone-animal nuolihaukka
+milestone-animal närhi
+milestone-animal näätä
+milestone-animal orava
+milestone-animal pajulintu
+milestone-animal pajusirkku
+milestone-animal palokärki
+milestone-animal peippo
+milestone-animal peltomyyrä
+milestone-animal peltopyy
+milestone-animal peukaloinen
+milestone-animal piekana
+milestone-animal pikkulepinkäinen
+milestone-animal pikkutikka
+milestone-animal pohjanlepakko
+milestone-animal pohjantikka
+milestone-animal poro
+milestone-animal pulmunen
+milestone-animal punarinta
+milestone-animal punatulkku
+milestone-animal puukiipijä
+milestone-animal pyy
+milestone-animal pyöriäinen
+milestone-animal pähkinähakki
+milestone-animal pähkinänakkeli
+milestone-animal päästäinen
+milestone-animal raakku
+milestone-animal rantakäärme
+milestone-animal rantasipi
+milestone-animal riekko
+milestone-animal ruisrääkkä
+milestone-animal rupikonna
+milestone-animal ruutana
+milestone-animal räkättirastas
+milestone-animal salakka
+milestone-animal sammakko
+milestone-animal sarvipöllö
+milestone-animal satakieli
+milestone-animal saukko
+milestone-animal sepelkyyhky
+milestone-animal siika
+milestone-animal siili
+milestone-animal silakka
+milestone-animal silkkiuikku
+milestone-animal sinirinta
+milestone-animal sinisorsa
+milestone-animal sinisuohaukka
+milestone-animal sinitiainen
+milestone-animal sisilisko
+milestone-animal sitruunaperhonen
+milestone-animal sopuli
+milestone-animal sudenkorento
+milestone-animal suopöllö
+milestone-animal suruvaippa
+milestone-animal susi
+milestone-animal särki
+milestone-animal säyne
+milestone-animal taimen
+milestone-animal taivaanvuohi
+milestone-animal talitiainen
+milestone-animal tavi
+milestone-animal teeri
+milestone-animal telkkä
+milestone-animal tervapääsky
+milestone-animal tikli
+milestone-animal tilhi
+milestone-animal toutain
+milestone-animal tukkasotka
+milestone-animal tunturipöllö
+milestone-animal tunturisopuli
+milestone-animal turska
+milestone-animal tuulihaukka
+milestone-animal tylli
+milestone-animal töyhtöhyyppä
+milestone-animal töyhtötiainen
+milestone-animal urpiainen
+milestone-animal uunilintu
+milestone-animal valkoselkätikka
+milestone-animal varis
+milestone-animal varpunen
+milestone-animal varpushaukka
+milestone-animal varpuspöllö
+milestone-animal vaskitsa
+milestone-animal vesilisko
+milestone-animal vesimyyrä
+milestone-animal vesisiippa
+milestone-animal viherpeippo
+milestone-animal vihervarpunen
+milestone-animal viiksisiippa
+milestone-animal viirupöllö
+milestone-animal viitasammakko
+milestone-animal västäräkki
+milestone-title <major>.<minor> <Adjective> <Animal>
+obeya-sentence Obeya is not on for that factory
+obeya-sentence Obeya's key is missing or wrong
+obeya-sentence This factory plans no releases.
+obeya-sentence Your account cannot read this factory's repository.
+release-tracker section ## Parts
+release-tracker title vX.Y.Z
+route GET /api/<factory>/messages/<id>
+route GET /auth/frame
+route GET /health
+route GET /host/bridge.json
+route GET /host/obeya/ticket/<n>
+route GET /host/ticket/<n>
+route GET /obeya/f/<factory>/activity
+route GET /obeya/f/<factory>/events
+route GET /obeya/f/<factory>/queue
+route GET /obeya/f/<factory>/releases
+route GET /obeya/f/<factory>/report
+route GET /obeya/f/<factory>/skills
+route GET /obeya/f/<factory>/ticket/<n>
+route GET /obeya/f/<factory>/ticket/<n>/debug
+route GET /obeya/f/<factory>/ticket/<n>/entry/<id>
+route GET /obeya/f/<factory>/ticket/<n>/session
+route GET /obeya/f/<factory>/tickets
+route GET /obeya/serves
+route GET /obeya/who
+route GET /wizard/serves
+route GET /wizard/who
+route POST /api/<factory>/messages
+route POST /obeya/f/<factory>/file
+route POST /obeya/f/<factory>/queue
+route POST /obeya/f/<factory>/releases/apply
+route POST /obeya/f/<factory>/releases/move
+route POST /obeya/f/<factory>/releases/plan
+route POST /obeya/f/<factory>/releases/prepare
+route POST /obeya/f/<factory>/releases/release
+route POST /obeya/f/<factory>/report
+route POST /obeya/f/<factory>/ticket/<n>/act
+route POST /obeya/f/<factory>/ticket/<n>/change
+route POST /obeya/f/<factory>/ticket/<n>/comment
+route POST /obeya/f/<factory>/ticket/<n>/text
+route POST /obeya/f/<factory>/ticket/<n>/withdraw
+route POST /obeya/signout
+route POST /obeya/take
+route POST /wizard/change
+route POST /wizard/file
+route POST /wizard/take
+route POST /wizard/token
+route POST /wizard/withdraw
+secret INDUSTRY_ANNEX_OBEYA_KEY
+secret INDUSTRY_FACTORY_APP_KEY
+secret INDUSTRY_GATEWAY_KEY_<NAME>
+secret INDUSTRY_GATEWAY_KEY_DEV_<NAME>
+secret INDUSTRY_GATEWAY_KEY_MILLWRIGHT
+secret INDUSTRY_GITHUB_APP_KEY
+secret INDUSTRY_GITHUB_CLIENT_ID
+secret INDUSTRY_GITHUB_CLIENT_SECRET
+secret INDUSTRY_MCP_KEY_<PROJECT>
+secret INDUSTRY_OBEYA_KEY
+secret INDUSTRY_WAREHOUSE_ARCHIVE_KEY
+secret INDUSTRY_WIZARD_KEY
+secret INDUSTRY_WORKSHOP_GATE_KEY
+secret INDUSTRY_WORKSHOP_SENDER_<NAME>
+section factory.toml [alerts]
+section factory.toml [budget]
+section factory.toml [github]
+section factory.toml [models]
+section factory.toml [release]
+section factory.toml [remanufacture]
+section factory.toml [workshop]
+section industry.toml [[developer]]
+section industry.toml [[pool.<name>.servers]]
+section industry.toml [[skills]]
+section industry.toml [alerts]
+section industry.toml [annex.<name>.limits]
+section industry.toml [annex.<name>.plant]
+section industry.toml [annex.<name>.release]
+section industry.toml [annex.<name>]
+section industry.toml [archive]
+section industry.toml [disk]
+section industry.toml [fleet.<industry>]
+section industry.toml [front]
+section industry.toml [gateway]
+section industry.toml [github]
+section industry.toml [millwright]
+section industry.toml [models]
+section industry.toml [pool.<name>.budget]
+section industry.toml [pool.<name>]
+section industry.toml [size.<name>]
+section industry.toml [warehouse]
+section industry.toml [wizard.limits]
+section industry.toml [wizard]
+section industry.toml [workshop.senders.<name>]
+section industry.toml [workshop]
+sends POST [warehouse] url /v1/analytics/<project>
+setting factory.toml [alerts] freeze_after
+setting factory.toml [alerts] pause_after
+setting factory.toml [budget] tokens_per_day
+setting factory.toml [budget] tokens_per_month
+setting factory.toml [github] app_id
+setting factory.toml [github] slug
+setting factory.toml [models] adversarial_developer
+setting factory.toml [models] code_review_specialist
+setting factory.toml [models] default
+setting factory.toml [models] developer
+setting factory.toml [models] explore
+setting factory.toml [models] ops
+setting factory.toml [release] files
+setting factory.toml [release] pattern
+setting factory.toml [release] roll
+setting factory.toml [remanufacture] depth
+setting factory.toml [workshop] annexes
+setting factory.toml [workshop] milestones
+setting factory.toml [workshop] tickets
+setting factory.toml [workshop] wizard
+setting factory.toml cycle_memory
+setting factory.toml cycles
+setting factory.toml pool
+setting factory.toml priority
+setting factory.toml public
+setting factory.toml size
+setting factory.toml tag
+setting factory.toml wip
+setting industry.toml [[developer]] name
+setting industry.toml [[developer]] pool
+setting industry.toml [[developer]] project
+setting industry.toml [[pool.<name>.servers]] models
+setting industry.toml [[pool.<name>.servers]] token_env
+setting industry.toml [[pool.<name>.servers]] url
+setting industry.toml [[skills]] path
+setting industry.toml [[skills]] ref
+setting industry.toml [[skills]] repo
+setting industry.toml [alerts] freeze_after
+setting industry.toml [alerts] pause_after
+setting industry.toml [annex.<name>.limits] messages_per_10_minutes
+setting industry.toml [annex.<name>.limits] tokens_per_person_per_day
+setting industry.toml [annex.<name>.plant] attachments
+setting industry.toml [annex.<name>.plant] memory
+setting industry.toml [annex.<name>.plant] model
+setting industry.toml [annex.<name>.plant] pool
+setting industry.toml [annex.<name>.release] key
+setting industry.toml [annex.<name>.release] tag
+setting industry.toml [annex.<name>] grants
+setting industry.toml [annex.<name>] listen
+setting industry.toml [annex.<name>] url
+setting industry.toml [archive] dir
+setting industry.toml [disk] hold_above
+setting industry.toml [disk] hold_free_bytes
+setting industry.toml [disk] hold_undo
+setting industry.toml [disk] pool
+setting industry.toml [disk] prune_above
+setting industry.toml [disk] prune_free_bytes
+setting industry.toml [disk] prune_undo
+setting industry.toml [fleet.<industry>] factories
+setting industry.toml [fleet.<industry>] tag
+setting industry.toml [front] domain
+setting industry.toml [front] listen
+setting industry.toml [gateway] listen
+setting industry.toml [gateway] records
+setting industry.toml [gateway] url
+setting industry.toml [github] app_id
+setting industry.toml [millwright] factories
+setting industry.toml [millwright] model
+setting industry.toml [millwright] pool
+setting industry.toml [millwright] tickets
+setting industry.toml [models] adversarial_developer
+setting industry.toml [models] code_review_specialist
+setting industry.toml [models] default
+setting industry.toml [models] developer
+setting industry.toml [models] explore
+setting industry.toml [models] ops
+setting industry.toml [pool.<name>.budget] tokens_per_day
+setting industry.toml [pool.<name>.budget] tokens_per_month
+setting industry.toml [pool.<name>] ceiling
+setting industry.toml [pool.<name>] max_wait
+setting industry.toml [pool.<name>] stuck_after
+setting industry.toml [size.<name>] concurrency
+setting industry.toml [size.<name>] cpus
+setting industry.toml [size.<name>] memory_gib
+setting industry.toml [warehouse] url
+setting industry.toml [wizard.limits] drafts_per_person
+setting industry.toml [wizard.limits] filed_per_person_per_day
+setting industry.toml [wizard.limits] messages_per_10_minutes
+setting industry.toml [wizard.limits] messages_per_draft
+setting industry.toml [wizard.limits] tokens_per_draft
+setting industry.toml [wizard.limits] tokens_per_factory_per_day
+setting industry.toml [wizard] listen
+setting industry.toml [wizard] model
+setting industry.toml [wizard] pool
+setting industry.toml [wizard] url
+setting industry.toml [workshop.senders.<name>] factories
+setting industry.toml [workshop] annexes
+setting industry.toml [workshop] factories
+setting industry.toml [workshop] listen
+setting industry.toml [workshop] model
+setting industry.toml [workshop] pass_minutes
+setting industry.toml [workshop] pool
+setting industry.toml [workshop] shift_context_tokens
+setting industry.toml [workshop] shift_hours
+setting industry.toml [workshop] tickets
+setting industry.toml [workshop] url
+setting industry.toml [workshop] vision_model
+setting industry.toml [workshop] wizard
+value factory.toml [alerts] freeze_after off
+value factory.toml [alerts] pause_after off
+value factory.toml [release] roll off
+value factory.toml [release] roll prepare
+value factory.toml [workshop] milestones hand
+value factory.toml [workshop] milestones industry
+value factory.toml [workshop] milestones none
+value factory.toml [workshop] tickets labels
+value factory.toml [workshop] tickets managed
+value factory.toml priority high
+value factory.toml priority low
+value factory.toml priority normal
+value industry.toml [alerts] freeze_after off
+value industry.toml [alerts] pause_after off
+value industry.toml [annex.<name>.plant] memory local
+value industry.toml [annex.<name>.plant] memory vipune
+value industry.toml [workshop] tickets labels
+value industry.toml [workshop] tickets managed

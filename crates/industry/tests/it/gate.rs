@@ -30,7 +30,6 @@ fn chat() -> settings::Workshop {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         annexes: Vec::new(),
         senders: Default::default(),
     }

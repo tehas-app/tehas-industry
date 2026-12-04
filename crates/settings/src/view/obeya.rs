@@ -1,12 +1,14 @@
-//! What `[obeya]`'s two consumers read of the settings: Obeya's container
+//! What Obeya's two consumers read of the settings: Obeya's container
 //! in service-containers (tehas-obeya's spec `2026-11-18-obeya.md`, "How
 //! industry runs it") and the workshop, which serves Obeya's calls. That is
-//! `[obeya]` whole, the factories it is on for, the workshop it signs
+//! its section whole, the factories it is on for, the workshop it signs
 //! people in through, the gateway its model calls go through, the image its
 //! container starts from and the app its releases are read as. The view is
-//! named for the section, since two crates read it.
+//! named for the annex, since two crates read it.
 //!
-//! `[obeya]` itself is documented with industry.toml, at the crate's root.
+//! The section is built by the load from Obeya's `[annex.obeya]` entry and
+//! its `[annex.obeya.plant]` table (#2263); both are documented with
+//! industry.toml, at the crate's root. 2.0's `[obeya]` is read no more.
 
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -17,12 +19,15 @@ use crate::{Backend, Github, Settings};
 /// Obeya's name, `obeya.<domain>`, and its container's. No project may take
 /// it. The name is the annex module's (#2259); this is its old path. The
 /// pin and the limits are the annex module's too (#2260): Obeya's
-/// `[obeya.release]` and `[obeya.limits]` are an annex pin and annex
-/// limits, and the epic's other annexes write the same fields.
+/// `[annex.obeya.release]` and `[annex.obeya.limits]` are an annex's pin
+/// and limits, as every other annex writes them.
 pub use crate::view::annex::{Limits, NAME, Release};
 
-/// `[obeya]` in industry.toml, as loaded. Industry writes it into Obeya's
-/// `config.json` as it is.
+/// Obeya's section, as loaded from its `[annex.obeya]` entry (`url`,
+/// `listen`, the limits and the pin) and its `[annex.obeya.plant]` table
+/// (`model`, `pool`, `attachments`, `memory`). Industry writes it into
+/// Obeya's `config.json` as it is, in the order and under the names 2.0
+/// wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Section {
@@ -76,11 +81,11 @@ pub struct Gateway {
 /// Obeya's settings.
 ///
 /// The workshop and the gateway are optional here, though load refuses
-/// `[obeya]` without either: what needs them says so, as before the view,
+/// `[annex.obeya]` without either: what needs them says so, as before the view,
 /// so settings made by hand meet the same refusals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Obeya {
-    /// `[obeya]`.
+    /// Its section, from `[annex.obeya]`.
     pub section: Section,
     /// The factories Obeya is on for, by name.
     pub factories: Vec<String>,
@@ -93,7 +98,7 @@ pub struct Obeya {
 }
 
 impl Obeya {
-    /// Obeya's settings in `s`, or none when it has no `[obeya]`. Whether it
+    /// Obeya's settings in `s`, or none when it has no `[annex.obeya]`. Whether it
     /// has one alone is [`Settings::obeya_on`].
     pub fn of(s: &Settings) -> Option<Obeya> {
         let section = s.obeya.clone()?;

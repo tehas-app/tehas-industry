@@ -337,6 +337,40 @@ fn the_new_releases_refusal_says_each_reason() {
     assert!(e.contains(why), "{e}");
 }
 
+/// A host whose settings still hold 2.0's `[obeya]` is refused by the new
+/// release's check, which reads no part of it (#2263): the upgrade says
+/// the check's sentence, changes nothing, and swaps no program. The
+/// sentence the fake check answers is this release's own load of the
+/// checkout, what 2.1's `settings check` prints before it exits 78.
+#[test]
+fn settings_with_the_2_0_obeya_section_stop_the_upgrade_with_nothing_changed() {
+    let (_r, l, h) = host();
+    let toml = l.settings().join("industry.toml");
+    let text = format!(
+        "{}\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+        std::fs::read_to_string(&toml).unwrap()
+    );
+    std::fs::write(&toml, &text).unwrap();
+    let why = settings::load(&l.settings()).unwrap_err().to_string();
+    assert_eq!(
+        why,
+        "industry.toml: [obeya] is not read since 2.1: write it as [annex.obeya] \
+         (deploy/README.md, \"Obeya\")"
+    );
+    h.answer_containing("/new/industry settings check", 78, &why);
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(e.contains("refuses the settings"), "{e}");
+    assert!(e.contains("nothing was changed"), "{e}");
+    assert!(e.contains(&why), "{e}");
+    assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
+    assert!(
+        !h.calls.borrow().iter().any(|c| c.contains(".prev")),
+        "{:#?}",
+        h.calls.borrow()
+    );
+}
+
 #[test]
 fn a_good_upgrade_keeps_prev_and_rewrites_the_units() {
     let (_r, l, h) = host();

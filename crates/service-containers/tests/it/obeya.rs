@@ -40,10 +40,10 @@ const PROGRAM: &str = "the program";
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
-    obeya = true\n";
-const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
-    model = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
-    [obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n";
+    annexes = [\"obeya\"]\n";
+const OBEYA: &str = "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\n\
+    [annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\n\
+    [annex.obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n";
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(FIXTURES).join(name)).unwrap()
@@ -88,7 +88,7 @@ const SUITE: common::Suite = common::Suite {
     dir: "industry-obeya-create",
     workshop: WORKSHOP,
     section: OBEYA,
-    factory_off: "obeya = false",
+    factory_off: "annexes = []",
     service: Service::Obeya,
     unit: "tehas-obeya",
     sandboxed: SANDBOXED,
@@ -102,7 +102,7 @@ const SUITE: common::Suite = common::Suite {
 impl World {
     /// Obeya's view of the loaded settings.
     fn obeya(&self) -> Obeya {
-        Obeya::of(&self.settings()).expect("[obeya]")
+        Obeya::of(&self.settings()).expect("[annex.obeya]")
     }
 
     /// Where the release of [`TAG`] is kept on the host.
@@ -115,7 +115,7 @@ fn all_secrets() -> Vec<(&'static str, String)> {
     common::all_secrets(&SUITE)
 }
 
-/// The example settings with `[workshop]` and `[obeya]`, Obeya on, its
+/// The example settings with `[workshop]` and `[annex.obeya]`, Obeya on, its
 /// release pinned with the test key's public half in the settings, and a
 /// second factory, acme-api, that turns it off for itself.
 fn world() -> World {
@@ -579,7 +579,7 @@ fn create_touches_no_factory() {
 #[test]
 fn with_obeya_off_everywhere_its_container_is_turned_off() {
     let w = world();
-    w.industry_toml("obeya = true\n", "obeya = false\n");
+    w.industry_toml("annexes = [\"obeya\"]\n", "annexes = []\n");
     let f = fake();
     fresh(&f);
     there(&f);
@@ -641,13 +641,13 @@ fn a_bad_setting_stops_create_before_any_machine() {
     w.industry_toml("url = \"http://industry.tehas\"\n", "");
     assert!(refused_before_any_machine(&w).contains("[workshop] url"));
 
-    // No [obeya.release]: nothing to run.
+    // No [annex.obeya.release]: nothing to run.
     let w = world();
     w.industry_toml(
-        "\n[obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n",
+        "\n[annex.obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n",
         "",
     );
-    assert!(refused_before_any_machine(&w).contains("[obeya.release] is needed"));
+    assert!(refused_before_any_machine(&w).contains("[annex.obeya.release] is needed"));
 
     // A key file that holds no key.
     let w = world();
@@ -680,7 +680,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
 }
 
 /// The pair is exact (tehas-industry#2105): industry names the one obeya
-/// release it runs, so a `[obeya.release]` tag other than that release is
+/// release it runs, so a `[annex.obeya.release]` tag other than that release is
 /// refused as a setting, naming both versions, before any machine or
 /// download. The match is every other test here: they run with the tag the
 /// pin names; a missing tag has its own refusal above.
@@ -703,7 +703,7 @@ fn a_tag_that_is_not_the_pinned_release_is_refused_before_any_machine() {
     };
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
     assert!(
-        e.contains("v9.9.9") && e.contains(TAG) && e.contains("[obeya.release]"),
+        e.contains("v9.9.9") && e.contains(TAG) && e.contains("[annex.obeya.release]"),
         "{e}"
     );
 }
@@ -881,7 +881,7 @@ fn off_then_on_again_starts_obeya_again() {
     let w = world();
     let digest = applied_digest(&w);
 
-    w.industry_toml("obeya = true\n", "obeya = false\n");
+    w.industry_toml("annexes = [\"obeya\"]\n", "annexes = []\n");
     let off = fake();
     fresh(&off);
     there(&off);
@@ -897,7 +897,7 @@ fn off_then_on_again_starts_obeya_again() {
         .unwrap();
     assert!(forgot < disabled, "{ran:#?}");
 
-    w.industry_toml("obeya = false\n", "obeya = true\n");
+    w.industry_toml("annexes = []\n", "annexes = [\"obeya\"]\n");
     let on = fake();
     fresh(&on);
     on.running(Service::Obeya);
@@ -961,7 +961,7 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
         "{e}"
     );
     assert!(
-        e.contains("obeya url \"http://obeya.tehas\" is not on obeya.lan"),
+        e.contains("annex \"obeya\" url \"http://obeya.tehas\" is not on obeya.lan"),
         "{e}"
     );
     let o = w.obeya();
@@ -986,7 +986,7 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_is_named() {
     let w = world();
     let path = w.repo.join("factories/acme-api/factory.toml");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replace("obeya = false", "obeya = true")).unwrap();
+    std::fs::write(&path, text.replace("annexes = []", "annexes = [\"obeya\"]")).unwrap();
     let f = fake();
     fresh(&f);
     serves(&f, &["acme-web"]);

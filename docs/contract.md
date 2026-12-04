@@ -53,9 +53,11 @@ an answer or refusal that section does not say.
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
   /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
   which only industry's own wizard reads, is building.
-- A public name is one line of `api/surface-2.0.txt`. A name that is not
+- A public name is one line of `api/surface-2.1.txt`. A name that is not
   there is internal or building, and may change in any release.
-  `api/surface-1.0.txt`, the 1.x list, is in git's history from before I9.
+  `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
+  release has it and never written again. `api/surface-1.0.txt`, the 1.x
+  list, is in git's history from before I9.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
@@ -73,21 +75,32 @@ an answer or refusal that section does not say.
   - a name that moved to building or internal and is still in the code,
     since `retired.names` would then match it where it stays.
   "Changed in 2.0" lists them all the same. From beta.1 on, the list is
-  only added to in 2.x: a name on it goes only in the next major release. The cases: #1550
-  (the owner allowed factory-api's new items) and #1577 (the Protolab).
+  only added to in 2.x: a name on it goes only in the next major release,
+  or by the owner's decision for one change, named in
+  `api/surface-2.1-departures.txt` and in "Changed in 2.1" with its
+  readers. The cases: #1550 (the owner allowed factory-api's new items),
+  #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
+  host but the owner's runs: tehas-obeya is a private repository).
 
 ## How the list is kept
 
-`api/surface-2.0.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.1.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current.
+is current. `api/surface-2.0.txt` is industry 2.0's list as v2.0.2
+released it, and is never written again. `api/surface-2.1-departures.txt`
+names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
+has it, a tab, and the issue that removes it.
 
-`crates/xtask/tests/it/surface.rs`, part of the gate, fails when:
+`crates/xtask/tests/it/surface.rs`, part of the gate, holds three rules
+(#2263) and fails when:
 
-- a line of the file is gone from the code: a public name went;
-- the file is not what the generator writes: run `cargo xtask surface` and
-  commit the result, so a new name shows in the pull request's diff;
+- a line of the 2.0 list is gone from the code and has no line in the
+  departures file: a public name went;
+- a line of the departures file is still in the code, or is not a name of
+  the 2.0 list;
+- the 2.1 list is not what the generator writes: run `cargo xtask surface`
+  and commit the result, so a new name shows in the pull request's diff;
 - a name on the list is also in `retired.names`;
 - an entry of the generator's `NOT_PUBLIC` list matches no name the code
   has, so the list of what is left out cannot keep a name that is gone.
@@ -107,7 +120,7 @@ names and the names of building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, `Roll` (`[release] roll`) |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory` (`[annex.<name>.plant] memory`), `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `gateway-route` | A route of the gateway | Its handlers |
@@ -545,7 +558,7 @@ whatever uses it.
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
-- State and store shapes, the gateway's records file, the archive's layout
+- State and store shapes, the gateway's records file and its gaps file, the archive's layout
   under `[archive] dir`, `remanufacture-<project>.json`.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
@@ -730,6 +743,12 @@ usage text names some of them where it describes a command.
   never pushes it. 2.0 reads the app's ID from
   `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
+- 2.0's names for Obeya's settings, `[obeya]` (its `.limits` and
+  `.release` inside it) and `[workshop] obeya`, are refused with 78 since
+  2.1, one sentence each that says what to write, and read by no path,
+  not even as a fallback. This is not the removed-setting rule above: an
+  ignored `[obeya]` would turn Obeya off without a word. See "Changed in
+  2.1".
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
@@ -880,7 +899,8 @@ plan's Decisions say so.
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
-   when #1479 merged, by the same rule), `[obeya] memory`, `[release] roll`,
+   when #1479 merged, by the same rule), `[annex.<name>.plant] memory`
+   (`[obeya] memory` in 2.0), `[release] roll`,
    and the `"off"` that `[alerts] pause_after` and `freeze_after` take
    beside a span. A span itself (`2h`) is free text in a grammar, not a
    value from a set, so it has no line. (`[backend] kind` had `value`
@@ -2691,6 +2711,63 @@ tehas 2.0 removes", has the whole list and the order.
 
 None at present.
 
+## Changed in 2.1
+
+What industry 2.1 changes in this contract, with the readers of each
+change. A name that leaves the 2.0 list has its line in
+`api/surface-2.1-departures.txt` and is listed here.
+
+### Obeya's settings are its annex entry, with no alias period
+
+Obeya is annex `obeya` (#2263, epic #2155 item 10). Its settings move
+from 2.0's `[obeya]` into its `[annex.obeya]` entry and that entry's plant
+table, and 2.0's names are refused, not kept beside the new ones: the
+owner's decision, since Obeya is pre-public and no host but the owner's
+can run it (tehas-obeya is a private repository). The settings check
+refuses each old name with 78 and the sentence that says what to write,
+`industry upgrade` asks that check of the new release and stops with
+nothing changed, and nothing rewrites the files. A host that runs Obeya on
+2.0 cannot yet upgrade to 2.1: `deploy/README.md`, "Obeya", says why, and
+the path comes with #2335.
+
+| 2.0 | 2.1 |
+| --- | --- |
+| `[obeya] url`, `listen` | `[annex.obeya] url`, `listen` |
+| `[obeya] model`, `pool`, `attachments`, `memory` | `[annex.obeya.plant] model`, `pool`, `attachments`, `memory` |
+| `[obeya.limits]` | `[annex.obeya.limits]` |
+| `[obeya.release]` | `[annex.obeya.release]` |
+| `[workshop] obeya = true`, in industry.toml or a factory.toml | `annexes = ["obeya"]` in the same `[workshop]` |
+
+The 17 departures: `section industry.toml [obeya]`, `[obeya.limits]` and
+`[obeya.release]`; `setting industry.toml [obeya] url`, `listen`,
+`model`, `pool`, `attachments` and `memory`; `setting industry.toml
+[obeya.limits] messages_per_10_minutes` and `tokens_per_person_per_day`;
+`setting industry.toml [obeya.release] tag` and `key`; `setting
+industry.toml [workshop] obeya` and `setting factory.toml [workshop]
+obeya`; `value industry.toml [obeya] memory local` and `vipune`.
+
+The arrivals: `section industry.toml [annex.<name>.plant]`, `setting
+industry.toml [annex.<name>] listen`, `setting industry.toml
+[annex.<name>.plant] model`, `pool`, `attachments` and `memory`, and
+`value industry.toml [annex.<name>.plant] memory local` and `vipune`.
+
+Readers: the settings repository of each host that runs Obeya, whose
+path to 2.1 comes with #2335; `industry settings check` and
+`cargo xtask config-check`, which refuse the old names; and Obeya, which
+reads none of these names: the `config.json` industry writes for it is
+the same, byte for byte. The workshop's view list asks Obeya at its
+entry's url, as every annex. The key, the header, the routes and the verb
+move in the parts of #2263 that follow.
+
+### The surface has a 2.1 list and a departures file
+
+`cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
+is industry 2.0's list as v2.0.2 released it, and the stability test
+holds it in three rules ("How the list is kept"). The departures file
+lists #2263's names alone: `industry usage reconcile` (#2170), which 2.0.0
+released, is on 2.1 as in 2.0. Readers: a pull request that adds or
+removes a public name, which now runs the generator onto the 2.1 list.
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
@@ -2767,6 +2844,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
 | 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes |
+| 2026-12-02 | #2202 | `industry usage reconcile --from <time> --tokens <n>` is added to the surface; it exits 64, 75, 78 or 1 as the manual says. `live.json` and the health name the gateway's gaps not yet reconciled (`gaps`, `stopped` for one a stop left open), and the loop holds the month's budgets while one is open or unreconciled, or while `gaps.jsonl` does not read (#2170) | no |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader

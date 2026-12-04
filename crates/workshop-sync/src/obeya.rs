@@ -850,13 +850,13 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
 /// the sentence that says Obeya is not on is one of [`says`]. Its `Debug`
 /// shows the key as `Secret(..)`.
 pub struct ObeyaAccess {
-    /// `[obeya] url`.
+    /// `[annex.obeya] url`.
     pub origin: String,
     key: Secret,
     /// The factories Obeya is on for. None given, none served.
     on: BTreeSet<String>,
     /// Where the workshop asks Obeya itself: its fixed address on the
-    /// bridge and `[obeya] listen`'s port. None given, nothing is asked.
+    /// bridge and `[annex.obeya] listen`'s port. None given, nothing is asked.
     door: Option<SocketAddr>,
 }
 
@@ -881,7 +881,7 @@ impl ObeyaAccess {
         self.door
     }
 
-    /// The `Host` an ask of Obeya at its door names: `[obeya] url`'s
+    /// The `Host` an ask of Obeya at its door names: `[annex.obeya] url`'s
     /// authority, the name Obeya is served under.
     pub fn authority(&self) -> &str {
         let rest = self

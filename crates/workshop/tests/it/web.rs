@@ -1072,7 +1072,7 @@ async fn factories_lists_tabs_and_who_waits() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null}])
+        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null, "tickets": null}])
     );
     s.store
         .append(
@@ -1089,7 +1089,7 @@ async fn factories_lists_tabs_and_who_waits() {
     let (_, body) = s.ask("GET", "/api/factories", None, None).await;
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null}])
+        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null, "tickets": null}])
     );
 }
 
@@ -3346,7 +3346,7 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     let js = include_str!("../../assets/milestones.js");
     assert!(js.contains("origin + \"/host/ticket/\" + n"), "{js}");
     let js = include_str!("../../assets/industry-chat-queue.model.js");
-    assert!(js.contains("f.origin + \"/host/ticket/\" + n"));
+    assert!(js.contains("f.tickets ? f.tickets + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
