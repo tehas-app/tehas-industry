@@ -58,6 +58,7 @@ use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
 use workshop_sync::assistant::{self, Ask, Runs};
 use workshop_sync::milestones::{self, Press, Refused, Setup};
+use workshop_sync::obeya::Admit;
 use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
 use workshop_sync::{Floor, Reads};
 
@@ -2497,10 +2498,35 @@ impl App {
             .headers()
             .get(ask::OBEYA_KEY_HEADER)
             .and_then(|v| v.to_str().ok());
-        if name != Some(settings::view::annex::NAME)
-            || !self.annex_keys.get().is_some_and(|k| k.admits(name, key))
-        {
+        let Some(keys) = self.annex_keys.get().filter(|k| k.admits(name, key)) else {
             return unknown();
+        };
+        let Some(name) = name.filter(|n| *n == settings::view::annex::NAME) else {
+            return unknown();
+        };
+        let session = req
+            .headers()
+            .get("x-industry-session")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        // The route asks the annex's grants next (epic #2155 item 5,
+        // #2271), before anything else of the request is read: one
+        // refusal for every annex.
+        let rest = path
+            .strip_prefix("/annex/")
+            .and_then(|p| p.strip_prefix(name))
+            .and_then(|p| p.strip_prefix('/'))
+            .unwrap_or("");
+        let asked = workshop_sync::obeya::asks(method.as_str(), rest);
+        match asked.map(|a| keys.admit(name, a, session.is_some())) {
+            Some(Admit::Refused) => {
+                return error(StatusCode::FORBIDDEN, workshop_sync::obeya::GRANT_REFUSED);
+            }
+            Some(Admit::AsItself) => {
+                let rest = rest.strip_prefix("f/").unwrap_or(rest).to_owned();
+                return self.obeya_as_annex(method, &rest, req).await;
+            }
+            Some(Admit::AsBefore) | None => {}
         }
         if method == Method::POST && path == "/annex/obeya/take" {
             return take(auth, Seat::Obeya, req).await;
@@ -2509,12 +2535,7 @@ impl App {
             let factories: Vec<&str> = o.served().collect();
             return json_answer(StatusCode::OK, &json!({ "factories": factories }));
         }
-        let Some(session) = req
-            .headers()
-            .get("x-industry-session")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-        else {
+        let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {

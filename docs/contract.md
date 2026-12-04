@@ -2798,12 +2798,12 @@ bridge part) send the key in the same header.
 
 The key is `INDUSTRY_ANNEX_OBEYA_KEY` alone, both ways: the settings phase
 generates it and says `generated INDUSTRY_ANNEX_OBEYA_KEY`, `workshop
-create` gives it to the workshop, and `obeya create` writes it into
+create` gives it to the workshop, and `annex apply` writes it into
 Obeya's unit's environment under that name (`key_variable` of
 `install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
-"Obeya from 2.0", step 8). `industry obeya create` asks
+"Obeya from 2.0", step 8). `industry annex apply` asks
 `/annex/obeya/serves` with Obeya's name and key. `GET
 /host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
 until #2103.
@@ -2822,11 +2822,88 @@ x-industry-annex-key`.
 
 Readers: tehas-obeya, which calls these routes with this header, reads its
 key from this variable and checks it on the workshop's asks (tehas-obeya
-#473 follows; an Obeya release from before it cannot talk to this
-industry, and the exact pin moves to the first that can with the verb, in
-the last part of #2263); the host's Caddy, whose
+#473; an Obeya release from before it cannot talk to this industry, and
+the pin names the first that can, next section); the host's Caddy, whose
 door lets Obeya's address reach `/annex/obeya/` alone; and each host that
 runs Obeya, whose path is "Obeya from 2.0".
+
+### `industry annex apply` takes the place of `industry obeya create`
+
+The command that makes Obeya's container, or brings it up to date, is
+`industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
+item 10): with `obeya`, Obeya's; with no name, every annex industry
+knows, which is Obeya alone. It does what `industry obeya create` did,
+step for step, with the same flags and exits. A name the registry does
+not hold exits 78 with the registry's sentence, `annex <name> is not an
+annex industry knows; the registry holds obeya`, before the settings are
+read. 2.0's `industry obeya create` and `industry obeya` are no command:
+each exits 64 with the usage and runs nothing. On a host init set up,
+`sudo industry annex apply [NAME]` runs it as root with millwright's
+layer, as `obeya create` ran. The refusal of a missing
+`[annex.obeya.release]` names the new verb: `is needed for annex apply
+obeya`.
+
+The pin of the pair moves to the first Obeya release with the annex door:
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473), and
+`annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
+both versions, as `obeya create` did (#2115). The settings check's floor
+is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
+`[annex.obeya.release] tag "<tag>" is below v1.1.0-beta.1, the lowest
+release of tehas-obeya industry 2.1 runs; set it to v1.1.0-beta.1 or
+later`, which said `v1.0.0-alpha.1` and `industry 2.0` before.
+
+The 4 departures: `command industry obeya`, `command industry obeya
+create`, `flag industry obeya create --repo` and `flag industry obeya
+create --secrets`. With them the departures file holds all 51 of #2263's
+names.
+
+The arrivals: `command industry annex`, `command industry annex apply`,
+`flag industry annex apply --repo` and `flag industry annex apply
+--secrets`.
+
+Readers: the operators of each host that runs Obeya, who run `sudo
+industry annex apply obeya` in step 7 of `deploy/README.md`, "Obeya from
+2.0", and pin `v1.1.0-beta.1`; the settings repository of each such host,
+whose `[annex.obeya.release] tag` the check now holds to that release;
+and the end-to-end repository, whose manifest records the pair.
+
+### An annex's routes ask its grants
+
+Each route under an annex's door, `/annex/<name>/...`, asks a grant the
+admin wrote for that annex in `[annex.<name>] grants` (#2271, epic #2155
+item 5), once the key is taken and before anything else of the request is
+read. A route the grants do not hold is refused with 403 and `The annex
+holds no grant for this route.`, the same sentence for every annex. It is
+listed as `obeya-sentence` in `api/surface-2.1.txt` and is compared as it
+is, as the four sentences above are. An entry that writes no `grants`
+holds none: its key reaches `GET /annex/<name>/serves` alone.
+
+The grants, and the routes of Obeya's door each asks: `person` (`take`,
+`who`, `signout`, and under a factory `skills` and `report`; every route
+under a factory with a person's session asks it beside its own grant),
+`tickets.read` (`tickets`, `activity`, `ticket/<n>`, its `entry/<id>`,
+`debug` and `session`), `tickets.write` (a ticket's `act`, `comment`,
+`withdraw`, `change` and `text`, and `file`), `queue.read` and
+`queue.write` (`GET` and `POST queue`), `releases.read` (`GET releases`),
+`releases.write` (`releases/plan`, `prepare`, `move`, `apply` and
+`release`), `events` (the stream, per person) and `factory.read`.
+
+`factory.read` is new and read only: with it, `GET` `tickets`,
+`activity`, `queue` and `releases` under `f/<factory>/` are answered to
+the annex as itself, with no `x-industry-session`, for a factory the annex
+is on for, each with its own grant held too. No person's token is used.
+A session header sent with them is a person's ask, which asks `person`.
+`api/openapi.yaml` declares the annex key alone as a second way in on
+those four.
+
+`workshop_sync::obeya::grants` holds the table; `workshop-sync`'s
+`every_route_under_the_annex_door_asks_its_grants` pins it whole against
+the routes of `api/surface-2.1.txt`, so a route cannot be added under the
+door without its grant. Readers: tehas-obeya, whose docs list the six
+grants it asks (`person`, `tickets.read`, `tickets.write`,
+`releases.read`, `releases.write`, `events`); and each host that runs
+Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
+"Obeya").
 
 ### The surface has a 2.1 list and a departures file
 
@@ -2884,7 +2961,7 @@ when the command is done. Run as another user, it loads the checkout
 itself, as before. So `init`, `init --units-only` (after every pull and
 at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `github setup`, `github check`, `developer key`, every `factory` command,
-`workshop create`, `wizard create`, `obeya create` and every other
+`workshop create`, `wizard create`, `annex apply` and every other
 command that takes `--repo` load only root's copy when root runs them, but
 the commands that edit the settings. Root still reads the checkout itself
 where a command edits it, as before: `factory add`, `factory set` and
@@ -2920,7 +2997,7 @@ write bit of its group or of others. Run as root, `industry settings
 check` makes its copy in `/var/lib/industry-upgrade`, root's, mode 700,
 where it used the temporary folder; it exits 78 on a refused copy, and
 `cargo xtask config-check` fails the instance. Obeya's release: `industry
-obeya create` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode
+annex apply` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode
 700, where it used `/var/lib/industry/obeya/<tag>`, and right before it
 installs the program it sees that the program and every folder above it
 is root's, is not a link and is written by nobody else, and that its
@@ -2933,7 +3010,7 @@ holds a link, which now stops every command root runs on the settings;
 the adopter action is in the CHANGELOG: the file or the folder itself in
 place of a link, and what a link outside the repository names copied into
 it and committed. And operators of a host that runs Obeya, whose next
-`obeya create` downloads the release once more into the new folder; the
+`annex apply` downloads the release once more into the new folder; the
 old one is no longer read.
 
 ## Contract changes by date

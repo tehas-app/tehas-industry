@@ -467,24 +467,36 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
 /// industry is in incus-admin, root on the host, so this gives nothing
 /// away.
 pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "workshop")
+    elevate_root(l, settings, millwright_layer, &["workshop", "create"])
 }
 
 /// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
 /// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
 /// which are root's.
 pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "wizard")
+    elevate_root(l, settings, millwright_layer, &["wizard", "create"])
 }
 
-/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
-/// shares millwright's gateway key, and it writes Caddy's names, which are
-/// root's.
-pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, settings::view::annex::NAME)
+/// `systemd-run`'s arguments for `annex apply`, with the annex `name` the
+/// person gave or none, as `wizard create`'s: Obeya shares millwright's
+/// gateway key, and it writes Caddy's names, which are root's.
+pub fn elevate_annex(
+    l: &Layout,
+    settings: &Path,
+    millwright_layer: bool,
+    name: Option<&str>,
+) -> Vec<String> {
+    let mut words = vec!["annex", "apply"];
+    words.extend(name);
+    elevate_root(l, settings, millwright_layer, &words)
 }
 
-fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
+fn elevate_root(
+    l: &Layout,
+    settings: &Path,
+    millwright_layer: bool,
+    command: &[&str],
+) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
         "--wait",
@@ -506,7 +518,8 @@ fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &s
     }
     a.push("--".to_owned());
     a.push(l.bin().join("industry").display().to_string());
-    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
+    a.extend(command.iter().map(|w| (*w).to_owned()));
+    a.push("--repo".to_owned());
     a.push(settings.display().to_string());
     a
 }

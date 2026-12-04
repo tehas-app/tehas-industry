@@ -1,4 +1,4 @@
-//! `industry obeya create` (tehas-obeya's spec `2026-11-18-obeya.md`, "How
+//! `industry annex apply obeya` (tehas-obeya's spec `2026-11-18-obeya.md`, "How
 //! industry runs it"): the Incus system container `obeya` that runs
 //! `tehas-obeya`. The Obeya item in each factory's menu comes from the host
 //! bridge, which the workshop answers for each factory it serves Obeya for,
@@ -235,7 +235,7 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
 fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
     let r = o.section.release.as_ref().ok_or_else(|| {
         Stop::Settings(format!(
-            "industry.toml: {} is needed for {} create: the tag of tehas-obeya \
+            "industry.toml: {} is needed for annex apply {}: the tag of tehas-obeya \
              to run and the file of its public key (deploy/README.md, \"Obeya\")",
             settings::view::annex::section(settings::view::annex::NAME, Some("release")),
             settings::view::annex::NAME

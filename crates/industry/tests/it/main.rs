@@ -3,6 +3,7 @@
 //! dependency in it again.
 
 mod adopt_command;
+mod annex_command;
 mod disk_command;
 mod gate;
 mod host_cli;

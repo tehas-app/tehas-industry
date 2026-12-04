@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::creds::{self, elevate, elevate_annex, elevate_wizard, elevate_workshop};
 use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
@@ -91,7 +91,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, workshop create, wizard
-  create and obeya create as root with millwright's";
+  create and annex apply as root with millwright's";
 
 // The statuses the host commands end with, named: 1, 64, 77 and 78, the
 // same statuses as the binary's own in main.rs, with the meanings
@@ -164,15 +164,28 @@ fn wizard(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_wizard)
 }
 
-/// `obeya create` on a host init set up: run as root, without `--repo`.
-fn obeya(rest: &[String]) -> Option<ExitCode> {
-    as_root(rest, elevate_obeya)
+/// `annex apply [<name>]` on a host init set up: run as root, without
+/// `--repo`. The name goes on as given: `main.rs` takes it or refuses it
+/// with the registry's sentence.
+fn annex(rest: &[String]) -> Option<ExitCode> {
+    let name = match rest {
+        [apply] if apply == "apply" => None,
+        [apply, name] if apply == "apply" && !name.starts_with('-') => Some(name.as_str()),
+        _ => return None,
+    };
+    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name))
 }
 
 fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
+    elevated(elevate)
+}
+
+/// Run what `elevate` names through `systemd-run` as root, on a host init
+/// set up, when this is root; None otherwise, for `main.rs` to parse.
+fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let a = provision::layout::load(&l).ok().flatten()?;
@@ -1125,7 +1138,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
         "wizard" => return wizard(rest),
-        settings::view::annex::NAME => return obeya(rest),
+        "annex" => return annex(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)

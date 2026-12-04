@@ -449,7 +449,7 @@ pub enum Change {
     /// backlog: the release's title and the tickets moved into it.
     Refill(String, String, Vec<u64>),
     /// An event the loop raised, new in the status just read, with its
-    /// factory as `source`: the `/obeya` stream of that factory relays it.
+    /// factory as `source`: the `/annex/obeya` stream of that factory relays it.
     Event(Box<wire::events::Envelope>),
 }
 

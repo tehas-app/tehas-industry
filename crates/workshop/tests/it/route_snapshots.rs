@@ -43,7 +43,7 @@ use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
 use workshop_sessions::{Relay, Sink};
 use workshop_sync::Known;
 use workshop_sync::Store;
-use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
+use workshop_sync::obeya::ObeyaAccess;
 
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
@@ -198,7 +198,7 @@ impl Rig {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
-        app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
+        app.annex_keys_with(crate::support::obeya_keys());
         app.set_known(Known {
             factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
             repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),

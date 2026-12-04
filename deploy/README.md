@@ -216,7 +216,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
 | `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path. Every other command root runs on the settings copies them too, into `settings-read-<process>-<n>` here, loads that copy and takes it away when it is done; only the commands that edit the settings (`factory add`, `factory set`, `pool set`, `factory upgrade --tag`) and `workshop create`'s look at the checkout's origin read the checkout itself |
-| `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
+| `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry annex apply`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
@@ -1782,6 +1782,7 @@ annexes = ["obeya"]
 [annex.obeya]
 url = "http://obeya.tehas"       # an origin, not the wizard's
 listen = "0.0.0.0:8493"          # where Obeya listens in its container
+grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
 
 [annex.obeya.plant]              # Obeya's own settings, written into its config.json
 model = "qwen3.8-flash-next"     # a model of industry's models.json
@@ -1793,6 +1794,30 @@ memory = "local"                 # optional, "local" (the default) or "vipune"
 messages_per_10_minutes = 30
 tokens_per_person_per_day = 2000000
 ```
+
+`grants` is what the annex may ask of industry under its door,
+`/annex/obeya/...`; none by default. Each route asks one grant, and a
+route the grants do not hold is refused with 403 and `The annex holds no
+grant for this route.`, the same sentence for every annex:
+
+- `person`: act for a signed-in person: `take`, `who`, `signout`, and
+  under a factory the chat's `skills` and the debug `report`. Every route
+  under a factory with a person's session asks it beside its own grant.
+- `tickets.read`: `tickets`, `activity`, a `ticket/<n>`, its `entry/<id>`,
+  `debug` and `session`.
+- `tickets.write`: a ticket's `act`, `comment`, `withdraw`, `change` and
+  `text`, and `file`.
+- `queue.read` and `queue.write`: `GET` and `POST` `queue`.
+- `releases.read`: `GET releases`. `releases.write`: `releases/plan`,
+  `prepare`, `move`, `apply` and `release`.
+- `events`: the factory's event stream, per person.
+- `factory.read`: `tickets`, `activity`, `queue` and `releases` asked by
+  the annex as itself, with no person's session, for each factory it is on
+  for; each also asks its own grant. Read only.
+
+`GET /annex/obeya/serves` asks the key alone. The grants above are the
+ones Obeya calls; it asks no queue route and reads nothing as itself, so
+it needs neither `queue` grant nor `factory.read`.
 
 Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
 neither: the settings check refuses each with 78 and the sentence that says
@@ -1825,17 +1850,18 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
+   tag = "v1.1.0-beta.1"         # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The
    settings check refuses a tag that is not `vX.Y.Z`, a tag older than
-   `v1.0.0-alpha.1` (the lowest Obeya industry 2.0 runs), and a file that
-   is not there; `obeya create` refuses a file that holds no public key. The
-   pair is exact: industry runs the one Obeya release it names, and `obeya
-   create` stops with 78 on any other tag, naming the release to set. The
+   `v1.1.0-beta.1` (the lowest Obeya industry 2.1 runs, the first with the
+   annex door), and a file that is not there; `annex apply` refuses a file
+   that holds no public key. The pair is exact: industry runs the one Obeya
+   release it names, and `annex apply` stops with 78 on any other tag,
+   naming the release to set. The
    two move together at each Obeya release: `industry::COMPATIBLE_OBEYA`
    names it, the one owner of that fact, and the settings repository pins
    the same tag in the same change (tehas-industry#2105; tehas-e2e's
@@ -1845,14 +1871,18 @@ the owner's steps, done once and again for each new Obeya release:
    ```
    sudo industry init          # generates INDUSTRY_ANNEX_OBEYA_KEY into industry.env
    sudo industry workshop create
-   sudo industry obeya create
+   sudo industry annex apply obeya
    ```
+
+   `industry annex apply` with no name applies every annex industry
+   knows, which is Obeya alone; a name it does not know is refused with
+   78. 2.0's `industry obeya create` is no command since 2.1.
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
 `.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`
 alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
 industry's own files, and Obeya's of another tag or architecture, are
-refused. `obeya create` downloads the three files once into
+refused. `annex apply` downloads the three files once into
 `/var/lib/industry-obeya/<tag>/` (root's, mode 700, outside the `industry`
 user's home), with a read-only token of
 industry's app when the repository is private, as for industry's own
@@ -1864,7 +1894,7 @@ program from the checked tarball each time. The tarball must hold exactly one
 entry, a regular file at the path `tehas-obeya`: another file, a directory, a
 link, a device or a fifo, or another path (`./tehas-obeya`,
 `../tehas-obeya`) is refused before anything is written, and leaves no
-program behind. Right before the program is installed, `obeya create` sees
+program behind. Right before the program is installed, `annex apply` sees
 that it and every folder above it is root's, is not a link and is written
 by nobody else, and that its bytes are the program of the tarball it just
 checked; otherwise it stops before any container is touched. A release
@@ -1874,12 +1904,12 @@ not match, is not signed as Obeya's or holds more than its program stops the
 run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
-`[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
-create` refuses anything else before it touches a machine.
+`[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `annex
+apply` refuses anything else before it touches a machine.
 
 `init` generates `INDUSTRY_ANNEX_OBEYA_KEY`, and writes Obeya's name,
 `obeya.<suffix>`, and its door into the workshop (see "The door").
-`workshop create` gives the workshop the key. `obeya create`, run as root
+`workshop create` gives the workshop the key. `annex apply obeya`, run as root
 with millwright's layer, makes the container `obeya`:
 
 - one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
@@ -1892,7 +1922,7 @@ with millwright's layer, makes the container `obeya`:
 - `INDUSTRY_ANNEX_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
   for the unit's environment;
 - `tehas-obeya.service`, running `tehas-obeya serve` under the wizard's
-  sandbox, which `obeya create` checks on the running process. Its state is
+  sandbox, which `annex apply` checks on the running process. Its state is
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
@@ -1917,11 +1947,11 @@ is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a
 running unit writes nothing.
 
-As with the wizard, `obeya create` asks the running workshop which
+As with the wizard, `annex apply` asks the running workshop which
 factories it serves Obeya for (`GET /annex/obeya/serves`, with Obeya's name
 and key), names
 a factory turned on since the workshop started, and exits 1. Restart the
-workshop when a sign-out suits people, then run `obeya create` again. With
+workshop when a sign-out suits people, then run `annex apply` again. With
 Obeya off for every factory, a running container's unit is turned off and its
 record of what was applied is removed. A container that is stopped or gone is
 left as it is.
@@ -1987,11 +2017,13 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    back, and the settings of step 2 are ones 2.0 reads.
 
 4. Write Obeya's settings in 2.1's names, from the lines of step 2 ("Obeya"
-   above lists each name's place): `[annex.obeya]` with `url` and
-   `listen`; `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
+   above lists each name's place): `[annex.obeya]` with `url`,
+   `listen` and the `grants` shown there, which 2.0 did not have;
+   `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
    `memory`; `[annex.obeya.limits]`; `[annex.obeya.release]` with the
-   release this industry names (step 2 of "Obeya" above) and the same key
-   file. Under `[workshop]`, write `annexes = ["obeya"]` in each file whose
+   release this industry names (step 2 of "Obeya" above), not 2.0's tag,
+   which 2.1's check refuses as below its floor, and the same key file.
+   Under `[workshop]`, write `annexes = ["obeya"]` in each file whose
    `obeya` was `true`. In a `factory.toml` whose `obeya` was `false`, write
    `annexes = []`: a factory with no list of its own takes `industry.toml`'s,
    so leaving the line out would turn Obeya on there. In `industry.toml`, a
@@ -2022,10 +2054,11 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo industry workshop create
    ```
 
-7. Start Obeya again, with its release, its key and its `config.json`:
+7. Start Obeya again, with its release, its key and its `config.json`,
+   by 2.1's command, which takes the place of 2.0's `obeya create`:
 
    ```
-   sudo industry obeya create
+   sudo industry annex apply obeya
    ```
 
 8. Unset 2.0's key, which nothing reads since step 5, and remove the copy

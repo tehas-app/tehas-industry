@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Host, Script, gateway};
 use industry_host::Never;
-use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::creds::{elevate, elevate_annex, elevate_wizard, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
 use industry_host::{check_run, doctor};
 use provision::layout::Layout;
@@ -707,24 +707,31 @@ fn elevate_wizard_runs_as_root_with_millwrights_layer_when_there() {
     );
 }
 
+/// `annex apply` on a host runs as root with millwright's layer when it is
+/// there, as `wizard create` does: Caddy's names are root's, and Obeya
+/// shares millwright's gateway key. The name the person gave, or none, is
+/// passed on as given.
 #[test]
-fn elevate_obeya_runs_as_root_with_millwrights_layer_when_there() {
+fn elevate_annex_runs_as_root_with_millwrights_layer_when_there() {
     let l = Layout::system();
-    let line = elevate_obeya(&l, &l.settings(), true).join(" ");
+    let line = elevate_annex(&l, &l.settings(), true, Some("obeya")).join(" ");
     assert!(
         line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
         "Caddy's names are root's: {line}"
     );
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
     assert!(
-        line.ends_with("-- /usr/local/bin/industry obeya create --repo /var/lib/industry/settings"),
+        line.ends_with(
+            "-- /usr/local/bin/industry annex apply obeya --repo /var/lib/industry/settings"
+        ),
         "{line}"
     );
+    let every = elevate_annex(&l, &l.settings(), false, None).join(" ");
     assert!(
-        !elevate_obeya(&l, &l.settings(), false)
-            .join(" ")
-            .contains("millwright.env")
+        every.ends_with("-- /usr/local/bin/industry annex apply --repo /var/lib/industry/settings"),
+        "{every}"
     );
+    assert!(!every.contains("millwright.env"), "{every}");
 }
 
 #[test]

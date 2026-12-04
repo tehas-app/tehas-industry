@@ -237,6 +237,42 @@ impl App {
         as_json(r)
     }
 
+    /// `/annex/obeya/f/<factory>/<rest>` asked by the annex as itself, with
+    /// no person, once the key and its `factory.read` are known (#2271):
+    /// the reads of a factory that are no one person's, for a factory the
+    /// annex is on for. No person's token is used and no repository
+    /// access is asked: the grant is the admin's word that the annex may
+    /// read every factory it is on for.
+    pub(super) async fn obeya_as_annex<B>(
+        self: Arc<Self>,
+        method: &Method,
+        rest: &str,
+        req: Request<B>,
+    ) -> Response<Out> {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some((f, tail)) = parts.split_first() else {
+            return not_found();
+        };
+        let f = *f;
+        let Some(o) = self.obeya.get() else {
+            return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
+        };
+        if !o.serves(f) || !self.board.tabs.contains_key(f) {
+            return error(StatusCode::NOT_FOUND, o.not_on());
+        }
+        let r = match (method, tail) {
+            (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
+            (&Method::GET, ["queue"]) => match self.queue_json(f) {
+                Ok(v) => json_answer(StatusCode::OK, &v),
+                Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            },
+            (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
+            (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
+            _ => not_found(),
+        };
+        as_json(r)
+    }
+
     /// Refused unless the person may read `f`'s repository, as `/annex/obeya/who`
     /// answers `can_read`, from what GitHub said of them lately. Obeya
     /// checks this too; here it is checked again, so a route never answers
