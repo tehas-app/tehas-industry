@@ -13,6 +13,7 @@ mod order;
 mod plugin_skills;
 mod question;
 mod refresh;
+mod session;
 mod settings_rules;
 mod start;
 mod store;

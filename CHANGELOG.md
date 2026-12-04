@@ -2,6 +2,12 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.1.0-beta.2.
+
+- A sandbox is placed as a cycle is placed, and saved and removed when idle, and nothing calls either yet, so nothing changes on a host but one count: the loop counts each factory's sandboxes against its pool's ceiling, one place each, as it counts cycles, and gives cycles only the room they leave. A factory lists its sandboxes in `tehas status --json` only once its tehas ships `tehas session`, so today the count is 0. A sandbox is never a cycle of its factory's limit. Asked for a sandbox for a person on a factory, the industry reads every factory of the pool and starts one with `tehas session start` only where the pool has a place free; a full pool is a wait with a line that says what fills it, and so is a factory whose own machine is full or whose last sandbox for the person is being saved. The person's own sandbox, when it runs, needs no new place and takes the new token. A factory of the pool that does not answer places nothing. The one rule for a sandbox's life: it lives while it is used, typing or output in any pane or an agent at work or blocked, detached or not; after `[sandbox] idle` with none of that it is saved, its work pushed as the person to `sandbox/<login>/<date>`, and removed, and the person's next sandbox names the rescue branch once. A save that fails, an expired token among others, leaves the sandbox as it was for the next try. The person's token goes to the factory on standard input and nowhere else. Building with the sandbox (docs/contract.md, "What is building"); no command, setting or route changes (#1848, #1849).
+
 ## v2.1.0-beta.2 (2026-12-04)
 
 The second 2.1 pre-release: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.2`), since `latest` never points at a pre-release. It lists every change since v2.1.0-beta.1 that a host, an admin or a caller of industry can see. The Obeya this industry runs is tehas-obeya v1.1.0-beta.2 (`industry::COMPATIBLE_OBEYA`), the first whose vipune memory works, so the known limit of v2.1.0-beta.1, that a host keeps `memory = "local"`, is lifted, and with `memory = "vipune"` `industry annex apply obeya` installs vipune and its model itself. The settings take `[sandbox]` and check it; they are building and let no one in yet.

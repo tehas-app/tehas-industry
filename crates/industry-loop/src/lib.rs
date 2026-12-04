@@ -1,7 +1,8 @@
 //! The industry's loop (spec, "The loop"): one turn (`tick`), what it keeps
 //! on disk between turns, the status it saves for `industry status`, the
 //! alerts, the liveness check, the line, the reviews read, the usage
-//! totals and the refused factories. Its `control` module holds the loop's
+//! totals and the refused factories, and a person's sandbox placed and
+//! swept (epic #1843). Its `control` module holds the loop's
 //! pure parts. What only the host has (the machine backend, the workshop's
 //! container, the disk guard's hold) comes in from the industry binary.
 //!
@@ -24,6 +25,7 @@ mod line;
 mod liveness;
 mod refused;
 mod reviews;
+mod sandbox;
 mod usage_db;
 
 pub use line::{Line, columns, gather as line_gather, read};
@@ -37,6 +39,7 @@ pub use reviews::{
     Bridge, EVERY, FILES_MAX, PULLS_MAX, Read, Reader, STALE_AFTER, Wiring, count, due, fresh,
     open_of, unreadable, waiting,
 };
+pub use sandbox::{Outcome, Person, Placed, Placement, Room, Swept, place, sweep};
 pub use usage_db::{
     MAX_READ_BYTES, Reading as UsageDbReading, Store, UsageDb, answer_at, check_records, spending,
 };
