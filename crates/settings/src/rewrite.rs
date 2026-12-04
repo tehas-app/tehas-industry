@@ -439,12 +439,21 @@ pub struct Rewrite {
     pub changes: Vec<Change>,
     /// What the copy read, when the rewrite is a copy's
     /// ([`rewritten_copy`]): what [`Rewrite::write_in`] writes through.
-    seen: Option<Seen>,
+    copied: Option<Copied>,
 }
 
 /// Each folder and file the copy read, by its path in the tree (the tree
 /// itself as ""), as the device and the inode it was read from.
 type Seen = BTreeMap<String, (u64, u64)>;
+
+/// What the copy read: each folder it opened on the way from `/` down to
+/// the tree ([`walked`]), the tree's own last, and what it read in the
+/// tree, each as the device and the inode it was read from.
+#[derive(Debug)]
+struct Copied {
+    way: Vec<(u64, u64)>,
+    seen: Seen,
+}
 
 impl Rewrite {
     /// The factories of the tree, checked as the loader checks them: each
@@ -472,7 +481,10 @@ impl Rewrite {
     /// were not.
     pub fn write(&self) -> Result<(), String> {
         write_files(&self.files, |_, path| {
-            std::fs::metadata(path).map(|m| m.permissions().mode() & 0o7777)
+            std::fs::metadata(path).map(|m| Kept {
+                mode: m.permissions().mode() & 0o7777,
+                owner: None,
+            })
         })
     }
 
@@ -480,29 +492,31 @@ impl Rewrite {
     /// its path there: the rewrite of a copy ([`rewritten_copy`]) applied
     /// to the tree it was copied from. As [`Rewrite::write`] otherwise, but
     /// each file is written through the folders as they are opened: each
-    /// folder from `root` down, and the file, opened without following a
-    /// link and seen to be the one the copy read, the new text written to
-    /// a name made new in that folder and moved over the file there. A
-    /// folder or a file put in another's place since the copy, a link or
-    /// not, stops it before any file is written. The file keeps its read
-    /// and run bits and its owner's write bit, and no other.
+    /// folder from `/` down to `root` as the copy walked it ([`walked`]),
+    /// each folder from `root` down, and the file, opened without following
+    /// a link and seen to be the one the copy read, the new text written to
+    /// a name made new in that folder, given the owner and the group of the
+    /// file it replaces, and moved over the file there. A folder or a file
+    /// put in another's place since the copy, a link or not, stops it
+    /// before any file is written. The file keeps its read and run bits and
+    /// its owner's write bit, and no other.
     pub fn write_in(&self, root: &Path) -> Result<(), String> {
-        let seen = self.seen.as_ref().ok_or_else(|| {
+        let copied = self.copied.as_ref().ok_or_else(|| {
             "the rewrite was not read from a copy of the tree, so it is not written \
              there; no file was written"
                 .to_owned()
         })?;
         let mut folders = Vec::new();
         let mut files = Vec::new();
-        let mut modes = Vec::new();
+        let mut kept = Vec::new();
         for (file, _, text) in &self.files {
-            let (folder, at, mode) =
-                as_copied(root, file, seen).map_err(|e| format!("{e}; no file was written"))?;
+            let (folder, at, keep) =
+                as_copied(root, file, copied).map_err(|e| format!("{e}; no file was written"))?;
             files.push((file.clone(), at, text.clone()));
-            modes.push(mode);
+            kept.push(keep);
             folders.push(folder);
         }
-        write_files(&files, |i, _| Ok(modes[i]))
+        write_files(&files, |i, _| Ok(kept[i]))
     }
 
     /// Move [`OLD_APP_ID`] from the secrets into industry.toml's `[github]
@@ -572,15 +586,16 @@ impl Rewrite {
 }
 
 /// Write each of `files`, a path in the tree, where it is and its text,
-/// atomically and with the mode `mode` gives for its place in `files` and
-/// its path, as [`Rewrite::write`] says.
+/// atomically and with the mode, and the owner and the group when given,
+/// that `keep` gives for its place in `files` and its path, as
+/// [`Rewrite::write`] says.
 fn write_files(
     files: &[(String, PathBuf, String)],
-    mode: impl Fn(usize, &Path) -> std::io::Result<u32>,
+    keep: impl Fn(usize, &Path) -> std::io::Result<Kept>,
 ) -> Result<(), String> {
     for (i, (file, path, text)) in files.iter().enumerate() {
-        let written = mode(i, path)
-            .and_then(|m| crate::write_atomic(path, text.as_bytes(), m))
+        let written = keep(i, path)
+            .and_then(|k| written(path, text.as_bytes(), k))
             .map_err(|e| format!("{file}: {e}"));
         if let Err(e) = written {
             let done: Vec<&str> = files[..i].iter().map(|f| f.0.as_str()).collect();
@@ -618,7 +633,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
         factories: Vec::new(),
         app_layers: Vec::new(),
         changes: Vec::new(),
-        seen: None,
+        copied: None,
     };
     for (name, dir) in dirs {
         let file = format!("factories/{name}/instance.env");
@@ -673,11 +688,12 @@ pub fn is_instance(dir: &Path) -> bool {
 /// [`Rewrite::write_in`] the tree under `root`, which this only reads.
 ///
 /// The copy follows no symbolic link: a link anywhere in the tree, or at
-/// `root` itself, and anything that is neither a file nor a folder, stops
-/// it with the path. Root copies a tree the `industry` user can change
-/// (the settings checkout is in that user's home), so a link there could
-/// point it at a file only root may read, or at a folder of root's; root
-/// reads the tree only through this copy, in a folder of its own. Each
+/// `root` itself or in any folder above it that another than root can
+/// change ([`walked`]), and anything that is neither a file nor a folder,
+/// stops it with the path. Root copies a tree the `industry` user can
+/// change (the settings checkout is in that user's home), so a link there
+/// could point it at a file only root may read, or at a folder of root's;
+/// root reads the tree only through this copy, in a folder of its own. Each
 /// folder is opened once and read through what was opened, and each file
 /// is read only once it is seen to be the one that was looked at. Every
 /// open follows no link and waits for nothing, and what it opened is seen
@@ -693,9 +709,9 @@ pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Rewrite, String> {
             copy.display()
         ));
     }
-    let seen = copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+    let copied = copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
     let mut rewrite = rewrite(copy)?;
-    rewrite.seen = Some(seen);
+    rewrite.copied = Some(copied);
     rewrite.write()?;
     Ok(rewrite)
 }
@@ -709,14 +725,8 @@ enum Kind {
 
 /// The tree under `from` copied to `to`, as [`rewritten_copy`] says, and
 /// what it read.
-fn copy_tree(from: &Path, to: &Path) -> Result<Seen, String> {
-    let top = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
-    let shown = from.display().to_string();
-    match kind(&top, &shown)? {
-        Kind::Folder => {}
-        Kind::File => return Err(format!("{shown}: not a folder")),
-    }
-    let (dir, _) = opened(from, &top, &shown)?;
+fn copy_tree(from: &Path, to: &Path) -> Result<Copied, String> {
+    let (dir, top, way) = walked(Path::new("/"), from, ROOT)?;
     if let Some(above) = to.parent() {
         std::fs::create_dir_all(above).map_err(|e| format!("{}: {e}", above.display()))?;
     }
@@ -724,7 +734,108 @@ fn copy_tree(from: &Path, to: &Path) -> Result<Seen, String> {
     let mut seen = Seen::new();
     seen.insert(String::new(), (top.dev(), top.ino()));
     copy_folder(&dir, "", to, &mut seen)?;
-    Ok(seen)
+    Ok(Copied { way, seen })
+}
+
+/// Root's number: the owner a folder must have for a link in it to be
+/// followed on the way to the tree ([`walked`]).
+const ROOT: u32 = 0;
+
+/// The most links [`walked`] follows, as the kernel's own walk.
+const LINKS: usize = 40;
+
+/// What [`walked`] gives: the folder open, what it is, and the device and
+/// the inode of each folder on the way to it, its own last.
+type Walked = (std::fs::File, std::fs::Metadata, Vec<(u64, u64)>);
+
+/// The folder `path` opened by every name from `from`, a folder of
+/// `owner`'s, down, with what it is and the device and the inode of each
+/// folder on the way, `path`'s own last. Each name is opened as
+/// [`UNFOLLOWED`] says, through the folder above it ([`through`]), and
+/// seen to be what a look that did not follow a link saw there. A link is
+/// followed only while every folder on the way so far is `owner`'s and
+/// written by no one else, as only `owner` could have put it there; a link
+/// in or below a folder another can change, the tree itself included, is
+/// refused with its path. On the host `from` is `/` and `owner` root, so a
+/// link the industry user could put anywhere on the way, the settings
+/// checkout in that user's home included, is never followed.
+fn walked(from: &Path, path: &Path, owner: u32) -> Result<Walked, String> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+    let names = |p: &Path| -> VecDeque<OsString> {
+        p.components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(n.to_owned()),
+                Component::ParentDir => Some(OsString::from("..")),
+                _ => None,
+            })
+            .collect()
+    };
+    let start = || -> Result<(std::fs::File, std::fs::Metadata), String> {
+        let shown = from.display().to_string();
+        let (f, m) = unfollowed(from, &shown)?;
+        if m.is_dir() {
+            Ok((f, m))
+        } else {
+            Err(format!("{shown}: not a folder"))
+        }
+    };
+    let whole = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let below = whole
+        .strip_prefix(from)
+        .map_err(|_| format!("{} is not under {}", whole.display(), from.display()))?;
+    let mut left = names(below);
+    // Each folder held, with its path as it is shown, `from`'s first.
+    let mut held = vec![(start()?, from.to_owned())];
+    let mut links = 0;
+    while let Some(name) = left.pop_front() {
+        if name == ".." {
+            if held.len() > 1 {
+                held.pop();
+            }
+            continue;
+        }
+        let ((dir, _), above) = held.last().expect("from is held");
+        let at = above.join(&name);
+        let shown = at.display().to_string();
+        let look =
+            std::fs::symlink_metadata(through(dir, &name)).map_err(|e| format!("{shown}: {e}"))?;
+        if look.file_type().is_symlink() {
+            let owners_alone = held
+                .iter()
+                .all(|((_, m), _)| m.uid() == owner && m.mode() & 0o022 == 0);
+            if !owners_alone {
+                return Err(link_refused(&shown));
+            }
+            links += 1;
+            if links > LINKS {
+                return Err(format!("{shown}: more than {LINKS} links on the way"));
+            }
+            let to =
+                std::fs::read_link(through(dir, &name)).map_err(|e| format!("{shown}: {e}"))?;
+            let mut next = if to.has_root() {
+                let below = to
+                    .strip_prefix(from)
+                    .map_err(|_| format!("{shown} leads out of {}", from.display()))?;
+                held = vec![(start()?, from.to_owned())];
+                names(below)
+            } else {
+                names(&to)
+            };
+            next.extend(left);
+            left = next;
+            continue;
+        }
+        let (sub, m) = opened(&through(dir, &name), &look, &shown)?;
+        if !m.is_dir() {
+            return Err(format!("{shown}: not a folder"));
+        }
+        held.push(((sub, m), at));
+    }
+    let way = held.iter().map(|((_, m), _)| (m.dev(), m.ino())).collect();
+    let ((dir, m), _) = held.pop().expect("from is held");
+    Ok((dir, m, way))
 }
 
 /// A file or a folder, or why the copy refuses what is at `shown`.
@@ -851,24 +962,50 @@ fn copy_file(src: &mut std::fs::File, m: &std::fs::Metadata, dst: &Path) -> std:
     out.set_permissions(std::fs::Permissions::from_mode(mode))
 }
 
+/// How a written file is kept: its mode, and the owner and the group, by
+/// their numbers, of the file it replaces when it is written back
+/// ([`Rewrite::write_in`]).
+#[derive(Debug, Clone, Copy)]
+struct Kept {
+    mode: u32,
+    owner: Option<(u32, u32)>,
+}
+
+/// `bytes` written at `path` atomically, kept as `k` says.
+fn written(path: &Path, bytes: &[u8], k: Kept) -> std::io::Result<()> {
+    match k.owner {
+        Some(owner) => files::write_atomic_owned(path, bytes, k.mode, owner),
+        None => crate::write_atomic(path, bytes, k.mode),
+    }
+}
+
 /// The open folder that holds `file`, a path in the tree under `root`,
-/// the file's path through it ([`through`]) and the mode to write it with:
-/// each folder from `root` down and the file opened as [`UNFOLLOWED`] says
-/// and seen to be the one the copy read, as `seen` holds it.
+/// the file's path through it ([`through`]) and how to keep it: the way
+/// from `/` down to `root` walked again ([`walked`]) and seen to be the
+/// way the copy walked, each folder from `root` down and the file opened
+/// as [`UNFOLLOWED`] says and seen to be the one the copy read, as
+/// `copied` holds it.
 fn as_copied(
     root: &Path,
     file: &str,
-    seen: &Seen,
-) -> Result<(std::fs::File, PathBuf, u32), String> {
-    let copied = |rel: &str| {
+    copied: &Copied,
+) -> Result<(std::fs::File, PathBuf, Kept), String> {
+    let seen = &copied.seen;
+    let copied_at = |rel: &str| {
         seen.get(rel)
             .copied()
             .ok_or_else(|| format!("{rel} was not copied"))
     };
     let mut parts: Vec<&str> = file.split('/').collect();
     let name = parts.pop().unwrap_or_default();
-    let (mut folder, m) = unfollowed(root, &root.display().to_string())?;
-    if (m.dev(), m.ino()) != copied("")? {
+    let (mut folder, m, way) = walked(Path::new("/"), root, ROOT)?;
+    if way[..way.len() - 1] != copied.way[..copied.way.len().saturating_sub(1)] {
+        return Err(format!(
+            "a folder above {} changed since it was copied",
+            root.display()
+        ));
+    }
+    if (m.dev(), m.ino()) != copied_at("")? {
         return Err(format!("{} changed since it was copied", root.display()));
     }
     let mut rel = String::new();
@@ -878,17 +1015,21 @@ fn as_copied(
         }
         rel.push_str(part);
         let (sub, m) = unfollowed(&through(&folder, part), &rel)?;
-        if (m.dev(), m.ino()) != copied(&rel)? {
+        if (m.dev(), m.ino()) != copied_at(&rel)? {
             return Err(format!("{rel} changed since it was copied"));
         }
         folder = sub;
     }
     let at = through(&folder, name);
     let (_, fm) = unfollowed(&at, file)?;
-    if (fm.dev(), fm.ino()) != copied(file)? {
+    if (fm.dev(), fm.ino()) != copied_at(file)? {
         return Err(format!("{file} changed since it was copied"));
     }
-    Ok((folder, at, fm.mode() & 0o755))
+    let keep = Kept {
+        mode: fm.mode() & 0o755,
+        owner: Some((fm.uid(), fm.gid())),
+    };
+    Ok((folder, at, keep))
 }
 
 #[cfg(test)]
@@ -964,6 +1105,48 @@ mod tests {
         std::fs::rename(&pipe, &at).unwrap();
         let e = opened_in_time(&at, seen).unwrap_err();
         assert_eq!(e, "instance.env is neither a file nor a folder");
+    }
+
+    /// A link on the way to the tree is followed while every folder above
+    /// it is the owner's and written by no one else, as only the owner
+    /// could have put it there: on a host, root's system folders, such as
+    /// `/bin` made a link to `/usr/bin`. Here the owner is this test's
+    /// user, and the way starts at a folder of its own. The same link in
+    /// a folder others may write is refused.
+    #[test]
+    fn a_link_in_folders_of_the_owners_alone_is_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testing::TestDir::new("settings-walk-owner");
+        let from = dir.join("from");
+        std::fs::create_dir_all(from.join("usr/tree")).unwrap();
+        std::fs::create_dir_all(from.join("other/tree")).unwrap();
+        std::os::unix::fs::symlink("usr", from.join("lib")).unwrap();
+        std::os::unix::fs::symlink(from.join("usr"), from.join("whole")).unwrap();
+        let owner = std::fs::metadata(&from).unwrap().uid();
+        let tree = std::fs::metadata(from.join("usr/tree")).unwrap();
+        for p in ["usr", "lib", "other"] {
+            std::fs::set_permissions(from.join(p), std::fs::Permissions::from_mode(0o755)).ok();
+        }
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for at in [
+            "lib/tree",
+            "whole/tree",
+            "other/../lib/tree",
+            "lib/../whole/tree",
+        ] {
+            let (_, m, way) = walked(&from, &from.join(at), owner).unwrap();
+            assert_eq!((m.dev(), m.ino()), (tree.dev(), tree.ino()), "{at}");
+            assert_eq!(way.last(), Some(&(tree.dev(), tree.ino())), "{at}");
+        }
+        // A link that names its folder from the host's root starts the way
+        // again from `from`, and one that leads out of it is refused.
+        std::os::unix::fs::symlink(&*dir, from.join("out")).unwrap();
+        let e = walked(&from, &from.join("out/from"), owner).unwrap_err();
+        assert!(e.contains("out leads out of"), "{e}");
+
+        std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let e = walked(&from, &from.join("lib/tree"), owner).unwrap_err();
+        assert_eq!(e, link_refused(&from.join("lib").display().to_string()));
     }
 
     #[test]
