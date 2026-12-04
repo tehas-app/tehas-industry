@@ -2791,6 +2791,39 @@ lists #2263's names alone: `industry usage reconcile` (#2170), which 2.0.0
 released, is on 2.1 as in 2.0. Readers: a pull request that adds or
 removes a public name, which now runs the generator onto the 2.1 list.
 
+### An upgrade hands the settings it cannot read to the new release
+
+`industry upgrade` used to stop with nothing changed when the new
+release's settings check passed on settings the running release could
+not read (#2337). Now the running release hands the rest of the upgrade
+to the new release's own program: the one it downloaded, checked against
+its `.sha256` and its signature, and ran for the check. That program is
+run as `industry upgrade --continue vX.Y.Z`, the version the host ran,
+from the upgrade's work folder; it reads the settings itself and does
+the rest as the running release would have: the skills repositories, the
+rewrite, the swap, the units and the workshop. The new flag
+`industry upgrade --continue` is on the 2.1 list, and every later release
+keeps it, since the release before hands over with it. It is refused,
+with nothing changed, from any program but the one an upgrade unpacked,
+and with a version that is not one; it takes `--project` and neither
+`--version` nor `--force`. The running release hands over the
+`--project` it was given. The work folder is `/var/lib/industry-upgrade/release`,
+root's and outside the `industry` user's home, with the settings copy for
+the check beside it in `/var/lib/industry-upgrade/settings`; the program
+runs from there, for the check and for the hand-over, only once the
+program and every folder above it is root's, is not a link and is written
+by nobody else. A hand-over ended at its 4 hour bound says the host may be
+half swapped and how to finish: `sudo industry upgrade --version vX.Y.Z
+--force` again, then `sudo industry doctor`. A new release whose check refuses the
+settings, or whose signature does not hold, is not handed anything, as
+before. When the handed-over upgrade fails its check, the old programs
+go back as in any upgrade; the release put back cannot read the
+settings, so its units do not come back, and the error says so and the
+two ways out: put the settings back to what that release read and run
+`sudo industry init --units-only`, or fix the cause and upgrade again.
+Readers: operators, and the next release, whose upgrade from 2.1 needs
+no hop for a settings rename.
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
