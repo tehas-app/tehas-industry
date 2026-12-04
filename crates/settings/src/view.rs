@@ -29,5 +29,6 @@ pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
     models, providers, redacted, relay_models, secret_names, with_lines,
 };
-pub use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Sandbox, Section as SandboxSection};
+pub use sandbox::Sandbox;
+pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub use workshop::{Endpoint, endpoints};

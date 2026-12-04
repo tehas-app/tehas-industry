@@ -14,13 +14,13 @@ use crate::Settings;
 /// How long a sandbox may go with no screen activity before it is saved
 /// and removed, when `[sandbox] idle` is not written: the spec's eight
 /// hours (tehas-docs `outputs/2026-11-26-sandbox-spec.md`, section 6).
-pub const IDLE_DEFAULT: Duration = Duration::from_secs(8 * 3600);
+pub(crate) const IDLE_DEFAULT: Duration = Duration::from_secs(8 * 3600);
 
 /// `[sandbox]` in industry.toml, as loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Section {
+pub(crate) struct Section {
     /// No screen activity this long: the sandbox is saved and removed.
-    pub idle: Duration,
+    pub(crate) idle: Duration,
 }
 
 /// What the sandbox's parts read: the idle span, and the factories a

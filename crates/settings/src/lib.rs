@@ -632,7 +632,7 @@ pub struct Settings {
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
     /// `[sandbox]`, when industry.toml has it. [`view::Sandbox`] is the
-    /// only way in, and [`Settings::sandbox`] answers for one factory.
+    /// only way in.
     pub(crate) sandbox: Option<view::SandboxSection>,
     /// `[front]`: the domain the front proxy serves under and the address
     /// it binds, as this load read and checked them. The file is read for
@@ -692,7 +692,7 @@ impl Settings {
     /// Whether `factory` may have a sandbox: industry.toml has
     /// `[sandbox]`, `factory` is one of the settings' factories, and its
     /// own `[sandbox] enabled` is not false.
-    pub fn sandbox(&self, factory: &str) -> bool {
+    pub(crate) fn sandbox(&self, factory: &str) -> bool {
         self.sandbox.is_some()
             && self
                 .factories
@@ -1108,9 +1108,9 @@ pub fn schedule(
 
 /// A pass this many intervals old says the millwright stopped, when
 /// `MW_PASS_MAX_AGE` is not set.
-pub const PASS_MAX_AGE_INTERVALS: u32 = 3;
+pub(crate) const PASS_MAX_AGE_INTERVALS: u32 = 3;
 /// The most `MW_PASS_MAX_AGE` may be, in seconds: a day.
-pub const PASS_MAX_AGE_MAX: u32 = 86_400;
+pub(crate) const PASS_MAX_AGE_MAX: u32 = 86_400;
 
 /// The age in seconds past which a factory's last millwright pass says its
 /// millwright stopped (spec `2026-11-06-liveness.md`): `MW_PASS_MAX_AGE`
@@ -2023,7 +2023,7 @@ const RELEASE_PATTERN_MAX: usize = 200;
 
 /// A path in a repository a release may write: relative, of plain parts, no
 /// `.` or `..`, at most 200 bytes.
-pub fn is_repo_path(p: &str) -> bool {
+pub(crate) fn is_repo_path(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 200
         && p.split('/').all(|part| {
@@ -6318,7 +6318,7 @@ pub const INDUSTRY_NAME: &str = "industry";
 pub const WIZARD_NAME: &str = "wizard";
 /// The sandbox's front door, `sandbox.<domain>` (epic #1843). No project
 /// may take it, whether or not `[sandbox]` is there.
-pub const SANDBOX_NAME: &str = "sandbox";
+pub(crate) const SANDBOX_NAME: &str = "sandbox";
 
 /// What the front proxy needs: industry.toml's `[front]` and, per factory,
 /// its repository and whether its dashboard is public.

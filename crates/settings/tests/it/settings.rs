@@ -6856,7 +6856,6 @@ fn without_its_section_no_factory_has_a_sandbox() {
     repo.factory("acme-web");
     let s = repo.load().unwrap();
     assert_eq!(Sandbox::of(&s), None);
-    assert!(!s.sandbox("acme-web"));
 }
 
 #[test]
@@ -6873,12 +6872,6 @@ fn the_section_opens_a_sandbox_on_every_factory_with_eight_idle_hours() {
         }),
         "every factory, and the spec's eight hours when idle is not written"
     );
-    assert!(s.sandbox("acme-web"));
-    assert!(
-        !s.sandbox("no-such-factory"),
-        "only a factory of factories/"
-    );
-
     with_sandbox(&repo, "idle = \"90m\"");
     let s = repo.load().unwrap();
     assert_eq!(
@@ -6895,11 +6888,10 @@ fn a_factory_may_turn_its_sandbox_off() {
     factory_sandbox(&repo, "acme-web", "enabled = false");
     factory_sandbox(&repo, "acme-api", "enabled = true");
     let s = repo.load().unwrap();
-    assert!(!s.sandbox("acme-web"), "its own false wins");
-    assert!(s.sandbox("acme-api"), "true is the default written out");
     assert_eq!(
         Sandbox::of(&s).map(|b| b.factories),
-        Some(vec!["acme-api".to_owned()])
+        Some(vec!["acme-api".to_owned()]),
+        "its own false wins, and true is the default written out"
     );
 }
 
@@ -6911,7 +6903,7 @@ fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
     repo.factory("acme-web");
     factory_sandbox(&repo, "acme-web", "enabled = false");
     let s = repo.load().unwrap();
-    assert!(!s.sandbox("acme-web"));
+    assert_eq!(Sandbox::of(&s), None);
     factory_sandbox(&repo, "acme-web", "enabled = true");
     refused(
         &repo,
@@ -6961,5 +6953,4 @@ fn no_factory_may_take_the_front_doors_name() {
         &repo,
         "factories/sandbox: sandbox.<domain> is industry's own name; pick another project name",
     );
-    assert_eq!(settings::SANDBOX_NAME, "sandbox");
 }
