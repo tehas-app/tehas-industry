@@ -2844,7 +2844,8 @@ layer, as `obeya create` ran. The refusal of a missing
 obeya`.
 
 The pin of the pair moves to the first Obeya release with the annex door:
-`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473), and
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473; it
+moves on to `v1.1.0-beta.2` in "The pin moves to Obeya v1.1.0-beta.2"), and
 `annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
 both versions, as `obeya create` did (#2115). The settings check's floor
 is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
@@ -2863,9 +2864,10 @@ The arrivals: `command industry annex`, `command industry annex apply`,
 
 Readers: the operators of each host that runs Obeya, who run `sudo
 industry annex apply obeya` in step 7 of `deploy/README.md`, "Obeya from
-2.0", and pin `v1.1.0-beta.1`; the settings repository of each such host,
-whose `[annex.obeya.release] tag` the check now holds to that release;
-and the end-to-end repository, whose manifest records the pair.
+2.0", and pin the release this industry names; the settings repository
+of each such host, whose `[annex.obeya.release] tag` the check now holds
+to that release; and the end-to-end repository, whose manifest records
+the pair.
 
 ### An annex's routes ask its grants
 
@@ -3012,6 +3014,20 @@ place of a link, and what a link outside the repository names copied into
 it and committed. And operators of a host that runs Obeya, whose next
 `annex apply` downloads the release once more into the new folder; the
 old one is no longer read.
+
+### The pin moves to Obeya v1.1.0-beta.2
+
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.2`, where it was
+`v1.1.0-beta.1`: the same annex door, and the first Obeya whose
+`memory = "vipune"` works. `annex apply` stops any other
+`[annex.obeya.release] tag` with 78, naming both versions, as before, so a
+host pinned to `v1.1.0-beta.1` sets `v1.1.0-beta.2` in the same change as
+the upgrade. The settings check's floor stays `v1.1.0-beta.1`, and its
+sentence is unchanged. With `memory = "vipune"`, the model is placed in
+the container before Obeya starts (deploy/README.md, "Obeya"). Readers:
+the operators of each host that runs Obeya; the settings repository of
+each such host, whose tag moves with the release; and the end-to-end
+repository, whose manifest records the pair.
 
 ## Contract changes by date
 

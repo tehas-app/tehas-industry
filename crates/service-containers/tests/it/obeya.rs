@@ -32,6 +32,10 @@ const SANDBOXED: &str = "Name:\ttehas-obeya\nNoNewPrivs:\t1\nCapEff:\t0000000000
                          CapBnd:\t0000000000000000\n";
 /// Obeya's fixed address on the example's bridge, below the wizard's.
 const ADDRESS: &str = "192.0.2.252";
+/// The release the fixtures above were signed for. The tests pass it to
+/// `create` as the pin ([`run_pin`]), so it need not be the release
+/// industry names, `industry::COMPATIBLE_OBEYA`: the fixtures' key has no
+/// secret half left to sign another tag with.
 const TAG: &str = "v1.1.0-beta.1";
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";

@@ -1850,7 +1850,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v1.1.0-beta.1"         # the release of tehas-obeya to run: the one
+   tag = "v1.1.0-beta.2"         # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
@@ -1957,8 +1957,24 @@ record of what was applied is removed. A container that is stopped or gone is
 left as it is.
 
 Obeya never holds the App's key or a tracker token. It acts as each person
-through the workshop's `/annex/obeya/*` routes. `memory = "vipune"` is not built in
-Obeya yet, and no `vipune` is installed in its container.
+through the workshop's `/annex/obeya/*` routes. Industry installs no `vipune`
+in its container. Obeya v1.1.0-beta.2 is the first whose `memory = "vipune"`
+works (v1.1.0-beta.1 kept every line as "-" and found nothing); before you set
+it, put a `vipune` in the container `obeya` and, as the release's notes say:
+
+1. Place the embedding model `BAAI/bge-small-en-v1.5`, at the revision
+   tehas-obeya's `MANIFEST` names, read only, under
+   `/var/lib/tehas-obeya/vipune-models/hub/` in the container. Its ref file
+   holds the revision with no newline at the end. vipune never downloads a
+   model, and Obeya stops at start with one line naming the folder when the
+   model is not in place.
+2. If the host ran `memory = "vipune"` with v1.1.0-beta.1: stop Obeya and
+   create an empty file `/var/lib/tehas-obeya/shared/changing` in the
+   container. On its next start Obeya rebuilds the shared store from
+   `items.json`. Do not remove `shared/vipune` on its own, or the shared
+   store stays empty. A person's store needs nothing.
+
+With `memory = "local"`, nothing changes.
 
 ### Obeya from 2.0
 

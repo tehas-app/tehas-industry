@@ -4226,7 +4226,7 @@ fn obeya_in_2_1_names_is_what_2_0_meant() {
             attachments: true,
             memory: Memory::Vipune,
             release: Some(annex::Release {
-                tag: "v1.1.0-beta.1".to_owned(),
+                tag: "v1.1.0-beta.2".to_owned(),
                 key: "obeya-minisign.pub".to_owned(),
             }),
         }

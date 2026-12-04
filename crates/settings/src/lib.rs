@@ -231,7 +231,7 @@
 //! tokens_per_person_per_day = 2000000
 //!
 //! [annex.obeya.release]          # needed by industry annex apply
-//! tag = "v1.1.0-beta.1"          # the release of tehas-obeya industry runs
+//! tag = "v1.1.0-beta.2"          # the release of tehas-obeya industry runs
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
 //! [annex.obeya.plant]            # Obeya's own settings, written into its config.json
