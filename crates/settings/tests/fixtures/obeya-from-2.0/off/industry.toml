@@ -1,0 +1,46 @@
+# on-2.0 after step 1 of deploy/README.md, "Obeya from 2.0": Obeya is off
+# everywhere and [obeya] is kept, so 2.0 turns its unit off.
+
+[github]
+app_id = 123456
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+servers = [{ url = "http://fleet.example/v1" }]
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
+
+[gateway]
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
+
+[workshop]
+listen = "0.0.0.0:8490"
+url = "http://industry.tehas"
+factories = ["acme-web", "acme-api"]
+model = "qwen3.8-flash-next"
+pool = "main"
+obeya = false
+
+[obeya]
+url = "http://obeya.tehas"
+listen = "0.0.0.0:8493"
+model = "qwen3.8-flash-next"
+pool = "main"
+attachments = true
+memory = "vipune"
+
+[obeya.limits]
+messages_per_10_minutes = 12
+tokens_per_person_per_day = 90000
+
+[obeya.release]
+tag = "v1.0.0"
+key = "obeya-minisign.pub"

@@ -1,0 +1,30 @@
+# on-2.0 after step 2 of deploy/README.md, "Obeya from 2.0": 2.0's names
+# for Obeya are taken out, so 2.0 and 2.1 both read it.
+
+[github]
+app_id = 123456
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+servers = [{ url = "http://fleet.example/v1" }]
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
+
+[gateway]
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
+
+[workshop]
+listen = "0.0.0.0:8490"
+url = "http://industry.tehas"
+factories = ["acme-web", "acme-api"]
+model = "qwen3.8-flash-next"
+pool = "main"
+

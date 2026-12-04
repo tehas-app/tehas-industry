@@ -154,23 +154,34 @@ pub(crate) const PLANT: &str = "plant";
 /// settings: the refusals of [retired] say it.
 const RETIRED_SINCE: &str = "2.1";
 
+/// The heading of deploy/README.md that walks a host running Obeya on
+/// 2.0 through the upgrade (#2335): Obeya out on 2.0, the upgrade, Obeya
+/// back in 2.1's names. Each sentence of [retired] ends with it, as 2.0's
+/// `industry upgrade` relays them from 2.1's check; the docs test holds
+/// the heading to the guide.
+const HOP: &str = "Obeya from 2.0";
+
 /// The sentences for 2.0's names of Obeya's settings that `text` still
 /// holds, one per name: `[obeya]` (its `.limits` and `.release` are
 /// inside it) in industry.toml, and `[workshop] obeya` in industry.toml
 /// and in a factory.toml. 2.1 reads none of them, and none as a
 /// fallback (#2263): the load refuses them, so a host that upgrades
-/// with one is stopped before anything changes. `file` names the file
+/// with one is stopped before anything changes. Each says what to write
+/// and where a host on 2.0 reads how to get there ([HOP], #2335). A
+/// factory's `obeya = false` is `annexes = []`, not a deleted line: a
+/// factory with no list takes industry.toml's. `file` names the file
 /// in each sentence; `top_level` is whether the file may hold sections
 /// of industry's own (industry.toml does, a factory.toml does not).
 pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     let Ok(top) = text.parse::<toml::Table>() else {
         return Vec::new();
     };
+    let guide = format!("(deploy/README.md, {HOP:?})");
     let mut out = Vec::new();
     if top_level && top.contains_key(NAME) {
         out.push(format!(
-            "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {} \
-             (deploy/README.md, \"Obeya\")",
+            "{file}: [{NAME}] is not read since {RETIRED_SINCE}: write it as {}; \
+             a host on 2.0 takes Obeya out before the upgrade {guide}",
             section(NAME, None)
         ));
     }
@@ -179,9 +190,15 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
         .and_then(toml::Value::as_table)
         .is_some_and(|w| w.contains_key(NAME))
     {
+        let off = if top_level {
+            "delete it"
+        } else {
+            "write annexes = [], as without a list the factory takes industry.toml's"
+        };
         out.push(format!(
             "{file}: [workshop] {NAME} is not read since {RETIRED_SINCE}: \
-             where it was true, write annexes = [{NAME:?}]"
+             where it was true, write annexes = [{NAME:?}]; where it was false, {off}; \
+             a host on 2.0 takes it out before the upgrade {guide}"
         ));
     }
     out
@@ -266,17 +283,30 @@ mod tests {
             [
                 format!(
                     "industry.toml: [{NAME}] is not read since 2.1: write it as \
-                     [annex.{NAME}] (deploy/README.md, \"Obeya\")"
+                     [annex.{NAME}]; a host on 2.0 takes Obeya out before the upgrade \
+                     (deploy/README.md, \"Obeya from 2.0\")"
                 ),
                 format!(
                     "industry.toml: [workshop] {NAME} is not read since 2.1: where it \
-                     was true, write annexes = [\"{NAME}\"]"
+                     was true, write annexes = [\"{NAME}\"]; where it was false, delete it; \
+                     a host on 2.0 takes it out before the upgrade \
+                     (deploy/README.md, \"Obeya from 2.0\")"
                 ),
             ]
         );
         // A factory.toml holds no section of industry's: only its flag is
         // read for a sentence there.
-        assert_eq!(retired("f/factory.toml", &old, false).len(), 1);
+        // There a false flag is an empty list, never a deleted line,
+        // which would take industry.toml's list.
+        let said = retired("f/factory.toml", &old, false);
+        assert_eq!(said.len(), 1);
+        assert!(
+            said[0].contains(
+                "where it was false, write annexes = [], as without a list the \
+                 factory takes industry.toml's;"
+            ),
+            "{said:?}"
+        );
         let new = format!("[annex.{NAME}]\nurl = \"x\"\n[workshop]\nannexes = [\"{NAME}\"]\n");
         assert!(retired("industry.toml", &new, true).is_empty());
         // A file that is no TOML is the parser's to refuse, not this.

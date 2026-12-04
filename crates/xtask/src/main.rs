@@ -32,6 +32,10 @@
 //! each loaded factory's pushed form into `<out>/<factory>/`
 //! ([`xtask::config_check`]); it exits 78 when `--render` has no
 //! value, or names a path inside the checkout or one that is not empty.
+//! `cargo xtask hop` runs industry's signed v2.0.0 release, kept in
+//! `~/.cache/tehas-industry-hop` by tag, on the settings of each state of
+//! deploy/README.md, "Obeya from 2.0", and fails when it does not read
+//! them as the guide says (#2335). It needs the network the first time.
 //! `cargo xtask quick [base]` is the light check for while a change is made:
 //! the format, clippy, and the tests of the crates changed since `base`
 //! (origin/main when not named). `scripts/verify.sh` stays the gate.
@@ -43,6 +47,10 @@ use std::process::ExitCode;
 /// A binary-only module: it is a developer step, not part of xtask's
 /// library surface.
 mod oracle;
+
+/// The 2.0 program on the states of the guide from 2.0: a gate step of
+/// `scripts/verify.sh`, binary-only like the oracle's fixture.
+mod hop;
 
 use xtask::{
     Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
@@ -60,6 +68,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask web [check]
        cargo xtask surface [check]
        cargo xtask config-check --settings <path> [--render <out>]
+       cargo xtask hop
        cargo xtask quick [base]
        cargo xtask oracle-fixture <scratch-dir>";
 
@@ -85,6 +94,7 @@ fn main() -> ExitCode {
         ["web", "check"] => web(true),
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
+        ["hop"] => hop::run(),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
         ["oracle-fixture", dir] => oracle(dir),
