@@ -215,7 +215,7 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
-| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path, and root reads the checkout only through this copy |
+| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path. Every other command root runs on the settings copies them too, into `settings-read-<process>-<n>` here, loads that copy and takes it away when it is done; only the commands that edit the settings (`factory add`, `factory set`, `pool set`, `factory upgrade --tag`) and `workshop create`'s look at the checkout's origin read the checkout itself |
 | `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
@@ -933,14 +933,20 @@ Root runs the release's program only from `/var/lib/industry-upgrade`,
 and only once it has seen that the program and every folder above it is
 root's, is not a link, and is written by nobody else; otherwise the
 upgrade stops with nothing changed. It reads the settings checkout, which
-the `industry` user can change, only by copying it into
-`/var/lib/industry-upgrade/settings`, and the copy follows no symbolic
-link: a link anywhere in the checkout, the checkout itself as a link, or
-a link in any folder on the way to the settings that another than root
-can change (the folders `settings_dir` names among them) stops the
-upgrade with its path and nothing changed. Put the file or the folder
-itself in its place. A file with a second name (a hard link) stops
-it too: put a copy of the file in its place. The rewrite is written back
+the `industry` user can change, only by copying it: into
+`/var/lib/industry-upgrade/settings` for the rewrite and the release's
+check, and, as every command root runs on the settings does, into a copy
+it loads and takes away when it is done (`init --units-only` at its end
+among them). The copy follows no symbolic link: a link anywhere in the
+checkout, the checkout itself as a link, or a link in any folder on the
+way to the settings that another than root can change (the folders
+`settings_dir` names among them) stops the upgrade with its path and
+nothing changed, and stops each other command root runs on the settings
+before it acts on them. Put the file or the folder itself in its place;
+for a link to a file or a folder outside the repository, copy what it
+names into the repository and commit it, and keep a secret out of it
+(`sudo industry secrets set` takes one). A file with a second name (a
+hard link) stops it too: put a copy of the file in its place. The rewrite is written back
 through the folders as the copy opened them, so a folder or a file put
 in another's place since the copy stops the write with nothing written.
 A written-back file keeps the owner and the group of the file it
