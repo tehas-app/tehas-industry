@@ -122,7 +122,7 @@ pub fn container_steps(image: &str, address: Ipv4Addr) -> Result<Vec<Step>, Stri
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
 pub fn steps(c: &WizardMachine<'_>) -> Result<Vec<Step>, String> {
-    service::steps(&recipe(), c.bin, &c.puts)
+    service::steps(&recipe(), c.bin, &c.puts, &[])
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
@@ -262,7 +262,7 @@ fn puts(config: String, secrets: Vec<(String, String)>, key: &str) -> Vec<Put> {
 
 /// The digest of everything [`steps`] writes: the files and the program.
 pub fn digest(c: &WizardMachine<'_>) -> Result<String, String> {
-    service::digest(&recipe(), &c.puts, c.bin)
+    service::digest(&recipe(), &c.puts, c.bin, "")
 }
 
 /// Whether `/proc/<pid>/status` shows a process that can gain nothing:
@@ -296,6 +296,7 @@ fn bring_up<R: Runner>(
         w.listen.port(),
         files,
         bin,
+        (&[], ""),
         say,
     )
 }
