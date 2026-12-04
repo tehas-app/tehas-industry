@@ -75,3 +75,4 @@ value	tehas analytics exit=69	78	analytics off is a setting; the program not ins
 value	tehas analytics exit=70	1	a database that cannot be read is a failure
 value	tehas analytics exit=73	1	a file that exists or cannot be made is a failure
 value	tehas setup exit=78	1	a product check that failed stops setup with 1; 78 is a step stopped on its settings
+label	tehas:pause		ignored from 2.0, the name goes in 3.0: tehas labels makes it no more and a leftover one on an issue grants nothing; pause is tehas pause and tehas resume
