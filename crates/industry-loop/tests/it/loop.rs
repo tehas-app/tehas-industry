@@ -102,6 +102,20 @@ impl Fake {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
     }
 
+    /// The factories sent a limit since the last take, in the order sent.
+    pub(super) fn set_order(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, a)| {
+                a.first().map(String::as_str) == Some("limit")
+                    && a.get(1).map(String::as_str) == Some("set")
+            })
+            .map(|(f, _)| f.clone())
+            .collect()
+    }
+
     /// The calls since the last take, as "factory: args".
     pub(super) fn take(&self) -> Vec<String> {
         let mut calls: Vec<String> = self
@@ -2637,6 +2651,911 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
     assert!(fake.take().iter().any(|c| c.starts_with("a: limit set")));
     assert_eq!(m.sent["a"].at, T + 30);
+}
+
+/// Pool ceiling 1. a holds a limit of 1 until `until` and has nothing
+/// waiting, so it is reduced to 0, and setting it fails. b holds a limit of
+/// 0 and has an issue waiting, so it would get the slot.
+fn a_reduction_that_fails(until: &str) -> Fake {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| v["demand"]["waiting"] = json!(0));
+        m.shown = shown(&json!({"state": "ok", "cycles": 1, "plan": true, "until": until}));
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| {
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
+    });
+    fake
+}
+
+/// The limits set on `name` above 0 cycles.
+fn raised(calls: &[String], name: &str) -> Vec<String> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .filter(|c| c.strip_prefix(&set).is_some_and(|r| !r.starts_with("0 ")))
+        .cloned()
+        .collect()
+}
+
+/// The issue's case: a's reduction failed and its limit of 1 lasts, so the
+/// one slot is not given to b as well.
+#[tokio::test]
+async fn an_unconfirmed_reduction_holds_the_increase_it_would_pay_for() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(raised(&calls, "b").is_empty(), "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"), "b's limit is given next turn");
+}
+
+#[tokio::test]
+async fn a_reduction_confirmed_next_turn_gives_the_increase() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    fake.set("a", |m| {
+        m.limit = ok(&json!({}));
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
+    });
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
+#[tokio::test]
+async fn a_reduction_that_keeps_failing_frees_its_cycles_when_its_limit_expires() {
+    // T + 60.
+    let fake = a_reduction_that_fails("2027-01-15T08:01:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that holds a limit of `cycles` and has `waiting` issues in line.
+fn holding(cycles: u32, waiting: u32) -> Machine {
+    let mut m = machine();
+    m.status = status(|v| v["demand"]["waiting"] = json!(waiting));
+    m.shown = shown(
+        &json!({"state": "ok", "cycles": cycles, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+    );
+    m
+}
+
+/// A reduction is a limit below the one the factory holds, and it is sent
+/// before the rest: z is reduced from 1 to 0, b raised from 0 to 1, and y
+/// keeps the 1 it holds, which is no reduction.
+#[tokio::test]
+async fn a_reduction_is_sent_before_the_rest() {
+    let fake = Fake::default()
+        .with("b", holding(0, 1))
+        .with("y", holding(1, 1))
+        .with("z", holding(1, 0));
+    let s = settings(
+        2,
+        &[
+            ("b", Priority::Normal),
+            ("y", Priority::Normal),
+            ("z", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(fake.set_order(), ["z", "b", "y"]);
+    let calls = fake.take();
+    for (name, cycles, reason) in [
+        ("b", 1, "room given"),
+        ("y", 1, "room given"),
+        ("z", 0, "nothing waiting"),
+    ] {
+        assert!(
+            calls.contains(&format!("{name}: {}", limit(cycles, reason))),
+            "{calls:?}"
+        );
+    }
+}
+
+/// b holds 1 and would get 2; a's reduction from 2 failed. The pool is 1
+/// over, and b is cut, but not below the 1 it holds.
+#[tokio::test]
+async fn an_increase_is_not_cut_below_what_it_holds() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(1, 2));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 1: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"));
+}
+
+/// Two increases and one slot left after a's failed reduction: the slot
+/// goes in the decision's order, priority first, so x of lower priority is
+/// the one cut, though its name sorts first.
+#[tokio::test]
+async fn the_last_in_the_decision_s_order_is_cut_first() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("x", holding(0, 1))
+        .with("y", holding(0, 1));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("x", Priority::Low),
+            ("y", Priority::High),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("y: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("x: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.contains("held at"))
+            .collect::<Vec<_>>(),
+        ["x: limit held at 0: a's reduction not confirmed"]
+    );
+    assert_eq!(m.sent["y"].cycles, 1);
+    assert!(!m.sent.contains_key("x"));
+}
+
+/// Free capacity is given in the same turn as before, whatever failed.
+#[tokio::test]
+async fn an_increase_that_fits_beside_a_failed_reduction_is_sent_at_once() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
+/// The cycles of the limit set on `name`, if one was.
+fn cycles_set(calls: &[String], name: &str) -> Option<u32> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .find_map(|c| c.strip_prefix(&set)?.split(' ').next()?.parse().ok())
+}
+
+/// A machine that runs one cycle and is drained: its limit lasts until
+/// cleared, so the loop sends it none.
+fn drained_running_one() -> Machine {
+    let mut m = machine();
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+    });
+    m
+}
+
+/// A machine that lacks "limit", so the loop does not manage it.
+fn unmanaged() -> Machine {
+    let mut api: Value = serde_json::from_str(API).unwrap();
+    api["features"] = json!(["status"]);
+    Machine {
+        api: ok(&api),
+        ..machine()
+    }
+}
+
+/// The loop's first turn, at `at`. For 90 s and a period after it the loop
+/// sends no increase beside a factory it cannot read; a test of what comes
+/// after starts the loop that long before.
+async fn started_at(fake: &Fake, s: &Settings, at: i64) -> Memory {
+    let mut m = Memory::default();
+    tick(fake, s, None, &UsageDb, &mut m, at).await;
+    fake.take();
+    m
+}
+
+/// Ceiling 3. a's reduction from 2 failed, b goes from 0 to 2, and c runs
+/// 1 and was not read, so it is sent nothing. The cut lands on b, the one
+/// being sent a limit, so what runs and what is sent stay within 3.
+#[tokio::test]
+async fn a_cut_lands_only_on_a_limit_being_sent() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 2))
+        .with("c", machine());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    m.saved.running.insert("c".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. a's reduction from 1 failed, b goes from 0 to 1, and c is
+/// drained with 1 running. c is sent nothing, so b waits.
+#[tokio::test]
+async fn a_drained_factory_running_a_cycle_is_not_cut() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("b", holding(0, 1))
+        .with("c", drained_running_one());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 5. a's reduction from 2 failed and b goes from 0 to 1. Last in
+/// the decision's order come d, down, e, drained, and u, unmanaged, each
+/// running 1 and sent nothing. The cut passes over them to b.
+#[tokio::test]
+async fn factories_sent_nothing_after_the_increase_are_passed_over() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 1))
+        .with("d", machine())
+        .with("e", drained_running_one())
+        .with("u", unmanaged());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("d", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        5,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::High),
+            ("d", Priority::Low),
+            ("e", Priority::Low),
+            ("u", Priority::Low),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    m.saved.running.insert("d".to_owned(), 1);
+    m.saved.running.insert("u".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    for name in ["d", "e", "u"] {
+        assert_eq!(cycles_set(&calls, name), None, "{calls:?}");
+    }
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. d was sent 0 ten seconds ago, so it is not sent again, but it
+/// shows a limit of 2. That limit counts, and b waits for it.
+#[tokio::test]
+async fn a_limit_not_sent_again_counts_at_what_it_holds() {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("d", holding(2, 0));
+    let s = settings(2, &[("b", Priority::Normal), ("d", Priority::Normal)]);
+    let mut m = Memory::default();
+    m.sent.insert(
+        "d".to_owned(),
+        industry_loop::control::Sent {
+            cycles: 0,
+            plan: true,
+            at: T - 10,
+        },
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "d"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: d's limit not yet expired".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. At `T - ago` a is sent a limit of 2, which `takes` or
+/// fails, and b, with nothing waiting, 0. At `T` a's status does not read
+/// and b has two issues waiting.
+async fn beside_an_unread_limit(ago: i64, takes: bool) -> (Vec<String>, Vec<String>) {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0));
+    if !takes {
+        fake.set("a", |m| m.limit = failed(1, "no answer in time"));
+    }
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = started_at(&fake, &s, T - ago - 121).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T - ago).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    fake.set("b", |m| *m = holding(0, 2));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    (fake.take(), log)
+}
+
+/// b is sent nothing beside a's limit of 2, as the log says.
+fn held_for_a(calls: &[String], log: &[String]) {
+    assert_eq!(cycles_set(calls, "a"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's status not read".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// a's limit of 2 still lasts, so the pool is full and b is sent nothing.
+#[tokio::test]
+async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
+    let (calls, log) = beside_an_unread_limit(30, true).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit whose send failed may have arrived, so it counts as well.
+#[tokio::test]
+async fn a_limit_whose_send_failed_counts_while_it_may_last() {
+    let (calls, log) = beside_an_unread_limit(30, false).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit counts for its 90 seconds and one turn more, so a clock a
+/// little off does not free its cycles early.
+#[tokio::test]
+async fn a_limit_counts_for_a_turn_past_its_time() {
+    let (calls, log) = beside_an_unread_limit(120, true).await;
+    held_for_a(&calls, &log);
+}
+
+/// a's limit has expired, so it counts as nothing sent.
+#[tokio::test]
+async fn an_unread_factory_whose_last_limit_expired_counts_as_none() {
+    let (calls, log) = beside_an_unread_limit(121, true).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that runs one cycle, holds a limit of 1 and has nothing
+/// waiting.
+fn running_one() -> Machine {
+    let mut m = holding(1, 0);
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["demand"]["waiting"] = json!(0);
+    });
+    m
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`. At `T + 30` its reduction to 0
+/// fails and b is cut. At `T + 60` a is not read: the limit of 2 it took at
+/// `T` may still last, so b is sent nothing and the pool stays within 3.
+#[tokio::test]
+async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0))
+        .with("c", running_one());
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| {
+        *m = holding(2, 0);
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| *m = holding(0, 2));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    assert_eq!(
+        sets(&calls),
+        [
+            format!("b: {}", limit(0, "the pool is full")),
+            format!("c: {}", limit(1, "nothing waiting")),
+        ],
+    );
+}
+
+/// Ceiling 2. a runs 1 and is sent 2 at `T`. At `T + 30` its reduction to
+/// 1 is taken and its status shows it, so b is given the one free slot of
+/// the two it wants at once. At
+/// `T + 60` a is not read and counts at the 2 it was sent, but b's limit is
+/// fresh and nothing is sent.
+#[tokio::test]
+async fn a_reduction_taken_frees_its_slot_at_once() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("a").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 3] = [
+        (
+            0,
+            1,
+            0,
+            &[],
+            vec![a(2, "room given"), b(0, "nothing waiting")],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(1, "nothing waiting"), b(1, "the pool is full")],
+        ),
+        (60, 0, 2, &["a"], vec![]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 2, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`, its reduction to 0 is taken at
+/// `T + 30`, and at `T + 60` it is not read. b is given 2 at `T + 30`, and at
+/// `T + 60` only c's limit is due, which is not cut below what c runs.
+#[tokio::test]
+async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut pool = Pool::new(&["a", "b", "c"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("c").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let c = |cycles, why| format!("c: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 3] = [
+        (
+            0,
+            2,
+            0,
+            &[],
+            vec![
+                a(2, "room given"),
+                b(0, "nothing waiting"),
+                c(1, "nothing waiting"),
+            ],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(0, "nothing waiting"), b(2, "room given")],
+        ),
+        (60, 0, 2, &["a"], vec![c(1, "nothing waiting")]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 3, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// Ceiling 2, a fresh loop. c holds 2 and is not read: the loop cannot know
+/// what it sent c before it started, so b is not raised.
+async fn beside_an_unread_factory_at_the_start(
+    fake: &Fake,
+    s: &Settings,
+    m: &mut Memory,
+    at: i64,
+) -> (Vec<String>, Vec<String>) {
+    let log = tick(fake, s, None, &UsageDb, m, at).await;
+    (fake.take(), log)
+}
+
+/// The fake and settings of that case.
+fn an_unread_factory_at_the_start() -> (Fake, Settings) {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("c", holding(2, 0));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(2, &[("b", Priority::Normal), ("c", Priority::Normal)]);
+    (fake, s)
+}
+
+#[tokio::test]
+async fn no_increase_goes_beside_an_unread_factory_as_the_loop_starts() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: c's status not read since the loop started".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// The hold lasts 90 s and one period from the first turn; then the
+/// normal rules give b its slots.
+#[tokio::test]
+async fn the_start_hold_ends_after_90_seconds_and_a_period() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    let (calls, _) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 120).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 121).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// What a factory really holds and runs, which the loop sees only through
+/// its reads: the limits that arrived, the cycles it runs and the issues
+/// in line.
+#[derive(Clone, Debug, Default)]
+struct Real {
+    arrived: Vec<(u32, i64)>,
+    running: u32,
+    waiting: u32,
+}
+
+impl Real {
+    /// The limit in force at `t`: the last that arrived, for its 90 s.
+    fn limit(&self, t: i64) -> u32 {
+        match self.arrived.last() {
+            Some(&(cycles, at)) if at + 90 > t => cycles,
+            _ => 0,
+        }
+    }
+
+    /// The machine that answers for it at `t`. Its status fails when it is
+    /// not `readable`.
+    fn machine(&self, t: i64, readable: bool) -> Machine {
+        let limit = match self.arrived.last() {
+            Some(&(cycles, at)) if at + 90 > t => {
+                let until = chrono::DateTime::from_timestamp(at + 90, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                json!({"state": "ok", "cycles": cycles, "plan": true, "until": until})
+            }
+            Some(_) => json!({"state": "expired"}),
+            None => json!({"state": "none"}),
+        };
+        let running: Vec<Value> = (0..self.running)
+            .map(|i| json!({"issue": i + 100, "since": "2026-10-17T11:20:00Z", "step": "review"}))
+            .collect();
+        let mut m = machine();
+        let (waiting, shows) = (self.waiting, limit.clone());
+        m.status = status(move |v| {
+            v["running"] = json!(running);
+            v["demand"]["waiting"] = json!(waiting);
+            v["limit"] = shows;
+        });
+        m.shown = shown(&limit);
+        if !readable {
+            m.status = failed(1, "no answer in time");
+        }
+        m
+    }
+}
+
+/// A pool of factories driven through the loop turn by turn, with what
+/// each really holds.
+struct Pool {
+    fake: Fake,
+    real: BTreeMap<String, Real>,
+}
+
+impl Pool {
+    fn new(names: &[&str]) -> Self {
+        let mut fake = Fake::default();
+        for n in names {
+            fake = fake.with(n, machine());
+        }
+        let real = names
+            .iter()
+            .map(|n| ((*n).to_owned(), Real::default()))
+            .collect();
+        Pool { fake, real }
+    }
+
+    /// One turn at `t`. The factories in `unread` do not answer, and the
+    /// limits sent to those in `fail` do not arrive. Returns the calls.
+    async fn turn(
+        &mut self,
+        s: &Settings,
+        m: &mut Memory,
+        t: i64,
+        unread: &[&str],
+        fail: &[&str],
+    ) -> Vec<String> {
+        for (n, r) in &self.real {
+            let mut machine = r.machine(t, !unread.contains(&n.as_str()));
+            if fail.contains(&n.as_str()) {
+                machine.limit = failed(1, "tehas: limit: cannot write");
+            }
+            self.fake.set(n, |x| *x = machine);
+        }
+        tick(&self.fake, s, None, &UsageDb, m, t).await;
+        let calls = self.fake.take();
+        for (n, r) in &mut self.real {
+            if let Some(cycles) = cycles_set(&calls, n)
+                && !fail.contains(&n.as_str())
+            {
+                r.arrived.push((cycles, t));
+            }
+        }
+        calls
+    }
+
+    /// The cycles the pool really takes at `t`: each factory's limit or what
+    /// it runs, whichever is more.
+    fn used(&self, t: i64) -> u32 {
+        self.real.values().map(|r| r.running.max(r.limit(t))).sum()
+    }
+}
+
+/// One turn of a pool: its time after `T`, the issues a and b have
+/// waiting, the factories not read, and the limits the loop sets.
+type Turn<'a> = (i64, u32, u32, &'a [&'a str], Vec<String>);
+
+/// The limits set in `calls`.
+fn sets(calls: &[String]) -> Vec<&str> {
+    calls
+        .iter()
+        .filter(|c| c.contains(": limit set "))
+        .map(String::as_str)
+        .collect()
+}
+
+/// Ceiling 1, nothing fails. a takes 1 at `T` and its reduction to 0 at
+/// `T + 30`, so b is given the slot at once. At `T + 120` a wants it back
+/// while b is not read: the limits sent to b may still last, so a is held
+/// at 0 and not raised to the limit it had before.
+#[tokio::test]
+async fn a_slot_freed_is_given_once_and_not_back_beside_an_unread_factory() {
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 5] = [
+        (
+            0,
+            1,
+            0,
+            &[],
+            vec![a(1, "room given"), b(0, "nothing waiting")],
+        ),
+        (
+            30,
+            0,
+            1,
+            &[],
+            vec![a(0, "nothing waiting"), b(1, "room given")],
+        ),
+        (60, 0, 1, &[], vec![]),
+        (
+            90,
+            0,
+            1,
+            &[],
+            vec![a(0, "nothing waiting"), b(1, "room given")],
+        ),
+        (120, 1, 1, &["b"], vec![a(0, "the pool is full")]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 1, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// A fixed sequence of numbers, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// True `pct` times in a hundred.
+    fn chance(&mut self, pct: u64) -> bool {
+        self.next() % 100 < pct
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: u32) -> u32 {
+        u32::try_from(self.next() % u64::from(n)).unwrap()
+    }
+}
+
+/// Fixed seeds drive turns of changing demand, failed sends and factories
+/// not read. Between turns cycles end, and start while a factory's limit
+/// has room. What the pool really takes never goes over its ceiling. The
+/// ceiling stays, the clock steps 30 s and a turn takes no time, which
+/// leaves out the cases of #2213.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling() {
+    for seed in 1..=60u64 {
+        let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
+        let ceiling = 1 + dice.below(3);
+        let names: Vec<String> = (0..2 + dice.below(2)).map(|i| format!("f{i}")).collect();
+        let named: Vec<(&str, Priority)> = names
+            .iter()
+            .map(|n| (n.as_str(), Priority::Normal))
+            .collect();
+        let s = settings(ceiling, &named);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut pool = Pool::new(&refs);
+        let mut m = Memory::default();
+        for turn in 0..30 {
+            let t = T + 30 * turn;
+            let mut unread = Vec::new();
+            let mut fail = Vec::new();
+            for n in &refs {
+                let r = pool.real.get_mut(*n).unwrap();
+                if dice.chance(30) {
+                    r.waiting = dice.below(4);
+                }
+                if dice.chance(15) {
+                    unread.push(*n);
+                }
+                if dice.chance(15) {
+                    fail.push(*n);
+                }
+            }
+            pool.turn(&s, &mut m, t, &unread, &fail).await;
+            assert!(
+                pool.used(t) <= ceiling,
+                "seed {seed} at T + {}: {:?}",
+                t - T,
+                pool.real
+            );
+            for r in pool.real.values_mut() {
+                for _ in 0..r.running {
+                    if dice.chance(15) {
+                        r.running -= 1;
+                    }
+                }
+                while r.running < r.limit(t + 30) && r.waiting > 0 {
+                    r.running += 1;
+                    r.waiting -= 1;
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]
