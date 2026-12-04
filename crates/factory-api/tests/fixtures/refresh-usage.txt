@@ -11,7 +11,7 @@ once and calls nothing.
 
 It lists the open pull requests of TEHAS_REPO and keeps the bot's that close
 exactly one open issue carrying tehas:awaiting-merge or, after a handoff,
-needs-human-attention, and not tehas:running, not the control issue, and are
+needs-human-attention, and not tehas:running, and are
 the only open pull request that closes it; whose branch is in the
 repository and that are no draft (console/dispatch/src/decide/retry.rs). Of
 those, the ones GitHub says are CONFLICTING get a request,

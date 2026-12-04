@@ -33,7 +33,8 @@ fn a_fresh_status_is_a_report() {
 
 #[test]
 fn a_pause_reaches_the_report() {
-    let s = status(|v| v["paused"]["label"] = json!(true));
+    // The label pause is retired at rc.1: the host flag is the pause.
+    let s = status(|v| v["paused"]["local"] = json!(true));
     let r = observe("a", Priority::Normal, Answer::Status(&s), 0, false)
         .report
         .unwrap();
