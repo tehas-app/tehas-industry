@@ -2,7 +2,9 @@
 # pull request and on main: cargo-deny's advisories check, set by deny.toml.
 # A vulnerable, unsound or yanked crate fails the run; an unmaintained one
 # warns. It is apart from verify.yml because it needs the network for the
-# database, and scripts/verify.sh does not.
+# database on every run, and scripts/verify.sh needs it only for what it
+# does not keep yet: crates on the first build, and the 2.0 release its hop
+# step keeps in ~/.cache/tehas-industry-hop.
 #
 # The org is on GitHub Free, so a private repository cannot require this
 # check: a red run warns, it does not block a merge.
