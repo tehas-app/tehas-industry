@@ -141,12 +141,27 @@ pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wi
             let entry = lists.iter().find(|e| e.part == name);
             wire::Annex {
                 name: name.to_owned(),
-                factories: settings::view::annex::on_for(s, name),
+                factories: on_for(s, name),
                 release: annex.release.as_ref().map(|r| r.tag.clone()),
                 reachable: entry.and_then(wire::view_list::reached),
                 view_list_at: entry.and_then(|e| e.at),
                 fault: entry.and_then(|e| e.fault.clone()),
             }
         })
+        .collect()
+}
+
+/// The factories annex `name` is on for, by name in the settings' order:
+/// each one whose listed annexes, its own `[workshop] annexes` else
+/// industry's, hold it.
+fn on_for(s: &Settings, name: &str) -> Vec<String> {
+    s.factories
+        .keys()
+        .filter(|f| {
+            settings::view::annex::listed(s, f)
+                .iter()
+                .any(|a| a == name)
+        })
+        .cloned()
         .collect()
 }

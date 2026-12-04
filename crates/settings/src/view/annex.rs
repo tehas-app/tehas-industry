@@ -80,16 +80,6 @@ pub fn listed(s: &crate::Settings, factory: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The factories annex `name` is on for, by name in the settings' order:
-/// each one whose [listed] annexes hold it (#2272).
-pub fn on_for(s: &crate::Settings, name: &str) -> Vec<String> {
-    s.factories
-        .keys()
-        .filter(|f| listed(s, f).iter().any(|a| a == name))
-        .cloned()
-        .collect()
-}
-
 /// What one `[annex.<name>]` entry says: where the plant is, what it may
 /// ask of a factory, the release industry runs of it when it runs one,
 /// and what one person may use.
