@@ -112,7 +112,7 @@ async fn a_device_flow_starts_with_a_code_for_the_person_and_one_request() {
     let shown = format!("{started:?}");
     assert!(!shown.contains(fake::DEVICE_CODE), "{shown}");
     // The device flow sends the client's id alone, never its secret.
-    let (_, path, _, body) = fake.requests().pop().unwrap();
+    let (_, path, _, body) = fake.calls().pop().unwrap();
     assert_eq!(path, "/login/device/code");
     assert!(body.get("client_secret").is_none(), "{body}");
 }
@@ -155,7 +155,7 @@ async fn a_poll_before_the_person_answers_waits_and_keeps_nothing() {
     }
     assert!(bytes_under(&dir).is_empty(), "nothing kept");
     // A poll sends the device code and the client's id, no secret.
-    for (_, path, _, body) in fake.requests() {
+    for (_, path, _, body) in fake.calls() {
         assert_eq!(path, "/login/oauth/access_token");
         assert!(body.get("client_secret").is_none(), "{body}");
     }
@@ -267,7 +267,7 @@ async fn a_fresh_token_comes_from_the_kept_refresh_token_which_is_rotated() {
     assert_eq!(got, Ok(fake::USER_TOKEN.to_owned()));
     assert_eq!(sent(&fake) - before, 2, "the refresh, then who it is");
     // The refresh token went in the body alone, beside the client's secret.
-    let asked = fake.requests();
+    let asked = fake.calls();
     let (_, path, auth, body) = &asked[asked.len() - 2];
     assert_eq!(path, "/login/oauth/access_token");
     assert!(auth.is_empty() || !auth.contains("fake-refresh"), "{auth}");
