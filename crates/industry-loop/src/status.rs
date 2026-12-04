@@ -102,7 +102,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
 /// The events the loop raised lately, for the snapshot: a listener of the
 /// loop's dispatcher keeps the newest [`EVENTS_KEPT`], oldest first. The
 /// snapshot is the one way they leave the loop: the gate passes the view to
-/// the workshop, whose `/obeya` stream relays them. Kept in memory only, so
+/// the workshop, whose `/annex/obeya` stream relays them. Kept in memory only, so
 /// a restarted loop starts with none, which raises nothing twice.
 #[derive(Clone, Default)]
 pub struct Recent(Arc<Mutex<VecDeque<Envelope>>>);

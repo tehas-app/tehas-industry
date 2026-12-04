@@ -129,9 +129,8 @@ impl Default for Limits {
 }
 
 /// Obeya's name: the annex name, the container's name and the user that
-/// runs its service. No project may take it. It is also the verb
-/// `industry obeya create` answers to, until #2263 renames that verb to
-/// `annex apply`.
+/// runs its service. No project may take it. `industry annex apply obeya`
+/// runs its recipe (#2263).
 pub const NAME: &str = "obeya";
 
 /// The header of annex `name`'s entry in `industry.toml`, as a person

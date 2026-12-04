@@ -10,6 +10,8 @@
 bridge-menu-item obeya
 bridge-menu-item releases
 bridge-menu-item ticket
+command industry annex
+command industry annex apply
 command industry bootstrap
 command industry developer
 command industry developer key
@@ -39,8 +41,6 @@ command industry init
 command industry loop
 command industry millwright
 command industry millwright-gate
-command industry obeya
-command industry obeya create
 command industry pool
 command industry pool set
 command industry remanufacture
@@ -623,6 +623,8 @@ file settings factories/<project>/sandbox.Dockerfile
 file settings factories/<project>/settings.json
 file settings industry.toml
 file settings models.json
+flag industry annex apply --repo
+flag industry annex apply --secrets
 flag industry bootstrap --preseed
 flag industry bootstrap --version
 flag industry disk guard --once
@@ -693,8 +695,6 @@ flag industry millwright --secrets
 flag industry millwright --state
 flag industry millwright-gate --repo
 flag industry millwright-gate --state
-flag industry obeya create --repo
-flag industry obeya create --secrets
 flag industry pool set --ceiling
 flag industry pool set --max-wait
 flag industry pool set --no-budget
@@ -1160,6 +1160,7 @@ milestone-animal västäräkki
 milestone-title <major>.<minor> <Adjective> <Animal>
 obeya-sentence Obeya is not on for that factory
 obeya-sentence Obeya's key is missing or wrong
+obeya-sentence The annex holds no grant for this route.
 obeya-sentence This factory plans no releases.
 obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts

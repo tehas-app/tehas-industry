@@ -626,7 +626,9 @@ async fn server_obeya_at(
     }
     app.obeya_with(access);
     app.annex_keys_with(
-        workshop_sync::obeya::AnnexKeys::new().with_key("obeya".into(), key.to_owned()),
+        workshop_sync::obeya::AnnexKeys::new()
+            .with_key("obeya".into(), key.to_owned())
+            .with_grants("obeya".into(), crate::support::person_grants()),
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

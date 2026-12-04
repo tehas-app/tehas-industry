@@ -63,7 +63,7 @@ async fn rig_with(wizard: bool, obeya: bool, markers: &[&str]) -> Rig {
         );
         // The door's table, as the boot reads it (#2261): the one annex
         // the rig serves, with the key it sends.
-        app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
+        app.annex_keys_with(crate::support::obeya_keys());
     }
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),

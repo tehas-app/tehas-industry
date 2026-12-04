@@ -48,7 +48,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub disk: Option<Disk>,
     /// The newest events the loop raised, oldest first, each with its
-    /// factory as `source`: what the workshop's `/obeya` stream relays.
+    /// factory as `source`: what the workshop's `/annex/obeya` stream relays.
     /// Default: see [`Snapshot`].
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
@@ -115,7 +115,7 @@ pub struct View {
     pub annexes: Vec<Annex>,
     /// The newest events the loop raised, oldest first, at most
     /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
-    /// the ones it has not seen on the `/obeya` stream of their factory.
+    /// the ones it has not seen on the `/annex/obeya` stream of their factory.
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
 }
