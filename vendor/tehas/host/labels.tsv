@@ -2,7 +2,6 @@ tehas:ready	0e8a16	Tehas: eligible for dispatch (apply by hand to authorize a cy
 tehas:running	1d76db	Tehas: a /work cycle owns this issue	State::Running
 tehas:awaiting-merge	fbca04	Tehas: PR open, only the merge left to a human	State::AwaitingMerge
 tehas:shipped	8250df	Tehas: closed by a merged pull request (given by the bot)	State::Shipped
-tehas:pause	000000	Tehas: on the control issue, stops all dispatch	Act::Pause
 needs-human-attention	b60205	Cycle parked; the handoff comment says what to do	State::NeedsPerson
 tehas:question	5319e7	Tehas: a question on this issue waits for an answer	State::Question
 tehas:plan	0e8a16	Tehas: start a planning session on this issue (apply by hand)	Act::Plan

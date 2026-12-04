@@ -218,6 +218,11 @@ opaque!(
     MarkId
 );
 opaque!(
+    /// An event's own id on the site, made by the adapter. Stored and
+    /// compared only.
+    EventId
+);
+opaque!(
     /// An attachment's id, made by the adapter. Stored and compared only.
     AttachmentId
 );

@@ -841,7 +841,7 @@ previous release's upgrade check expects; that is dropped in the next
 release.
 
 Every factory's `instance.env` sets what tehas requires of an instance:
-`TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
+`TEHAS_REPO`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
 refuse one that does not, unless `[models]` gives the model.
 

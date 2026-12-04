@@ -20,6 +20,7 @@
   "hold": null,
   "held": [],
   "room": null,
+  "capacity": null,
   "versions": {
     "platform": {
       "release": null,

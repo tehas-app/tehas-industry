@@ -156,6 +156,11 @@ pub(crate) fn cite_mark(mark: &Mark) -> String {
     if name.is_empty() {
         return name;
     }
+    cite_name(&name)
+}
+
+/// A label name as GitHub shows code, the fence rule of `cite_mark`.
+fn cite_name(name: &str) -> String {
     let longest = name.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest + 1);
     let pad = if name.starts_with('`') || name.ends_with('`') {
@@ -396,6 +401,9 @@ mod tests {
             self.0.meter()
         }
         fn mark_name(&self, mark: &Mark) -> String {
+            if let Some(name) = retired_mark_name(mark) {
+                return name.to_owned();
+            }
             mark_name(mark)
         }
         fn marker_text(&self, marker: &Marker) -> String {
@@ -418,7 +426,10 @@ mod tests {
     impl Cites for Cited {
         fn cite(&self, what: &Cite) -> String {
             match what {
-                Cite::Mark(m) => cite_mark(m),
+                Cite::Mark(m) => match retired_mark_name(m) {
+                    Some(name) => cite_name(name),
+                    None => cite_mark(m),
+                },
                 other => self.0.cite(other),
             }
         }
@@ -538,9 +549,21 @@ mod tests {
         vec![Mark::Project(MarkName::new("bug").unwrap())]
     }
 
+    /// rc.1 stopped creating the pause label; the act still parses and is
+    /// still named from `queue::ticket::PAUSE`, as the factory's
+    /// adapter names it.
+    fn retired_mark_name(mark: &Mark) -> Option<&'static str> {
+        (*mark == Mark::Act(Act::Pause)).then_some(queue::ticket::PAUSE)
+    }
+
     #[test]
     fn factory_marks_each_have_a_row_of_the_labels_table() {
-        let marks = laws::marks::factory_marks();
+        // rc.1 stopped creating the pause label; the act still parses and
+        // is still named, so it is the one mark with no row of the table.
+        let marks: Vec<Mark> = laws::marks::factory_marks()
+            .into_iter()
+            .filter(|m| *m != Mark::Act(Act::Pause))
+            .collect();
         assert_eq!(marks.len(), rows(LABELS).count(), "a row with no mark");
         for m in &marks {
             assert!(!mark_name(m).is_empty(), "{m:?} has no label");

@@ -45,12 +45,12 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// Industry 2.0 manages tehas 2.0 factories only. It is the first 2.0
-/// prerelease, not v2.0.0: `provision::lifecycle` orders a prerelease before
-/// its release, so v2.0.0 would refuse every alpha and beta factory. The
-/// prereleases order by stage, alpha before beta before rc, then by number,
-/// so this takes every v2.0.0 prerelease from alpha.1 on.
-pub const LOWEST: &str = "v2.0.0-alpha.1";
+/// Industry 2.0 manages tehas 2.0 factories only. The floor is the signed
+/// v2.0.0-rc.1: the older prereleases still pause on the tehas:pause label
+/// and still require the control-issue setting, and industry 2.0 speaks
+/// neither. The prereleases order by stage, alpha before beta before rc,
+/// then by number, so this takes rc.1, every later rc, and every release.
+pub const LOWEST: &str = "v2.0.0-rc.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
@@ -324,8 +324,11 @@ impl Status {
         read_answer(shown, stdout, Status::parse)
     }
 
+    /// The host's pause flag is the only pause switch: tehas 2.0 does not
+    /// pause on the tehas:pause label, so the label field is parsed and
+    /// never consulted.
     pub fn is_paused(&self) -> bool {
-        self.paused.local || self.paused.label
+        self.paused.local
     }
 
     /// When the newest running cycle started.

@@ -3,7 +3,11 @@
 //! vendored samples and schema. `tests/fixtures/refresh-usage.txt` is the
 //! command's usage text at tehas v0.29.0 (console/dispatch/src/usage/refresh.txt
 //! at commit 512023a9), when it was `tehasbot refresh`, its 1.x alias: the
-//! release carries no usage text, so the exit statuses are read there.
+//! release carries no usage text, so the exit statuses are read there. The
+//! text's clause "not the control issue" came out at the rc.1 re-vendor:
+//! tehas 2.0.0-rc.1 has no control issue, so the clause said nothing for
+//! every release industry manages. Its live source is tehas's
+//! `console/dispatch/src/usage/refresh.txt`.
 
 use crate::{Api, DECLINE_MAX, NEEDED, OPTIONAL, REFRESH_PR, Refresh, RefreshAsk, refresh_pr_args};
 

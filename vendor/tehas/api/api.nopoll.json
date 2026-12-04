@@ -36,7 +36,8 @@
     "question",
     "cycle-ids",
     "questions",
-    "events"
+    "events",
+    "config-set"
   ],
   "flags": {
     "lean": false,

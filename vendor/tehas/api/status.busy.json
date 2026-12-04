@@ -88,6 +88,11 @@
     "slice": 2,
     "limit": 1
   },
+  "capacity": {
+    "maxCycles": 2,
+    "sliceContainers": 4,
+    "ceilingBytes": 8589934592
+  },
   "versions": {
     "platform": {
       "release": "v0.11.0",
