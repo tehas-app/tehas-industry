@@ -56,8 +56,9 @@
 //! [`move_app_id`]). [`rewrite`] reads a tree, and [`Rewrite::write`] and
 //! [`rewritten_copy`] are the places that write.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item};
@@ -436,7 +437,14 @@ pub struct Rewrite {
     app_layers: Vec<String>,
     /// Every change, in file order.
     pub changes: Vec<Change>,
+    /// What the copy read, when the rewrite is a copy's
+    /// ([`rewritten_copy`]): what [`Rewrite::write_in`] writes through.
+    seen: Option<Seen>,
 }
+
+/// Each folder and file the copy read, by its path in the tree (the tree
+/// itself as ""), as the device and the inode it was read from.
+type Seen = BTreeMap<String, (u64, u64)>;
 
 impl Rewrite {
     /// The factories of the tree, checked as the loader checks them: each
@@ -463,19 +471,38 @@ impl Rewrite {
     /// write that fails says which files were written before it and which
     /// were not.
     pub fn write(&self) -> Result<(), String> {
-        write_files(&self.files)
+        write_files(&self.files, |_, path| {
+            std::fs::metadata(path).map(|m| m.permissions().mode() & 0o7777)
+        })
     }
 
     /// Write each file that changed in the tree under `root` instead, at
-    /// its path there: the rewrite of a copy ([`rewritten_copy`]) applied to the
-    /// tree it was copied from. As [`Rewrite::write`] otherwise.
+    /// its path there: the rewrite of a copy ([`rewritten_copy`]) applied
+    /// to the tree it was copied from. As [`Rewrite::write`] otherwise, but
+    /// each file is written through the folders as they are opened: each
+    /// folder from `root` down, and the file, opened without following a
+    /// link and seen to be the one the copy read, the new text written to
+    /// a name made new in that folder and moved over the file there. A
+    /// folder or a file put in another's place since the copy, a link or
+    /// not, stops it before any file is written. The file keeps its read
+    /// and run bits and its owner's write bit, and no other.
     pub fn write_in(&self, root: &Path) -> Result<(), String> {
-        let files: Vec<(String, PathBuf, String)> = self
-            .files
-            .iter()
-            .map(|(file, _, text)| (file.clone(), root.join(file), text.clone()))
-            .collect();
-        write_files(&files)
+        let seen = self.seen.as_ref().ok_or_else(|| {
+            "the rewrite was not read from a copy of the tree, so it is not written \
+             there; no file was written"
+                .to_owned()
+        })?;
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
+        let mut modes = Vec::new();
+        for (file, _, text) in &self.files {
+            let (folder, at, mode) =
+                as_copied(root, file, seen).map_err(|e| format!("{e}; no file was written"))?;
+            files.push((file.clone(), at, text.clone()));
+            modes.push(mode);
+            folders.push(folder);
+        }
+        write_files(&files, |i, _| Ok(modes[i]))
     }
 
     /// Move [`OLD_APP_ID`] from the secrets into industry.toml's `[github]
@@ -545,13 +572,15 @@ impl Rewrite {
 }
 
 /// Write each of `files`, a path in the tree, where it is and its text,
-/// atomically and with its mode kept, as [`Rewrite::write`] says.
-fn write_files(files: &[(String, PathBuf, String)]) -> Result<(), String> {
+/// atomically and with the mode `mode` gives for its place in `files` and
+/// its path, as [`Rewrite::write`] says.
+fn write_files(
+    files: &[(String, PathBuf, String)],
+    mode: impl Fn(usize, &Path) -> std::io::Result<u32>,
+) -> Result<(), String> {
     for (i, (file, path, text)) in files.iter().enumerate() {
-        let written = std::fs::metadata(path)
-            .and_then(|m| {
-                crate::write_atomic(path, text.as_bytes(), m.permissions().mode() & 0o7777)
-            })
+        let written = mode(i, path)
+            .and_then(|m| crate::write_atomic(path, text.as_bytes(), m))
             .map_err(|e| format!("{file}: {e}"));
         if let Err(e) = written {
             let done: Vec<&str> = files[..i].iter().map(|f| f.0.as_str()).collect();
@@ -589,6 +618,7 @@ pub fn rewrite(root: &Path) -> Result<Rewrite, String> {
         factories: Vec::new(),
         app_layers: Vec::new(),
         changes: Vec::new(),
+        seen: None,
     };
     for (name, dir) in dirs {
         let file = format!("factories/{name}/instance.env");
@@ -649,8 +679,13 @@ pub fn is_instance(dir: &Path) -> bool {
 /// point it at a file only root may read, or at a folder of root's; root
 /// reads the tree only through this copy, in a folder of its own. Each
 /// folder is opened once and read through what was opened, and each file
-/// is read only once it is seen to be the one that was looked at, so a
-/// name swapped for a link meanwhile is refused, not followed.
+/// is read only once it is seen to be the one that was looked at. Every
+/// open follows no link and waits for nothing, and what it opened is seen
+/// to be a file or a folder before a byte is read, so a name swapped for a
+/// link, a pipe or a device meanwhile is refused, not followed or waited
+/// on. A file with more than one name, a hard link, is refused too: its
+/// other name may be outside the tree. A copied file keeps its read and
+/// run bits and its owner's write bit, and no other.
 pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Rewrite, String> {
     if copy.starts_with(root) {
         return Err(format!(
@@ -658,8 +693,9 @@ pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Rewrite, String> {
             copy.display()
         ));
     }
-    copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
-    let rewrite = rewrite(copy)?;
+    let seen = copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
+    let mut rewrite = rewrite(copy)?;
+    rewrite.seen = Some(seen);
     rewrite.write()?;
     Ok(rewrite)
 }
@@ -671,30 +707,31 @@ enum Kind {
     File,
 }
 
-/// The tree under `from` copied to `to`, as [`rewritten_copy`] says.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+/// The tree under `from` copied to `to`, as [`rewritten_copy`] says, and
+/// what it read.
+fn copy_tree(from: &Path, to: &Path) -> Result<Seen, String> {
     let top = std::fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
     let shown = from.display().to_string();
     match kind(&top, &shown)? {
         Kind::Folder => {}
         Kind::File => return Err(format!("{shown}: not a folder")),
     }
-    let dir = opened(from, &top, &shown)?;
+    let (dir, _) = opened(from, &top, &shown)?;
     if let Some(above) = to.parent() {
         std::fs::create_dir_all(above).map_err(|e| format!("{}: {e}", above.display()))?;
     }
     std::fs::create_dir(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    copy_folder(&dir, "", to)
+    let mut seen = Seen::new();
+    seen.insert(String::new(), (top.dev(), top.ino()));
+    copy_folder(&dir, "", to, &mut seen)?;
+    Ok(seen)
 }
 
 /// A file or a folder, or why the copy refuses what is at `shown`.
 fn kind(m: &std::fs::Metadata, shown: &str) -> Result<Kind, String> {
     let t = m.file_type();
     if t.is_symlink() {
-        Err(format!(
-            "{shown} is a symbolic link: the settings are copied without following one; \
-             put the file or the folder itself in its place"
-        ))
+        Err(link_refused(shown))
     } else if t.is_dir() {
         Ok(Kind::Folder)
     } else if t.is_file() {
@@ -704,28 +741,64 @@ fn kind(m: &std::fs::Metadata, shown: &str) -> Result<Kind, String> {
     }
 }
 
+/// Why the copy refuses a link at `shown`.
+fn link_refused(shown: &str) -> String {
+    format!(
+        "{shown} is a symbolic link: the settings are copied without following one; \
+         put the file or the folder itself in its place"
+    )
+}
+
+/// How every open of the tree is made: a link in the last place is not
+/// followed, and a pipe or a device does not hold the open up.
+const UNFOLLOWED: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+
+/// `at` opened for reading as [`UNFOLLOWED`] says, with what it is, once
+/// that is seen to be a file or a folder.
+fn unfollowed(at: &Path, shown: &str) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(UNFOLLOWED)
+        .open(at)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => link_refused(shown),
+            _ => format!("{shown}: {e}"),
+        })?;
+    let m = f.metadata().map_err(|e| format!("{shown}: {e}"))?;
+    kind(&m, shown)?;
+    Ok((f, m))
+}
+
 /// `at` opened, once it is shown to be what `seen`, the look that did not
 /// follow a link, saw there: the same file on the same device. A link put
-/// in its place after the look opens something else, and is refused.
-fn opened(at: &Path, seen: &std::fs::Metadata, shown: &str) -> Result<std::fs::File, String> {
-    use std::os::unix::fs::MetadataExt;
-    let f = std::fs::File::open(at).map_err(|e| format!("{shown}: {e}"))?;
-    let m = f.metadata().map_err(|e| format!("{shown}: {e}"))?;
+/// in its place after the look is not followed, and anything else put
+/// there is refused.
+fn opened(
+    at: &Path,
+    seen: &std::fs::Metadata,
+    shown: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    let (f, m) = unfollowed(at, shown)?;
     if (m.dev(), m.ino()) != (seen.dev(), seen.ino()) {
         return Err(format!("{shown} changed while it was copied"));
     }
-    Ok(f)
+    Ok((f, m))
+}
+
+/// `name` in the open folder `dir`, by the folder's descriptor under
+/// `/proc/self/fd`, never by a path a folder above could be swapped in.
+fn through(dir: &std::fs::File, name: impl AsRef<Path>) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
 }
 
 /// The folder `dir`, open, at `rel` in the tree, copied into `to`, which
-/// is made. Its entries are read through `dir` itself (its descriptor
-/// under `/proc/self/fd`), never by a path a folder above could be
-/// swapped in.
-fn copy_folder(dir: &std::fs::File, rel: &str, to: &Path) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
-    let here = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+/// is made, and what it read put in `seen`. Its entries are read through
+/// `dir` itself ([`through`]).
+fn copy_folder(dir: &std::fs::File, rel: &str, to: &Path, seen: &mut Seen) -> Result<(), String> {
     let shown_dir = if rel.is_empty() { "." } else { rel };
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&here)
+    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(through(dir, ""))
         .and_then(|it| it.map(|e| e.map(|e| e.file_name())).collect())
         .map_err(|e| format!("{shown_dir}: {e}"))?;
     names.sort();
@@ -738,28 +811,37 @@ fn copy_folder(dir: &std::fs::File, rel: &str, to: &Path) -> Result<(), String> 
         } else {
             format!("{rel}/{}", name.to_string_lossy())
         };
-        let (at, dst) = (here.join(&name), to.join(&name));
-        let seen = std::fs::symlink_metadata(&at).map_err(|e| format!("{shown}: {e}"))?;
-        match kind(&seen, &shown)? {
+        let (at, dst) = (through(dir, &name), to.join(&name));
+        let look = std::fs::symlink_metadata(&at).map_err(|e| format!("{shown}: {e}"))?;
+        match kind(&look, &shown)? {
             Kind::Folder => {
-                let sub = opened(&at, &seen, &shown)?;
+                let (sub, m) = opened(&at, &look, &shown)?;
+                seen.insert(shown.clone(), (m.dev(), m.ino()));
                 std::fs::create_dir(&dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-                copy_folder(&sub, &shown, &dst)?;
+                copy_folder(&sub, &shown, &dst, seen)?;
             }
             Kind::File => {
-                let mut src = opened(&at, &seen, &shown)?;
-                copy_file(&mut src, &seen, &dst).map_err(|e| format!("{shown}: {e}"))?;
+                let (mut src, m) = opened(&at, &look, &shown)?;
+                if m.nlink() > 1 {
+                    return Err(format!(
+                        "{shown} has more than one name (a hard link): the settings are \
+                         copied only from a file with one name, as the other may be \
+                         outside them; put a copy of the file in its place"
+                    ));
+                }
+                seen.insert(shown.clone(), (m.dev(), m.ino()));
+                copy_file(&mut src, &m, &dst).map_err(|e| format!("{shown}: {e}"))?;
             }
         }
     }
     Ok(())
 }
 
-/// The bytes of the open file `src` into `dst`, made new, with the read,
-/// write and run bits `seen` gave the file and no other.
-fn copy_file(src: &mut std::fs::File, seen: &std::fs::Metadata, dst: &Path) -> std::io::Result<()> {
+/// The bytes of the open file `src` into `dst`, made new, with the read
+/// and run bits `m` gave the file and its owner's write bit, and no other.
+fn copy_file(src: &mut std::fs::File, m: &std::fs::Metadata, dst: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mode = seen.permissions().mode() & 0o777;
+    let mode = m.permissions().mode() & 0o755;
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -767,6 +849,46 @@ fn copy_file(src: &mut std::fs::File, seen: &std::fs::Metadata, dst: &Path) -> s
         .open(dst)?;
     std::io::copy(src, &mut out)?;
     out.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+/// The open folder that holds `file`, a path in the tree under `root`,
+/// the file's path through it ([`through`]) and the mode to write it with:
+/// each folder from `root` down and the file opened as [`UNFOLLOWED`] says
+/// and seen to be the one the copy read, as `seen` holds it.
+fn as_copied(
+    root: &Path,
+    file: &str,
+    seen: &Seen,
+) -> Result<(std::fs::File, PathBuf, u32), String> {
+    let copied = |rel: &str| {
+        seen.get(rel)
+            .copied()
+            .ok_or_else(|| format!("{rel} was not copied"))
+    };
+    let mut parts: Vec<&str> = file.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let (mut folder, m) = unfollowed(root, &root.display().to_string())?;
+    if (m.dev(), m.ino()) != copied("")? {
+        return Err(format!("{} changed since it was copied", root.display()));
+    }
+    let mut rel = String::new();
+    for part in parts {
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(part);
+        let (sub, m) = unfollowed(&through(&folder, part), &rel)?;
+        if (m.dev(), m.ino()) != copied(&rel)? {
+            return Err(format!("{rel} changed since it was copied"));
+        }
+        folder = sub;
+    }
+    let at = through(&folder, name);
+    let (_, fm) = unfollowed(&at, file)?;
+    if (fm.dev(), fm.ino()) != copied(file)? {
+        return Err(format!("{file} changed since it was copied"));
+    }
+    Ok((folder, at, fm.mode() & 0o755))
 }
 
 #[cfg(test)]
@@ -795,10 +917,53 @@ mod tests {
         std::fs::write(&other, "B=2\n").unwrap();
         let seen = std::fs::symlink_metadata(&at).unwrap();
         assert!(opened(&at, &seen, "instance.env").is_ok());
+        // Kept under another name, so no file made below takes its inode.
+        std::fs::hard_link(&at, dir.join("kept")).unwrap();
         std::fs::remove_file(&at).unwrap();
         std::os::unix::fs::symlink(&other, &at).unwrap();
         let e = opened(&at, &seen, "instance.env").unwrap_err();
+        assert_eq!(e, link_refused("instance.env"));
+        // Another file in its place is not the one looked at.
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, "A=1\n").unwrap();
+        let e = opened(&at, &seen, "instance.env").unwrap_err();
         assert_eq!(e, "instance.env changed while it was copied");
+    }
+
+    /// The open of `at` as the copy makes it, on a thread, given at most
+    /// 30 seconds: an open that waits for a pipe's writer never returns.
+    fn opened_in_time(at: &Path, seen: std::fs::Metadata) -> Result<(), String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = at.to_owned();
+        std::thread::spawn(move || {
+            let _ = tx.send(opened(&at, &seen, "instance.env").map(|_| ()));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the open waited for a writer of the pipe")
+    }
+
+    /// A pipe put in a file's place after the look, itself or behind a
+    /// link, is refused at once: the open neither follows the link nor
+    /// waits for a writer, and what it opened is no file.
+    #[test]
+    fn a_pipe_swapped_in_after_the_look_is_refused_without_waiting() {
+        let dir = testing::TestDir::new("settings-copy-pipe");
+        let (at, pipe) = (dir.join("instance.env"), dir.join("pipe"));
+        std::fs::write(&at, "A=1\n").unwrap();
+        let seen = std::fs::symlink_metadata(&at).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::fs::remove_file(&at).unwrap();
+        std::os::unix::fs::symlink(&pipe, &at).unwrap();
+        let e = opened_in_time(&at, seen.clone()).unwrap_err();
+        assert_eq!(e, link_refused("instance.env"));
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(&pipe, &at).unwrap();
+        let e = opened_in_time(&at, seen).unwrap_err();
+        assert_eq!(e, "instance.env is neither a file nor a folder");
     }
 
     #[test]

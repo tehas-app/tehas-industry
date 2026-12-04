@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 decision = { path = "../decision" }
 files = { path = "../files" }
+libc.workspace = true
 net = { path = "../net" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }

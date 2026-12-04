@@ -936,7 +936,10 @@ the `industry` user can change, only by copying it into
 `/var/lib/industry-upgrade/settings`, and the copy follows no symbolic
 link: a link anywhere in the checkout, or the checkout itself as a link,
 stops the upgrade with its path and nothing changed. Put the file or the
-folder itself in its place. `industry settings check` and `cargo xtask
+folder itself in its place. A file with a second name (a hard link) stops
+it too: put a copy of the file in its place. The rewrite is written back
+through the folders as the copy opened them, so a folder put in another's
+place since the copy stops the write with nothing written. `industry settings check` and `cargo xtask
 config-check` copy the settings they are given the same way. The
 release's program has at most
 4 hours to finish what it was handed. When it is ended at that bound,

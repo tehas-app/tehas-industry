@@ -60,6 +60,9 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# The open flags the settings copy asks of the kernel (O_NOFOLLOW and
+# O_NONBLOCK), named for each target; no call of its own is made.
+libc = "0.2"
 minisign-verify = "0.2"
 pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.

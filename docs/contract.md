@@ -2835,7 +2835,15 @@ folder: a link anywhere in the tree, or the tree itself as a link, is
 refused with `cannot copy the settings: <path> is a symbolic link: the
 settings are copied without following one; put the file or the folder
 itself in its place`, and anything that is neither a file nor a folder
-with `<path> is neither a file nor a folder`. The upgrade then stops with
+with `<path> is neither a file nor a folder`. Each open follows no link
+and waits on nothing, so a pipe or a device put in a file's place is
+refused at once. A file with a second name is refused with `<path> has
+more than one name (a hard link): ...`, and a copied file keeps no write
+bit for others. The rewrite is written back into the checkout through the
+folders as they are opened, each seen to be the one the copy read: a
+folder or a file put in another's place since the copy stops it with
+`<path> changed since it was copied; no file was written`, and a link
+with the link's refusal. The upgrade then stops with
 nothing changed; `industry settings check` exits 78 on it, and `cargo
 xtask config-check` fails the instance. Obeya's release: `industry obeya
 create` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode 700,
