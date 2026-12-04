@@ -33,6 +33,7 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
     o.remove("api");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
     o.remove("view_lists");
+    o.remove("annexes");
     (serde_json::from_value(v).expect("a snapshot"), repos)
 }
 
@@ -85,7 +86,14 @@ fn the_command_prints_the_sample() {
         serde_json::json!([]),
         "settings with no workshop printed words"
     );
-    for field in ["skill_repos", "view_lists"] {
+    // The annexes come from the settings beside the lists: the example
+    // registers none.
+    assert_eq!(
+        printed["annexes"],
+        serde_json::json!([]),
+        "settings with no annex listed one"
+    );
+    for field in ["skill_repos", "view_lists", "annexes"] {
         printed.as_object_mut().unwrap().remove(field);
         sample.as_object_mut().unwrap().remove(field);
     }

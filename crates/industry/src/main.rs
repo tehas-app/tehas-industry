@@ -2276,6 +2276,7 @@ fn status_json<R: provision::create::Runner>(
         let installed = industry_host::installed(&skills);
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
+        view.annexes = industry_host::annexes(settings, &view.view_lists);
         json_value(&view, None)
     })
 }
@@ -2406,6 +2407,9 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     let runner =
         provision::create::OnProject::new(industry::host::cli::want_project(None, settings));
     view.view_lists = industry_host::load_view_lists(&runner, settings);
+    // Each registered annex beside its view list: the settings say where
+    // it is on and its release, the list's entry whether it answered.
+    view.annexes = industry_host::annexes(settings, &view.view_lists);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,

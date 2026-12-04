@@ -23,14 +23,15 @@ fn valid(v: &Value) {
 
 /// The sample less what the loop does not keep: the version, which the
 /// view adds, the skills repositories, which come from the host's record,
-/// and the view lists, which the command reads from the poll's file when
-/// it prints the view.
+/// and the view lists and the annexes, which the command reads from the
+/// poll's file and the settings when it prints the view.
 fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>, Vec<wire::view_list::Entry>) {
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
     let lists = serde_json::from_value(o.remove("view_lists").unwrap()).unwrap();
+    o.remove("annexes");
     (serde_json::from_value(v).expect("a snapshot"), repos, lists)
 }
 
@@ -59,12 +60,24 @@ fn the_schema_refuses_what_is_not_the_view() {
     no_lists.as_object_mut().unwrap().remove("view_lists");
     let mut closed = json(SAMPLE);
     closed["view_lists"][0]["new"] = Value::Bool(true);
+    let mut no_annexes = json(SAMPLE);
+    no_annexes.as_object_mut().unwrap().remove("annexes");
+    let mut annex_extra = json(SAMPLE);
+    annex_extra["annexes"][0]["new"] = Value::Bool(true);
+    let mut annex_lacks = json(SAMPLE);
+    annex_lacks["annexes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("reachable");
     for (what, v) in [
         ("extra", extra),
         ("one", one),
         ("lacks", lacks),
         ("no view lists", no_lists),
         ("a new entry field", closed),
+        ("no annexes", no_annexes),
+        ("a new annex field", annex_extra),
+        ("an annex without reachable", annex_lacks),
     ] {
         assert!(!check(&schema, &v).is_empty(), "{what} passed");
     }
@@ -78,7 +91,18 @@ fn the_view_of_the_sample_s_snapshot_is_the_sample() {
     let (snapshot, repos, lists) = snapshot_of_sample();
     let mut view = View::new(snapshot, repos);
     view.view_lists = lists;
-    assert_eq!(serde_json::to_value(&view).unwrap(), json(SAMPLE));
+    let mut printed = serde_json::to_value(&view).unwrap();
+    // The annexes are the command's to set, as the lists are: the view
+    // starts with none, and keeps the sample's whole when it reads them.
+    assert_eq!(printed["annexes"], serde_json::json!([]));
+    printed["annexes"] = json(SAMPLE)["annexes"].clone();
+    assert_eq!(printed, json(SAMPLE));
+    let read: View = serde_json::from_value(json(SAMPLE)).expect("the sample reads");
+    assert_eq!(
+        serde_json::to_value(&read).unwrap(),
+        json(SAMPLE),
+        "the view did not keep the sample whole"
+    );
 }
 
 /// A reader of the view, the workshop's or the millwright's, reads the
@@ -166,6 +190,42 @@ fn the_text_status_says_the_view_lists() {
     assert!(!text.contains("view lists:"), "an empty list spoke: {text}");
 }
 
+/// The text status lists each annex (#2272): the factories it is on for,
+/// its release, whether it answered and the age of its view list, one
+/// line each under one heading, read from the view as `--json` prints
+/// it. No annexes say nothing.
+#[test]
+fn the_text_status_lists_each_annex() {
+    let mut v = json(SAMPLE);
+    let at = v["at"].as_i64().expect("the sample says its turn");
+    v["annexes"] = serde_json::json!([
+        {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
+         "reachable": true, "view_list_at": at - 90, "fault": null},
+        {"name": "yard", "factories": [], "release": null,
+         "reachable": false, "view_list_at": null, "fault": "timeout"},
+        {"name": "shop", "factories": ["acme-web"], "release": "v2.0.0",
+         "reachable": true, "view_list_at": at - 30, "fault": "status 500"},
+        {"name": "dock", "factories": ["acme-api"], "release": null,
+         "reachable": null, "view_list_at": null, "fault": null}
+    ]);
+    let view: View = serde_json::from_value(v).expect("the view reads");
+    let text = industry_loop::status::render(&view, at, None);
+    for line in [
+        "annexes:",
+        "  obeya: on for acme-web, acme-api; release v1.1.0; reachable; view list 1m old",
+        "  yard: on for no factory; no release run here; not reachable: timeout; no view list read",
+        "  shop: on for acme-web; release v2.0.0; reachable, its last ask status 500; view list 30s old",
+        "  dock: on for acme-api; no release run here; reachable not known; no view list read",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} not in:\n{text}");
+    }
+    let mut v = json(SAMPLE);
+    v["annexes"] = serde_json::json!([]);
+    let view: View = serde_json::from_value(v).expect("the view reads");
+    let text = industry_loop::status::render(&view, at, None);
+    assert!(!text.contains("annexes:"), "no annexes spoke: {text}");
+}
+
 /// The records sample read from its bytes as the loop left them: the
 /// snapshot the loop keeps types itself from the bytes up, the usage
 /// block is the records' own and not the snapshot's way, and every kept
@@ -176,7 +236,7 @@ fn the_records_bytes_read_up_to_a_snapshot() {
         serde_json::from_slice(RECORDS.as_bytes()).expect("the records bytes read as a snapshot");
     let mut kept = json(RECORDS);
     let o = kept.as_object_mut().unwrap();
-    for outside in ["api", "skill_repos", "view_lists", "usage"] {
+    for outside in ["api", "skill_repos", "view_lists", "annexes", "usage"] {
         assert!(o.remove(outside).is_some(), "the records carry {outside}");
     }
     assert_eq!(serde_json::to_value(&snapshot).unwrap(), kept);

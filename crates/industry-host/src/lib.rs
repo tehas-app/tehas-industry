@@ -123,3 +123,45 @@ pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view
         Err(_) => vec![wire::view_list::unreadable()],
     }
 }
+
+/// Each registered annex as `industry status` lists it (#2272, epic
+/// #2155 item 9): the factories it is on for and the release industry
+/// runs of it, from the settings, and whether it answered and when its
+/// view list last read, from `lists`, the entries [`load_view_lists`]
+/// read. An annex the lists hold no entry for says not known. No
+/// settings list no annexes. Pure: the reads are the caller's.
+pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wire::Annex> {
+    let Some(s) = s else {
+        return Vec::new();
+    };
+    settings::view::annex::KNOWN
+        .iter()
+        .filter_map(|name| Some((*name, settings::view::annex::registered(s, name)?)))
+        .map(|(name, annex)| {
+            let entry = lists.iter().find(|e| e.part == name);
+            wire::Annex {
+                name: name.to_owned(),
+                factories: on_for(s, name),
+                release: annex.release.as_ref().map(|r| r.tag.clone()),
+                reachable: entry.and_then(wire::view_list::reached),
+                view_list_at: entry.and_then(|e| e.at),
+                fault: entry.and_then(|e| e.fault.clone()),
+            }
+        })
+        .collect()
+}
+
+/// The factories annex `name` is on for, by name in the settings' order:
+/// each one whose listed annexes, its own `[workshop] annexes` else
+/// industry's, hold it.
+fn on_for(s: &Settings, name: &str) -> Vec<String> {
+    s.factories
+        .keys()
+        .filter(|f| {
+            settings::view::annex::listed(s, f)
+                .iter()
+                .any(|a| a == name)
+        })
+        .cloned()
+        .collect()
+}
