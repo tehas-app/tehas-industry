@@ -44,7 +44,7 @@ impl World {
 }
 
 /// 2.0's verb is no command since 2.1: `industry obeya create` and
-/// `industry obeya` fall to the usage, as any unknown command does, and
+/// `industry obeya` end in the usage, as any unknown command does, and
 /// run nothing: not even the settings are read.
 #[test]
 fn the_2_0_obeya_verb_is_an_unknown_command_and_runs_nothing() {
