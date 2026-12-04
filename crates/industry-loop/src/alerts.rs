@@ -19,7 +19,6 @@ use std::io;
 use decision::Seconds;
 use factory_api::{HostMessageLevel, HostMessageSet, Status, host_message_link_ok};
 use futures_util::future::join_all;
-use queue::ticket::PAUSE;
 use serde::{Deserialize, Serialize};
 pub use wire::alerts::{Alert, Kind};
 
@@ -100,11 +99,12 @@ impl Links<'_> {
 /// Why a factory takes no new work, as it says it, and how to end it. None
 /// when it takes work.
 ///
-/// Paused is either pause switch. Drained is a limit of 0 cycles that lasts
-/// until cleared, which is what `tehas drain` sets. A limit in a state
-/// industry does not know may hold it, and the loop sends it none, so it
-/// counts too. A limit that expires is industry's own, set every turn, and
-/// holding a factory for priority or a budget is not a pause.
+/// Paused is the host's pause flag: tehas 2.0 pauses on it alone. Drained is
+/// a limit of 0 cycles that lasts until cleared, which is what `tehas drain`
+/// sets. A limit in a state industry does not know may hold it, and the loop
+/// sends it none, so it counts too. A limit that expires is industry's own,
+/// set every turn, and holding a factory for priority or a budget is not a
+/// pause.
 fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
     // The factory's own words for its hold, when they are about this.
     let said = |why: &str| {
@@ -114,21 +114,10 @@ fn stopped(status: &Status, name: &str) -> Option<(String, String)> {
             .filter(|h| h.why == why)
             .map(|h| h.text.clone())
     };
-    let p = status.paused;
-    if p.local || p.label {
-        // Each switch says its own way out: tehas resume lifts the host flag,
-        // and the label holds until a person takes it off on GitHub.
-        let reason = said("pause").unwrap_or_else(|| match (p.local, p.label) {
-            (true, false) => "paused by tehas pause on the factory".to_owned(),
-            (false, true) => format!("paused by the {PAUSE} label"),
-            _ => format!("paused by tehas pause and by the {PAUSE} label"),
-        });
-        let end = match (p.local, p.label) {
-            (true, false) => "tehas resume on the factory".to_owned(),
-            (false, true) => format!("take {PAUSE} off on GitHub"),
-            _ => format!("tehas resume on the factory, and take {PAUSE} off on GitHub"),
-        };
-        return Some((reason, end));
+    if status.paused.local {
+        let reason =
+            said("pause").unwrap_or_else(|| "paused by tehas pause on the factory".to_owned());
+        return Some((reason, "tehas resume on the factory".to_owned()));
     }
     if !crate::control::limit_known(&status.limit) {
         return Some((

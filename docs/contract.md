@@ -932,6 +932,25 @@ The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
 tehas-obeya 0.6.x, get security fixes only for 30 days after the finals
 of the 2.0 trio. Then their support ends (OD 28).
 
+### The pause is the host flag alone
+
+Industry 2.0 manages tehas from the signed v2.0.0-rc.1 (#2149). The
+prereleases below it paused on the `tehas:pause` label of a control
+issue and required the `TEHAS_CONTROL_ISSUE` setting; from rc.1 the
+label stops nothing and the setting is accepted and ignored, and
+industry writes neither. The alert, `Status::is_paused` and the manual
+name the host flag alone, and a new factory's `instance.env` no longer
+holds the setting. For an existing factory the update's carry reads the
+`TEHAS_CONTROL_ISSUE` line once, so rc.1's adopter action stands: before
+updating, take `tehas:ready` and `tehas:plan` off the old control issue,
+see that no answered retry waits on it and leave it open until the update
+has read it, and run `tehas pause` first if it holds `tehas:pause`. Keep
+the `TEHAS_CONTROL_ISSUE` line until an update has finished without error
+(`state/pause-carried` exists), then take it out and close the issue.
+After updating, check `tehas status` for a carried pause and run
+`tehas resume` when the host should work; a leftover `tehas:pause` label
+does nothing.
+
 ### The Protolab is gone
 
 tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
@@ -1108,7 +1127,7 @@ Not on the list, and gone with it:
   `tehas:all-hands`, and it no longer requires the label in tehas's
   `labels.tsv`. tehas's All hands step dropped it from `labels.tsv`, so
   `label::DROPPED_UPSTREAM` no longer names it. tehas does not delete the
-  label from repositories; a label left on a control issue does nothing.
+  label from repositories.
 
 ### The state check is gone
 
@@ -2850,6 +2869,7 @@ means and who reads it, and win where the two differ.
 | 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes |
 | 2026-12-02 | #2202 | `industry usage reconcile --from <time> --tokens <n>` is added to the surface; it exits 64, 75, 78 or 1 as the manual says. `live.json` and the health name the gateway's gaps not yet reconciled (`gaps`, `stopped` for one a stop left open), and the loop holds the month's budgets while one is open or unreconciled, or while `gaps.jsonl` does not read (#2170) | no |
 | 2026-12-02 | #2233 | `industry usage reconcile --from <time>` also reconciles a gap the loop holds in its own state that `gaps.jsonl` lacks: it writes that gap, closed and stopped, with its reconcile; with `gaps.jsonl` missing it exits 1, and while `live.json` says the records fail or is stale it exits 75 for the loop's latch. `live.json`'s `records` gains `started` and `unsaved`, and the loop holds the budgets from a failure or a stale `live.json` it saw until `gaps.jsonl` holds a gap for that time, the same gateway has written every gap line, or a person reconciles it. A `gaps.jsonl` missing after a gateway that names its start holds the budgets | no |
+| 2026-12-02 | #2161 | The pause is the host flag alone (the re-vendor to the signed v2.0.0-rc.1, #2149): `Status::is_paused` and the pause alert read the host flag alone, the retired control issue and `TEHAS_CONTROL_ISSUE` hold no switch, the managed floor and new factories move to rc.1, and the adopter steps name the carry once | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
