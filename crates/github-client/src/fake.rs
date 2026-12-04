@@ -29,6 +29,8 @@ pub const USER_TOKEN: &str = "gho_fakeuser";
 pub const LOGIN: &str = "signed-in-person";
 /// The user token of another account, `Someone-Else`.
 pub const OTHER_USER_TOKEN: &str = "fake-other-user";
+/// The user token of an App's account of the person's login.
+pub const BOT_USER_TOKEN: &str = "fake-bot-user";
 /// The device code the fake's device flow starts with: a poll with it is
 /// granted.
 pub const DEVICE_CODE: &str = "fake-device-code";
@@ -750,7 +752,8 @@ fn respond(
             // The device code says what the person did: `pending` not yet,
             // `slow` not yet and too often, `expired` too late, `denied`
             // no, `forever` yes on an App whose user tokens never expire,
-            // `other` yes as another account; [`DEVICE_CODE`] yes.
+            // `other` yes as another account, `bot` yes as an App's account of
+            // the same name; [`DEVICE_CODE`] yes.
             Some(DEVICE_GRANT) if *client != json!("client-id") || !secret.is_null() => {
                 reply(200, json!({"error": "incorrect_client_credentials"}))
             }
@@ -764,6 +767,7 @@ fn respond(
                     json!({"access_token": USER_TOKEN, "token_type": "bearer", "scope": ""}),
                 ),
                 Some("other") => expiring(OTHER_USER_TOKEN, "fake-refresh-other"),
+                Some("bot") => expiring(BOT_USER_TOKEN, "fake-refresh-bot"),
                 Some(DEVICE_CODE) => expiring(USER_TOKEN, "fake-refresh-1"),
                 _ => reply(200, json!({"error": "incorrect_device_code"})),
             },
@@ -797,7 +801,13 @@ fn respond(
     }
     if method == Method::GET && path == "/user" {
         if auth == format!("Bearer {OTHER_USER_TOKEN}") {
-            return reply(200, json!({"login": "Someone-Else", "id": 4343, "type": "User"}));
+            return reply(
+                200,
+                json!({"login": "Someone-Else", "id": 4343, "type": "User"}),
+            );
+        }
+        if auth == format!("Bearer {BOT_USER_TOKEN}") {
+            return reply(200, json!({"login": LOGIN, "id": 4444, "type": "Bot"}));
         }
         if !as_user(auth) {
             return reply(401, json!({"message": "Bad credentials"}));

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use tehas_ports::{
     Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Outcome, Passing, Sent, Site, TicketWrites, Tickets,
+    Outcome, Passing, PortName, Sent, Site, TicketWrites, Tickets,
 };
 
 use super::replay::Hook;
@@ -31,6 +31,13 @@ impl Pass {
     /// The caller the meter counts this pass's requests under.
     pub(crate) fn caller(&self) -> Caller {
         self.caller
+    }
+
+    /// The adapter's own handle for `by`, bound to the pass's deadline:
+    /// for what no port of tehas's asks, a person's user tokens.
+    pub(crate) fn handle(&self, by: &Actor) -> Got<super::site::Handle> {
+        self.site
+            .port(by, self.caller, PortName::Identity, false, self.deadline)
     }
 
     pub(crate) fn identity(&self, by: &Actor) -> Got<Box<dyn Identity + Send>> {

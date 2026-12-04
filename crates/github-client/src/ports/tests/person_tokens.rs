@@ -7,8 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use testing::TestDir;
 use tehas_ports::{At, Login, Outcome, Refusal, Secret, Token, Unread};
+use testing::TestDir;
 
 use crate::fake;
 
@@ -188,7 +188,10 @@ async fn a_granted_poll_gives_the_access_token_and_keeps_the_refresh_token_seale
     let dir_mode = std::fs::metadata(&*dir).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700);
     let sealed = bytes_under(&dir);
-    assert!(!holds(&sealed, "fake-refresh-1"), "the refresh token in clear");
+    assert!(
+        !holds(&sealed, "fake-refresh-1"),
+        "the refresh token in clear"
+    );
     assert!(!holds(&sealed, fake::USER_TOKEN), "the access token kept");
 
     let kept = Kept::open(&dir, &Secret::new(KEY)).unwrap();
@@ -210,10 +213,10 @@ async fn a_grant_of_another_account_than_the_login_is_not_them() {
         .await
         .unwrap();
     assert_eq!(said(&got), "not them");
-    let got = t
-        .poll(&login(fake::LOGIN), &code("other"))
-        .await
-        .unwrap();
+    let got = t.poll(&login(fake::LOGIN), &code("other")).await.unwrap();
+    assert_eq!(said(&got), "not them");
+    // An App's account of the same name is no person.
+    let got = t.poll(&login(fake::LOGIN), &code("bot")).await.unwrap();
     assert_eq!(said(&got), "not them");
     assert!(bytes_under(&dir).is_empty(), "nothing kept");
 
@@ -231,7 +234,10 @@ async fn a_token_that_never_expires_is_refused() {
     let fake = fake::start(fake::Script::default());
     let dir = TestDir::new("person-tokens");
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
-    let got = t.poll(&login(fake::LOGIN), &code("forever")).await.map(|p| said(&p));
+    let got = t
+        .poll(&login(fake::LOGIN), &code("forever"))
+        .await
+        .map(|p| said(&p));
     assert_eq!(
         got,
         Err(TokenFault::GitHub(Outcome::Refused(Refusal::Unsupported)))
@@ -316,8 +322,11 @@ async fn a_kept_refresh_token_past_its_time_is_not_sent() {
     let t = tokens_of(&fake, client(&fake, "client-id", "client-secret"), &dir);
     let me = login(fake::LOGIN);
     let kept = Kept::open(&dir, &Secret::new(KEY)).unwrap();
-    kept.keep(&me, &Token::new(Secret::new("fake-refresh-1"), At::new(net::now() - 1)))
-        .unwrap();
+    kept.keep(
+        &me,
+        &Token::new(Secret::new("fake-refresh-1"), At::new(net::now() - 1)),
+    )
+    .unwrap();
     let got = fresh_secret(t.fresh(&me).await);
     assert_eq!(got, Err("ask again".into()));
     assert_eq!(sent(&fake), 0);
@@ -389,8 +398,11 @@ fn a_sealed_token_opens_only_with_its_key_and_under_its_login() {
     assert!(kept.take(&me).is_err());
 
     // A login is one file whatever its case.
-    kept.keep(&login("MixedCase"), &Token::new(Secret::new("refresh-b"), year))
-        .unwrap();
+    kept.keep(
+        &login("MixedCase"),
+        &Token::new(Secret::new("refresh-b"), year),
+    )
+    .unwrap();
     let back = kept.take(&login("mixedcase")).unwrap().unwrap();
     assert_eq!(back.secret.expose(), "refresh-b");
     assert!(dir.join("mixedcase").exists());
@@ -403,7 +415,13 @@ fn a_sealed_token_opens_only_with_its_key_and_under_its_login() {
 #[test]
 fn a_key_that_is_not_32_bytes_of_hex_is_refused() {
     let dir = TestDir::new("person-tokens");
-    for key in ["", "00", &KEY[..62], &format!("{KEY}00"), &KEY.replace('0', "g")] {
+    for key in [
+        "",
+        "00",
+        &KEY[..62],
+        &format!("{KEY}00"),
+        &KEY.replace('0', "g"),
+    ] {
         assert!(Kept::open(&dir, &Secret::new(key)).is_err(), "{key}");
     }
 }
@@ -458,7 +476,9 @@ async fn a_recording_of_the_flow_holds_no_credential() {
     let t = PersonTokens::over(site, client(&fake, "client-id", "client-secret"), kept);
     let me = login(fake::LOGIN);
     t.start().await.expect("started");
-    t.poll(&me, &code(fake::DEVICE_CODE)).await.expect("granted");
+    t.poll(&me, &code(fake::DEVICE_CODE))
+        .await
+        .expect("granted");
     fresh_secret(t.fresh(&me).await).expect("fresh");
     let recording = recorder.recording("the fake's device flow");
     let text = serde_json::to_string_pretty(&recording).unwrap();
