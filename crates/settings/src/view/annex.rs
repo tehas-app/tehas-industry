@@ -10,10 +10,10 @@
 //! What lives here is the knowledge, not the settings: an entry is
 //! `[annex.<name>]`, its plant's own table is `[annex.<name>.plant]`, and
 //! Obeya's view of them is [`obeya`](super::obeya); the container's recipe
-//! is service-containers' own; both read their names from here. Routes
-//! (`/obeya/...`) and the `tehas-obeya` project name are not annex names
-//! in the sense of this module: they move when the epic's items 5 and 10
-//! land. The registry is this file's list: [KNOWN] names what industry
+//! is service-containers' own; both read their names from here. Obeya's
+//! routes are under `/annex/obeya/` since #2263, the prefix built from
+//! [NAME] at the door; the `tehas-obeya` project name is not an annex name
+//! in the sense of this module. The registry is this file's list: [KNOWN] names what industry
 //! knows, [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
 //! and [name_refused] is the word on a name. 2.0's names for Obeya's
 //! settings are read no more since 2.1 (#2263): [retired] says what to
@@ -204,15 +204,11 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
     out
 }
 
-/// The variable in industry's secrets that holds the key Obeya sends the
-/// workshop with each request. One key per annex (the epic's item 4 gives
-/// every annex such a variable); this is Obeya's. It reaches the root as
-/// `settings::OBEYA_KEY`, its 2.0 path.
-pub(crate) const OBEYA_KEY: &str = "INDUSTRY_OBEYA_KEY";
-
-/// The header an annex's request names itself with at the workshop's
-/// edge, next to its key.
-pub const OBEYA_HEADER: &str = "x-industry-obeya";
+/// The header an annex's request carries its key in at the workshop's
+/// door, beside [ANNEX_HEADER], and the workshop's own asks of the annex
+/// carry the same key in (#2263, both directions): one header for every
+/// annex, named for none.
+pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 
 /// The header an annex's request names itself with at the workshop's
 /// door (epic #2155 item 4, #2261): which annex is calling. Its key,
@@ -221,8 +217,8 @@ pub const OBEYA_HEADER: &str = "x-industry-obeya";
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
 /// The variable in industry's secrets holding the key of the annex named
-/// [NAME]: what [key_env] gives for it. `INDUSTRY_OBEYA_KEY` stays the
-/// 2.0 path (its const above) until the epic's contraction.
+/// [NAME]: what [key_env] gives for it. It is the one variable of Obeya's
+/// key, read by the workshop and written for the plant (#2263).
 pub const ANNEX_OBEYA_KEY: &str = "INDUSTRY_ANNEX_OBEYA_KEY";
 
 /// The variable in industry's secrets holding annex `name`'s key: the
@@ -238,8 +234,8 @@ pub fn key_env(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANNEX_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, OBEYA_HEADER, key_env, name_refused, retired,
-        section,
+        ANNEX_HEADER, ANNEX_KEY_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, key_env, name_refused,
+        retired, section,
     };
 
     #[test]
@@ -253,6 +249,9 @@ mod tests {
         // The header is the same dress over the fixed word, pinned the
         // way the section test pins the others.
         assert_eq!(ANNEX_HEADER, format!("x-industry-{}", "annex"));
+        // The key's header is the name header's, with `-key`: named for
+        // no annex, so every annex's key rides in it (#2263).
+        assert_eq!(ANNEX_KEY_HEADER, format!("{ANNEX_HEADER}-key"));
     }
 
     #[test]
@@ -265,7 +264,6 @@ mod tests {
             section(NAME, Some("release")),
             format!("[annex.{}.release]", NAME)
         );
-        assert_eq!(OBEYA_HEADER, format!("x-industry-{}", NAME));
     }
 
     #[test]

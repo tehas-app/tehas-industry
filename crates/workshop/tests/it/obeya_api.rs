@@ -1,7 +1,7 @@
 //! Obeya's sign-in and its first routes on the landing site (tehas-obeya's
 //! spec `2026-11-18-obeya.md`, "Sign-in" and "What Obeya asks industry"):
-//! `/auth/frame` for Obeya's origin, and `/obeya/take`, `/obeya/serves`,
-//! `/obeya/who` and `/obeya/signout`, gated like the wizard's routes.
+//! `/auth/frame` for Obeya's origin, and `/annex/obeya/take`, `/annex/obeya/serves`,
+//! `/annex/obeya/who` and `/annex/obeya/signout`, gated like the wizard's routes.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -161,7 +161,7 @@ impl Rig {
                 path,
                 &[
                     ("x-industry-annex", "obeya"),
-                    ("x-industry-obeya", OBEYA_KEY),
+                    ("x-industry-annex-key", OBEYA_KEY),
                     ("x-industry-session", session),
                 ],
                 (method == "POST").then(|| json!({})),
@@ -190,10 +190,10 @@ impl Rig {
         let (status, body) = self
             .send(
                 "POST",
-                "/obeya/take",
+                "/annex/obeya/take",
                 &[
                     ("x-industry-annex", "obeya"),
-                    ("x-industry-obeya", OBEYA_KEY),
+                    ("x-industry-annex-key", OBEYA_KEY),
                 ],
                 Some(json!({"code": code, "verifier": VERIFIER})),
             )
@@ -271,8 +271,8 @@ async fn a_code_is_taken_only_by_the_program_it_was_made_for() {
     let (status, _) = r
         .send(
             "POST",
-            "/obeya/take",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            "/annex/obeya/take",
+            &[("x-industry-annex-key", OBEYA_KEY)],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
@@ -282,8 +282,8 @@ async fn a_code_is_taken_only_by_the_program_it_was_made_for() {
     let (status, _) = r
         .send(
             "POST",
-            "/obeya/take",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            "/annex/obeya/take",
+            &[("x-industry-annex-key", OBEYA_KEY)],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
@@ -293,8 +293,8 @@ async fn a_code_is_taken_only_by_the_program_it_was_made_for() {
     let (status, _) = r
         .send(
             "POST",
-            "/obeya/take",
-            &[("x-industry-obeya", OBEYA_KEY)],
+            "/annex/obeya/take",
+            &[("x-industry-annex-key", OBEYA_KEY)],
             Some(json!({"code": code, "verifier": "A".repeat(43)})),
         )
         .await;
@@ -317,7 +317,7 @@ async fn a_wizard_session_is_no_obeya_session() {
         .auth
         .frame_take(Seat::Wizard, &code, VERIFIER, now())
         .unwrap();
-    let (status, _) = r.obeya("GET", "/obeya/who", &wizard).await;
+    let (status, _) = r.obeya("GET", "/annex/obeya/who", &wizard).await;
     assert_eq!(status, 401);
     let obeya = r.session().await;
     let (status, body) = r
@@ -338,21 +338,21 @@ async fn a_wizard_session_is_no_obeya_session() {
 async fn obeya_routes_without_its_key_are_401() {
     let r = rig().await;
     let session = r.session().await;
-    let (status, v) = r.obeya("GET", "/obeya/who", &session).await;
+    let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
     assert_eq!((status, v), (200, json!({"login": "jules"})));
     let wrong = [
         vec![("x-industry-session", session.as_str())],
         vec![
-            ("x-industry-obeya", "nope"),
+            ("x-industry-annex-key", "nope"),
             ("x-industry-session", session.as_str()),
         ],
         vec![
-            ("x-industry-obeya", ""),
+            ("x-industry-annex-key", ""),
             ("x-industry-session", session.as_str()),
         ],
         // The wizard's key opens only the wizard's routes.
         vec![
-            ("x-industry-obeya", WIZARD_KEY),
+            ("x-industry-annex-key", WIZARD_KEY),
             ("x-industry-session", session.as_str()),
         ],
         vec![
@@ -360,18 +360,18 @@ async fn obeya_routes_without_its_key_are_401() {
             ("x-industry-session", session.as_str()),
         ],
         vec![
-            ("x-industry-obeya", "nope"),
+            ("x-industry-annex-key", "nope"),
             ("x-industry-session", session.as_str()),
             ("cookie", r.cookie.as_str()),
         ],
     ];
     for headers in &wrong {
         for (method, path) in [
-            ("GET", "/obeya/who"),
-            ("POST", "/obeya/take"),
-            ("GET", "/obeya/serves"),
-            ("POST", "/obeya/signout"),
-            ("GET", "/obeya/other"),
+            ("GET", "/annex/obeya/who"),
+            ("POST", "/annex/obeya/take"),
+            ("GET", "/annex/obeya/serves"),
+            ("POST", "/annex/obeya/signout"),
+            ("GET", "/annex/obeya/other"),
         ] {
             let (status, body) = r.send(method, path, headers, Some(json!({}))).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}: {body}");
@@ -383,27 +383,30 @@ async fn obeya_routes_without_its_key_are_401() {
     for headers in [
         vec![
             ("x-industry-annex", "obeya"),
-            ("x-industry-obeya", OBEYA_KEY),
+            ("x-industry-annex-key", OBEYA_KEY),
         ],
         vec![
             ("x-industry-annex", "obeya"),
-            ("x-industry-obeya", OBEYA_KEY),
+            ("x-industry-annex-key", OBEYA_KEY),
             ("x-industry-session", "nope"),
         ],
         vec![
             ("x-industry-annex", "obeya"),
-            ("x-industry-obeya", OBEYA_KEY),
+            ("x-industry-annex-key", OBEYA_KEY),
             ("cookie", r.cookie.as_str()),
         ],
     ] {
-        for (method, path) in [("GET", "/obeya/who"), ("POST", "/obeya/signout")] {
+        for (method, path) in [
+            ("GET", "/annex/obeya/who"),
+            ("POST", "/annex/obeya/signout"),
+        ] {
             let (status, body) = r.send(method, path, &headers, None).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}");
             assert!(body.contains("sign in first"), "{body}");
         }
     }
     // An unknown route past the key and the session is not found.
-    let (status, _) = r.obeya("GET", "/obeya/other", &session).await;
+    let (status, _) = r.obeya("GET", "/annex/obeya/other", &session).await;
     assert_eq!(status, 404);
 }
 
@@ -413,10 +416,10 @@ async fn obeya_serves_the_factories_it_is_on_for() {
     let (status, body) = r
         .send(
             "GET",
-            "/obeya/serves",
+            "/annex/obeya/serves",
             &[
                 ("x-industry-annex", "obeya"),
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex-key", OBEYA_KEY),
             ],
             None,
         )
@@ -431,7 +434,11 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
     let r = rig().await;
     let session = r.session().await;
     let (status, v) = r
-        .obeya("GET", &format!("/obeya/who?factory={FACTORY}"), &session)
+        .obeya(
+            "GET",
+            &format!("/annex/obeya/who?factory={FACTORY}"),
+            &session,
+        )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["login"], "jules");
@@ -441,7 +448,7 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
     assert!(v.get("can_file").is_some(), "{v}");
 
     let (status, v) = r
-        .obeya("GET", &format!("/obeya/who?factory={OFF}"), &session)
+        .obeya("GET", &format!("/annex/obeya/who?factory={OFF}"), &session)
         .await;
     assert_eq!(status, 404, "{v}");
     assert_eq!(v["error"], "Obeya is not on for that factory");
@@ -452,7 +459,11 @@ async fn who_says_when_tehas_takes_no_work_from_the_person() {
     let r = rig_with(true, true, &["teammate"]).await;
     let session = r.session().await;
     let (status, v) = r
-        .obeya("GET", &format!("/obeya/who?factory={FACTORY}"), &session)
+        .obeya(
+            "GET",
+            &format!("/annex/obeya/who?factory={FACTORY}"),
+            &session,
+        )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["allowed"], false);
@@ -463,13 +474,13 @@ async fn signout_ends_that_session_alone() {
     let r = rig().await;
     let one = r.session().await;
     let two = r.session().await;
-    let (status, v) = r.obeya("POST", "/obeya/signout", &one).await;
+    let (status, v) = r.obeya("POST", "/annex/obeya/signout", &one).await;
     assert_eq!((status, v), (200, json!({"signed_out": true})));
-    let (status, _) = r.obeya("GET", "/obeya/who", &one).await;
+    let (status, _) = r.obeya("GET", "/annex/obeya/who", &one).await;
     assert_eq!(status, 401);
-    let (status, _) = r.obeya("POST", "/obeya/signout", &one).await;
+    let (status, _) = r.obeya("POST", "/annex/obeya/signout", &one).await;
     assert_eq!(status, 401);
-    let (status, _) = r.obeya("GET", "/obeya/who", &two).await;
+    let (status, _) = r.obeya("GET", "/annex/obeya/who", &two).await;
     assert_eq!(status, 200);
 }
 
@@ -489,7 +500,7 @@ async fn a_landing_sign_out_ends_obeyas_sessions() {
         )
         .await;
     assert_eq!(status, 303);
-    let (status, _) = r.obeya("GET", "/obeya/who", &session).await;
+    let (status, _) = r.obeya("GET", "/annex/obeya/who", &session).await;
     assert_eq!(status, 401);
 }
 
@@ -501,9 +512,9 @@ async fn obeyas_routes_are_only_on_the_landing_site() {
         .send_to(
             "chat.example.org",
             "GET",
-            "/obeya/who",
+            "/annex/obeya/who",
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -527,13 +538,13 @@ async fn without_obeya_there_is_no_obeya_sign_in_and_no_obeya_route() {
     assert_eq!(status, 400, "{body}");
     assert!(!body.contains("postMessage"));
     for (method, path) in [
-        ("POST", "/obeya/take"),
-        ("GET", "/obeya/serves"),
-        ("GET", "/obeya/who"),
-        ("POST", "/obeya/signout"),
+        ("POST", "/annex/obeya/take"),
+        ("GET", "/annex/obeya/serves"),
+        ("GET", "/annex/obeya/who"),
+        ("POST", "/annex/obeya/signout"),
     ] {
         let (status, _) = r
-            .send(method, path, &[("x-industry-obeya", OBEYA_KEY)], None)
+            .send(method, path, &[("x-industry-annex-key", OBEYA_KEY)], None)
             .await;
         assert_eq!(status, 401, "{method} {path}");
     }
@@ -553,7 +564,7 @@ async fn obeya_signs_in_without_the_wizard() {
     assert_eq!(status, 400, "{body}");
     assert!(!body.contains("postMessage"));
     let session = r.session().await;
-    let (status, v) = r.obeya("GET", "/obeya/who", &session).await;
+    let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
     assert_eq!((status, v), (200, json!({"login": "jules"})));
     // The wizard's routes stay shut, to Obeya's key and session too.
     let (status, _) = r
@@ -582,10 +593,10 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
     let (status, _) = r
         .send(
             "GET",
-            "/obeya/serves",
+            "/annex/obeya/serves",
             &[
                 ("x-industry-annex", "obeya"),
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex-key", OBEYA_KEY),
             ],
             None,
         )
@@ -593,15 +604,18 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
     assert_eq!(status, 200, "the annex names itself and carries its key");
     let mut bodies = Vec::new();
     for headers in [
-        vec![("x-industry-obeya", OBEYA_KEY)],
+        vec![("x-industry-annex-key", OBEYA_KEY)],
         vec![("x-industry-annex", "obeya")],
         vec![
             ("x-industry-annex", "yokoten"),
-            ("x-industry-obeya", OBEYA_KEY),
+            ("x-industry-annex-key", OBEYA_KEY),
         ],
-        vec![("x-industry-annex", "obeya"), ("x-industry-obeya", "wrong")],
+        vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", "wrong"),
+        ],
     ] {
-        let (status, body) = r.send("GET", "/obeya/serves", &headers, None).await;
+        let (status, body) = r.send("GET", "/annex/obeya/serves", &headers, None).await;
         assert_eq!(status, 401, "{headers:?}: {body}");
         assert!(
             body.contains("Obeya's key is missing or wrong"),
@@ -613,6 +627,97 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
         bodies.windows(2).all(|w| w[0] == w[1]),
         "the four answers differ: {bodies:?}"
     );
+}
+
+/// The 28 routes industry 2.0 served Obeya at, each with a path that
+/// fills its placeholders: `<factory>` is the factory Obeya is on for.
+const ROUTES_OF_2_0: [(&str, &str); 28] = [
+    ("GET", "/obeya/f/acme-web/activity"),
+    ("GET", "/obeya/f/acme-web/events"),
+    ("GET", "/obeya/f/acme-web/queue"),
+    ("GET", "/obeya/f/acme-web/releases"),
+    ("GET", "/obeya/f/acme-web/report"),
+    ("GET", "/obeya/f/acme-web/skills"),
+    ("GET", "/obeya/f/acme-web/ticket/1"),
+    ("GET", "/obeya/f/acme-web/ticket/1/debug"),
+    ("GET", "/obeya/f/acme-web/ticket/1/entry/1"),
+    ("GET", "/obeya/f/acme-web/ticket/1/session"),
+    ("GET", "/obeya/f/acme-web/tickets"),
+    ("GET", "/obeya/serves"),
+    ("GET", "/obeya/who"),
+    ("POST", "/obeya/f/acme-web/file"),
+    ("POST", "/obeya/f/acme-web/queue"),
+    ("POST", "/obeya/f/acme-web/releases/apply"),
+    ("POST", "/obeya/f/acme-web/releases/move"),
+    ("POST", "/obeya/f/acme-web/releases/plan"),
+    ("POST", "/obeya/f/acme-web/releases/prepare"),
+    ("POST", "/obeya/f/acme-web/releases/release"),
+    ("POST", "/obeya/f/acme-web/report"),
+    ("POST", "/obeya/f/acme-web/ticket/1/act"),
+    ("POST", "/obeya/f/acme-web/ticket/1/change"),
+    ("POST", "/obeya/f/acme-web/ticket/1/comment"),
+    ("POST", "/obeya/f/acme-web/ticket/1/text"),
+    ("POST", "/obeya/f/acme-web/ticket/1/withdraw"),
+    ("POST", "/obeya/signout"),
+    ("POST", "/obeya/take"),
+];
+
+#[tokio::test]
+async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
+    // #2263 part 2: Obeya's routes are served under /annex/obeya/ and
+    // nowhere else, with no alias period. Each of 2.0's 28 paths, asked
+    // as Obeya asked it with everything right (its name, its key in both
+    // the 2.0 header and the annex key header, a live frame session) and
+    // a landing session on top, is a path the workshop does not serve.
+    let r = rig().await;
+    let session = r.session().await;
+    let right = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    for (method, path) in ROUTES_OF_2_0 {
+        let mut headers = right.to_vec();
+        headers.push(("cookie", r.cookie.as_str()));
+        let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
+        assert_eq!(status, 404, "{method} {path}: {body}");
+        // Without the landing session it is the sign-in, as for any path
+        // the workshop does not serve: never an answer of Obeya's.
+        let (status, body) = r.send(method, path, &right, Some(json!({}))).await;
+        assert!(
+            serde_json::from_str::<Value>(&body).is_err() || status == 404,
+            "{method} {path}: {status} {body}"
+        );
+    }
+    // The same routes answer under the annex's prefix: the right pair
+    // passes the door there.
+    let (status, body) = r.send("GET", "/annex/obeya/serves", &right, None).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
+    assert_eq!((status, v), (200, json!({"login": "jules"})));
+}
+
+#[tokio::test]
+async fn the_2_0_key_header_with_the_right_key_is_refused() {
+    // #2263 part 2: the key rides in x-industry-annex-key alone. The
+    // right key in 2.0's x-industry-obeya, with the right name, is the
+    // door's one refusal, as a missing key is.
+    let r = rig().await;
+    let (status, body) = r
+        .send(
+            "GET",
+            "/annex/obeya/serves",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-obeya", OBEYA_KEY),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("Obeya's key is missing or wrong"), "{body}");
+    assert!(!body.contains("acme-web"), "{body}");
 }
 
 #[test]

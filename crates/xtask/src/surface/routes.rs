@@ -1,7 +1,7 @@
 //! The routes a server's handler answers, read from its match arms and its
 //! conditions. Three shapes are read, as the servers write them:
 //!
-//! - a tuple of a method and a path: `(&Method::GET, "/obeya/who")`, or with
+//! - a tuple of a method and a path: `(&Method::GET, "/annex/obeya/who")`, or with
 //!   the path's segments, `(&Method::POST, ["ticket", n, "act"])`, in a
 //!   match arm or an `if let`;
 //! - a slice of segments with a guard naming the method, `["f", project] if

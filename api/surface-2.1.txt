@@ -745,7 +745,7 @@ gateway-status 413
 gateway-status 502
 gateway-status 503
 header x-industry-annex
-header x-industry-obeya
+header x-industry-annex-key
 header x-industry-session
 header x-industry-wizard
 label tehas:millwright-escalated
@@ -1164,43 +1164,43 @@ obeya-sentence This factory plans no releases.
 obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
 release-tracker title vX.Y.Z
+route GET /annex/obeya/f/<factory>/activity
+route GET /annex/obeya/f/<factory>/events
+route GET /annex/obeya/f/<factory>/queue
+route GET /annex/obeya/f/<factory>/releases
+route GET /annex/obeya/f/<factory>/report
+route GET /annex/obeya/f/<factory>/skills
+route GET /annex/obeya/f/<factory>/ticket/<n>
+route GET /annex/obeya/f/<factory>/ticket/<n>/debug
+route GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>
+route GET /annex/obeya/f/<factory>/ticket/<n>/session
+route GET /annex/obeya/f/<factory>/tickets
+route GET /annex/obeya/serves
+route GET /annex/obeya/who
 route GET /api/<factory>/messages/<id>
 route GET /auth/frame
 route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
 route GET /host/ticket/<n>
-route GET /obeya/f/<factory>/activity
-route GET /obeya/f/<factory>/events
-route GET /obeya/f/<factory>/queue
-route GET /obeya/f/<factory>/releases
-route GET /obeya/f/<factory>/report
-route GET /obeya/f/<factory>/skills
-route GET /obeya/f/<factory>/ticket/<n>
-route GET /obeya/f/<factory>/ticket/<n>/debug
-route GET /obeya/f/<factory>/ticket/<n>/entry/<id>
-route GET /obeya/f/<factory>/ticket/<n>/session
-route GET /obeya/f/<factory>/tickets
-route GET /obeya/serves
-route GET /obeya/who
 route GET /wizard/serves
 route GET /wizard/who
+route POST /annex/obeya/f/<factory>/file
+route POST /annex/obeya/f/<factory>/queue
+route POST /annex/obeya/f/<factory>/releases/apply
+route POST /annex/obeya/f/<factory>/releases/move
+route POST /annex/obeya/f/<factory>/releases/plan
+route POST /annex/obeya/f/<factory>/releases/prepare
+route POST /annex/obeya/f/<factory>/releases/release
+route POST /annex/obeya/f/<factory>/report
+route POST /annex/obeya/f/<factory>/ticket/<n>/act
+route POST /annex/obeya/f/<factory>/ticket/<n>/change
+route POST /annex/obeya/f/<factory>/ticket/<n>/comment
+route POST /annex/obeya/f/<factory>/ticket/<n>/text
+route POST /annex/obeya/f/<factory>/ticket/<n>/withdraw
+route POST /annex/obeya/signout
+route POST /annex/obeya/take
 route POST /api/<factory>/messages
-route POST /obeya/f/<factory>/file
-route POST /obeya/f/<factory>/queue
-route POST /obeya/f/<factory>/releases/apply
-route POST /obeya/f/<factory>/releases/move
-route POST /obeya/f/<factory>/releases/plan
-route POST /obeya/f/<factory>/releases/prepare
-route POST /obeya/f/<factory>/releases/release
-route POST /obeya/f/<factory>/report
-route POST /obeya/f/<factory>/ticket/<n>/act
-route POST /obeya/f/<factory>/ticket/<n>/change
-route POST /obeya/f/<factory>/ticket/<n>/comment
-route POST /obeya/f/<factory>/ticket/<n>/text
-route POST /obeya/f/<factory>/ticket/<n>/withdraw
-route POST /obeya/signout
-route POST /obeya/take
 route POST /wizard/change
 route POST /wizard/file
 route POST /wizard/take
@@ -1215,7 +1215,6 @@ secret INDUSTRY_GITHUB_APP_KEY
 secret INDUSTRY_GITHUB_CLIENT_ID
 secret INDUSTRY_GITHUB_CLIENT_SECRET
 secret INDUSTRY_MCP_KEY_<PROJECT>
-secret INDUSTRY_OBEYA_KEY
 secret INDUSTRY_WAREHOUSE_ARCHIVE_KEY
 secret INDUSTRY_WIZARD_KEY
 secret INDUSTRY_WORKSHOP_GATE_KEY

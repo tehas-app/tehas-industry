@@ -262,8 +262,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   [annex.obeya.release] pins, downloaded once into industry's home and checked
                   against the public key it names on every run, its
                   config.json, INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of
-                  mode 640, INDUSTRY_OBEYA_KEY in a file only root reads for
-                  its unit's environment, and its unit; then Caddy's names.
+                  mode 640, INDUSTRY_ANNEX_OBEYA_KEY in a file only root
+                  reads for its unit's environment, and its unit; then
+                  Caddy's names.
                   The Obeya item reaches each dashboard whose [workshop]
                   annexes hold Obeya through the host bridge, so no factory is
                   touched; a factory the running workshop does not serve

@@ -37,7 +37,7 @@ pub fn wizard_address(bridge: Ipv4Addr) -> Ipv4Addr {
 
 /// Obeya's address on the bridge: the one below the wizard's, never the
 /// bridge's. Fixed as the wizard's is: Caddy lets this one address reach the
-/// workshop's `/obeya/*`, and shuts every other site to it.
+/// workshop's `/annex/obeya/*`, and shuts every other site to it.
 pub fn obeya_address(bridge: Ipv4Addr) -> Ipv4Addr {
     fixed_addresses(bridge)[2]
 }

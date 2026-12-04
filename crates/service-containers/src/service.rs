@@ -87,6 +87,10 @@ pub(crate) struct Recipe<'a> {
     /// The workshop's served route and the header that carries the key.
     pub served_route: &'a str,
     pub header: &'a str,
+    /// The annex name the ask names itself with in the annex name header,
+    /// as the door asks of an annex's routes (#2261); None for a service
+    /// that is no annex.
+    pub names_itself: Option<&'a str>,
     /// The workshop's half of the names check, in the service's own words.
     pub workshop_calls_words: &'a str,
     pub workshop_needed_words: &'a str,
@@ -530,7 +534,13 @@ pub(crate) fn ask_served<R: Runner>(
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
     let url = format!("http://127.0.0.1:{port}{}", r.served_route);
-    let headers = format!("Host: {authority}\n{}: {key}\n", r.header);
+    let mut headers = format!("Host: {authority}\n{}: {key}\n", r.header);
+    if let Some(name) = r.names_itself {
+        headers.push_str(&format!(
+            "{}: {name}\n",
+            settings::view::annex::ANNEX_HEADER
+        ));
+    }
     let curl = root(&[
         "curl",
         "-q",

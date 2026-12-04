@@ -1,4 +1,4 @@
-//! Obeya's routes on one factory, `/obeya/f/<factory>/...` on the landing
+//! Obeya's routes on one factory, `/annex/obeya/f/<factory>/...` on the landing
 //! site (tehas-obeya's spec `2026-11-18-obeya.md`, "What Obeya asks
 //! industry"). [`App::obeya_route`] has checked Obeya's key and the
 //! person's frame session before any of these is reached; here the factory
@@ -166,7 +166,7 @@ fn tickets_said(n: usize) -> String {
 }
 
 impl App {
-    /// `/obeya/f/<factory>/<rest>`, once the key and the session are known.
+    /// `/annex/obeya/f/<factory>/<rest>`, once the key and the session are known.
     pub(super) async fn obeya_factory<B>(
         self: Arc<Self>,
         method: &Method,
@@ -237,12 +237,12 @@ impl App {
         as_json(r)
     }
 
-    /// Refused unless the person may read `f`'s repository, as `/obeya/who`
+    /// Refused unless the person may read `f`'s repository, as `/annex/obeya/who`
     /// answers `can_read`, from what GitHub said of them lately. Obeya
     /// checks this too; here it is checked again, so a route never answers
     /// for a repository the person cannot see. What GitHub cannot tell
     /// refuses as well, and a sign-in it no longer takes ends the login's
-    /// sessions, as `/obeya/who` does.
+    /// sessions, as `/annex/obeya/who` does.
     async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));

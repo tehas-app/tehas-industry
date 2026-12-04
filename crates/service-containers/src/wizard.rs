@@ -107,6 +107,7 @@ fn recipe() -> Recipe<'static> {
         applied_words: "the wizard's files and program: already applied",
         served_route: "/wizard/serves",
         header: "x-industry-wizard",
+        names_itself: None,
         workshop_calls_words: "the wizard's calls would not reach it",
         workshop_needed_words: "the wizard",
     }

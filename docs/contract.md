@@ -51,7 +51,7 @@ an answer or refusal that section does not say.
   promise them, as an addition. Two names that touch plugins are public,
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
-  /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
+  /annex/obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
   which only industry's own wizard reads, is building.
 - A public name is one line of `api/surface-2.1.txt`. A name that is not
   there is internal or building, and may change in any release.
@@ -157,9 +157,9 @@ stops the generator with its path rather than dropping names.
 | The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes every alpha from alpha.1 on, every beta and rc, and every release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
-| The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
-| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
+| The routes Obeya and the wizard call on the workshop (`/annex/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /annex/obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
@@ -215,7 +215,7 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
-**An act's answer.** A 200 from `POST /obeya/f/<f>/ticket/<n>/act` is
+**An act's answer.** A 200 from `POST /annex/obeya/f/<f>/ticket/<n>/act` is
 the ticket as `ticket/<n>` shows it after the act (with `said` for a
 close, a reply and an answer): once the press is written, the workshop
 drops its kept read of the ticket and reads it again for the answer, so
@@ -223,8 +223,8 @@ drops its kept read of the ticket and reads it again for the answer, so
 a ticket that was not ready answers `queued` (`act.close.json`,
 `act.json`).
 
-**What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
-/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
+**What an answer left out.** `GET /annex/obeya/f/<f>/tickets` and `GET
+/annex/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
 whose read failed in any way is no row of either (one closed by more than
 five open pull requests, or one whose answer could not be read, for
 example), and from 2.0.0 both answers list it in a top-level `left_out`:
@@ -254,12 +254,12 @@ is as before this change. Three things hold:
   unit on the board. `obeya_routes.rs`
   (`a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers`)
   holds it on both routes.
-- `GET /obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
+- `GET /annex/obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
   `queue.json` is byte for byte as before.
 
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
-**Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
+**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` (the
 person's own chat with the ticket assistant among them), and the lines of
 the wizard's chat, follow one rule. A chat item always carries `text`, a
 complete plain-text rendering of it. Items may gain fields and kinds
@@ -275,10 +275,10 @@ so a change of a character is a change of the contract:
 
 | Sentence | Status | Where |
 | --- | --- | --- |
-| `Obeya's key is missing or wrong` | 401 | every `/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
-| `Your account cannot read this factory's repository.` | 403 | every route under `/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
-| `This factory plans no releases.` | 404 | `GET /obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
-| `Obeya is not on for that factory` | 404 | every route under `/obeya/f/<f>/`, and `GET /obeya/who?factory=<f>`, for a factory Obeya is not on for |
+| `Obeya's key is missing or wrong` | 401 | every `/annex/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
+| `Your account cannot read this factory's repository.` | 403 | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
+| `This factory plans no releases.` | 404 | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
+| `Obeya is not on for that factory` | 404 | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
 
 `crates/workshop/tests/it/obeya_routes.rs`
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
@@ -292,7 +292,7 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 milestones `none` and `hand`.
 
 **Every other refusal's words.** Only these four are compared as they
-are. Every other refusal's `error`, on any `/obeya/*` route, is a
+are. Every other refusal's `error`, on any `/annex/obeya/*` route, is a
 sentence for a person, not a key: its text may change in any 2.x minor
 release. What a program reads of such a refusal is its status, which
 says the class: for example 401 sign in, 403 not allowed, 404 not there,
@@ -303,7 +303,7 @@ not prepared, among others. A later 2.x may add keys beside `error` on a
 refusal, which a reader that does not know them ignores ("Readers",
 under "The rules").
 
-**The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
+**The stream's events.** From 2.0.0 the stream of `/annex/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
 about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
 <name>`, `data: <envelope>`, the names and the envelope being tehas's
@@ -419,7 +419,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
 tick box as a way to answer the factory, and a question is answered through
 its verb `tehas answer`. The answer action of `POST
-/obeya/f/<factory>/ticket/<n>/act` takes the press:
+/annex/obeya/f/<factory>/ticket/<n>/act` takes the press:
 
 ```json
 {"issue": 434, "choice": "option:2", "by": "jules"}
@@ -595,7 +595,7 @@ generator's `NOT_PUBLIC` as building.
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
   ships plugins. The route Obeya reads them through, `GET
-  /obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
+  /annex/obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
   stays public, under one rule for all of 2.x: its answers only gain
   optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
   changes, and a reader ignores a field it does not know. Industry passes
@@ -633,16 +633,16 @@ later 2.x release sends it as written here, and a reader accepts it now.
 
 - **`unread` on a ticket row.** Every ticket row of these may carry a
   top-level boolean `unread`, absent when false:
-  - `GET /obeya/f/<f>/tickets`: each row;
-  - `GET /obeya/f/<f>/queue`: each item of `view.loose[]` and of
+  - `GET /annex/obeya/f/<f>/tickets`: each row;
+  - `GET /annex/obeya/f/<f>/queue`: each item of `view.loose[]` and of
     `view.epics[].parts[]` (the route sends the sync's view, not rows of
     its own);
-  - `GET /obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
+  - `GET /annex/obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
 
   True means the row's other fields are last known, not current. 2.0
   never sends it. It is planned for 2.2.
 - **`changes_unread` on a row of `tickets`.** A row of `GET
-  /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
+  /annex/obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
   beside its `pulls`, absent when false. True means the row's closing
   changes did not read whole: `pulls` lists those that were read, possibly
   none, and is not the whole list. Only `tickets` rows carry `pulls`, so the
@@ -684,7 +684,7 @@ later 2.x release sends it as written here, and a reader accepts it now.
   is the workshop's `queue_json` (its rows are the view's items), and
   `releases` is `workshop_sync::obeya::board_json` (the tickets of each
   unit). 2.2 needs the flags in all three, or one row builder first.
-- **`key` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
+- **`key` on a comment.** `POST /annex/obeya/f/<f>/ticket/<n>/comment` may take
   an optional client id, `key`, beside `text`. It is what Obeya presses
   with: trimmed, at most 200 bytes; empty, over that or not a word, the
   answer is 400. A repeat of the same key by the same person on the same
@@ -766,7 +766,7 @@ The same rules as tehas's contract:
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
   (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
-  The workshop's `/obeya/*` and `/wizard/*` JSON answers and the senders'
+  The workshop's `/annex/obeya/*` and `/wizard/*` JSON answers and the senders'
   answers on `POST /api/<factory>/messages` and
   `GET /api/<factory>/messages/<id>` carry none: their readers
   (tehas-obeya, the wizard and the senders) read named fields, and the
@@ -831,7 +831,7 @@ The workshop writes GitHub milestones through the App. The rules are in
   opens the version bump of a finished release on its own, as the App, and
   a person still presses Release or merges it on GitHub. `"off"`, the
   default, leaves both presses to a person. Each offer in `GET
-  /obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
+  /annex/obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
   "why", "auto"}`, as the spec has it.
 
 The code follows this model since #1479: `queue::release` keeps the slots
@@ -2779,8 +2779,54 @@ path to 2.1 is `deploy/README.md`, "Obeya from 2.0"; `industry settings check` a
 `cargo xtask config-check`, which refuse the old names; and Obeya, which
 reads none of these names: the `config.json` industry writes for it is
 the same, byte for byte. The workshop's view list asks Obeya at its
-entry's url, as every annex. The key, the header, the routes and the verb
-move in the parts of #2263 that follow.
+entry's url, as every annex. The key, the header and the routes move in
+the next section; the verb in the part of #2263 that follows.
+
+### Obeya is served at its annex door with the annex key alone
+
+Obeya's 28 routes are served under `/annex/obeya/` and nowhere else
+(#2263, epic #2155 item 10): `GET /annex/obeya/serves`, `POST
+/annex/obeya/take` and the rest, each with the method, the body, the
+answers and the four sentences it had under `/obeya/`. Asked at a 2.0
+path, the workshop serves nothing: a person signed in is answered 404,
+and one who is not is sent to sign in, as at any path it does not serve.
+Obeya names itself with `x-industry-annex: obeya`, as since #2261, and
+carries its key in `x-industry-annex-key`, the header named for no annex;
+the key in 2.0's `x-industry-obeya` is the door's one refusal, 401 and
+`Obeya's key is missing or wrong`. The workshop's own asks of Obeya (its
+bridge part) send the key in the same header.
+
+The key is `INDUSTRY_ANNEX_OBEYA_KEY` alone, both ways: the settings phase
+generates it and says `generated INDUSTRY_ANNEX_OBEYA_KEY`, `workshop
+create` gives it to the workshop, and `obeya create` writes it into
+Obeya's unit's environment under that name (`key_variable` of
+`install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
+the workshop does not start, exit 78, and the sentence names the new
+variable. A host that holds it unsets it by hand (`deploy/README.md`,
+"Obeya from 2.0", step 8). `industry obeya create` asks
+`/annex/obeya/serves` with Obeya's name and key. `GET
+/host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
+until #2103.
+
+The 30 departures: `route GET /obeya/serves`, `GET /obeya/who`, `POST
+/obeya/take` and `POST /obeya/signout`; the 24 routes under `/obeya/f/<factory>/`
+(`GET` activity, events, queue, releases, report, skills, tickets,
+`ticket/<n>`, `ticket/<n>/debug`, `ticket/<n>/entry/<id>` and
+`ticket/<n>/session`; `POST` file, queue, report, releases/apply,
+releases/move, releases/plan, releases/prepare, releases/release, and
+`ticket/<n>/act`, `change`, `comment`, `text` and `withdraw`); `header
+x-industry-obeya`; `secret INDUSTRY_OBEYA_KEY`.
+
+The arrivals: the same 28 routes under `/annex/obeya/`, and `header
+x-industry-annex-key`.
+
+Readers: tehas-obeya, which calls these routes with this header, reads its
+key from this variable and checks it on the workshop's asks (tehas-obeya
+#473 follows; an Obeya release from before it cannot talk to this
+industry, and the exact pin moves to the first that can with the verb, in
+the last part of #2263); the host's Caddy, whose
+door lets Obeya's address reach `/annex/obeya/` alone; and each host that
+runs Obeya, whose path is "Obeya from 2.0".
 
 ### The surface has a 2.1 list and a departures file
 

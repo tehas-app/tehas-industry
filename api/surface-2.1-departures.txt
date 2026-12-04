@@ -23,3 +23,36 @@ setting industry.toml [obeya] url	#2263
 setting industry.toml [workshop] obeya	#2263
 value industry.toml [obeya] memory local	#2263
 value industry.toml [obeya] memory vipune	#2263
+
+# Obeya is served at its annex door with the annex key alone (#2263):
+# its 2.0 routes, its key header and its key variable.
+header x-industry-obeya	#2263
+route GET /obeya/f/<factory>/activity	#2263
+route GET /obeya/f/<factory>/events	#2263
+route GET /obeya/f/<factory>/queue	#2263
+route GET /obeya/f/<factory>/releases	#2263
+route GET /obeya/f/<factory>/report	#2263
+route GET /obeya/f/<factory>/skills	#2263
+route GET /obeya/f/<factory>/ticket/<n>	#2263
+route GET /obeya/f/<factory>/ticket/<n>/debug	#2263
+route GET /obeya/f/<factory>/ticket/<n>/entry/<id>	#2263
+route GET /obeya/f/<factory>/ticket/<n>/session	#2263
+route GET /obeya/f/<factory>/tickets	#2263
+route GET /obeya/serves	#2263
+route GET /obeya/who	#2263
+route POST /obeya/f/<factory>/file	#2263
+route POST /obeya/f/<factory>/queue	#2263
+route POST /obeya/f/<factory>/releases/apply	#2263
+route POST /obeya/f/<factory>/releases/move	#2263
+route POST /obeya/f/<factory>/releases/plan	#2263
+route POST /obeya/f/<factory>/releases/prepare	#2263
+route POST /obeya/f/<factory>/releases/release	#2263
+route POST /obeya/f/<factory>/report	#2263
+route POST /obeya/f/<factory>/ticket/<n>/act	#2263
+route POST /obeya/f/<factory>/ticket/<n>/change	#2263
+route POST /obeya/f/<factory>/ticket/<n>/comment	#2263
+route POST /obeya/f/<factory>/ticket/<n>/text	#2263
+route POST /obeya/f/<factory>/ticket/<n>/withdraw	#2263
+route POST /obeya/signout	#2263
+route POST /obeya/take	#2263
+secret INDUSTRY_OBEYA_KEY	#2263

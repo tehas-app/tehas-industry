@@ -1,4 +1,4 @@
-//! Every `/wizard/` and `/obeya/` route of the surface's own route table
+//! Every `/wizard/` and `/annex/obeya/` route of the surface's own route table
 //! answers 401 without its service key, and with the other seat's key
 //! (#2189). The list comes from the table's reader, not a copy: the
 //! document's side of the promise is pinned in
@@ -50,7 +50,7 @@ fn gated_routes() -> Vec<(String, String)> {
         .filter_map(|n| n.strip_prefix("route "))
         .filter_map(|r| {
             let (method, path) = r.split_once(' ')?;
-            (path.starts_with("/wizard/") || path.starts_with("/obeya/"))
+            (path.starts_with("/wizard/") || path.starts_with("/annex/obeya/"))
                 .then(|| (method.to_owned(), fill(path)))
         })
         .collect();
@@ -113,7 +113,7 @@ async fn every_gated_route_refuses_a_missing_key() {
     let routes = gated_routes();
     assert!(
         routes.iter().any(|(_, p)| p.starts_with("/wizard/"))
-            && routes.iter().any(|(_, p)| p.starts_with("/obeya/")),
+            && routes.iter().any(|(_, p)| p.starts_with("/annex/obeya/")),
         "the table lists wizard and Obeya routes to check: {routes:?}",
     );
     let r = rig().await;
@@ -136,13 +136,13 @@ async fn every_gated_route_refuses_a_wrong_key() {
         let foreign = if path.starts_with("/wizard/") {
             ("x-industry-wizard", OBEYA_KEY)
         } else {
-            ("x-industry-obeya", WIZARD_KEY)
+            ("x-industry-annex-key", WIZARD_KEY)
         };
         for (name, key) in [foreign, (foreign.0, "")] {
             // An annex route needs its name at the door beside the key
             // (#2261), so the refusal tested here is the key's.
             let mut hs = vec![(name, key)];
-            if path.starts_with("/obeya/") {
+            if path.starts_with("/annex/obeya/") {
                 hs.push(("x-industry-annex", "obeya"));
             }
             let status = r.ask(method, path, &hs).await;
@@ -171,10 +171,10 @@ async fn a_key_its_own_answers_where_no_session_is_asked() {
     let status = r
         .ask(
             "GET",
-            "/obeya/serves",
+            "/annex/obeya/serves",
             &[
                 ("x-industry-annex", "obeya"),
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex-key", OBEYA_KEY),
             ],
         )
         .await;

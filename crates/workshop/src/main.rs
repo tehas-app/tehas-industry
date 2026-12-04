@@ -47,8 +47,8 @@ const USAGE: &str =
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
-                     when [wizard] is set, and INDUSTRY_OBEYA_KEY when
-                     [annex.obeya] is set. The gateway key must not be
+                     when [wizard] is set, and INDUSTRY_ANNEX_OBEYA_KEY
+                     when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -497,19 +497,6 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         0
     });
     let scrub = redact::Known::default();
-    // The annex's own key, read at boot (epic #2155 item 4, #2261),
-    // before the secret closure so the known-values guard is free. The
-    // 2.0 variable stays the fallback until the epic contracts: the
-    // door takes the new one when both are there, and the workshop's
-    // own asks keep the old while it is, so an adopter holding only
-    // the 2.0 file changes nothing. Read whether or not the annex is
-    // on; the demand for one comes with its section, below.
-    let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
-    let annex_new = workshop::secret(&s.secrets.join(&fresh)).ok();
-    let annex_old = workshop::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
-    for v in annex_new.iter().chain(annex_old.iter()) {
-        scrub.add(v);
-    }
     let secret = |name: &str, problems: &mut Vec<String>| {
         let value = workshop::secret(&s.secrets.join(name))
             .map_err(|e| problems.push(e))
@@ -578,43 +565,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     });
     // Obeya's the same way, with its own key. Its bridge fragments are
     // asked of it on the bridge, so a workshop that cannot tell where
-    // Obeya's container is does not start either.
-    let obeya_and_key = settings::view::Obeya::of(&settings).and_then(|o| {
-        let door = settings::bridge::obeya_door(&settings)
-            .map_err(|e| {
-                problems.push(format!(
-                    "{}: Obeya's address on the bridge: {e}",
-                    settings::view::annex::section(settings::view::annex::NAME, None)
-                ))
-            })
-            .ok();
-        // The keys were read above (#2261): the door takes the annex's
-        // own variable when both are there and the workshop's asks keep
-        // the 2.0 one while it is, so an adopter holding only the 2.0
-        // file changes nothing. Neither is a problem named by the new
-        // variable.
-        let door_key = annex_new.clone().or_else(|| annex_old.clone());
-        if door_key.is_none() {
-            problems.push(format!(
-                "{fresh}: the annex needs its key in {} (or the 2.0 {})",
-                s.secrets.display(),
-                settings::OBEYA_KEY
-            ));
-        }
-        let out_key = annex_old.clone().or_else(|| annex_new.clone());
-        let access = workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
-            .with_door(door?)
-            .with_factories(o.factories);
-        Some((access, door_key?))
-    });
-    let (obeya, annex_keys) = match obeya_and_key {
-        Some((access, key)) => (
-            Some(access),
-            workshop_sync::obeya::AnnexKeys::new()
-                .with_key(settings::view::annex::NAME.to_owned(), key),
-        ),
-        None => (None, workshop_sync::obeya::AnnexKeys::new()),
-    };
+    // Obeya's container is does not start either. The annex's own key
+    // (epic #2155 item 4, #2261) is the one variable read (#2263): the
+    // door takes it and the workshop's own asks send it, and 2.0's is
+    // read nowhere ([`workshop::obeya_boot`]). It is read whether or not
+    // the annex is on, so the known-values guard holds it either way.
+    let workshop::ObeyaBoot {
+        key: annex_key,
+        access: obeya,
+        keys: annex_keys,
+    } = workshop::obeya_boot(&settings, &s.secrets, &mut problems);
+    if let Some(v) = &annex_key {
+        scrub.add(v);
+    }
     let listen = workshop::loopback(workshop.listen).to_string();
 
     let mut known = Known {

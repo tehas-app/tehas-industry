@@ -14,8 +14,8 @@ info:
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
     The contract decides public the senders' messages under /api/, the
-    routes under /host/, /obeya/ and /wizard/, /health and /auth/frame
-    (docs/contract.md). Public means reachable from outside: the /api/
+    routes under /host/, /annex/obeya/ and /wizard/, /health and
+    /auth/frame (docs/contract.md). Public means reachable from outside: the /api/
     routes answer under a named sender's bearer key, and the wizard's and
     Obeya's routes under their service keys, as named in the security
     schemes.
@@ -136,7 +136,7 @@ paths:
           description: The redirect to the ticket's page in the shell, /f/<factory>/t/<n> on the landing site.
         "404":
           description: No sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
-  /obeya/f/{factory}/activity:
+  /annex/obeya/f/{factory}/activity:
     parameters:
       - name: factory
         in: path
@@ -168,7 +168,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/events:
+  /annex/obeya/f/{factory}/events:
     parameters:
       - name: factory
         in: path
@@ -198,7 +198,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/queue:
+  /annex/obeya/f/{factory}/queue:
     parameters:
       - name: factory
         in: path
@@ -259,7 +259,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases:
+  /annex/obeya/f/{factory}/releases:
     parameters:
       - name: factory
         in: path
@@ -291,7 +291,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases/apply:
+  /annex/obeya/f/{factory}/releases/apply:
     parameters:
       - name: factory
         in: path
@@ -327,7 +327,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases/move:
+  /annex/obeya/f/{factory}/releases/move:
     parameters:
       - name: factory
         in: path
@@ -363,7 +363,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases/plan:
+  /annex/obeya/f/{factory}/releases/plan:
     parameters:
       - name: factory
         in: path
@@ -395,7 +395,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases/prepare:
+  /annex/obeya/f/{factory}/releases/prepare:
     parameters:
       - name: factory
         in: path
@@ -431,7 +431,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/releases/release:
+  /annex/obeya/f/{factory}/releases/release:
     parameters:
       - name: factory
         in: path
@@ -467,7 +467,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/report:
+  /annex/obeya/f/{factory}/report:
     parameters:
       - name: factory
         in: path
@@ -524,7 +524,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/skills:
+  /annex/obeya/f/{factory}/skills:
     parameters:
       - name: factory
         in: path
@@ -554,7 +554,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}:
+  /annex/obeya/f/{factory}/ticket/{n}:
     parameters:
       - name: factory
         in: path
@@ -593,7 +593,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/act:
+  /annex/obeya/f/{factory}/ticket/{n}/act:
     parameters:
       - name: factory
         in: path
@@ -636,7 +636,7 @@ paths:
           description: The read was not ready.
         "504":
           description: The answer did not come in time.
-  /obeya/f/{factory}/ticket/{n}/change:
+  /annex/obeya/f/{factory}/ticket/{n}/change:
     parameters:
       - name: factory
         in: path
@@ -677,7 +677,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/comment:
+  /annex/obeya/f/{factory}/ticket/{n}/comment:
     parameters:
       - name: factory
         in: path
@@ -718,7 +718,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/debug:
+  /annex/obeya/f/{factory}/ticket/{n}/debug:
     parameters:
       - name: factory
         in: path
@@ -755,7 +755,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/entry/{id}:
+  /annex/obeya/f/{factory}/ticket/{n}/entry/{id}:
     parameters:
       - name: factory
         in: path
@@ -797,7 +797,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/session:
+  /annex/obeya/f/{factory}/ticket/{n}/session:
     parameters:
       - name: factory
         in: path
@@ -836,7 +836,7 @@ paths:
           description: The read was not ready.
         "504":
           description: The answer did not come in time.
-  /obeya/f/{factory}/ticket/{n}/text:
+  /annex/obeya/f/{factory}/ticket/{n}/text:
     parameters:
       - name: factory
         in: path
@@ -877,7 +877,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/ticket/{n}/withdraw:
+  /annex/obeya/f/{factory}/ticket/{n}/withdraw:
     parameters:
       - name: factory
         in: path
@@ -916,7 +916,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/tickets:
+  /annex/obeya/f/{factory}/tickets:
     parameters:
       - name: factory
         in: path
@@ -948,7 +948,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/f/{factory}/file:
+  /annex/obeya/f/{factory}/file:
     parameters:
       - name: factory
         in: path
@@ -984,7 +984,7 @@ paths:
           description: GitHub could not answer.
         "503":
           description: The read was not ready.
-  /obeya/serves:
+  /annex/obeya/serves:
     get:
       operationId: getObeyaServes
       summary: What this host serves for Obeya.
@@ -995,7 +995,7 @@ paths:
           description: The served list.
         "401":
           description: Obeya's key is missing or wrong.
-  /obeya/signout:
+  /annex/obeya/signout:
     post:
       operationId: postObeyaSignout
       summary: End the Obeya session.
@@ -1007,7 +1007,7 @@ paths:
           description: Signed out.
         "401":
           description: Sign in first.
-  /obeya/take:
+  /annex/obeya/take:
     post:
       operationId: postObeyaTake
       summary: Trade the frame's code for the Obeya session.
@@ -1023,7 +1023,7 @@ paths:
             the one the workshop gave for this verifier, or it took too long.
         "413":
           description: The body is over the limit.
-  /obeya/who:
+  /annex/obeya/who:
     get:
       operationId: getObeyaWho
       summary: Whose Obeya session is this.
@@ -1237,7 +1237,7 @@ components:
     obeyaKey:
       type: apiKey
       in: header
-      name: x-industry-obeya
+      name: x-industry-annex-key
       description: Obeya's service key.
     session:
       type: apiKey

@@ -1,6 +1,6 @@
 //! A debug output filed as an issue, as the person (tehas-obeya#34): the
 //! issue's text, laid out and masked here, and what a filing may hold. The
-//! write is the route's (`POST /obeya/f/<factory>/report`).
+//! write is the route's (`POST /annex/obeya/f/<factory>/report`).
 
 /// The one repository a debug output is filed in: Obeya's, as its release
 /// layout names it. A fork changes it there.
