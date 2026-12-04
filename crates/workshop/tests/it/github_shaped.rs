@@ -112,7 +112,7 @@ impl Shaped {
         }
         hooks.mark_name = Some(Arc::new(|_site: &dyn Site, mark: &Mark| {
             // A mark by its label, as GitHub's adapter names it.
-            github_client::ports::text::label_of(mark)
+            github_client::ports::label_of(mark)
         }));
         hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         Shaped {

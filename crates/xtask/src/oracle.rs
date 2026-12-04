@@ -116,7 +116,7 @@ fn put_issue(world: &World) {
     let key = world.key(1);
     for label in [queue::ticket::READY, queue::ticket::PRODUCTION] {
         writes
-            .mark(&key, &github_client::ports::text::mark_of(label))
+            .mark(&key, &github_client::ports::mark_of(label))
             .expect("the sample's marks stand");
     }
 }

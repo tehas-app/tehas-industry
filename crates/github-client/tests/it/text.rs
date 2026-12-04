@@ -1,11 +1,12 @@
-//! The adapter's reading of its own wire text (`github_client::ports::text`):
+//! The adapter's reading of its own wire text (`ports::text`, its items
+//! named through `github_client::ports`):
 //! 1.0's blocked marker rules, 1.0's hold comment as a project marker, and
 //! labels as marks. A hold comment, a label and a marker an install wrote
 //! before still read.
 
 use std::num::NonZeroU64;
 
-use github_client::ports::text::{blocked, label_of, mark_of, read, write};
+use github_client::ports::{blocked, label_of, mark_of, read, write};
 use queue::ticket;
 use tehas_ports::{Act, Choice, Mark, MarkName, Marker, MarkerKind, Ref, State, TicketKey, laws};
 

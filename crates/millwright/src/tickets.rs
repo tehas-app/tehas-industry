@@ -380,7 +380,7 @@ impl Index {
         for (project, number, id, author, created_at, updated_at, body) in rows {
             let row = format!("comment {id} of {project}#{number}");
             let number = unsigned(number, "number", &row)?;
-            let (markers, text) = github_client::ports::text::markers_of(&body, number);
+            let (markers, text) = github_client::ports::markers_of(&body, number);
             by_project.entry(project).or_default().push(TicketComment {
                 number,
                 id: id.to_string(),
