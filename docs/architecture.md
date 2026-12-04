@@ -171,7 +171,7 @@ or the wrong one.
 | vipune | its CLI, `{results}` JSON and `version --json`, held to the vendored versions.env pin | wizard/src/memory.rs |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
 | minisign | trusted comments `tehas <tag> <file>`, `industry <tag> <file>` | xtask, provision/src/create.rs (industry's before I7 step 12), provision/src/layout/release.rs (`verify_industry` and `verify_obeya`, the check of industry's and Obeya's; industry host/release.rs's before I7 step 13; industry-host/src/release.rs since step 15 keeps industry's key and `verify`), release.yml |
-| tehas-obeya | `/obeya/*` routes it calls, its bridge fragment, its config.json and `serve` argv | workshop web.rs and web/obeya.rs, fragment.rs, service-containers obeya.rs (industry's before I7 step 13), deploy/obeya |
+| tehas-obeya | `/annex/obeya/*` routes it calls with the annex key in `x-industry-annex-key` (`/obeya/*` and `x-industry-obeya` until 2.1, #2263), its bridge fragment, its config.json and `serve` argv, from the release `industry annex apply` runs | workshop web.rs and web/obeya.rs, fragment.rs, service-containers obeya.rs (industry's before I7 step 13), deploy/obeya |
 | tehas-yokoten (the archive's reader, once "warehouse") | `[warehouse] url`, `POST /v1/analytics/<project>`, INDUSTRY_WAREHOUSE_ARCHIVE_KEY | provision/src/analytics.rs:200-262 (industry's before I7 step 12) |
 | tehas-om | its outbox drafts, the `om` labels and marker, the gateway route and keys | industry/src/om.rs (building), gateway |
 | tehas-e2e | builds factory-api at a release tag | factory-api's public items |
@@ -515,7 +515,7 @@ for a change.
 
 Industry's events, public from 2.0.0 (#1608, agreed in tehas-obeya#102):
 the envelope of each event industry raises about a factory, on that
-factory's `/obeya/f/<f>/events` stream as `id: <source> <name> <key>`,
+factory's `/annex/obeya/f/<f>/events` stream (`/obeya/f/<f>/events` until 2.1) as `id: <source> <name> <key>`,
 `event: <name>` and the envelope; the sample `events.envelopes.sse`; and
 `events` in `industry status --json` (`api/status.schema.json`,
 `$defs/event`), which carries them to the workshop. `wire::events`' Rust

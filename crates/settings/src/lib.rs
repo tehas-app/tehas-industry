@@ -222,14 +222,16 @@
 //! [annex.obeya]
 //! url = "http://obeya.tehas"     # an origin, not the wizard's
 //! listen = "0.0.0.0:8493"        # where it listens in the container industry runs
-//! grants = ["person", "tickets.read"] # optional, none by default: what it may ask
+//! grants = ["person", "tickets.read", "tickets.write", "releases.read",
+//!           "releases.write", "events"]
+//!                                # optional, none by default: what it may ask
 //!
 //! [annex.obeya.limits]           # optional, each one; these are the defaults
 //! messages_per_10_minutes = 30   # per person
 //! tokens_per_person_per_day = 2000000
 //!
-//! [annex.obeya.release]          # needed by industry obeya create
-//! tag = "v1.0.0"                 # the release of tehas-obeya industry runs
+//! [annex.obeya.release]          # needed by industry annex apply
+//! tag = "v1.1.0-beta.1"          # the release of tehas-obeya industry runs
 //! key = "obeya-minisign.pub"     # its minisign public key, a file in this repository
 //!
 //! [annex.obeya.plant]            # Obeya's own settings, written into its config.json
@@ -243,8 +245,8 @@
 //! `[annex.obeya.release]` pins the tag and names the public key's file, a
 //! path inside the settings repository with no `..`. Both are the owner's
 //! to set: `deploy/README.md`, "Obeya", has the steps. The settings check
-//! refuses a tag below `v1.0.0-alpha.1` with 78: an older Obeya does not
-//! speak to industry 2.0's workshop.
+//! refuses a tag below `v1.1.0-beta.1` with 78: an older Obeya does not
+//! speak to industry 2.1's workshop.
 //!
 //! 2.0 wrote Obeya's part as `[obeya]` and its switch as `[workshop]
 //! obeya`. 2.1 reads neither, and refuses a file that holds one, with
@@ -6145,12 +6147,14 @@ fn obeya(
     })
 }
 
-/// The lowest release of tehas-obeya industry 2.0 runs, the Obeya kin of
-/// `factory_api::LOWEST`: an older Obeya does not speak to 2.0's workshop.
-/// `industry settings check` and `cargo xtask config-check` refuse an
+/// The lowest release of tehas-obeya industry 2.1 runs, the Obeya kin of
+/// `factory_api::LOWEST`: the first that asks at the annex door,
+/// `/annex/obeya/...` with the annex key (tehas-obeya#473). An older Obeya
+/// asks 2.0's routes with 2.0's key header, which the workshop answers no
+/// more. `industry settings check` and `cargo xtask config-check` refuse an
 /// `[annex.obeya.release]` tag below it with exit 78. Its releases are
 /// tagged alpha, beta and rc only, so [`Tag`] orders every one of them.
-const OBEYA_LOWEST: &str = "v1.0.0-alpha.1";
+const OBEYA_LOWEST: &str = "v1.1.0-beta.1";
 
 /// Obeya's pin `tag` against [`OBEYA_LOWEST`]. A tag that is no release
 /// tag at all is the registry's to refuse, so it says nothing here.
@@ -6164,7 +6168,7 @@ fn obeya_floor(tag: &str, problems: &mut Vec<String>) {
     {
         problems.push(format!(
             "industry.toml: {} tag {tag:?} is below {OBEYA_LOWEST}, the lowest \
-             release of tehas-obeya industry 2.0 runs; set it to {OBEYA_LOWEST} or later",
+             release of tehas-obeya industry 2.1 runs; set it to {OBEYA_LOWEST} or later",
             view::annex::section(view::annex::NAME, Some("release")),
         ));
     }

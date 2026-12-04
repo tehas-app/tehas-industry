@@ -2798,12 +2798,12 @@ bridge part) send the key in the same header.
 
 The key is `INDUSTRY_ANNEX_OBEYA_KEY` alone, both ways: the settings phase
 generates it and says `generated INDUSTRY_ANNEX_OBEYA_KEY`, `workshop
-create` gives it to the workshop, and `obeya create` writes it into
+create` gives it to the workshop, and `annex apply` writes it into
 Obeya's unit's environment under that name (`key_variable` of
 `install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
 the workshop does not start, exit 78, and the sentence names the new
 variable. A host that holds it unsets it by hand (`deploy/README.md`,
-"Obeya from 2.0", step 8). `industry obeya create` asks
+"Obeya from 2.0", step 8). `industry annex apply` asks
 `/annex/obeya/serves` with Obeya's name and key. `GET
 /host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
 until #2103.
@@ -2822,11 +2822,50 @@ x-industry-annex-key`.
 
 Readers: tehas-obeya, which calls these routes with this header, reads its
 key from this variable and checks it on the workshop's asks (tehas-obeya
-#473 follows; an Obeya release from before it cannot talk to this
-industry, and the exact pin moves to the first that can with the verb, in
-the last part of #2263); the host's Caddy, whose
+#473; an Obeya release from before it cannot talk to this industry, and
+the pin names the first that can, next section); the host's Caddy, whose
 door lets Obeya's address reach `/annex/obeya/` alone; and each host that
 runs Obeya, whose path is "Obeya from 2.0".
+
+### `industry annex apply` takes the place of `industry obeya create`
+
+The command that makes Obeya's container, or brings it up to date, is
+`industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
+item 10): with `obeya`, Obeya's; with no name, every annex industry
+knows, which is Obeya alone. It does what `industry obeya create` did,
+step for step, with the same flags and exits. A name the registry does
+not hold exits 78 with the registry's sentence, `annex <name> is not an
+annex industry knows; the registry holds obeya`, before the settings are
+read. 2.0's `industry obeya create` and `industry obeya` are no command:
+each exits 64 with the usage and runs nothing. On a host init set up,
+`sudo industry annex apply [NAME]` runs it as root with millwright's
+layer, as `obeya create` ran. The refusal of a missing
+`[annex.obeya.release]` names the new verb: `is needed for annex apply
+obeya`.
+
+The pin of the pair moves to the first Obeya release with the annex door:
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473), and
+`annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
+both versions, as `obeya create` did (#2115). The settings check's floor
+is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
+`[annex.obeya.release] tag "<tag>" is below v1.1.0-beta.1, the lowest
+release of tehas-obeya industry 2.1 runs; set it to v1.1.0-beta.1 or
+later`, which said `v1.0.0-alpha.1` and `industry 2.0` before.
+
+The 4 departures: `command industry obeya`, `command industry obeya
+create`, `flag industry obeya create --repo` and `flag industry obeya
+create --secrets`. With them the departures file holds all 51 of #2263's
+names.
+
+The arrivals: `command industry annex`, `command industry annex apply`,
+`flag industry annex apply --repo` and `flag industry annex apply
+--secrets`.
+
+Readers: the operators of each host that runs Obeya, who run `sudo
+industry annex apply obeya` in step 7 of `deploy/README.md`, "Obeya from
+2.0", and pin `v1.1.0-beta.1`; the settings repository of each such host,
+whose `[annex.obeya.release] tag` the check now holds to that release;
+and the end-to-end repository, whose manifest records the pair.
 
 ### An annex's routes ask its grants
 

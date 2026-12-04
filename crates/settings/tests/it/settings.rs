@@ -4097,7 +4097,7 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
         &format!(
             "{text}attachments = true\nmemory = \"vipune\"\n\
              \n[annex.obeya.limits]\nmessages_per_10_minutes = 12\ntokens_per_person_per_day = 9\n\
-             \n[annex.obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n"
+             \n[annex.obeya.release]\ntag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"\n"
         ),
     );
     let o = Obeya::of(&repo.load().unwrap()).unwrap().section;
@@ -4115,7 +4115,7 @@ fn the_annex_entry_loads_to_the_section_2_0_loaded() {
             attachments: true,
             memory: Memory::Vipune,
             release: Some(annex::Release {
-                tag: "v1.0.0".to_owned(),
+                tag: "v1.1.0-beta.1".to_owned(),
                 key: "obeya-minisign.pub".to_owned(),
             }),
         }
@@ -4226,7 +4226,7 @@ fn obeya_in_2_1_names_is_what_2_0_meant() {
             attachments: true,
             memory: Memory::Vipune,
             release: Some(annex::Release {
-                tag: "v1.0.0".to_owned(),
+                tag: "v1.1.0-beta.1".to_owned(),
                 key: "obeya-minisign.pub".to_owned(),
             }),
         }
@@ -4287,14 +4287,14 @@ fn obeya_release_is_optional_and_read_when_there() {
     let release = |s: &Settings| Obeya::of(s).unwrap().section;
     assert_eq!(release(&obeya_repo().load().unwrap()).release, None);
     let o = release(
-        &obeya_release_repo("v1.0.0", "obeya-minisign.pub")
+        &obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub")
             .load()
             .unwrap(),
     );
     assert_eq!(
         o.release,
         Some(annex::Release {
-            tag: "v1.0.0".to_owned(),
+            tag: "v1.1.0-beta.1".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
     );
@@ -4320,53 +4320,54 @@ fn a_bad_obeya_release_stops_loading() {
         "",
     ] {
         refused(
-            &obeya_release_repo("v1.0.0", outside),
+            &obeya_release_repo("v1.1.0-beta.1", outside),
             "is not a path inside the settings repository",
         );
     }
     refused(
-        &obeya_release_repo("v1.0.0", "keys/obeya.pub"),
+        &obeya_release_repo("v1.1.0-beta.1", "keys/obeya.pub"),
         "annex \"obeya\" release key \"keys/obeya.pub\" is not a file in the settings repository",
     );
-    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
+    let repo = obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub");
     rewrite_industry(
         &repo,
         "key = \"obeya-minisign.pub\"\n",
         "key = \"obeya-minisign.pub\"\nurl = \"x\"\n",
     );
     refused(&repo, "unknown field `url`");
-    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
-    rewrite_industry(&repo, "tag = \"v1.0.0\"\n", "");
+    let repo = obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub");
+    rewrite_industry(&repo, "tag = \"v1.1.0-beta.1\"\n", "");
     refused(&repo, "missing field `tag`");
 }
 
-/// The Obeya pin's floor: an Obeya older than v1.0.0-alpha.1 does not speak
-/// to industry 2.0's workshop, so the settings check refuses it with 78 and
-/// names the setting, its value and the floor. The floor and above load,
-/// prereleases of 1.0.0 included, since a prerelease orders before its
-/// release.
+/// The Obeya pin's floor: an Obeya older than v1.1.0-beta.1, the first
+/// release with the annex door (tehas-obeya#473), asks 2.0's `/obeya/...`
+/// with 2.0's key header, which industry 2.1 answers no more. So the
+/// settings check refuses it with 78 and names the setting, its value and
+/// the floor. The floor and above load.
 #[test]
 fn an_obeya_release_below_the_floor_is_refused() {
-    for below in ["v0.1.0", "v0.6.7"] {
+    for below in ["v0.1.0", "v0.6.7", "v1.0.0-alpha.1", "v1.0.0", "v1.0.1"] {
         refused(
             &obeya_release_repo(below, "obeya-minisign.pub"),
-            &format!("[annex.obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
         );
     }
-    // The one below that only an order can see: an alpha of the floor's
-    // own release, before the floor's alpha.
-    refused(
-        &obeya_release_repo("v1.0.0-alpha.0", "obeya-minisign.pub"),
-        "[annex.obeya.release] tag \"v1.0.0-alpha.0\" is below v1.0.0-alpha.1",
-    );
+    // The ones below that only an order can see: the prereleases of the
+    // floor's own release that come before it.
+    for below in ["v1.1.0-alpha.1", "v1.1.0-beta.0"] {
+        refused(
+            &obeya_release_repo(below, "obeya-minisign.pub"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
+        );
+    }
     // The floor refuses nothing else: the floor itself, the prereleases of
-    // 1.0.0 that come after it, its release, and all of 2.x.
+    // 1.1.0 that come after it, its release, and all of 2.x.
     for tag in [
-        "v1.0.0-alpha.1",
-        "v1.0.0-alpha.2",
-        "v1.0.0-beta.0",
-        "v1.0.0-rc.1",
-        "v1.0.0",
+        "v1.1.0-beta.1",
+        "v1.1.0-beta.2",
+        "v1.1.0-rc.1",
+        "v1.1.0",
         "v1.2.3",
         "v2.0.0-alpha.1",
         "v2.0.0",
@@ -4375,6 +4376,17 @@ fn an_obeya_release_below_the_floor_is_refused() {
         let s = obeya_release_repo(tag, "obeya-minisign.pub").load();
         assert!(s.is_ok(), "{tag} refused: {:?}", s.err());
     }
+}
+
+/// The floor's sentence names both versions and what to write: the tag
+/// as written, the floor, and that the tag is set to the floor or later.
+#[test]
+fn the_obeya_floor_names_both_versions() {
+    refused(
+        &obeya_release_repo("v1.0.0", "obeya-minisign.pub"),
+        "industry.toml: [annex.obeya.release] tag \"v1.0.0\" is below v1.1.0-beta.1, \
+         the lowest release of tehas-obeya industry 2.1 runs; set it to v1.1.0-beta.1 or later",
+    );
 }
 
 /// The floor is not a shape test: a tag that does not order is refused as
@@ -4394,7 +4406,7 @@ fn an_unreadable_obeya_release_tag_is_refused() {
 /// as written, and a number of two digits reads.
 #[test]
 fn an_obeya_release_candidate_tag_loads() {
-    for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
+    for tag in ["v1.1.0-rc.1", "v1.1.0-rc.10", "v1.1.0-rc.0", "v2.0.0-rc.1"] {
         let s = obeya_release_repo(tag, "obeya-minisign.pub")
             .load()
             .unwrap_or_else(|p| panic!("{tag} refused: {p:#?}"));
@@ -4407,10 +4419,10 @@ fn an_obeya_release_candidate_tag_loads() {
 /// is refused for its order, not its shape.
 #[test]
 fn an_obeya_release_candidate_below_the_floor_is_refused() {
-    for below in ["v0.9.0-rc.1", "v0.9.9-rc.10"] {
+    for below in ["v0.9.0-rc.1", "v1.0.9-rc.10"] {
         refused(
             &obeya_release_repo(below, "obeya-minisign.pub"),
-            &format!("[annex.obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
         );
     }
 }

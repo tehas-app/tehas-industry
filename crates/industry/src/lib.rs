@@ -25,10 +25,13 @@ pub fn tag() -> String {
 
 /// The one tehas-obeya release this program runs: the pin of the pair.
 /// Private APIs may break within 2.x (tehas-standard v3, contracts,
-/// "Public and private"), so the pair is exact: `obeya create` and its
+/// "Public and private"), so the pair is exact: `annex apply` and its
 /// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
-/// (tehas-industry#2105). tehas-e2e's manifest records the sets.
-pub const COMPATIBLE_OBEYA: &str = "v1.0.0-rc.1";
+/// (tehas-industry#2105). It is the first Obeya that asks at the annex
+/// door, `/annex/obeya/...` with the annex key (tehas-obeya#473), and the
+/// settings' floor is the same release. tehas-e2e's manifest records the
+/// sets.
+pub const COMPATIBLE_OBEYA: &str = "v1.1.0-beta.1";
 
 /// The workshop's container on Incus, as the loop's liveness check and line
 /// read it: the container and its state directory are the host's names

@@ -1629,3 +1629,11 @@ obeya: Option<bool>	#2263
 x-industry-obeya	#2263
 \bOBEYA_HEADER\b	#2263
 \bOBEYA_KEY\b	#2263
+
+# #2263 part 3: industry annex apply takes the place of industry obeya
+# create, with no alias period. The verb's handler, its argument and its
+# host elevation went. The verb's own words are not listed: deploy/README.md
+# runs 2.0's command in the first step of "Obeya from 2.0", on 2.0.
+\belevate_obeya\b	#2263
+\bobeya_create\b	#2263
+\bObeyaCreate\b	#2263
