@@ -412,7 +412,6 @@ async fn ask_annex(client: &Asker, door: Option<SocketAddr>, annex: &Annex) -> A
 }
 
 async fn ask_view_list(client: &Asker, door: Option<SocketAddr>, host: &str) -> Ask {
-    let failed = |kind: &str| Ask::Failed(kind.to_owned());
     // The list is a public document: no key goes with the ask.
     let raw = ask::ask_door(
         client,
@@ -424,6 +423,14 @@ async fn ask_view_list(client: &Asker, door: Option<SocketAddr>, host: &str) -> 
         view_list::TIMEOUT,
     )
     .await;
+    ask_of(raw)
+}
+
+/// What the poll makes of one ask's raw answer: the fault words the
+/// status command reads back (`wire::view_list::reached`, #2272), so a
+/// test ties each way an ask ends to that reading.
+fn ask_of(raw: ask::Raw) -> Ask {
+    let failed = |kind: &str| Ask::Failed(kind.to_owned());
     // Each way the ask itself fails carries its Ask already, with a word
     // of its own, so no two ways that treat the kept list differently
     // can say the same kind and go unsaid.
@@ -1286,5 +1293,69 @@ mod tests {
             }
         });
         door
+    }
+
+    /// Each way an ask ends, as the poll words its fault, reads in the
+    /// status command as whether the part answered (#2272): a list read,
+    /// a 404, any other status, a body refused by the reader or the cap
+    /// say it answered; a timeout, a refused connection, a body that
+    /// broke and a gateway status (502, 503, 504: the door answered for
+    /// a part that did not) say it did not; an ask never made, and kept
+    /// text that hides, cannot say. A new way an ask ends fails the match below until it
+    /// is placed.
+    #[test]
+    fn each_way_an_ask_ends_reads_as_whether_the_part_answered() {
+        fn expected(raw: &ask::Raw) -> Option<bool> {
+            match raw {
+                ask::Raw::Status(502..=504) => Some(false),
+                ask::Raw::Ok(_) | ask::Raw::NotFound | ask::Raw::Status(_) | ask::Raw::TooLarge => {
+                    Some(true)
+                }
+                ask::Raw::Timeout | ask::Raw::Refused | ask::Raw::BrokenBody => Some(false),
+                ask::Raw::NoDoor | ask::Raw::CannotAsk => None,
+            }
+        }
+        let hides = SAMPLE.replacen("\"Room\"", "\"Ro\u{200b}om\"", 1);
+        let cases = [
+            (ask::Raw::Ok(SAMPLE.into()), Some(true)),
+            (ask::Raw::Ok("not json".into()), Some(true)),
+            (
+                ask::Raw::Ok(SAMPLE.replacen("\"list\": 1", "\"list\": 9", 1).into()),
+                Some(true),
+            ),
+            (ask::Raw::NotFound, Some(true)),
+            (ask::Raw::Status(500), Some(true)),
+            (ask::Raw::Status(501), Some(true)),
+            (ask::Raw::Status(502), Some(false)),
+            (ask::Raw::Status(503), Some(false)),
+            (ask::Raw::Status(504), Some(false)),
+            (ask::Raw::Status(505), Some(true)),
+            (ask::Raw::TooLarge, Some(true)),
+            (ask::Raw::Timeout, Some(false)),
+            (ask::Raw::Refused, Some(false)),
+            (ask::Raw::BrokenBody, Some(false)),
+            (ask::Raw::NoDoor, None),
+            (ask::Raw::CannotAsk, None),
+        ];
+        for (raw, want) in cases {
+            let said = format!("{raw:?}");
+            if !matches!(raw, ask::Raw::Ok(_)) {
+                assert_eq!(expected(&raw), want, "{said}");
+            }
+            let kept = Kept::default();
+            kept.apply(PART, ask_of(raw), NOW);
+            let entries = kept.entries(NOW);
+            assert_eq!(entries.len(), 1, "{said}: {entries:?}");
+            assert_eq!(
+                wire::view_list::reached(&entries[0]),
+                want,
+                "{said}: {entries:?}"
+            );
+        }
+        let kept = Kept::default();
+        kept.apply(PART, ask_of(ask::Raw::Ok(hides.clone().into())), NOW);
+        let entries = kept.entries(NOW);
+        assert_eq!(entries[0].fault.as_deref(), Some("unreadable"), "{hides}");
+        assert_eq!(wire::view_list::reached(&entries[0]), None);
     }
 }

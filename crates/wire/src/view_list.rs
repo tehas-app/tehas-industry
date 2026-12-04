@@ -151,6 +151,40 @@ pub fn unreadable() -> Entry {
     }
 }
 
+/// Whether the part answered the poll's last ask, as `e` says it, for
+/// `industry status`'s list of annexes (#2272): `Some(true)` when the
+/// last ask read a list or the part answered something the poll refused
+/// (`status <n>`, `not served`, `version <n>`, `malformed`, `too large`),
+/// `Some(false)` when no answer came (`timeout`, `refused`, `broken
+/// body`) or the door in front of the part answered for it with a
+/// gateway status (`status 502`, `status 503`, `status 504`: the part is
+/// down or gone), and None when the entry cannot say: no good read and no
+/// fault yet, the ask never made (`cannot ask`, `no door`, `unreadable`),
+/// a kept list just `aged out`, or a kind this copy does not know. The
+/// workshop's list poll writes these words; a test there ties each way
+/// its ask ends to this reading, so the two cannot part unseen.
+pub fn reached(e: &Entry) -> Option<bool> {
+    let Some(fault) = e.fault.as_deref() else {
+        return e.at.map(|_| true);
+    };
+    match fault {
+        "not served" | "malformed" | "too large" => Some(true),
+        "timeout" | "refused" | "broken body" => Some(false),
+        // The poll asks through the bridge's door, so a gateway status
+        // is the door answering for a part that did not.
+        "status 502" | "status 503" | "status 504" => Some(false),
+        _ if number_after(fault, "status ") || number_after(fault, "version ") => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether `fault` is `word` followed by a number and nothing else.
+fn number_after(fault: &str, word: &str) -> bool {
+    fault
+        .strip_prefix(word)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Whether `ch` must not sit in kept text: a control character (the C0
 /// and C1 controls) or a Unicode format character (category Cf), plus
 /// the line and paragraph separators, which are printable but break a
@@ -198,7 +232,7 @@ pub fn from_bytes(body: &[u8]) -> Vec<Entry> {
 mod tests {
     use super::{
         Audience, Entry, Place, PlaceKind, Source, SourceKind, UNREADABLE_PART, from_bytes, hides,
-        hides_char, unreadable,
+        hides_char, reached, unreadable,
     };
 
     fn entry() -> Entry {
@@ -369,5 +403,68 @@ mod tests {
             vec![unreadable()],
             "a source with an unnamed field read as it is"
         );
+    }
+    /// The poll's words read as whether the part answered (#2272): a good
+    /// read and every answer the poll refused say it did, the asks that
+    /// got no answer and a gateway status (the door answered for a part
+    /// that did not) say it did not, and the rest say not known, a word
+    /// this copy does not know among them, rather than a guess.
+    #[test]
+    fn the_fault_says_whether_the_part_answered() {
+        let with = |at: Option<i64>, fault: Option<&str>| Entry {
+            at,
+            fault: fault.map(str::to_owned),
+            ..entry()
+        };
+        assert_eq!(reached(&with(Some(1), None)), Some(true), "a good read");
+        assert_eq!(reached(&with(None, None)), None, "nothing asked yet");
+        for answered in [
+            "status 500",
+            "status 501",
+            "status 505",
+            "status 404",
+            "not served",
+            "version 2",
+            "malformed",
+            "too large",
+        ] {
+            assert_eq!(
+                reached(&with(None, Some(answered))),
+                Some(true),
+                "{answered}"
+            );
+            assert_eq!(
+                reached(&with(Some(1), Some(answered))),
+                Some(true),
+                "{answered}"
+            );
+        }
+        for silent in [
+            "timeout",
+            "refused",
+            "broken body",
+            "status 502",
+            "status 503",
+            "status 504",
+        ] {
+            assert_eq!(
+                reached(&with(Some(1), Some(silent))),
+                Some(false),
+                "{silent}"
+            );
+        }
+        for unknown in [
+            "cannot ask",
+            "no door",
+            "unreadable",
+            "aged out",
+            "status",
+            "status ",
+            "status 5x",
+            "version",
+            "a new word",
+        ] {
+            assert_eq!(reached(&with(Some(1), Some(unknown))), None, "{unknown}");
+        }
     }
 }
