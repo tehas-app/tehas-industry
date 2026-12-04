@@ -156,7 +156,9 @@ pub fn unreadable() -> Entry {
 /// last ask read a list or the part answered something the poll refused
 /// (`status <n>`, `not served`, `version <n>`, `malformed`, `too large`),
 /// `Some(false)` when no answer came (`timeout`, `refused`, `broken
-/// body`), and None when the entry cannot say: no good read and no
+/// body`) or the door in front of the part answered for it with a
+/// gateway status (`status 502`, `status 503`, `status 504`: the part is
+/// down or gone), and None when the entry cannot say: no good read and no
 /// fault yet, the ask never made (`cannot ask`, `no door`, `unreadable`),
 /// a kept list just `aged out`, or a kind this copy does not know. The
 /// workshop's list poll writes these words; a test there ties each way
@@ -168,6 +170,9 @@ pub fn reached(e: &Entry) -> Option<bool> {
     match fault {
         "not served" | "malformed" | "too large" => Some(true),
         "timeout" | "refused" | "broken body" => Some(false),
+        // The poll asks through the bridge's door, so a gateway status
+        // is the door answering for a part that did not.
+        "status 502" | "status 503" | "status 504" => Some(false),
         _ if number_after(fault, "status ") || number_after(fault, "version ") => Some(true),
         _ => None,
     }
