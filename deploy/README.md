@@ -129,12 +129,13 @@ incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry
 
 With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
 container, at its fixed address on the bridge (the one below the wizard's),
-may reach paths that start with `/obeya/`, matched with case, on this site
-and nothing else, and the workshop answers them only with
-`INDUSTRY_OBEYA_KEY`. Every other site, the wizard's among them, answers
-Obeya's address with 403, and Obeya's site answers the wizard's with 403.
-The same check holds with `obeya` and `/obeya/who` in place of `wizard` and
-`/wizard/who`.
+may reach the routes under `/annex/obeya/`, matched with case, on this site
+and nothing else, and the workshop answers them only with the
+`INDUSTRY_ANNEX_OBEYA_KEY` in the header `x-industry-annex-key`, beside
+`x-industry-annex: obeya`. Every other site, the wizard's among them,
+answers Obeya's address with 403, and Obeya's site answers the wizard's with
+403. The same check holds with `obeya` and `/annex/obeya/who` in place of
+`wizard` and `/wizard/who`.
 
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
@@ -1735,7 +1736,7 @@ that is stopped or gone is left as it is.
 
 The wizard and Obeya read a factory's plugin skills from the workshop
 (`GET /wizard/skills?factory=<f>&chat=<wizard|assistant>` with the wizard's
-key, `GET /obeya/f/<f>/skills` as Obeya's other reads), which asks the
+key, `GET /annex/obeya/f/<f>/skills` as Obeya's other reads), which asks the
 gate's `factory plugin-skills <project> --chat <c>` at most once a minute
 for each factory and chat. A factory with plugins off, or a tehas from
 before them, has no skills, an empty list. Any other failure answers 503,
@@ -1836,7 +1837,7 @@ the owner's steps, done once and again for each new Obeya release:
 3. Run it:
 
    ```
-   sudo industry init          # generates INDUSTRY_OBEYA_KEY into industry.env
+   sudo industry init          # generates INDUSTRY_ANNEX_OBEYA_KEY into industry.env
    sudo industry workshop create
    sudo industry obeya create
    ```
@@ -1870,7 +1871,7 @@ On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
 create` refuses anything else before it touches a machine.
 
-`init` generates `INDUSTRY_OBEYA_KEY`, and writes Obeya's name,
+`init` generates `INDUSTRY_ANNEX_OBEYA_KEY`, and writes Obeya's name,
 `obeya.<suffix>`, and its door into the workshop (see "The door").
 `workshop create` gives the workshop the key. `obeya create`, run as root
 with millwright's layer, makes the container `obeya`:
@@ -1882,7 +1883,7 @@ with millwright's layer, makes the container `obeya`:
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under
   `/etc/tehas-obeya`, read through its group;
-- `INDUSTRY_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
+- `INDUSTRY_ANNEX_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
   for the unit's environment;
 - `tehas-obeya.service`, running `tehas-obeya serve` under the wizard's
   sandbox, which `obeya create` checks on the running process. Its state is
@@ -1891,7 +1892,7 @@ with millwright's layer, makes the container `obeya`:
 The workshop asks Obeya for each factory's part of the host bridge (its
 menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
 own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
-`INDUSTRY_OBEYA_KEY`. The workshop's container and Obeya's are port
+`INDUSTRY_ANNEX_OBEYA_KEY` in `x-industry-annex-key`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
 workshop never asks at Obeya's own address. The request stays on the host's
 bridge: the key never goes over the network. A failed ask is logged in the
@@ -1911,7 +1912,8 @@ is in it. A second run that would write the same files and program into a
 running unit writes nothing.
 
 As with the wizard, `obeya create` asks the running workshop which
-factories it serves Obeya for (`GET /obeya/serves`, with Obeya's key), names
+factories it serves Obeya for (`GET /annex/obeya/serves`, with Obeya's name
+and key), names
 a factory turned on since the workshop started, and exits 1. Restart the
 workshop when a sign-out suits people, then run `obeya create` again. With
 Obeya off for every factory, a running container's unit is turned off and its
@@ -1919,7 +1921,7 @@ record of what was applied is removed. A container that is stopped or gone is
 left as it is.
 
 Obeya never holds the App's key or a tracker token. It acts as each person
-through the workshop's `/obeya/*` routes. `memory = "vipune"` is not built in
+through the workshop's `/annex/obeya/*` routes. `memory = "vipune"` is not built in
 Obeya yet, and no `vipune` is installed in its container.
 
 ### Obeya from 2.0
@@ -1998,8 +2000,10 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    were after step 2: 2.0 refuses `annexes` and `[annex.obeya]`, so a
    downgrade with them stops before anything changes.
 
-5. Write Obeya's name and its door into the workshop again. The
-   `INDUSTRY_OBEYA_KEY` that 2.0 generated stays as it is:
+5. Write Obeya's name and its door into the workshop again. 2.1 reads
+   Obeya's key from `INDUSTRY_ANNEX_OBEYA_KEY` alone, which this generates
+   and says so; the `INDUSTRY_OBEYA_KEY` that 2.0 generated is read no more
+   and stays until step 8:
 
    ```
    sudo industry init
@@ -2017,6 +2021,19 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    ```
    sudo industry obeya create
    ```
+
+8. Unset 2.0's key, which nothing reads since step 5, and remove the copy
+   of it that 2.0's `workshop create` left in the workshop's container. The
+   workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
+   create` leaves that copy where it is:
+
+   ```
+   sudo industry secrets unset INDUSTRY_OBEYA_KEY
+   sudo incus exec workshop -- rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY
+   ```
+
+   Nothing restarts: the workshop read its key at step 6 and reads no
+   other.
 
 To check, as in "Obeya" above, that Obeya answers the workshop's ask:
 

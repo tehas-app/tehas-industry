@@ -93,9 +93,9 @@ const SUITE: common::Suite = common::Suite {
     unit: "tehas-obeya",
     sandboxed: SANDBOXED,
     applied: "/var/lib/tehas-obeya.applied",
-    route: "/obeya/serves",
+    route: "/annex/obeya/serves",
     app_key_env: "INDUSTRY_GITHUB_APP_KEY",
-    service_key_env: "INDUSTRY_OBEYA_KEY",
+    service_key_env: "INDUSTRY_ANNEX_OBEYA_KEY",
     service_key: OBEYA_KEY,
 };
 
@@ -709,17 +709,17 @@ fn refused_before_any_machine(w: &World) -> String {
 fn a_bad_secret_stops_create_before_any_machine() {
     let w = world();
     let mut s = all_secrets();
-    s.retain(|(k, _)| *k != "INDUSTRY_OBEYA_KEY");
+    s.retain(|(k, _)| *k != "INDUSTRY_ANNEX_OBEYA_KEY");
     w.write_secrets(&s);
-    assert!(refused_before_any_machine(&w).contains("INDUSTRY_OBEYA_KEY"));
+    assert!(refused_before_any_machine(&w).contains("INDUSTRY_ANNEX_OBEYA_KEY"));
 
     let mut s = all_secrets();
-    s.retain(|(k, _)| *k != "INDUSTRY_OBEYA_KEY");
-    s.push(("INDUSTRY_OBEYA_KEY", "short".to_owned()));
+    s.retain(|(k, _)| *k != "INDUSTRY_ANNEX_OBEYA_KEY");
+    s.push(("INDUSTRY_ANNEX_OBEYA_KEY", "short".to_owned()));
     w.write_secrets(&s);
     let e = refused_before_any_machine(&w);
     assert!(
-        e.contains("INDUSTRY_OBEYA_KEY") && !e.contains("short"),
+        e.contains("INDUSTRY_ANNEX_OBEYA_KEY") && !e.contains("short"),
         "{e}"
     );
 
@@ -893,7 +893,7 @@ fn no_secret_is_on_a_command_line() {
         }
     }
     let key = f.input_of(KEY_FILE).unwrap();
-    assert_eq!(key, format!("INDUSTRY_OBEYA_KEY={OBEYA_KEY}\n"));
+    assert_eq!(key, format!("INDUSTRY_ANNEX_OBEYA_KEY={OBEYA_KEY}\n"));
     let put = f
         .inputs()
         .into_iter()
@@ -910,7 +910,7 @@ fn no_secret_is_on_a_command_line() {
         .unwrap();
     assert_eq!(gateway.trim(), GATEWAY_KEY);
     assert!(
-        f.input_of(&format!("{SECRETS}/INDUSTRY_OBEYA_KEY"))
+        f.input_of(&format!("{SECRETS}/INDUSTRY_ANNEX_OBEYA_KEY"))
             .is_none()
     );
     // Nor the app's key, nor the token the release was read with.
@@ -1073,7 +1073,7 @@ fn on_a_host_whose_names_match_caddy_gets_obeyas_site() {
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let caddy = std::fs::read_to_string(w.l.root.join("etc/caddy/Caddyfile")).unwrap();
     assert!(caddy.contains("http://obeya.tehas {"), "{caddy}");
-    assert!(caddy.contains("path_regexp ^/obeya/"), "{caddy}");
+    assert!(caddy.contains("path_regexp ^/annex/obeya/"), "{caddy}");
 }
 
 #[test]
@@ -1099,8 +1099,11 @@ fn a_factory_turned_on_that_the_workshop_does_not_serve_is_named() {
         other => panic!("{other:?}"),
     }
     assert_eq!(f.factory_lines(), Vec::<String>::new());
-    let ask = f.input_of("/obeya/serves").unwrap();
-    assert!(ask.contains(&format!("x-industry-obeya: {OBEYA_KEY}")));
+    // The ask names the annex beside its key, as the door asks of every
+    // annex (#2261), on the route the door serves it under (#2263).
+    let ask = f.input_of("/annex/obeya/serves").unwrap();
+    assert!(ask.contains(&format!("x-industry-annex-key: {OBEYA_KEY}")));
+    assert!(ask.contains("x-industry-annex: obeya\n"), "{ask}");
     assert!(ask.contains("Host: industry.tehas"));
 }
 
@@ -1109,7 +1112,7 @@ fn when_the_workshop_cannot_be_asked_the_run_fails() {
     let w = world();
     let f = fake();
     fresh(&f);
-    f.answer(&["exec workshop:", "/obeya/serves"], 7, "");
+    f.answer(&["exec workshop:", "/annex/obeya/serves"], 7, "");
     match run(&f, &w) {
         Err(Stop::Failed(e)) => assert!(e.contains("could not be asked"), "{e}"),
         other => panic!("{other:?}"),
@@ -1279,7 +1282,7 @@ fn the_samples_are_what_obeya_create_writes() {
         "config": CONFIG,
         "secrets": SECRETS,
         "key_file": KEY_FILE,
-        "key_variable": settings::OBEYA_KEY,
+        "key_variable": settings::view::annex::ANNEX_OBEYA_KEY,
         "gateway_key_file": format!(
             "{SECRETS}/{}",
             settings::gateway_key_env(settings::MILLWRIGHT)

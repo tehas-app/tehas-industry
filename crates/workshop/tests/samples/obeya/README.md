@@ -3,7 +3,7 @@
 What industry hands tehas-obeya, as the tests make it:
 
 - Each `*.json` named after a route is `{"status", "body"}` of one answer of
-  `/obeya/*` on the landing site, from
+  `/annex/obeya/*` on the landing site, from
   `crates/workshop/tests/it/obeya_routes.rs`
   (`the_samples_are_what_the_routes_answer`; the release presses,
   `prepare*.json`, `release*.json` and `releases.prepared.json`, from
@@ -37,7 +37,7 @@ What industry hands tehas-obeya, as the tests make it:
   200, or 503 when the factory's skills cannot be read.
 - `samples::ALL` names every file here. A sample no test writes any more
   fails `samples::the_directory_holds_every_sample_and_no_other`.
-- `events.sse` is the stream of `/obeya/f/<factory>/events`, event by
+- `events.sse` is the stream of `/annex/obeya/f/<factory>/events`, event by
   event as it was written.
 - `events.envelopes.sse` is the same stream with the events industry
   raises: each one `id: <source> <name> <key>`, `event: <name>` and the

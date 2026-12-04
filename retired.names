@@ -1618,3 +1618,14 @@ fn scrubbed	#2011
 \bobeya_for\b	#2263
 \bobeya_limits\b	#2263
 obeya: Option<bool>	#2263
+
+# #2263 part 2: Obeya is served at its annex door, /annex/obeya/, with its
+# key in the annex key header and the annex key variable alone, with no
+# alias period. 2.0's key header and the consts that spelled it and the
+# 2.0 variable went, and the door's key table holds the one check of the
+# key (#2311). The 2.0 variable's own name is not listed: deploy/README.md
+# says to unset it, and the 2.0 routes are held by their 404 tests, since
+# /obeya/ is inside /annex/obeya/.
+x-industry-obeya	#2263
+\bOBEYA_HEADER\b	#2263
+\bOBEYA_KEY\b	#2263

@@ -357,7 +357,7 @@ pub struct App {
     /// What the wizard's calls keep between requests.
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
-    /// no frame page and every `/obeya/` route is 401.
+    /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
     /// The door's key table, once `serve` sets it (#2261). Without it
     /// every annex route is refused like a wrong key.
@@ -731,7 +731,7 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// `POST /wizard/take` and `POST /obeya/take`: `seat`'s program trades a
+/// `POST /wizard/take` and `POST /annex/obeya/take`: `seat`'s program trades a
 /// frame's code and its verifier for a frame session.
 async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
 where
@@ -2203,7 +2203,7 @@ impl App {
     }
 
     /// From now on Obeya may sign people in through the landing site, and
-    /// call the `/obeya/` routes.
+    /// call the `/annex/obeya/` routes.
     pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
     }
@@ -2467,8 +2467,9 @@ impl App {
     }
 
     /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
-    /// "What Obeya asks industry"). As on the wizard's, the key comes first:
-    /// without it nothing else of the request is read.
+    /// "What Obeya asks industry"), served under its annex door
+    /// `/annex/obeya/` and nowhere else (#2263). As on the wizard's, the key
+    /// comes first: without it nothing else of the request is read.
     async fn obeya_route<B>(
         self: Arc<Self>,
         method: &Method,
@@ -2501,10 +2502,10 @@ impl App {
         {
             return unknown();
         }
-        if method == Method::POST && path == "/obeya/take" {
+        if method == Method::POST && path == "/annex/obeya/take" {
             return take(auth, Seat::Obeya, req).await;
         }
-        if method == Method::GET && path == "/obeya/serves" {
+        if method == Method::GET && path == "/annex/obeya/serves" {
             let factories: Vec<&str> = o.served().collect();
             return json_answer(StatusCode::OK, &json!({ "factories": factories }));
         }
@@ -2519,18 +2520,18 @@ impl App {
         let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        if let Some(rest) = path.strip_prefix("/obeya/f/") {
+        if let Some(rest) = path.strip_prefix("/annex/obeya/f/") {
             let rest = rest.to_owned();
             return Arc::clone(&self)
                 .obeya_factory(method, &rest, req, person, session)
                 .await;
         }
         match (method, path) {
-            (&Method::POST, "/obeya/signout") => {
+            (&Method::POST, "/annex/obeya/signout") => {
                 auth.frame_end(Seat::Obeya, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
-            (&Method::GET, "/obeya/who") => {
+            (&Method::GET, "/annex/obeya/who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
                 let repos = lock(&self.board.known).repos.clone();
                 let env = wizard_api::Env {
@@ -2604,7 +2605,7 @@ impl App {
         }
         let parts = site::segments(path);
         // The wizard's and Obeya's services hold their own gate.
-        if site == Site::Industry && (path.starts_with("/wizard/") || path.starts_with("/obeya/")) {
+        if site == Site::Industry && (path.starts_with("/wizard/") || obeya_door(path)) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -3223,8 +3224,8 @@ impl App {
         if site == Site::Industry && path.starts_with("/wizard/") {
             return self.wizard_route(&method, &path, req).await;
         }
-        // Obeya's routes hold their own gate too.
-        if site == Site::Industry && path.starts_with("/obeya/") {
+        // Obeya's routes hold their own gate too, at its annex door alone.
+        if site == Site::Industry && obeya_door(&path) {
             return self.obeya_route(&method, &path, req).await;
         }
         if site == Site::Industry {
@@ -6435,6 +6436,15 @@ impl Stream {
             }
         }
     }
+}
+
+/// Whether `path` is under the door of the annex the module names,
+/// `/annex/<name>/` (#2263): Obeya's routes are served there and nowhere
+/// else, with no alias for 2.0's `/obeya/`.
+fn obeya_door(path: &str) -> bool {
+    path.strip_prefix("/annex/")
+        .and_then(|rest| rest.strip_prefix(settings::view::annex::NAME))
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Whether `path`, as it came, has no `.` or `..` segment and no encoded

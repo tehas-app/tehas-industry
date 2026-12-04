@@ -160,14 +160,14 @@ pub const ROUTES: [RouteSource; 10] = [
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "obeya_route",
-        prefix: "/obeya/",
+        prefix: "/annex/obeya/",
         public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web/obeya.rs",
         func: "obeya_factory",
-        prefix: "/obeya/f/<factory>/",
+        prefix: "/annex/obeya/f/<factory>/",
         public: None,
     },
     RouteSource {
@@ -922,12 +922,13 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             all.insert(format!("header {lit}"));
         }
     }
-    // Obeya's door reads the annex module's const (#2260), so the header
-    // lives at its path, not in a web.rs literal any more: the reader
-    // follows the module the way it follows the bridge menu items.
+    // The door reads an annex's key in the annex module's const (#2260,
+    // #2263), so the header lives at its path, not in a web.rs literal:
+    // the reader follows the module the way it follows the bridge menu
+    // items.
     all.insert(format!(
         "header {}",
-        code.str_const(settings::ANNEX, "OBEYA_HEADER")?
+        code.str_const(settings::ANNEX, "ANNEX_KEY_HEADER")?
     ));
     // The door's name header (#2261) is the annex module's const too.
     all.insert(format!(
