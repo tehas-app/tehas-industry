@@ -2867,6 +2867,44 @@ industry annex apply obeya` in step 7 of `deploy/README.md`, "Obeya from
 whose `[annex.obeya.release] tag` the check now holds to that release;
 and the end-to-end repository, whose manifest records the pair.
 
+### An annex's routes ask its grants
+
+Each route under an annex's door, `/annex/<name>/...`, asks a grant the
+admin wrote for that annex in `[annex.<name>] grants` (#2271, epic #2155
+item 5), once the key is taken and before anything else of the request is
+read. A route the grants do not hold is refused with 403 and `The annex
+holds no grant for this route.`, the same sentence for every annex. It is
+listed as `obeya-sentence` in `api/surface-2.1.txt` and is compared as it
+is, as the four sentences above are. An entry that writes no `grants`
+holds none: its key reaches `GET /annex/<name>/serves` alone.
+
+The grants, and the routes of Obeya's door each asks: `person` (`take`,
+`who`, `signout`, and under a factory `skills` and `report`; every route
+under a factory with a person's session asks it beside its own grant),
+`tickets.read` (`tickets`, `activity`, `ticket/<n>`, its `entry/<id>`,
+`debug` and `session`), `tickets.write` (a ticket's `act`, `comment`,
+`withdraw`, `change` and `text`, and `file`), `queue.read` and
+`queue.write` (`GET` and `POST queue`), `releases.read` (`GET releases`),
+`releases.write` (`releases/plan`, `prepare`, `move`, `apply` and
+`release`), `events` (the stream, per person) and `factory.read`.
+
+`factory.read` is new and read only: with it, `GET` `tickets`,
+`activity`, `queue` and `releases` under `f/<factory>/` are answered to
+the annex as itself, with no `x-industry-session`, for a factory the annex
+is on for, each with its own grant held too. No person's token is used.
+A session header sent with them is a person's ask, which asks `person`.
+`api/openapi.yaml` declares the annex key alone as a second way in on
+those four.
+
+`workshop_sync::obeya::grants` holds the table; `workshop-sync`'s
+`every_route_under_the_annex_door_asks_its_grants` pins it whole against
+the routes of `api/surface-2.1.txt`, so a route cannot be added under the
+door without its grant. Readers: tehas-obeya, whose docs list the six
+grants it asks (`person`, `tickets.read`, `tickets.write`,
+`releases.read`, `releases.write`, `events`); and each host that runs
+Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
+"Obeya").
+
 ### The surface has a 2.1 list and a departures file
 
 `cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`

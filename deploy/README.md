@@ -1760,9 +1760,7 @@ annexes = ["obeya"]
 [annex.obeya]
 url = "http://obeya.tehas"       # an origin, not the wizard's
 listen = "0.0.0.0:8493"          # where Obeya listens in its container
-grants = ["person", "tickets.read", "tickets.write", "releases.read",
-          "releases.write", "events"]
-                                 # what Obeya asks of a person's factory
+grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
 
 [annex.obeya.plant]              # Obeya's own settings, written into its config.json
 model = "qwen3.8-flash-next"     # a model of industry's models.json
@@ -1775,12 +1773,29 @@ messages_per_10_minutes = 30
 tokens_per_person_per_day = 2000000
 ```
 
-`grants` lists what Obeya asks of a person's factory, its own calls and
-no more, as tehas-obeya's docs list them: `person`, `tickets.read`,
-`tickets.write`, `releases.read`, `releases.write` and `events`. Obeya
-calls no queue route, so it needs neither `queue.read` nor `queue.write`,
-and it needs no `factory.read`. Industry 2.1 checks the words and does
-not enforce them yet (#2271); none are written by default.
+`grants` is what the annex may ask of industry under its door,
+`/annex/obeya/...`; none by default. Each route asks one grant, and a
+route the grants do not hold is refused with 403 and `The annex holds no
+grant for this route.`, the same sentence for every annex:
+
+- `person`: act for a signed-in person: `take`, `who`, `signout`, and
+  under a factory the chat's `skills` and the debug `report`. Every route
+  under a factory with a person's session asks it beside its own grant.
+- `tickets.read`: `tickets`, `activity`, a `ticket/<n>`, its `entry/<id>`,
+  `debug` and `session`.
+- `tickets.write`: a ticket's `act`, `comment`, `withdraw`, `change` and
+  `text`, and `file`.
+- `queue.read` and `queue.write`: `GET` and `POST` `queue`.
+- `releases.read`: `GET releases`. `releases.write`: `releases/plan`,
+  `prepare`, `move`, `apply` and `release`.
+- `events`: the factory's event stream, per person.
+- `factory.read`: `tickets`, `activity`, `queue` and `releases` asked by
+  the annex as itself, with no person's session, for each factory it is on
+  for; each also asks its own grant. Read only.
+
+`GET /annex/obeya/serves` asks the key alone. The grants above are the
+ones Obeya calls; it asks no queue route and reads nothing as itself, so
+it needs neither `queue` grant nor `factory.read`.
 
 Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
 neither: the settings check refuses each with 78 and the sentence that says
@@ -1974,14 +1989,14 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    back, and the settings of step 2 are ones 2.0 reads.
 
 4. Write Obeya's settings in 2.1's names, from the lines of step 2 ("Obeya"
-   above lists each name's place): `[annex.obeya]` with `url` and
-   `listen`; `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
+   above lists each name's place): `[annex.obeya]` with `url`,
+   `listen` and the `grants` shown there, which 2.0 did not have;
+   `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
    `memory`; `[annex.obeya.limits]`; `[annex.obeya.release]` with the
    release this industry names (step 2 of "Obeya" above), not 2.0's tag,
-   which 2.1's check refuses as below its floor, and the same key file;
-   and, in `[annex.obeya]`, the `grants` of "Obeya" above. Under
-   `[workshop]`, write `annexes = ["obeya"]` in each file whose `obeya` was
-   `true`. In a `factory.toml` whose `obeya` was `false`, write
+   which 2.1's check refuses as below its floor, and the same key file.
+   Under `[workshop]`, write `annexes = ["obeya"]` in each file whose
+   `obeya` was `true`. In a `factory.toml` whose `obeya` was `false`, write
    `annexes = []`: a factory with no list of its own takes `industry.toml`'s,
    so leaving the line out would turn Obeya on there. In `industry.toml`, a
    `false` needs no line. Check your clone with 2.1's program, then merge

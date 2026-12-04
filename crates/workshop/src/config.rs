@@ -134,7 +134,7 @@ pub fn sender_keys<'a>(
 
 /// Obeya's part of the boot (#2263): its key, read from the annex's own
 /// file in `secrets` and from no other, the access the workshop's own asks
-/// of Obeya go with, and the door's key table. The one value goes to both,
+/// of Obeya go with, and the door's key table with the entry's grants. The one value goes to both,
 /// so a 2.0 key file left beside the annex's own changes neither what the
 /// door admits nor what the asks send.
 pub struct ObeyaBoot {
@@ -143,7 +143,8 @@ pub struct ObeyaBoot {
     pub key: Option<String>,
     /// With `[annex.obeya]` set, its key read and the bridge known.
     pub access: Option<workshop_sync::obeya::ObeyaAccess>,
-    /// Obeya's entry when `access` is there; else empty.
+    /// Obeya's entry, its key and its grants, when `access` is there;
+    /// else empty.
     pub keys: workshop_sync::obeya::AnnexKeys,
 }
 
@@ -176,9 +177,15 @@ pub fn obeya_boot(s: &settings::Settings, secrets: &Path, problems: &mut Vec<Str
                 .with_factories(o.factories),
         )
     });
+    // The entry's grants go with its key: the door asks them of every
+    // route but the key's own (#2271).
+    let grants = settings::view::annex::registered(s, settings::view::annex::NAME)
+        .map(|a| workshop_sync::obeya::Grants::of_words(&a.grants))
+        .unwrap_or_default();
     let keys = match (&access, &key) {
         (Some(_), Some(k)) => workshop_sync::obeya::AnnexKeys::new()
-            .with_key(settings::view::annex::NAME.to_owned(), k.clone()),
+            .with_key(settings::view::annex::NAME.to_owned(), k.clone())
+            .with_grants(settings::view::annex::NAME.to_owned(), grants),
         _ => workshop_sync::obeya::AnnexKeys::new(),
     };
     ObeyaBoot { key, access, keys }

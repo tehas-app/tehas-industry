@@ -149,6 +149,7 @@ paths:
       security:
         - obeyaKey: []
           session: []
+        - obeyaKey: []
       responses:
         "200":
           description: The activity.
@@ -157,7 +158,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -187,7 +189,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -211,13 +214,15 @@ paths:
       security:
         - obeyaKey: []
           session: []
+        - obeyaKey: []
       responses:
         "200":
           description: The queue.
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -244,7 +249,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -272,13 +278,15 @@ paths:
       security:
         - obeyaKey: []
           session: []
+        - obeyaKey: []
       responses:
         "200":
           description: The releases.
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -312,7 +320,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -348,7 +357,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -382,7 +392,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -416,7 +427,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -452,7 +464,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -486,7 +499,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -511,7 +525,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -543,7 +558,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -580,7 +596,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -619,7 +636,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -662,7 +680,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -703,7 +722,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -744,7 +764,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: No such ticket of this factory.
         "409":
@@ -786,7 +807,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: No such entry of this ticket.
         "409":
@@ -823,7 +845,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -862,7 +885,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -903,7 +927,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -929,13 +954,15 @@ paths:
       security:
         - obeyaKey: []
           session: []
+        - obeyaKey: []
       responses:
         "200":
           description: The tickets.
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: This factory is not served here.
         "409":
@@ -969,7 +996,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: The person is not a reader of the factory.
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
         "404":
           description: No such release or ticket.
         "409":
@@ -1007,6 +1035,8 @@ paths:
           description: Signed out.
         "401":
           description: Sign in first.
+        "403":
+          description: The annex holds no grant for this route.
   /annex/obeya/take:
     post:
       operationId: postObeyaTake
@@ -1021,6 +1051,8 @@ paths:
         "401":
           description: Obeya's key is missing or wrong, or the code is not
             the one the workshop gave for this verifier, or it took too long.
+        "403":
+          description: The annex holds no grant for this route.
         "413":
           description: The body is over the limit.
   /annex/obeya/who:
@@ -1038,7 +1070,8 @@ paths:
         "401":
           description: Sign in first.
         "403":
-          description: Refused to this person.
+          description: Refused to this person, or the annex holds no grant
+            for this route.
         "404":
           description: Not here.
         "409":

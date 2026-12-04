@@ -41,7 +41,7 @@ use workshop_sync::Floor;
 use workshop_sync::Known;
 use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop_sync::obeya::{AnnexKeys, ObeyaAccess};
+use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
@@ -1188,6 +1188,32 @@ async fn rig_kept(
     roll: settings::Roll,
     mode: settings::Milestones,
 ) -> Rig {
+    rig_keyed(read, release, roll, mode, crate::support::obeya_keys()).await
+}
+
+/// The read rig of [`rig`] with Obeya's key holding `grants` alone.
+async fn rig_granted(grants: &[Grant]) -> Rig {
+    let keys = AnnexKeys::new()
+        .with_key("obeya".into(), OBEYA_KEY.into())
+        .with_grants("obeya".into(), Grants::of(grants.iter().copied()));
+    rig_keyed(
+        true,
+        false,
+        settings::Roll::Off,
+        settings::Milestones::Industry,
+        keys,
+    )
+    .await
+}
+
+/// [`rig_kept`] with `keys` as the door's table.
+async fn rig_keyed(
+    read: bool,
+    release: bool,
+    roll: settings::Roll,
+    mode: settings::Milestones,
+    keys: AnnexKeys,
+) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -1205,7 +1231,7 @@ async fn rig_kept(
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
-    app.annex_keys_with(AnnexKeys::new().with_key("obeya".into(), OBEYA_KEY.into()));
+    app.annex_keys_with(keys);
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),
         repos: BTreeMap::from([
@@ -1510,6 +1536,283 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
     let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
     assert_eq!(status, 404);
     assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+}
+
+/// The one sentence a route the annex's grants do not hold is refused
+/// with, for every annex (#2271).
+const GRANT_REFUSED: &str = "The annex holds no grant for this route.";
+
+impl Rig {
+    /// `rest` under `/annex/obeya/` with Obeya's key and, when given,
+    /// `session`: the annex asking as itself when there is none.
+    async fn annex(&self, session: Option<&str>, method: &str, rest: &str) -> (u16, Value) {
+        let mut headers = vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", OBEYA_KEY),
+        ];
+        if let Some(s) = session {
+            headers.push(("x-industry-session", s));
+        }
+        let body = (method == "POST").then(|| json!({}));
+        self.send(method, &format!("/annex/obeya/{rest}"), &headers, body)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_route_the_grants_do_not_hold_is_refused_with_the_one_sentence() {
+    // #2271: Obeya's own grants (tehas-obeya #473 lists them; no queue).
+    let r = rig_granted(&[
+        Grant::Person,
+        Grant::TicketsRead,
+        Grant::TicketsWrite,
+        Grant::ReleasesRead,
+        Grant::ReleasesWrite,
+        Grant::Events,
+    ])
+    .await;
+    let session = r.session().await;
+    let f = format!("f/{FACTORY}");
+    let (status, body) = r
+        .annex(Some(&session), "GET", &format!("{f}/tickets"))
+        .await;
+    assert_eq!(status, 200, "a granted route answers: {body}");
+    for (method, rest) in [("GET", "queue"), ("POST", "queue")] {
+        let (status, body) = r
+            .annex(Some(&session), method, &format!("{f}/{rest}"))
+            .await;
+        assert_eq!(status, 403, "{method} {rest}: {body}");
+        assert_eq!(body, json!({"error": GRANT_REFUSED}), "{method} {rest}");
+    }
+    // The grant is asked before the factory is: a factory Obeya is not on
+    // for answers the same refusal, so it says nothing of the factory.
+    let (status, body) = r
+        .annex(Some(&session), "GET", &format!("f/{OFF}/queue"))
+        .await;
+    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+}
+
+#[tokio::test]
+async fn each_route_asks_its_own_grant() {
+    // #2271: with every grant but one, the routes of that one alone are
+    // refused, with the session of a person who may read the factory.
+    let routes: [(Grant, &[(&str, &str)]); 6] = [
+        (
+            Grant::TicketsRead,
+            &[
+                ("GET", "tickets"),
+                ("GET", "ticket/431"),
+                ("GET", "ticket/431/entry/1"),
+                ("GET", "ticket/431/debug"),
+                ("GET", "ticket/431/session"),
+                ("GET", "activity"),
+            ],
+        ),
+        (
+            Grant::TicketsWrite,
+            &[
+                ("POST", "ticket/431/act"),
+                ("POST", "ticket/431/comment"),
+                ("POST", "ticket/431/withdraw"),
+                ("POST", "ticket/431/change"),
+                ("POST", "ticket/431/text"),
+                ("POST", "file"),
+            ],
+        ),
+        (Grant::QueueRead, &[("GET", "queue")]),
+        (Grant::QueueWrite, &[("POST", "queue")]),
+        (Grant::ReleasesRead, &[("GET", "releases")]),
+        (
+            Grant::ReleasesWrite,
+            &[
+                ("POST", "releases/plan"),
+                ("POST", "releases/prepare"),
+                ("POST", "releases/move"),
+                ("POST", "releases/apply"),
+                ("POST", "releases/release"),
+            ],
+        ),
+    ];
+    for (missing, rows) in routes {
+        let held: Vec<Grant> = Grant::ALL
+            .into_iter()
+            .filter(|g| *g != missing && *g != Grant::FactoryRead)
+            .collect();
+        let r = rig_granted(&held).await;
+        let session = r.session().await;
+        for (method, rest) in rows {
+            let path = format!("f/{FACTORY}/{rest}");
+            let (status, body) = r.annex(Some(&session), method, &path).await;
+            assert_eq!(
+                (status, &body),
+                (403, &json!({"error": GRANT_REFUSED})),
+                "{method} {rest} without {}",
+                missing.word()
+            );
+        }
+        // Every other route of the factory is not the grant's refusal.
+        for (other, rows) in routes.iter().filter(|(g, _)| *g != missing) {
+            for (method, rest) in rows.iter() {
+                let path = format!("f/{FACTORY}/{rest}");
+                let (_, body) = r.annex(Some(&session), method, &path).await;
+                assert_ne!(
+                    body["error"],
+                    GRANT_REFUSED,
+                    "{method} {rest} holds {} without {}",
+                    other.word(),
+                    missing.word()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_person_the_annex_acts_for_no_one() {
+    // #2271: every grant but `person`. Take, who and signout are refused,
+    // and so is a factory's route with a session header: the grant is
+    // asked before the session is read.
+    let held: Vec<Grant> = Grant::ALL
+        .into_iter()
+        .filter(|g| *g != Grant::Person)
+        .collect();
+    let r = rig_granted(&held).await;
+    for (method, rest) in [("POST", "take"), ("GET", "who"), ("POST", "signout")] {
+        let (status, body) = r.annex(Some("any"), method, rest).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    let f = format!("f/{FACTORY}");
+    for (method, rest) in [
+        ("GET", "skills"),
+        ("GET", "report"),
+        ("POST", "report"),
+        ("GET", "events"),
+        ("GET", "ticket/431"),
+        ("POST", "ticket/431/comment"),
+        ("GET", "tickets"),
+    ] {
+        let (status, body) = r.annex(Some("any"), method, &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // The key's own route needs no grant: the recipe asks it.
+    let (status, body) = r.annex(None, "GET", "serves").await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
+    let r = rig_granted(&[]).await;
+    let (status, body) = r.annex(None, "GET", "serves").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["factories"], json!([FACTORY]));
+    for (method, rest) in [
+        ("POST", "take"),
+        ("GET", "who"),
+        ("GET", "f/acme-web/tickets"),
+        ("GET", "f/acme-web/events"),
+    ] {
+        let (status, body) = r.annex(None, method, rest).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // A wrong key is still the key's refusal: the grants are asked after it.
+    let (status, body) = r
+        .send(
+            "GET",
+            "/annex/obeya/who",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", "wrong"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+}
+
+#[tokio::test]
+async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
+    // #2271: `factory.read` with the reads' own grants, and no `person`.
+    let r = rig_granted(&[
+        Grant::FactoryRead,
+        Grant::TicketsRead,
+        Grant::QueueRead,
+        Grant::ReleasesRead,
+    ])
+    .await;
+    let f = format!("f/{FACTORY}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/tickets")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["tickets"].as_array().map(Vec::len), Some(6), "{body}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/queue")).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/releases")).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r
+        .annex(None, "GET", &format!("{f}/activity?issue=431"))
+        .await;
+    assert_ne!(status, 401, "{body}");
+    assert_ne!(status, 403, "{body}");
+    // A factory it is not on for is not read.
+    let (status, body) = r.annex(None, "GET", &format!("f/{OFF}/tickets")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "Obeya is not on for that factory");
+    // What is one person's, and every write, is not the annex's to ask.
+    for (method, rest) in [
+        ("GET", "ticket/431"),
+        ("GET", "events"),
+        ("POST", "queue"),
+        ("POST", "ticket/431/comment"),
+        ("GET", "skills"),
+    ] {
+        let (status, body) = r.annex(None, method, &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // A session header is a person's ask, which the annex may not make.
+    let (status, body) = r.annex(Some("any"), "GET", &format!("{f}/tickets")).await;
+    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+}
+
+#[tokio::test]
+async fn factory_read_asks_the_route_s_own_grant_too() {
+    let r = rig_granted(&[Grant::FactoryRead, Grant::TicketsRead]).await;
+    let f = format!("f/{FACTORY}");
+    let (status, _) = r.annex(None, "GET", &format!("{f}/tickets")).await;
+    assert_eq!(status, 200);
+    for rest in ["queue", "releases"] {
+        let (status, body) = r.annex(None, "GET", &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_person_and_no_factory_read_a_read_still_wants_a_session() {
+    // The reads an annex may make as itself still ask a person's session
+    // of an annex without `factory.read`, as before grants.
+    let r = rig_granted(&[Grant::Person, Grant::TicketsRead]).await;
+    let (status, body) = r.annex(None, "GET", &format!("f/{FACTORY}/tickets")).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "sign in first");
 }
 
 #[tokio::test]

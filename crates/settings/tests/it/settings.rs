@@ -4234,6 +4234,19 @@ fn obeya_in_2_1_names_is_what_2_0_meant() {
     assert_eq!(o.factories, ["acme-web"]);
     assert!(s.obeya("acme-web"));
     assert!(!s.obeya("acme-api"));
+    // Step 4 writes the grants Obeya asks (#2271), which 2.0 had none of.
+    let entry = annex::registered(&s, annex::NAME).unwrap();
+    assert_eq!(
+        entry.grants,
+        [
+            "person",
+            "tickets.read",
+            "tickets.write",
+            "releases.read",
+            "releases.write",
+            "events"
+        ]
+    );
 }
 
 #[test]

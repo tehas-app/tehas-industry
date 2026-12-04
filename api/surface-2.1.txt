@@ -1160,6 +1160,7 @@ milestone-animal västäräkki
 milestone-title <major>.<minor> <Adjective> <Animal>
 obeya-sentence Obeya is not on for that factory
 obeya-sentence Obeya's key is missing or wrong
+obeya-sentence The annex holds no grant for this route.
 obeya-sentence This factory plans no releases.
 obeya-sentence Your account cannot read this factory's repository.
 release-tracker section ## Parts
