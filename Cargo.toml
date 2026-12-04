@@ -23,6 +23,7 @@ members = [
     "crates/queue",
     "crates/redact",
     "crates/remanufacture",
+    "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
     "crates/site",

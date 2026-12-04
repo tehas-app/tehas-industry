@@ -629,9 +629,9 @@ generator's `NOT_PUBLIC` as building.
   `[sandbox]` (`idle`) in industry.toml and `[sandbox]` (`enabled`) in
   factory.toml. The settings check reads and checks them, and nothing
   else reads them yet: they stay building until the release that lets a
-  person in, and may change until then. The factory name `sandbox`, the
-  front door's `sandbox.<domain>`, is refused whether or not `[sandbox]`
-  is there, as `wizard` and `obeya` are.
+  person in, and may change until then. The refusal of a factory named
+  `sandbox` is not building: it is live now ("Changed in 2.1", "No
+  factory may be named `sandbox`").
 
 ## Reserved for a later 2.x release
 
@@ -3035,6 +3035,18 @@ the container before Obeya starts (deploy/README.md, "Obeya"). Readers:
 the operators of each host that runs Obeya; the settings repository of
 each such host, whose tag moves with the release; and the end-to-end
 repository, whose manifest records the pair. (#2363)
+
+### No factory may be named `sandbox`
+
+`sandbox.<domain>` is the sandbox's front door (epic #1843), so the
+factory name `sandbox` joins industry's own names, as `wizard` and
+`obeya` are. The refusal is live in this release, whether or not
+industry.toml has `[sandbox]`, though the sandbox's settings are building
+("What is building").
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `sandbox` | behaviour, now refused | Operators. A settings repository with a factory named `sandbox` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#1844) |
 
 ## Contract changes by date
 
