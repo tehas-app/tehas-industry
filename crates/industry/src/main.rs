@@ -258,14 +258,14 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   machine is touched, a missing program exits 1. Safe to run
                   again
   obeya create    make Obeya's container, or bring it up to date, as wizard
-                  create does: tehas-obeya from the release [obeya.release]
-                  pins, downloaded once into industry's home and checked
+                  create does: tehas-obeya from the release
+                  [annex.obeya.release] pins, downloaded once into industry's home and checked
                   against the public key it names on every run, its
                   config.json, INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of
                   mode 640, INDUSTRY_OBEYA_KEY in a file only root reads for
                   its unit's environment, and its unit; then Caddy's names.
-                  The Obeya item reaches each dashboard where [workshop]
-                  obeya is on through the host bridge, so no factory is
+                  The Obeya item reaches each dashboard whose [workshop]
+                  annexes hold Obeya through the host bridge, so no factory is
                   touched; a factory the running workshop does not serve
                   Obeya for yet is named and makes the exit 1. With it off
                   everywhere the container is turned off. Settings, secrets
@@ -361,7 +361,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
 // statuses" holds the meanings; these are the numbers sysexits and tehas
 // have for the cases. They live in the file that ends with them: the
 // surface generator reads the consts of a file only when its text names
-// `ExitCode::`, and api/surface-2.0.txt freezes what it finds.
+// `ExitCode::`, and api/surface-2.1.txt lists what it finds.
 /// It failed: something could not be read, run or written.
 pub const EX_FAILED: u8 = 1;
 /// `remanufacture sent`: the module was sent before and is unchanged since.

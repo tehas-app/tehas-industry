@@ -1603,3 +1603,18 @@ gate::ORDER_REASON	#2026
 github::ORDER_REASON	#2026
 \bSECRET_ENV\b	#2011
 fn scrubbed	#2011
+
+# #2263 part 1: Obeya's settings are its annex entry, [annex.obeya] and its
+# plant table, with no alias period. 2.0's section, its pin and limits
+# tables and the [workshop] switch are refused by the load, through the
+# annex module's sentences; the consts that spelled them, the file shapes
+# that read them and the switch's field went. The section's own name is
+# not listed: the refusal and deploy/README.md's upgrade steps write it.
+\bOBEYA_SECTION\b	#2263
+\bOBEYA_RELEASE\b	#2263
+\bOBEYA_FLAG\b	#2263
+\bObeyaFile\b	#2263
+\bObeyaReleaseFile\b	#2263
+\bobeya_for\b	#2263
+\bobeya_limits\b	#2263
+obeya: Option<bool>	#2263

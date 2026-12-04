@@ -127,7 +127,7 @@ incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<s
 incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
 ```
 
-With `[obeya]` the door has one more exception of the same kind. Obeya's
+With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
 container, at its fixed address on the bridge (the one below the wizard's),
 may reach paths that start with `/obeya/`, matched with case, on this site
 and nothing else, and the workshop answers them only with
@@ -1637,12 +1637,54 @@ its own pull request.
 
 ## Obeya
 
-With `[obeya]` and `[workshop] obeya = true` (or a factory's own
-`[workshop] obeya` in its `factory.toml`), each factory's dashboard gets an
-Obeya item in its menu (tehas-obeya's spec `docs/specs/2026-11-18-obeya.md`).
-It needs `[workshop]` with `url`, the landing site Obeya signs people in
-through, and `[gateway]`: Obeya shares millwright's pool and gateway key, as
-the wizard does.
+Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
+entry's plant table. With the entry and `annexes = ["obeya"]` under
+`[workshop]` (or a factory's own `annexes` in its `factory.toml`), each
+factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
+`docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
+landing site Obeya signs people in through, and `[gateway]`: Obeya shares
+millwright's pool and gateway key, as the wizard does.
+
+```toml
+[workshop]
+# ...
+annexes = ["obeya"]
+
+[annex.obeya]
+url = "http://obeya.tehas"       # an origin, not the wizard's
+listen = "0.0.0.0:8493"          # where Obeya listens in its container
+
+[annex.obeya.plant]              # Obeya's own settings, written into its config.json
+model = "qwen3.8-flash-next"     # a model of industry's models.json
+pool = "main"                    # millwright's pool
+attachments = false              # optional, this is the default
+memory = "local"                 # optional, "local" (the default) or "vipune"
+
+[annex.obeya.limits]             # optional, each one; these are the defaults
+messages_per_10_minutes = 30
+tokens_per_person_per_day = 2000000
+```
+
+Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
+neither: the settings check refuses each with 78 and the sentence that says
+what to write, and `industry upgrade` stops on it with nothing changed.
+Each 2.0 name has its 2.1 name:
+
+- `[obeya]` is `[annex.obeya]`, with `url` and `listen` kept in it.
+- `model`, `pool`, `attachments` and `memory` are in the
+  `[annex.obeya.plant]` table.
+- `[obeya.limits]` and `[obeya.release]` are `[annex.obeya.limits]` and
+  `[annex.obeya.release]`.
+- In `[workshop]`, in `industry.toml` and in a `factory.toml`,
+  `obeya = true` is `annexes = ["obeya"]` and `obeya = false` is
+  `annexes = []`.
+
+A host that runs Obeya on 2.0 cannot yet upgrade to 2.1. Industry 2.0
+refuses the 2.1 names and 2.1 refuses the 2.0 names, and `industry upgrade`
+loads the settings with the release it runs from, so no order of edit and
+upgrade passes. The path comes with issue #2335; until then, such a host
+stays on 2.0. A host whose settings hold neither 2.0 name upgrades as
+before.
 
 Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
@@ -1656,7 +1698,7 @@ the owner's steps, done once and again for each new Obeya release:
 2. Pin the release in `industry.toml`, and commit it:
 
    ```toml
-   [obeya.release]
+   [annex.obeya.release]
    tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
@@ -1700,7 +1742,7 @@ not match, is not signed as Obeya's or holds more than its program stops the
 run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
-`[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
+`[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
 create` refuses anything else before it touches a machine.
 
 `init` generates `INDUSTRY_OBEYA_KEY`, and writes Obeya's name,
@@ -1723,7 +1765,7 @@ with millwright's layer, makes the container `obeya`:
 
 The workshop asks Obeya for each factory's part of the host bridge (its
 menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
-own address, port 80, with `Host` set to `[obeya] url`'s name and
+own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
 `INDUSTRY_OBEYA_KEY`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
 workshop never asks at Obeya's own address. The request stays on the host's
@@ -1737,7 +1779,7 @@ incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<su
 # expect 401 without the key
 ```
 
-`config.json` holds `[obeya]` without `[obeya.release]`, the gateway's URL,
+`config.json` holds Obeya's settings without `[annex.obeya.release]`, the gateway's URL,
 the workshop as Obeya reaches it, industry's version, and each factory Obeya
 is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a

@@ -1054,8 +1054,8 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        "\n[obeya]\nlisten = \"127.0.0.1:8493\"\nurl = \"http://obeya.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     let out = s
         .command(&secrets, "http://127.0.0.1:9")
@@ -1071,7 +1071,7 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
 }
 
-/// Serves a workshop with an `[obeya]` section whose annex key files are
+/// Serves a workshop with an `[annex.obeya]` entry whose annex key files are
 /// written as `new` and `old` name them, and asks the door with each key
 /// in `asks`. The answers come back; the boot itself is the test.
 async fn obeya_boot_door(
@@ -1086,8 +1086,8 @@ async fn obeya_boot_door(
     append(
         &s.repo.join("industry.toml"),
         &format!(
-            "\n[obeya]\nlisten = \"127.0.0.1:{}\"\nurl = \"http://obeya.tehas\"\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
             free_port()
         ),
     );

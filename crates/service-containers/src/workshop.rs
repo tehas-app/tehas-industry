@@ -1079,7 +1079,7 @@ fn workshop_secrets(
             Some(k) => out.push((name.to_owned(), k)),
         }
     }
-    // With [obeya], the same for Obeya's key.
+    // With [annex.obeya], the same for Obeya's key.
     if obeya {
         let name = settings::OBEYA_KEY;
         match value_of(tokens, name) {

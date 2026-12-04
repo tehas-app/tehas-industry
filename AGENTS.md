@@ -171,14 +171,17 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-2.0.txt` lists every public name, written by `cargo xtask
+`api/surface-2.1.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
-`crates/xtask/tests/it/surface.rs` fails when a listed name is gone from the
-code, and when the file is stale. A change that adds a command, flag,
-setting, route, label or other public name runs `cargo xtask surface` and
-commits the file. One that deletes a public name does the same and adds the
-name to `retired.names`, and only before the freeze that `docs/contract.md`
-names (v2.0.0-beta.1 for 2.0).
+`api/surface-2.0.txt` is 2.0's list as released, never written again.
+`crates/xtask/tests/it/surface.rs` fails when a name of the 2.0 list is gone
+from the code without its line in `api/surface-2.1-departures.txt`, when a
+departure is still in the code, and when the 2.1 list is stale. A change
+that adds a command, flag, setting, route, label or other public name runs
+`cargo xtask surface` and commits the file. One that deletes a public name
+does the same and adds the name to `retired.names`, and only before the
+freeze that `docs/contract.md` names (v2.0.0-beta.1 for 2.0), or by the
+owner's decision with its line in the departures file.
 
 The time budget: no single test file (a module of `tests/it/`) runs over
 60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when

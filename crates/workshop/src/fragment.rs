@@ -190,7 +190,7 @@ pub fn read(body: &[u8], factory: &str, at: i64) -> Option<Kept> {
 /// go to the dashboard at `now`: Obeya's menu item after industry's while
 /// there are fewer than four, and its ticket notes after industry's own,
 /// each linked to [`NOTE_LINK`], one of [`NOTE_TEXTS`] and at most three a
-/// ticket. `obeya` is `[obeya] url`. No fragment, or
+/// ticket. `obeya` is `[annex.obeya] url`. No fragment, or
 /// one older than [`MAX_AGE`] or not for `factory`: `answer` as it is.
 pub fn merge(answer: Value, kept: Option<&Kept>, obeya: &str, factory: &str, now: i64) -> Value {
     merge_as(answer, kept, obeya, factory, now, vendored_opens())

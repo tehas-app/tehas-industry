@@ -45,8 +45,8 @@
 //! wizard's one fixed address in on `/wizard/*` and nothing else, and every
 //! other site answers that address with 403.
 //!
-//! With `[obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`), the same holds
-//! for Obeya: `obeya.<suffix>` goes to its own container on `[obeya]
+//! With `[annex.obeya]` (tehas-obeya's spec `2026-11-18-obeya.md`), the same holds
+//! for Obeya: `obeya.<suffix>` goes to its own container on `[annex.obeya]
 //! listen`'s port, the workshop's site lets Obeya's one fixed address in on
 //! `/obeya/*` alone, and every other site answers that address with 403.
 //!
