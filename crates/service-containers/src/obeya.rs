@@ -54,7 +54,7 @@ pub const CONFIG: &str = "/etc/tehas-obeya/config.json";
 /// The secrets the service reads, as files of mode 640 named by their
 /// variables.
 pub const SECRETS: &str = "/etc/tehas-obeya/secrets";
-/// `INDUSTRY_OBEYA_KEY` for the unit's environment, which systemd reads as
+/// `INDUSTRY_ANNEX_OBEYA_KEY` for the unit's environment, which systemd reads as
 /// root before the service starts. Only root reads the file.
 pub const KEY_FILE: &str = "/etc/tehas-obeya/key.env";
 /// The program, from Obeya's release.
@@ -88,7 +88,7 @@ fn recipe() -> Recipe<'static> {
         config: CONFIG,
         secrets: SECRETS,
         key_file: KEY_FILE,
-        key_env: settings::OBEYA_KEY,
+        key_env: settings::view::annex::ANNEX_OBEYA_KEY,
         key_words: "Obeya's key",
         program: PROGRAM,
         unit: UNIT,
@@ -105,8 +105,9 @@ fn recipe() -> Recipe<'static> {
         container_words: "Obeya's container",
         no_sandbox_words: "Obeya did not run under its sandbox (NoNewPrivs and no capabilities), so it is stopped, will not start at boot, and nothing is recorded as applied",
         applied_words: "Obeya's files and program: already applied",
-        served_route: "/obeya/serves",
-        header: settings::view::annex::OBEYA_HEADER,
+        served_route: "/annex/obeya/serves",
+        header: settings::view::annex::ANNEX_KEY_HEADER,
+        names_itself: Some(settings::view::annex::NAME),
         workshop_calls_words: "Obeya's calls would not reach it",
         workshop_needed_words: "Obeya",
     }

@@ -25,8 +25,9 @@ pub(crate) type Asker = Client<net::Https, Full<Bytes>>;
 
 /// The one name of the key header, so the polls and the door read of
 /// [`crate::web`] share it ([`ObeyaAccess::key`]): the door read took it
-/// with #2260, and the name itself is the annex module's.
-pub(crate) const OBEYA_KEY_HEADER: &str = settings::view::annex::OBEYA_HEADER;
+/// with #2260, and the name itself is the annex module's, named for no
+/// annex (#2263).
+pub(crate) const OBEYA_KEY_HEADER: &str = settings::view::annex::ANNEX_KEY_HEADER;
 
 /// How an ask itself went, before any poll reads the body. Every way the
 /// ask fails carries its kind here; what a body means is the poll's.

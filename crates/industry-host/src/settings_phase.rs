@@ -330,7 +330,7 @@ fn secrets<R: Runner, P: Prompt>(
     }
     // The same for Obeya's key: the workshop and Obeya both get it.
     if s.obeya_on() {
-        generated.push(settings::OBEYA_KEY.to_owned());
+        generated.push(settings::view::annex::ANNEX_OBEYA_KEY.to_owned());
     }
     // The workshop calls the gateway with millwright's key.
     if s.millwright.is_some() || s.workshop.is_some() {

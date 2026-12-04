@@ -396,7 +396,10 @@ async fn obeya_routes_without_its_key_are_401() {
             ("cookie", r.cookie.as_str()),
         ],
     ] {
-        for (method, path) in [("GET", "/annex/obeya/who"), ("POST", "/annex/obeya/signout")] {
+        for (method, path) in [
+            ("GET", "/annex/obeya/who"),
+            ("POST", "/annex/obeya/signout"),
+        ] {
             let (status, body) = r.send(method, path, &headers, None).await;
             assert_eq!(status, 401, "{method} {path} {headers:?}");
             assert!(body.contains("sign in first"), "{body}");
@@ -431,7 +434,11 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
     let r = rig().await;
     let session = r.session().await;
     let (status, v) = r
-        .obeya("GET", &format!("/annex/obeya/who?factory={FACTORY}"), &session)
+        .obeya(
+            "GET",
+            &format!("/annex/obeya/who?factory={FACTORY}"),
+            &session,
+        )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["login"], "jules");
@@ -452,7 +459,11 @@ async fn who_says_when_tehas_takes_no_work_from_the_person() {
     let r = rig_with(true, true, &["teammate"]).await;
     let session = r.session().await;
     let (status, v) = r
-        .obeya("GET", &format!("/annex/obeya/who?factory={FACTORY}"), &session)
+        .obeya(
+            "GET",
+            &format!("/annex/obeya/who?factory={FACTORY}"),
+            &session,
+        )
         .await;
     assert_eq!(status, 200, "{v}");
     assert_eq!(v["allowed"], false);
@@ -599,7 +610,10 @@ async fn the_door_answers_one_refusal_to_all_four_causes() {
             ("x-industry-annex", "yokoten"),
             ("x-industry-annex-key", OBEYA_KEY),
         ],
-        vec![("x-industry-annex", "obeya"), ("x-industry-annex-key", "wrong")],
+        vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", "wrong"),
+        ],
     ] {
         let (status, body) = r.send("GET", "/annex/obeya/serves", &headers, None).await;
         assert_eq!(status, 401, "{headers:?}: {body}");
@@ -678,9 +692,7 @@ async fn the_2_0_routes_are_not_found_with_the_right_name_and_key() {
     }
     // The same routes answer under the annex's prefix: the right pair
     // passes the door there.
-    let (status, body) = r
-        .send("GET", "/annex/obeya/serves", &right, None)
-        .await;
+    let (status, body) = r.send("GET", "/annex/obeya/serves", &right, None).await;
     assert_eq!(status, 200, "{body}");
     let (status, v) = r.obeya("GET", "/annex/obeya/who", &session).await;
     assert_eq!((status, v), (200, json!({"login": "jules"})));

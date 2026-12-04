@@ -517,7 +517,10 @@ fn init_generates_obeyas_key() {
     let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
     assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
-    assert!(said.iter().any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"));
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY")
+    );
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").is_none(),
         "2.0's variable is not generated: {written}"
@@ -556,7 +559,8 @@ fn a_second_init_generates_the_annex_key_and_leaves_the_2_0_line() {
         .unwrap_or_else(|| panic!("no annex key in {written}"));
     assert_ne!(key, "legacy-0123456789abcdef0123456789abcdef", "a new key");
     assert!(
-        said.iter().any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"),
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"),
         "{said:?}"
     );
     assert_eq!(

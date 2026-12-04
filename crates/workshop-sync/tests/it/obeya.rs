@@ -1149,7 +1149,10 @@ fn the_door_compares_an_annex_key_whole() {
     }
     assert!(!format!("{keys:?}").contains("k-secret"));
     let none = AnnexKeys::new().with_key("obeya".into(), String::new());
-    assert!(!none.admits(Some("obeya"), Some("")), "an empty key admits nothing");
+    assert!(
+        !none.admits(Some("obeya"), Some("")),
+        "an empty key admits nothing"
+    );
 }
 
 #[test]

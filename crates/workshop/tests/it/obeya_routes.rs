@@ -4971,7 +4971,12 @@ async fn the_samples_are_what_the_routes_answer() {
 
     // The gate.
     let (status, body) = r
-        .send("GET", &format!("/annex/obeya/f/{FACTORY}/tickets"), &[], None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/tickets"),
+            &[],
+            None,
+        )
         .await;
     samples::check("error.key.json", answer(status, body));
     let (status, body) = r
@@ -5030,7 +5035,12 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     samples::check("who.factory.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/annex/obeya/who?factory={OFF}"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/who?factory={OFF}"),
+            &person,
+            None,
+        )
         .await;
     samples::check("who.not-on.json", answer(status, body));
     let (status, body) = r
@@ -5043,7 +5053,12 @@ async fn the_samples_are_what_the_routes_answer() {
         .await;
     samples::check("serves.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/annex/obeya/f/{OFF}/tickets"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{OFF}/tickets"),
+            &person,
+            None,
+        )
         .await;
     samples::check("error.not-on.json", answer(status, body));
 
@@ -5054,7 +5069,12 @@ async fn the_samples_are_what_the_routes_answer() {
 
     // The live stream, open while the presses below are made.
     let resp = r
-        .request("GET", &format!("/annex/obeya/f/{FACTORY}/events"), &person, None)
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &person,
+            None,
+        )
         .await;
     let mut stream = resp.into_body();
     let mut buf = String::new();
@@ -6533,7 +6553,10 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         )
         .await;
     assert_eq!(status, 413, "POST /annex/obeya/take: {v}");
-    assert_eq!(v["error"], "the request is too big", "POST /annex/obeya/take");
+    assert_eq!(
+        v["error"], "the request is too big",
+        "POST /annex/obeya/take"
+    );
     let (status, v) = r
         .send(
             "POST",
@@ -6545,7 +6568,10 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
             Some(padded(json!({}), BODY_MAX)),
         )
         .await;
-    assert_ne!(status, 413, "POST /annex/obeya/take: the cap itself passes: {v}");
+    assert_ne!(
+        status, 413,
+        "POST /annex/obeya/take: the cap itself passes: {v}"
+    );
 }
 
 /// Each route Obeya calls on a factory, as (method, the path under
@@ -6633,7 +6659,12 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     let (status, body) = r.send("GET", &path, &person, None).await;
     assert_eq!((status, &body["error"]), (404, &json!(NOT_ON)), "{path}");
     let (status, body) = r
-        .send("GET", &format!("/annex/obeya/f/{OFF}/skills"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{OFF}/skills"),
+            &person,
+            None,
+        )
         .await;
     samples::check("skills.missing.json", answer(status, body));
     // A person whose account cannot read the factory's repository.
@@ -7034,7 +7065,12 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
         ("x-industry-session", session.as_str()),
     ];
     let resp = r
-        .request("GET", &format!("/annex/obeya/f/{FACTORY}/events"), &person, None)
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &person,
+            None,
+        )
         .await;
     let mut body = resp.into_body();
     let mut buf = String::new();

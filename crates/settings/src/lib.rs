@@ -1178,10 +1178,6 @@ impl Default for WizardLimits {
 /// the workshop with each request.
 pub const WIZARD_KEY: &str = "INDUSTRY_WIZARD_KEY";
 
-/// The variable in industry's secrets that holds the key Obeya sends the
-/// workshop with each request. The name is the annex module's (#2259).
-pub const OBEYA_KEY: &str = crate::view::annex::OBEYA_KEY;
-
 /// The 1.x concierge's name, under the domain and of its container. No
 /// project or developer may take it while a 1.x host may still hold it.
 const CONCIERGE: &str = "concierge";

@@ -110,8 +110,9 @@ fn refuse_bridge(ip: Ipv4Addr, prefix: u8, programs: &[(Ipv4Addr, &str)], pad: u
 /// What of the workshop's the wizard calls (`crates/wizard/src/workshop.rs`), as
 /// Caddy's `path_regexp`, which is case-sensitive.
 pub const WIZARD_PATHS: &str = "^/wizard/";
-/// What of the workshop's Obeya calls, the same way.
-pub const OBEYA_PATHS: &str = "^/obeya/";
+/// What of the workshop's Obeya calls, the same way: its annex door
+/// (#2263).
+pub const OBEYA_PATHS: &str = "^/annex/obeya/";
 
 /// The snippet that compresses a site's answers.
 const COMPRESS: &str = "compress";

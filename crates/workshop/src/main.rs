@@ -47,8 +47,8 @@ const USAGE: &str =
                      INDUSTRY_GITHUB_CLIENT_ID and INDUSTRY_GITHUB_CLIENT_SECRET
                      for the GitHub sign-in, each sender's
                      INDUSTRY_WORKSHOP_SENDER_<NAME>, INDUSTRY_WIZARD_KEY
-                     when [wizard] is set, and INDUSTRY_OBEYA_KEY when
-                     [annex.obeya] is set. The gateway key must not be
+                     when [wizard] is set, and INDUSTRY_ANNEX_OBEYA_KEY
+                     when [annex.obeya] is set. The gateway key must not be
                      here: pi could read it
           --pi       pi's program (pi)
           --gate     the SSH host of industry's gate (gate)
@@ -498,16 +498,14 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
     });
     let scrub = redact::Known::default();
     // The annex's own key, read at boot (epic #2155 item 4, #2261),
-    // before the secret closure so the known-values guard is free. The
-    // 2.0 variable stays the fallback until the epic contracts: the
-    // door takes the new one when both are there, and the workshop's
-    // own asks keep the old while it is, so an adopter holding only
-    // the 2.0 file changes nothing. Read whether or not the annex is
-    // on; the demand for one comes with its section, below.
+    // before the secret closure so the known-values guard is free. It is
+    // the one variable of Obeya's key (#2263): the door takes it and the
+    // workshop's own asks send it, and 2.0's variable is read nowhere.
+    // Read whether or not the annex is on; the demand for one comes with
+    // its section, below.
     let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
-    let annex_new = workshop::secret(&s.secrets.join(&fresh)).ok();
-    let annex_old = workshop::secret(&s.secrets.join(settings::OBEYA_KEY)).ok();
-    for v in annex_new.iter().chain(annex_old.iter()) {
+    let annex_key = workshop::secret(&s.secrets.join(&fresh)).ok();
+    if let Some(v) = &annex_key {
         scrub.add(v);
     }
     let secret = |name: &str, problems: &mut Vec<String>| {
@@ -588,24 +586,19 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
                 ))
             })
             .ok();
-        // The keys were read above (#2261): the door takes the annex's
-        // own variable when both are there and the workshop's asks keep
-        // the 2.0 one while it is, so an adopter holding only the 2.0
-        // file changes nothing. Neither is a problem named by the new
-        // variable.
-        let door_key = annex_new.clone().or_else(|| annex_old.clone());
-        if door_key.is_none() {
+        // The key was read above (#2261): without it the workshop does not
+        // start, and the sentence names the one file it reads.
+        if annex_key.is_none() {
             problems.push(format!(
-                "{fresh}: the annex needs its key in {} (or the 2.0 {})",
-                s.secrets.display(),
-                settings::OBEYA_KEY
+                "{fresh}: the annex needs its key in {}",
+                s.secrets.display()
             ));
         }
-        let out_key = annex_old.clone().or_else(|| annex_new.clone());
-        let access = workshop_sync::obeya::ObeyaAccess::new(o.section.url, out_key?)
+        let key = annex_key.clone()?;
+        let access = workshop_sync::obeya::ObeyaAccess::new(o.section.url, key.clone())
             .with_door(door?)
             .with_factories(o.factories);
-        Some((access, door_key?))
+        Some((access, key))
     });
     let (obeya, annex_keys) = match obeya_and_key {
         Some((access, key)) => (

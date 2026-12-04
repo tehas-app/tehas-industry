@@ -1734,8 +1734,22 @@ fn cases() -> Vec<Case> {
             None,
         ),
         // Obeya's service: the key first, then the session.
-        case("obeya no key", "GET", INDUSTRY, "/annex/obeya/serves", &[], None),
-        case("obeya serves", "GET", INDUSTRY, "/annex/obeya/serves", OB, None),
+        case(
+            "obeya no key",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/serves",
+            &[],
+            None,
+        ),
+        case(
+            "obeya serves",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/serves",
+            OB,
+            None,
+        ),
         case(
             "obeya take bad body",
             "POST",
@@ -1760,7 +1774,14 @@ fn cases() -> Vec<Case> {
             OBS,
             None,
         ),
-        case("obeya no session", "GET", INDUSTRY, "/annex/obeya/who", OB, None),
+        case(
+            "obeya no session",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/who",
+            OB,
+            None,
+        ),
         // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
         // page signed out: what the old gate's fall-through answered
         // (read 2 of #2179).

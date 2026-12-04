@@ -747,7 +747,7 @@ fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// `GET .../who`: the person's login, and with `factory` what they may do
-/// there; Obeya's `/obeya/who` answers with it too.
+/// there; Obeya's `/annex/obeya/who` answers with it too.
 pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
         return ok(json!({ "login": person.login }));

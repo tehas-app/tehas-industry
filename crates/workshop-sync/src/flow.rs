@@ -4,7 +4,7 @@
 //! meaning into or asks a model about what it lists.
 //!
 //! Every function here is pure. The reads are the route's
-//! (`GET /obeya/f/<factory>/ticket/<n>/debug`).
+//! (`GET /annex/obeya/f/<factory>/ticket/<n>/debug`).
 
 use factory_api::mcp::{SessionLines, StatusAnswer};
 use mcp::FactoryTool;

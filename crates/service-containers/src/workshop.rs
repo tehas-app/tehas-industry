@@ -1081,7 +1081,7 @@ fn workshop_secrets(
     }
     // With [annex.obeya], the same for Obeya's key.
     if obeya {
-        let name = settings::OBEYA_KEY;
+        let name = settings::view::annex::ANNEX_OBEYA_KEY;
         match value_of(tokens, name) {
             None => problems.push(missing(name)),
             Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
