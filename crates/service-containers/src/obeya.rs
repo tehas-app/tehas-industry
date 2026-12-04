@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use settings::Settings;
-use settings::view::obeya::{Obeya, Release};
+use settings::view::Obeya;
+use settings::view::annex::Release;
 
 use crate::machine;
 use crate::service::{self, Recipe};
@@ -42,7 +43,7 @@ use provision::layout::Layout;
 use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
-pub const CONTAINER: &str = settings::view::obeya::NAME;
+pub const CONTAINER: &str = settings::view::annex::NAME;
 pub const USER: &str = settings::view::annex::NAME;
 /// The service's state: the shared store and each person's.
 pub const STATE: &str = "/var/lib/tehas-obeya";
@@ -204,11 +205,11 @@ pub fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
         o.workshop.as_ref().and_then(|f| f.url.as_deref()),
         suffix,
     );
-    let want = format!("{}.{suffix}", settings::view::obeya::NAME);
+    let want = format!("{}.{suffix}", settings::view::annex::NAME);
     if service::host_of(&o.section.url) != want {
         out.push(format!(
             "industry.toml: annex {:?} url {:?} is not on {want}, the name Caddy gives Obeya here",
-            settings::view::obeya::NAME,
+            settings::view::annex::NAME,
             o.section.url
         ));
     }

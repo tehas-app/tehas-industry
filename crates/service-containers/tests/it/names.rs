@@ -16,7 +16,7 @@ use provision::layout::Layout;
 use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
 use settings::bridge::{PREFIX, obeya_address, wizard_address};
-use settings::view::names::{ObeyaNames, Sites, WizardNames, WorkshopNames};
+use settings::view::{ObeyaNames, Sites, WizardNames, WorkshopNames};
 
 /// The sites of a chat and a gateway, and no wizard or Obeya.
 fn two_sites(chat: Option<&WorkshopNames>, gateway: Option<std::net::SocketAddr>) -> Sites {

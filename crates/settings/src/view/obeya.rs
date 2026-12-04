@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Backend, Github, Settings};
 
-/// Obeya's name, `obeya.<domain>`, and its container's. No project may take
-/// it. The name is the annex module's (#2259); this is its old path. The
-/// pin and the limits are the annex module's too (#2260): Obeya's
-/// `[annex.obeya.release]` and `[annex.obeya.limits]` are an annex's pin
-/// and limits, as every other annex writes them.
-pub use crate::view::annex::{Limits, NAME, Release};
+// Obeya's name, `obeya.<domain>`, and its container's. No project may take
+// it. The name is the annex module's (#2259), and its readers name it
+// there. The pin and the limits are the annex module's too (#2260): Obeya's
+// `[annex.obeya.release]` and `[annex.obeya.limits]` are an annex's pin
+// and limits, as every other annex writes them.
+use crate::view::annex::{Limits, Release};
 
 /// Obeya's section, as loaded from its `[annex.obeya]` entry (`url`,
 /// `listen`, the limits and the pin) and its `[annex.obeya.plant]` table

@@ -37,7 +37,7 @@ pub const SAYS_OFF: &str = "analytics is off";
 /// feature switched off.
 pub const SETTINGS: i32 = 78;
 /// The secret the post sends, in industry's secrets' `industry.env`.
-pub const KEY_ENV: &str = settings::view::archive::WAREHOUSE_ARCHIVE_KEY;
+pub const KEY_ENV: &str = settings::view::WAREHOUSE_ARCHIVE_KEY;
 /// A copy or a wait older than this is shown on `industry status`: the
 /// factory keeps ten days, so seven leaves time to act.
 pub const STALE_AFTER: u64 = 7 * 24 * 60 * 60;

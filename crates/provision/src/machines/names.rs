@@ -86,7 +86,7 @@ impl Service {
         match self {
             Service::Workshop => settings::WORKSHOP_CONTAINER,
             Service::Wizard => settings::WIZARD_NAME,
-            Service::Obeya => settings::view::obeya::NAME,
+            Service::Obeya => settings::view::annex::NAME,
         }
     }
 }
