@@ -2,6 +2,12 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+Changes since v2.1.0-beta.2.
+
+- A sandbox's way to act on GitHub as the person is built, and nothing calls it yet, so nothing changes on a host: the industry's App gets a user access token for the person by GitHub's device flow, once, and makes a fresh one from its refresh token before the old one runs out. The person is shown a code and GitHub's address and approves the App there; the token can do only what both the person and the App may, on the repositories the App is installed on, and never comes from the person's own tools. The token must be of the person's own account, the login they connect with in any case of its letters, or nothing of it is kept. The refresh token is the one thing written: sealed per login with AES-256-GCM under a key the caller holds, in a folder that is the owner's alone, one file per login. A refresh token GitHub no longer takes, revoked or past its six months, is forgotten, and the person is asked again. An App whose user tokens never expire is refused, since such a token would outlive every sandbox. Tokens never go on a command line, into an environment, into a log line or into a recording of GitHub's answers. No command, setting or route changes. deploy/README.md, "A person's own token", says what the App needs: its device flow switched on and its user tokens expiring (#1846).
+
 ## v2.1.0-beta.2 (2026-12-04)
 
 The second 2.1 pre-release: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.2`), since `latest` never points at a pre-release. It lists every change since v2.1.0-beta.1 that a host, an admin or a caller of industry can see. The Obeya this industry runs is tehas-obeya v1.1.0-beta.2 (`industry::COMPATIBLE_OBEYA`), the first whose vipune memory works, so the known limit of v2.1.0-beta.1, that a host keeps `memory = "local"`, is lifted, and with `memory = "vipune"` `industry annex apply obeya` installs vipune and its model itself. The settings take `[sandbox]` and check it; they are building and let no one in yet.
