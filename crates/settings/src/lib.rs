@@ -222,7 +222,7 @@
 //! [annex.obeya]
 //! url = "http://obeya.tehas"     # an origin, not the wizard's
 //! listen = "0.0.0.0:8493"        # where it listens in the container industry runs
-//! grants = ["person"]            # optional, none by default: what it may ask
+//! grants = ["person", "tickets.read"] # optional, none by default: what it may ask
 //!
 //! [annex.obeya.limits]           # optional, each one; these are the defaults
 //! messages_per_10_minutes = 30   # per person
