@@ -407,6 +407,33 @@ fn a_folder_replaced_after_the_copy_is_not_written_in() {
         "factories/acme-web changed since it was copied; no file was written"
     );
     assert_eq!(read(&factory.join("instance.env")), text);
+
+    // The tree itself put in another folder's place, with all it held
+    // moved into that folder, is not written in either.
+    let holder = testing::TestDir::new("settings-write-back-top-replaced");
+    let top = holder.join("settings");
+    let env = top.join("factories/acme-web/instance.env");
+    std::fs::create_dir_all(env.parent().unwrap()).unwrap();
+    std::fs::write(&env, "TEHAS_FIXER_LOGIN=acme-millwright\n").unwrap();
+    std::fs::write(top.join("industry.toml"), "").unwrap();
+    let scratch = testing::TestDir::new("settings-write-back-top-replaced-copy");
+    let rewrite = settings::rewritten_copy(&top, &scratch.join("copy")).unwrap();
+    let other = holder.join("other");
+    std::fs::create_dir(&other).unwrap();
+    for name in ["factories", "industry.toml"] {
+        std::fs::rename(top.join(name), other.join(name)).unwrap();
+    }
+    std::fs::rename(&top, holder.join("moved")).unwrap();
+    std::fs::rename(&other, &top).unwrap();
+    let e = rewrite.write_in(&top).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{} changed since it was copied; no file was written",
+            top.display()
+        )
+    );
+    assert_eq!(read(&env), "TEHAS_FIXER_LOGIN=acme-millwright\n");
 }
 
 /// A file put in the place of the one the copy read is not written over,
