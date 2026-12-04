@@ -2788,7 +2788,9 @@ keeps it, since the release before hands over with it. It is refused,
 with nothing changed, from any program but the one an upgrade unpacked,
 and with a version that is not one; it takes `--project` and neither
 `--version` nor `--force`. The running release hands over the
-`--project` it was given. A new release whose check refuses the
+`--project` it was given. A hand-over ended at its 4 hour bound says
+the host may be half swapped and how to finish: `sudo industry upgrade
+--version vX.Y.Z --force` again, then `sudo industry doctor`. A new release whose check refuses the
 settings, or whose signature does not hold, is not handed anything, as
 before. When the handed-over upgrade fails its check, the old programs
 go back as in any upgrade; the release put back cannot read the

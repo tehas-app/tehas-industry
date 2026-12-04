@@ -2333,3 +2333,35 @@ fn the_hand_over_takes_the_project_of_the_run() {
         h.calls.borrow()
     );
 }
+
+/// A hand-over ended at its bound may have been ended anywhere, its swap
+/// and its rollback too: the words say the host may be half swapped and
+/// how to finish, not only that it did not finish.
+#[test]
+fn a_hand_over_ended_at_its_bound_says_the_host_may_be_half_swapped() {
+    let (_r, l, h) = handed_over_host();
+    h.times_out(&hand_over_line(&l));
+    let e = run(&h, &l, CURRENT, Some("v9.0.0"), false, signed, &mut quiet()).unwrap_err();
+    assert!(
+        e.contains("v9.0.0's own program did not finish the upgrade within 4 hours and was ended"),
+        "{e}"
+    );
+    assert!(
+        e.contains(&format!(
+            "the host may be half swapped: some programs in {} may be v9.0.0's and others \
+             v{CURRENT}'s, with what was there before kept beside them as .prev",
+            l.bin().display()
+        )),
+        "{e}"
+    );
+    assert!(
+        e.contains("if industry-upgrade-workshop.service is still running, wait for it"),
+        "{e}"
+    );
+    assert!(
+        e.contains("then run sudo industry upgrade --version v9.0.0 --force"),
+        "{e}"
+    );
+    assert!(e.contains("sudo industry doctor"), "{e}");
+    assert!(!e.contains("nothing was changed"), "{e}");
+}

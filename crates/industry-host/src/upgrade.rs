@@ -476,7 +476,7 @@ pub fn run<R: HostRunner>(
         Ok(s) => s,
         Err(_) => {
             drop(pending);
-            return hand_over(r, &new, &tag, current, say);
+            return hand_over(r, l, &new, &tag, current, say);
         }
     };
     finish(
@@ -509,9 +509,12 @@ const HAND_OVER_BOUND: Duration = Duration::from_secs(4 * 60 * 60);
 /// program's is the host as it was, a failure after its swap is its own
 /// rollback's to say. The project of this run goes with it: this program
 /// could not read `[backend] project`, so a `--project` given here is the
-/// only project it knows.
+/// only project it knows. A program ended at [`HAND_OVER_BOUND`] may have
+/// been anywhere, its swap and its rollback too, so the words say what the
+/// host may be left with and how to finish.
 fn hand_over<R: Runner>(
     r: &R,
+    l: &Layout,
     new: &Path,
     tag: &str,
     current: &str,
@@ -531,6 +534,18 @@ fn hand_over<R: Runner>(
         Ok(o) => Err(format!(
             "{tag}'s own program did not finish the upgrade: {}; what it said is above",
             o.failure()
+        )),
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(format!(
+            "{tag}'s own program did not finish the upgrade within {} hours and was ended: {e}\n\
+             the host may be half swapped: some programs in {bin} may be {tag}'s and others \
+             v{current}'s, with what was there before kept beside them as .prev, and its \
+             units may be stopped\n\
+             to finish: if {BRING_UP_UNIT} is still running, wait for it or `systemctl stop` \
+             it; then run sudo industry upgrade --version {tag} --force, which finishes the \
+             upgrade from whichever industry program is in place, and sudo industry doctor \
+             to see what runs",
+            HAND_OVER_BOUND.as_secs() / 3600,
+            bin = l.bin().display(),
         )),
         Err(e) => Err(format!(
             "{tag}'s own program did not finish the upgrade: {e}; what it said is above"

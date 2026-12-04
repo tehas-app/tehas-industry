@@ -927,6 +927,16 @@ checkout back to what that release read and run `sudo industry init
 --units-only`, or fix what failed and run the upgrade again. The
 `--project` given to the upgrade is handed over with it.
 
+The release's program has at most
+4 hours to finish what it was handed. When it is ended at that bound,
+the host may be half swapped: some programs in `/usr/local/bin` may be
+the new release's and others the old one's, with the programs before kept
+as `.prev`, and the units may be stopped. To finish, wait for
+`industry-upgrade-workshop.service` or stop it if it is still running,
+then run `sudo industry upgrade --version vX.Y.Z --force` with the same
+version, which finishes the upgrade from whichever program is in place,
+and `sudo industry doctor` to see what runs.
+
 A host that runs Obeya on 2.0 takes Obeya out before it upgrades to 2.1:
 see "Obeya from 2.0".
 
