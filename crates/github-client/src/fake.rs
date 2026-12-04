@@ -27,6 +27,13 @@ pub const TOKEN: &str = "ghs_faketoken";
 pub const USER_TOKEN: &str = "gho_fakeuser";
 /// The login of the person who signs in.
 pub const LOGIN: &str = "signed-in-person";
+/// The user token of another account, `Someone-Else`.
+pub const OTHER_USER_TOKEN: &str = "fake-other-user";
+/// The device code the fake's device flow starts with: a poll with it is
+/// granted.
+pub const DEVICE_CODE: &str = "fake-device-code";
+/// The device flow's grant type.
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 /// One request: its method, its path with the query, its authorization
 /// header and its body.
@@ -708,20 +715,90 @@ fn respond(
         }
         return reply(200, json!({"slug": "acme-industry", "id": 12345}));
     }
-    // The sign-in's web flow, which github.com answers, and who signed in.
+    // The device flow's start, which github.com answers: the client
+    // `no-device` has it switched off, and `odd-code` is given a user code
+    // a terminal would act on.
+    if method == Method::POST && path == "/login/device/code" {
+        return match body["client_id"].as_str() {
+            Some("no-device") => reply(200, json!({"error": "device_flow_disabled"})),
+            Some(client) => {
+                let user_code = if client == "odd-code" {
+                    "WDJB\u{1b}[2J"
+                } else {
+                    "WDJB-MJHT"
+                };
+                reply(
+                    200,
+                    json!({
+                        "device_code": DEVICE_CODE,
+                        "user_code": user_code,
+                        "verification_uri": "https://github.com/login/device",
+                        "expires_in": 899,
+                        "interval": 5,
+                    }),
+                )
+            }
+            None => reply(400, json!({"error": "unsupported_grant_type"})),
+        };
+    }
+    // The sign-in's web flow, the device flow's polls and a user token's
+    // refresh, which github.com answers, and who signed in.
     if method == Method::POST && path == "/login/oauth/access_token" {
-        if body["client_secret"] != json!("client-secret") {
-            return reply(200, json!({"error": "incorrect_client_credentials"}));
-        }
-        if body["code"] == json!("bad") {
-            return reply(200, json!({"error": "bad_verification_code"}));
-        }
-        return reply(
-            200,
-            json!({"access_token": USER_TOKEN, "token_type": "bearer"}),
-        );
+        let (client, secret) = (&body["client_id"], &body["client_secret"]);
+        return match body["grant_type"].as_str() {
+            // One poll of the device flow, which sends no client secret.
+            // The device code says what the person did: `pending` not yet,
+            // `slow` not yet and too often, `expired` too late, `denied`
+            // no, `forever` yes on an App whose user tokens never expire,
+            // `other` yes as another account; [`DEVICE_CODE`] yes.
+            Some(DEVICE_GRANT) if *client != json!("client-id") || !secret.is_null() => {
+                reply(200, json!({"error": "incorrect_client_credentials"}))
+            }
+            Some(DEVICE_GRANT) => match body["device_code"].as_str() {
+                Some("pending") => reply(200, json!({"error": "authorization_pending"})),
+                Some("slow") => reply(200, json!({"error": "slow_down", "interval": 10})),
+                Some("expired") => reply(200, json!({"error": "expired_token"})),
+                Some("denied") => reply(200, json!({"error": "access_denied"})),
+                Some("forever") => reply(
+                    200,
+                    json!({"access_token": USER_TOKEN, "token_type": "bearer", "scope": ""}),
+                ),
+                Some("other") => expiring(OTHER_USER_TOKEN, "fake-refresh-other"),
+                Some(DEVICE_CODE) => expiring(USER_TOKEN, "fake-refresh-1"),
+                _ => reply(200, json!({"error": "incorrect_device_code"})),
+            },
+            // A user token's refresh: `revoked` is a refresh token GitHub
+            // no longer takes, `fake-refresh-other` is another account's,
+            // and any other is traded for a new pair, the refresh token
+            // rotated.
+            Some("refresh_token")
+                if *client != json!("client-id") || *secret != json!("client-secret") =>
+            {
+                reply(200, json!({"error": "incorrect_client_credentials"}))
+            }
+            Some("refresh_token") => match body["refresh_token"].as_str() {
+                Some("revoked") | None => reply(200, json!({"error": "bad_refresh_token"})),
+                Some("fake-refresh-other") => expiring(OTHER_USER_TOKEN, "fake-refresh-other"),
+                Some(_) => expiring(USER_TOKEN, "fake-refresh-2"),
+            },
+            // The web flow: `bad` and a client of another secret are
+            // refused, as GitHub refuses them, in a 200.
+            _ if *secret != json!("client-secret") => {
+                reply(200, json!({"error": "incorrect_client_credentials"}))
+            }
+            _ if body["code"] == json!("bad") => {
+                reply(200, json!({"error": "bad_verification_code"}))
+            }
+            _ => reply(
+                200,
+                json!({"access_token": USER_TOKEN, "token_type": "bearer"}),
+            ),
+        };
     }
     if method == Method::GET && path == "/user" {
+        if auth == format!("Bearer {OTHER_USER_TOKEN}") {
+            return reply(200, json!({"login": "Someone-Else", "id": 4343, "type": "User"}));
+        }
         if !as_user(auth) {
             return reply(401, json!({"message": "Bad credentials"}));
         }
@@ -1573,6 +1650,22 @@ fn with_links(mut page: Value) -> Value {
 }
 
 /// True when the bearer is the fake's user token, the one the sign-in hands out.
+/// A token that expires and its refresh token, as an App that expires its
+/// user tokens grants them; `access` is the access token.
+fn expiring(access: &str, refresh: &str) -> Response<Full<Bytes>> {
+    reply(
+        200,
+        json!({
+            "access_token": access,
+            "expires_in": 28800,
+            "refresh_token": refresh,
+            "refresh_token_expires_in": 15_897_600,
+            "token_type": "bearer",
+            "scope": "",
+        }),
+    )
+}
+
 fn as_user(auth: &str) -> bool {
     auth == format!("Bearer {USER_TOKEN}")
 }
