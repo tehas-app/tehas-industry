@@ -196,8 +196,7 @@ fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
     obeya::create(
         f,
         &w.l,
-        &w.settings(),
-        &w.repo,
+        &w.loaded(),
         &w.secrets,
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
@@ -752,15 +751,14 @@ fn a_bad_setting_stops_create_before_any_machine() {
 
     // A key file gone since the settings were loaded.
     let w = world();
-    let loaded = w.settings();
-    std::fs::remove_file(w.repo.join("obeya-minisign.pub")).unwrap();
+    let loaded = w.loaded();
+    std::fs::remove_file(loaded.dir().join("obeya-minisign.pub")).unwrap();
     let f = fake();
     fresh(&f);
     match obeya::create(
         &f,
         &w.l,
         &loaded,
-        &w.repo,
         &w.secrets,
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
@@ -958,8 +956,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     obeya::create(
         &f,
         &w.l,
-        &w.settings(),
-        &w.repo,
+        &w.loaded(),
         &w.secrets,
         obeya::Pair {
             industry_version: "9.8.7",

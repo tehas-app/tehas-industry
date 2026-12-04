@@ -15,6 +15,7 @@ use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use provision::create::Runner;
 use provision::layout::Answers;
+use provision::layout::Loaded;
 use provision::layout::{Layout, USER};
 use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
 
@@ -390,15 +391,15 @@ pub fn run<R: HostRunner, P: Prompt>(
             ..Needs::default()
         });
     }
-    let s = load(&settings_dir(l, a))?;
-    let b = settings::bridge::bridge(&s)?;
+    let loaded = load(l, &settings_dir(l, a))?;
+    let s = &loaded.settings;
+    let b = settings::bridge::bridge(s)?;
     let clashes = preflight::clashes(facts, b);
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));
     }
     network(&r.host(), b, a.names.as_deref(), say)?;
-    let dir = settings_dir(l, a);
-    let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
+    let (secrets, github, app_key) = secrets(r, l, s, loaded.dir(), &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
         secrets,
@@ -407,7 +408,9 @@ pub fn run<R: HostRunner, P: Prompt>(
     })
 }
 
-/// The settings, with every problem on a line of its own.
-pub fn load(dir: &Path) -> Result<Settings, String> {
-    settings::load(dir).map_err(|p| p.to_string())
+/// The settings under `dir` on the host `l`, loaded as root loads them
+/// ([`provision::layout::load_settings`]: from a copy of root's own when the command
+/// runs as root), with every problem on a line of its own.
+pub fn load(l: &Layout, dir: &Path) -> Result<Loaded, String> {
+    provision::layout::load_settings(l, dir).map_err(|p| p.to_string())
 }

@@ -41,6 +41,7 @@ use crate::workshop::{Put, Stop, asked, strings};
 use provision::Service;
 use provision::create::{self, Runner, Step};
 use provision::layout::Layout;
+use provision::layout::Loaded;
 use settings::bridge::obeya_address;
 
 /// The container, and the user that runs the service in it.
@@ -229,7 +230,8 @@ fn service_secrets(tokens: &str) -> Result<(Vec<(String, String)>, String), Stop
 }
 
 /// The release `[annex.obeya.release]` pins, and the public key its file holds,
-/// read from the settings repository `repo` and checked to be a key.
+/// read from the tree of the settings `repo`, root's copy of them, and
+/// checked to be a key.
 fn release_key<'a>(o: &'a Obeya, repo: &Path) -> Result<(&'a Release, String), Stop> {
     let r = o.section.release.as_ref().ok_or_else(|| {
         Stop::Settings(format!(
@@ -583,20 +585,22 @@ pub struct Pair<'a> {
     pub obeya_pin: &'a str,
 }
 
-/// Make Obeya's container or bring it up to date. `repo` is the settings
-/// directory, `secrets` industry's secrets (the shared layer with
+/// Make Obeya's container or bring it up to date. `loaded` holds the
+/// settings, loaded as root loads them ([`provision::layout::load_settings`]), and
+/// the release key is read from the tree they were read from, root's copy;
+/// `secrets` is industry's secrets (the shared layer with
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
 /// `pair` carries the releases of the pair ([`Pair`]).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &Settings,
-    repo: &Path,
+    loaded: &Loaded,
     secrets: &Path,
     pair: Pair<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let (s, repo) = (&loaded.settings, loaded.checkout());
     // `s` itself only for Caddy's names, which every container writes.
     let obeya = Obeya::of(s);
     // Everything the settings, the secrets and the release key can refuse,
@@ -611,7 +615,7 @@ pub fn create<R: Runner>(
                     return Err(Stop::Settings(problems.join("\n")));
                 }
             }
-            let (rel, release_key) = release_key(o, repo)?;
+            let (rel, release_key) = release_key(o, loaded.dir())?;
             if rel.tag != pair.obeya_pin {
                 return Err(Stop::Settings(format!(
                     "industry.toml: {} tag {} is not the Obeya release this \

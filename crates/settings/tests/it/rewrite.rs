@@ -1,5 +1,5 @@
 //! `industry upgrade`'s rewrite of a 1.0.x tree to the 2.0 form, through
-//! `rewrite`, `rewritten_copy`, `Rewrite::move_app_id` and `unused_secrets`.
+//! `rewrite`, `copy`, `Rewrite::move_app_id` and `unused_secrets`.
 //! tests/fixtures/unused-secrets holds a layer of secrets and the names unset
 //! from it. tests/fixtures/app-id holds 1.0.x cases of the app's ID: an
 //! industry.toml and the layers 1.0 read the ID from. The rewrite of a
@@ -8,6 +8,12 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+
+/// The tree under `root` copied to `copy` and rewritten, as `industry
+/// settings check` and the upgrade copy it.
+fn rewritten(root: &Path, copy: &Path) -> Result<settings::Rewrite, String> {
+    settings::copy(root, copy, true).map(|r| r.expect("the copy asked to be rewritten is"))
+}
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -80,12 +86,7 @@ fn a_1_0_tree_loads_as_it_is_and_the_rewrite_leaves_it() {
 
     let scratch = testing::TestDir::new("settings-rewrite-copy");
     let copy = scratch.join("copy");
-    assert!(
-        settings::rewritten_copy(&dir, &copy)
-            .unwrap()
-            .changes
-            .is_empty()
-    );
+    assert!(rewritten(&dir, &copy).unwrap().changes.is_empty());
     assert_eq!(read(&copy.join("industry.toml")), industry);
 }
 
@@ -153,7 +154,7 @@ fn a_rewritten_copy_leaves_the_tree_as_it_was() {
     std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let scratch = testing::TestDir::new("settings-rewrite-copy");
     let copy = scratch.join("copy");
-    let changes = settings::rewritten_copy(&dir, &copy).unwrap().changes;
+    let changes = rewritten(&dir, &copy).unwrap().changes;
     assert_eq!(changes.len(), 1);
     assert_eq!(read(&dir.join(env)), text);
     assert!(!read(&copy.join(env)).contains("TEHAS_FIXER_LOGIN"));
@@ -162,7 +163,7 @@ fn a_rewritten_copy_leaves_the_tree_as_it_was() {
     assert!(settings::load(&copy).is_ok());
     assert!(settings::is_instance(&copy));
     assert!(!settings::is_instance(&copy.join("factories")));
-    let e = settings::rewritten_copy(&dir, &dir.join("inside")).unwrap_err();
+    let e = rewritten(&dir, &dir.join("inside")).unwrap_err();
     assert!(e.contains("is inside the settings"), "{e}");
 }
 
@@ -175,7 +176,7 @@ const ROOTS_ONLY: &str = "a line only root may read\n";
 fn copy_refused(dir: &Path, name: &str) -> String {
     let scratch = testing::TestDir::new(name);
     let copy = scratch.join("copy");
-    let e = settings::rewritten_copy(dir, &copy).unwrap_err();
+    let e = rewritten(dir, &copy).unwrap_err();
     for e in walk(&scratch) {
         let bytes = std::fs::read(&e).unwrap_or_default();
         assert!(
@@ -258,7 +259,7 @@ fn what_is_neither_a_file_nor_a_folder_is_refused() {
     let dir = old_tree();
     let _socket = std::os::unix::net::UnixListener::bind(dir.join("factories/acme-web/s")).unwrap();
     let scratch = testing::TestDir::new("settings-copy-socket");
-    let e = settings::rewritten_copy(&dir, &scratch.join("copy")).unwrap_err();
+    let e = rewritten(&dir, &scratch.join("copy")).unwrap_err();
     assert!(
         e.contains("factories/acme-web/s is neither a file nor a folder"),
         "{e}"
@@ -279,7 +280,7 @@ fn a_copied_file_is_written_by_its_owner_alone() {
     }
     let scratch = testing::TestDir::new("settings-copy-mode");
     let copy = scratch.join("copy");
-    settings::rewritten_copy(&dir, &copy).unwrap();
+    rewritten(&dir, &copy).unwrap();
     for (at, mode) in [
         ("industry.toml", 0o644),
         ("factories/acme-web/models.json", 0o755),
@@ -305,7 +306,7 @@ fn a_file_with_a_second_name_is_refused() {
     )
     .unwrap();
     let scratch = testing::TestDir::new("settings-copy-hard-link");
-    let e = settings::rewritten_copy(&dir, &scratch.join("copy")).unwrap_err();
+    let e = rewritten(&dir, &scratch.join("copy")).unwrap_err();
     assert!(
         e.contains("factories/acme-web/instance.env has more than one name (a hard link)"),
         "{e}"
@@ -321,7 +322,7 @@ fn copied_with_a_change() -> (testing::TestDir, testing::TestDir, settings::Rewr
     let text = format!("{}TEHAS_FIXER_LOGIN=acme-millwright\n", read(&env));
     std::fs::write(&env, text).unwrap();
     let scratch = testing::TestDir::new("settings-write-back");
-    let rewrite = settings::rewritten_copy(&dir, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&dir, &scratch.join("copy")).unwrap();
     assert_eq!(rewrite.files(), ["factories/acme-web/instance.env"]);
     (dir, scratch, rewrite)
 }
@@ -371,7 +372,7 @@ fn a_folder_swapped_for_a_link_after_the_copy_is_not_written_through() {
     std::fs::write(&env, "TEHAS_FIXER_LOGIN=acme-millwright\n").unwrap();
     std::fs::write(top.join("industry.toml"), "").unwrap();
     let scratch = testing::TestDir::new("settings-write-back-top-copy");
-    let rewrite = settings::rewritten_copy(&top, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&top, &scratch.join("copy")).unwrap();
     assert_eq!(rewrite.files(), ["factories/acme-web/instance.env"]);
     std::fs::rename(&top, holder.join("moved")).unwrap();
     std::fs::create_dir_all(outside.join("factories/acme-web")).unwrap();
@@ -417,7 +418,7 @@ fn a_folder_replaced_after_the_copy_is_not_written_in() {
     std::fs::write(&env, "TEHAS_FIXER_LOGIN=acme-millwright\n").unwrap();
     std::fs::write(top.join("industry.toml"), "").unwrap();
     let scratch = testing::TestDir::new("settings-write-back-top-replaced-copy");
-    let rewrite = settings::rewritten_copy(&top, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&top, &scratch.join("copy")).unwrap();
     let other = holder.join("other");
     std::fs::create_dir(&other).unwrap();
     for name in ["factories", "industry.toml"] {
@@ -500,7 +501,7 @@ fn a_link_at_the_checkout_is_not_followed() {
     let (home, tree) = checkout_with_a_tree();
     let checkout = home.join("settings");
     let scratch = testing::TestDir::new("settings-checkout-link-back");
-    let rewrite = settings::rewritten_copy(&tree, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&tree, &scratch.join("copy")).unwrap();
     assert_eq!(rewrite.files(), ["factories/acme-web/instance.env"]);
     swapped_for_a_link(&checkout, &home.join("elsewhere"));
     let e = rewrite.write_in(&tree).unwrap_err();
@@ -529,7 +530,7 @@ fn a_link_one_folder_above_the_tree_is_not_followed() {
     let (home, tree) = checkout_with_a_tree();
     let team = home.join("settings/team");
     let scratch = testing::TestDir::new("settings-team-link-back");
-    let rewrite = settings::rewritten_copy(&tree, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&tree, &scratch.join("copy")).unwrap();
     swapped_for_a_link(&team, &home.join("settings/other"));
     let e = rewrite.write_in(&tree).unwrap_err();
     assert!(
@@ -548,7 +549,7 @@ fn a_link_one_folder_above_the_tree_is_not_followed() {
 fn a_folder_above_the_tree_replaced_after_the_copy_is_not_written_in() {
     let (home, tree) = checkout_with_a_tree();
     let scratch = testing::TestDir::new("settings-checkout-replaced");
-    let rewrite = settings::rewritten_copy(&tree, &scratch.join("copy")).unwrap();
+    let rewrite = rewritten(&tree, &scratch.join("copy")).unwrap();
     let checkout = home.join("settings");
     let other = home.join("other");
     std::fs::create_dir(&other).unwrap();
@@ -1000,7 +1001,7 @@ fn the_copy_holds_the_moved_app_id() {
     let dir = tree_with(&read(&case.join("industry.toml")));
     let copy = testing::TestDir::new("settings-app-id-copy");
     let at = copy.join("tree");
-    let mut rewrite = settings::rewritten_copy(&dir, &at).unwrap();
+    let mut rewrite = rewritten(&dir, &at).unwrap();
     let layers = [("industry.env".to_owned(), read(&case.join("industry.env")))];
     let (written, _) = rewrite.move_app_id(&layers).unwrap();
     assert_eq!(written, Some(5_452_597));
@@ -1009,7 +1010,7 @@ fn the_copy_holds_the_moved_app_id() {
     assert_eq!(settings::app_id(&s), Ok(5_452_597));
     // The tree itself is only read.
     assert!(!read(&dir.join("industry.toml")).contains("app_id"));
-    assert!(settings::rewritten_copy(&dir, &dir.join("inside")).is_err());
+    assert!(rewritten(&dir, &dir.join("inside")).is_err());
     // Written in the tree, the same change lands there.
     rewrite.write_in(&dir).unwrap();
     assert_eq!(
@@ -1067,7 +1068,7 @@ fn an_app_id_that_would_still_move_is_refused_to_a_release_that_runs_no_rewrite(
     let shared = read(&case.join("industry.env"));
     let copy = testing::TestDir::new("settings-app-id-moved");
     let at = copy.join("tree");
-    let mut rewrite = settings::rewritten_copy(&dir, &at).unwrap();
+    let mut rewrite = rewritten(&dir, &at).unwrap();
     rewrite
         .move_app_id(&[("industry.env".to_owned(), shared.clone())])
         .unwrap();

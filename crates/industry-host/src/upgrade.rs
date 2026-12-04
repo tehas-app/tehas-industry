@@ -212,7 +212,9 @@ fn plan_rewrite<R: Runner>(r: &R, l: &Layout, dir: &Path) -> Result<Pending, Str
     root_only(&l.upgrade()).map_err(stop)?;
     let copy = Scratch(l.upgrade().join("settings"));
     let _ = std::fs::remove_dir_all(&copy.0);
-    let mut rewrite = settings::rewritten_copy(dir, &copy.0).map_err(stop)?;
+    let mut rewrite = settings::copy(dir, &copy.0, true)
+        .and_then(|r| r.ok_or_else(|| "the copy was not rewritten".to_owned()))
+        .map_err(stop)?;
     // Every layer 1.0's `industry secrets set` wrote that a name could be
     // found from: the shared one, industry's own, each factory's, and each
     // app's, where 1.0 kept its deploy token. 1.0 read the app's ID from
@@ -336,9 +338,9 @@ pub fn run<R: HostRunner>(
     // written in `[github] app_id` meanwhile.
     // This release reads the settings as the rewrite leaves them, the app's
     // ID moved into `[github]`.
-    let loaded = settings_phase::load(&pending.copy.0);
+    let loaded = settings_phase::load(l, &pending.copy.0);
     let app_id = match &loaded {
-        Ok(s) => settings::app_id(s)?,
+        Ok(loaded) => settings::app_id(&loaded.settings)?,
         Err(e) => {
             say(&format!(
                 "this release cannot read the settings; the new release's check judges them: {}",
@@ -356,9 +358,9 @@ pub fn run<R: HostRunner>(
     }
     let reach = github_reach(&tokens, app_id)?;
     // Unreadable settings only mean no skills to compare, as before.
-    let skills_changed = loaded
-        .as_ref()
-        .is_ok_and(|s| skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())));
+    let skills_changed = loaded.as_ref().is_ok_and(|s| {
+        skill_repos::pending(&s.settings.skills, &skill_repos::installed(&l.skills()))
+    });
 
     let tag = match wanted {
         Some(t) => t.to_owned(),
@@ -477,8 +479,8 @@ pub fn run<R: HostRunner>(
     // release reads are its own program's to finish with, from here on:
     // the release is the one checked by its sum and signature above, and
     // its check has passed.
-    let s = match loaded {
-        Ok(s) => s,
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
         Err(_) => {
             drop(pending);
             return hand_over(r, l, &new, &tag, current, say);
@@ -489,7 +491,7 @@ pub fn run<R: HostRunner>(
         l,
         &dir,
         &pending,
-        &s,
+        &loaded.settings,
         &reach,
         &tag,
         current,
@@ -565,14 +567,10 @@ fn work_folder(l: &Layout) -> std::path::PathBuf {
 }
 
 /// A folder only root can change, made if it is not there: the upgrade's
-/// own, under `/var/lib`, which the industry user cannot write, and in it
-/// the copy a root-run `industry settings check` judges.
-pub fn root_only(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
-        .map_err(|e| format!("{}: {e}", dir.display()))
-}
+/// own, and in it the copy a root-run `industry settings check` judges.
+/// The host layout's ([`provision::layout::root_only`]), which root's
+/// loads of the settings use too.
+pub use provision::layout::root_only;
 
 /// The path of the program unpacked in `new`, once it is shown that only
 /// root can change it, right before root runs it
@@ -631,24 +629,25 @@ pub fn carry_on<R: HostRunner>(
     let a = provision::layout::load(l)?.ok_or("init has not run on this host")?;
     let dir = settings_phase::settings_dir(l, &a);
     let pending = plan_rewrite(r, l, &dir)?;
-    let s = settings_phase::load(&pending.copy.0).map_err(|e| {
+    let loaded = settings_phase::load(l, &pending.copy.0).map_err(|e| {
         format!(
             "{tag} cannot read the settings in {} it checked: {e}; nothing was changed",
             dir.display()
         )
     })?;
+    let s = &loaded.settings;
     let tokens = creds::read(r, l, &creds::layer(None))?;
     let refused = settings::refused_secrets(&tokens);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let reach = github_reach(&tokens, settings::app_id(&s)?)?;
+    let reach = github_reach(&tokens, settings::app_id(s)?)?;
     finish(
         r,
         l,
         &dir,
         &pending,
-        &s,
+        s,
         &reach,
         tag,
         current,

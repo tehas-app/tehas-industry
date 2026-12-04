@@ -1290,13 +1290,16 @@ fn read_or_empty(p: &Path) -> Result<String, Stop> {
     }
 }
 
-/// Make the workshop's container or bring it up to date. `repo` is the
-/// settings directory, `secrets` industry's secrets (the shared layer with
-/// millwright's over it), `skills` the skills to install.
+/// Make the workshop's container or bring it up to date. `loaded` holds the
+/// settings, loaded as root loads them ([`provision::layout::load_settings`]), whose
+/// files the container starts with are read from the tree they were read
+/// from, root's copy; `repo` is the settings checkout, as the gate names it,
+/// `secrets` industry's secrets (the shared layer with millwright's over
+/// it), `skills` the skills to install.
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &settings::Settings,
+    loaded: &provision::layout::Loaded,
     repo: &Path,
     secrets: &Path,
     skills: Skills<'_>,
@@ -1306,6 +1309,7 @@ pub fn create<R: Runner>(
         dir: skills,
         installed,
     } = skills;
+    let s = &loaded.settings;
     let repo_skills = repo_skill_names(installed);
     let chat = s
         .workshop
@@ -1447,7 +1451,7 @@ pub fn create<R: Runner>(
         ),
         url: chat.url.as_deref(),
         start_settings: settings::workshop_files(
-            repo,
+            loaded.dir(),
             s.factories
                 .iter()
                 .map(|(name, f)| (name.as_str(), f.dir.as_path())),

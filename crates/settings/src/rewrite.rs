@@ -54,7 +54,7 @@
 //!
 //! The rewrite of a file's text is pure ([`rewrite_instance_env`],
 //! [`move_app_id`]). [`rewrite`] reads a tree, and [`Rewrite::write`] and
-//! [`rewritten_copy`] are the places that write.
+//! [`copy`] are the places that write.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -438,7 +438,7 @@ pub struct Rewrite {
     /// Every change, in file order.
     pub changes: Vec<Change>,
     /// What the copy read, when the rewrite is a copy's
-    /// ([`rewritten_copy`]): what [`Rewrite::write_in`] writes through.
+    /// ([`copy`]): what [`Rewrite::write_in`] writes through.
     copied: Option<Copied>,
 }
 
@@ -489,7 +489,7 @@ impl Rewrite {
     }
 
     /// Write each file that changed in the tree under `root` instead, at
-    /// its path there: the rewrite of a copy ([`rewritten_copy`]) applied
+    /// its path there: the rewrite of a copy ([`copy`]) applied
     /// to the tree it was copied from. As [`Rewrite::write`] otherwise, but
     /// each file is written through the folders as they are opened: each
     /// folder from `/` down to `root` as the copy walked it ([`walked`]),
@@ -681,11 +681,14 @@ pub fn is_instance(dir: &Path) -> bool {
 }
 
 /// Copy the tree under `root` to `copy`, a folder that must not be there
-/// yet, all but `.git`, and rewrite the copy: what `industry settings
-/// check`, the upgrade's check of a new release and `cargo xtask
-/// config-check` load. The rewrite is read from the copy alone, and its
-/// files are the copy's: its [`Rewrite::write`] writes the copy again, and
-/// [`Rewrite::write_in`] the tree under `root`, which this only reads.
+/// yet, all but `.git`, and, when `rewritten`, rewrite the copy and give
+/// the rewrite. Rewritten, it is what `industry settings check`, the
+/// upgrade's check of a new release and `cargo xtask config-check` load:
+/// the rewrite is read from the copy alone, and its files are the copy's:
+/// its [`Rewrite::write`] writes the copy again, and [`Rewrite::write_in`]
+/// the tree under `root`, which this only reads. Not rewritten, it is
+/// what root loads the settings from (`provision::layout::load_settings`): the
+/// tree as it is, and None.
 ///
 /// The copy follows no symbolic link: a link anywhere in the tree, or at
 /// `root` itself or in any folder above it that another than root can
@@ -702,18 +705,26 @@ pub fn is_instance(dir: &Path) -> bool {
 /// on. A file with more than one name, a hard link, is refused too: its
 /// other name may be outside the tree. A copied file keeps its read and
 /// run bits and its owner's write bit, and no other.
-pub fn rewritten_copy(root: &Path, copy: &Path) -> Result<Rewrite, String> {
+pub fn copy(root: &Path, copy: &Path, rewritten: bool) -> Result<Option<Rewrite>, String> {
+    let copied = copied(root, copy)?;
+    if !rewritten {
+        return Ok(None);
+    }
+    let mut rewrite = rewrite(copy)?;
+    rewrite.copied = Some(copied);
+    rewrite.write()?;
+    Ok(Some(rewrite))
+}
+
+/// The copy [`copy`] makes, and what it read.
+fn copied(root: &Path, copy: &Path) -> Result<Copied, String> {
     if copy.starts_with(root) {
         return Err(format!(
             "{} is inside the settings it copies",
             copy.display()
         ));
     }
-    let copied = copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))?;
-    let mut rewrite = rewrite(copy)?;
-    rewrite.copied = Some(copied);
-    rewrite.write()?;
-    Ok(rewrite)
+    copy_tree(root, copy).map_err(|e| format!("cannot copy the settings: {e}"))
 }
 
 /// What the copy found at a path of the tree, from a look that does not
@@ -723,7 +734,7 @@ enum Kind {
     File,
 }
 
-/// The tree under `from` copied to `to`, as [`rewritten_copy`] says, and
+/// The tree under `from` copied to `to`, as [`copy`] says, and
 /// what it read.
 fn copy_tree(from: &Path, to: &Path) -> Result<Copied, String> {
     let (dir, top, way) = walked(Path::new("/"), from, ROOT)?;

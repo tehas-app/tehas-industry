@@ -769,3 +769,62 @@ fn the_lxd_check_asks_the_packages_not_the_path() {
     );
     drop(calls);
 }
+
+/// The checkout of `l` with `industry.toml` moved out of it, to a file of
+/// the test's folder `r`, and a link to it in its place: a file root may
+/// read and the industry user may not, as root would meet it.
+fn linked_out(r: &Path, l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let outside = r.join("elsewhere.toml");
+    std::fs::rename(&toml, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &toml).unwrap();
+}
+
+/// No copy of the settings is left in root's folder once a load is done.
+fn no_copy_left(l: &Layout) {
+    let left: Vec<_> = std::fs::read_dir(l.upgrade())
+        .map(|it| it.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Run as root, `--units-only`, which runs after every pull and at the end
+/// of every upgrade, loads the settings from a copy of root's own: a link
+/// in the checkout is refused with its path, and nothing is written from
+/// the file it names. The host is in a folder of the test's, whose owner
+/// stands in for root.
+#[test]
+fn units_only_refuses_a_link_in_the_checkout() {
+    let (r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    linked_out(&r, &l);
+    match units_only(&h, &l, &mut quiet()) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("industry.toml is a symbolic link"), "{e}");
+        }
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(!l.units().join("industry-pull.service").exists());
+    assert!(!h.ran("systemctl daemon-reload"));
+    no_copy_left(&l);
+    // The same checkout as it was, with the file in its place, loads.
+    std::fs::remove_file(l.settings().join("industry.toml")).unwrap();
+    std::fs::rename(r.join("elsewhere.toml"), l.settings().join("industry.toml")).unwrap();
+    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    no_copy_left(&l);
+}
+
+/// Run as root, `init` loads the settings from a copy of root's own: a link
+/// in the checkout is refused with its path.
+#[test]
+fn init_refuses_a_link_in_the_checkout() {
+    let (r, l, h) = ready();
+    linked_out(&r, &l);
+    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("industry.toml is a symbolic link"), "{e}");
+        }
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    no_copy_left(&l);
+}

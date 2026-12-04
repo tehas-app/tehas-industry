@@ -289,7 +289,7 @@ fn fix_repo_answers(f: &Fake, w: &World) {
 fn create(
     f: &Fake,
     w: &World,
-    s: &settings::Settings,
+    s: &provision::layout::Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let installed = w.installed.borrow();
@@ -302,7 +302,7 @@ fn create(
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
-    let s = settings::load(&w.repo);
+    let s = provision::layout::load_settings(&w.l, &w.repo);
     let s = match s {
         Ok(s) => s,
         Err(p) => panic!("{p}"),
@@ -717,9 +717,12 @@ fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
     f.there(ON, Presence::Stopped)
         .boots(&Target::Service(ON), &[BootStep::Waiting]);
     let mut said = Vec::new();
-    let Err(Stop::Failed(e)) = create(&f, &w, &settings::load(&w.repo).unwrap(), &mut |l: &str| {
-        said.push(l.to_owned())
-    }) else {
+    let Err(Stop::Failed(e)) = create(
+        &f,
+        &w,
+        &provision::layout::load_settings(&w.l, &w.repo).unwrap(),
+        &mut |l: &str| said.push(l.to_owned()),
+    ) else {
         panic!("the chat must stop");
     };
     assert!(e.contains("workshop"), "{e}");
@@ -1244,7 +1247,7 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
 fn no_chat_is_78() {
     let w = world(false, &[]);
     let f = fake();
-    let s = settings::load(&w.repo).unwrap();
+    let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
     let got = create(&f, &w, &s, &mut |_| {});
     assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
     assert!(f.ran().is_empty() && f.asked().is_empty());

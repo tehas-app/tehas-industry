@@ -4898,7 +4898,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         .join("../xtask/tests/fixtures/config-check/acme");
     let root = testing::TestDir::new("provision-secret-names");
     let copy = root.join("acme");
-    settings::rewritten_copy(&fixture, &copy).unwrap();
+    settings::copy(&fixture, &copy, true).unwrap();
     let s = settings::load(&copy).unwrap();
     let mut checked = 0;
     for f in s.factories.values() {

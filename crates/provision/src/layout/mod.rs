@@ -10,6 +10,7 @@
 
 mod answers;
 mod release;
+mod root_settings;
 mod units;
 
 /// The answers `init` keeps, the names of a release's files and the
@@ -20,6 +21,7 @@ pub use release::{
     OBEYA_PROGRAM, OBEYA_REPO, ROOT, arch, download, files, is_key, latest, obeya_files,
     obeya_tarball, read_latest, sum_matches, tarball, url, verify_industry, verify_obeya,
 };
+pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{ENABLE, units};
 
 use std::path::{Path, PathBuf};
@@ -198,4 +200,16 @@ pub fn roots_alone(l: &Layout, path: &Path) -> Result<(), (PathBuf, String)> {
             _ => return Err((path.to_owned(), "is not a plain path".to_owned())),
         }
     }
+}
+
+/// A folder only root can change, made if it is not there, at mode 700:
+/// one under [`Layout::upgrade`], under `/var/lib`, which the industry
+/// user cannot write. The upgrade's work folder, the copy a root-run
+/// `industry settings check` judges and the copies root loads the
+/// settings from ([`load_settings`]) are kept in one.
+pub fn root_only(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }

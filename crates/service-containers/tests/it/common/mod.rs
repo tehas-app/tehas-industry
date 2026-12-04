@@ -167,6 +167,12 @@ impl World {
         settings::load(&self.repo).unwrap_or_else(|p| panic!("{p}"))
     }
 
+    /// The settings as root loads them, from a copy of its own: the host
+    /// is under a folder of the test's, whose owner stands in for root.
+    pub fn loaded(&self) -> provision::layout::Loaded {
+        provision::layout::load_settings(&self.l, &self.repo).unwrap_or_else(|p| panic!("{p}"))
+    }
+
     pub fn write_secrets(&self, secrets: &[(&str, String)]) {
         let text: String = secrets.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
         let path = self.secrets.join("industry.env");

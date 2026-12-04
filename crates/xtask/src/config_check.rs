@@ -9,7 +9,7 @@
 //!
 //! Each instance directory under the path (`settings::is_instance`) is
 //! copied whole to a scratch folder and rewritten there with
-//! `settings::rewritten_copy`, the upgrade's own rewrite, then loaded with
+//! `settings::copy` rewritten, the upgrade's own rewrite, then loaded with
 //! `settings::load`, which checks every factory of it. The path itself
 //! is only read. An instance is named by its directory under the path, and
 //! a factory by its instance and its directory under `factories/`: an
@@ -205,8 +205,8 @@ struct Loaded {
 /// number, each factory's pushed form is written there once every
 /// factory's is made.
 fn check_one(dir: &Path, copy: &Path, render: Option<(&Path, usize)>) -> Result<Loaded, Failed> {
-    let changes = settings::rewritten_copy(dir, copy)
-        .map(|r| r.changes)
+    let changes = settings::copy(dir, copy, true)
+        .map(|r| r.map(|r| r.changes).unwrap_or_default())
         .map_err(|e| (Vec::new(), e))?;
     let s = match settings::load(copy) {
         Ok(s) => s,

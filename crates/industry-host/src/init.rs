@@ -91,8 +91,8 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
     let dir = settings_phase::settings_dir(l, &a);
-    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
-    let millwright = millwright_factories(&s);
+    let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
+    let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
@@ -191,8 +191,9 @@ pub fn run<R: HostRunner, P: Prompt>(
     if needs.deploy_key.is_some() {
         return Ok(Outcome::Waiting(needs));
     }
-    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
-    let millwright = millwright_factories(&s);
+    let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
+    let s = &loaded.settings;
+    let millwright = millwright_factories(s);
     if millwright.is_some()
         && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
     {
@@ -213,8 +214,8 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        let bridge = settings::bridge::bridge(&s).map_err(Stop::Settings)?;
-        let sites = settings::view::Sites::of(&s, bridge.0);
+        let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
+        let sites = settings::view::Sites::of(s, bridge.0);
         names::apply(r, l, domain, bridge, &sites, say).map_err(Stop::Failed)?;
     } else if !s.developers.is_empty() {
         say(
@@ -229,7 +230,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
-    for u in check::running(&s) {
+    for u in check::running(s) {
         let on = provision::systemd_argv("enable", &["--now"], u);
         start.push(
             Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
@@ -267,7 +268,7 @@ pub fn run<R: HostRunner, P: Prompt>(
                 .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
         }
     }
-    check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
+    check::run(r, l, s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {
         if check::found(r, name) == Ok(check::Found::Missing) {
