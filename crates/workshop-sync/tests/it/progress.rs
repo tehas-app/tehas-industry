@@ -956,7 +956,7 @@ fn issue(open: bool, marks: &[&str], prs: &[(u64, ChangeState)]) -> tehas_ports:
     let world = world.ticket(1, |t| {
         let mut t = t.target("t1");
         for m in marks {
-            t = t.mark(github_client::ports::text::mark_of(m));
+            t = t.mark(github_client::ports::mark_of(m));
         }
         if !open {
             let closed = || Happened::Closed {

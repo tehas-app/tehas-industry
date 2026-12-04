@@ -2115,7 +2115,7 @@ fake GitHub behind the `fake` feature. What changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text: `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
+| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text, whose items 2.1 names through `github_client::ports` with the module private (#1985): `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
 | `testing::fake_github` | Rust API | The crates' tests, and the end-to-end tests. It is `github_client::fake`, the adapter's own, with the same names and behaviour, built for a crate whose dev-dependency on github-client turns on its `fake` feature |
 | The App's 1.x client | Rust API | The crates' code. `github_client::Client` went with nothing calling it, and with it the modules `cache`, `download`, `releases` and `repo`, all of `meter` but GitHub's rate limit headers, which are now the crate's own (`meter` is a crate-private module), `usage`, `refusal`, `WriteFailure`, `parse`, `REST_PAGES_MAX`, `app::token_request` and the hyper types the root re-exported. `Http`, `Answer`, `Failure`, `exchange_blocking`, `blocking`, `encoded`, `limit::said`, `limit::Said`, `limit::SPENT`, `ports::operator_site` and `ports::GH_BOUND` are the crate's own |
 
@@ -2123,7 +2123,7 @@ No public name of the surface changes. The deleted names are in
 `retired.names`; the moved ones that keep their names are not. No
 `factory-api` item changes. Of the items the end-to-end tests import,
 `github_client::legacy::{read, mark_of}` are `github_client::ports::text::{read,
-mark_of}`, and `testing::fake_github` is `github_client::fake`, which
+mark_of}`, `github_client::ports::{read, mark_of}` from 2.1, and `testing::fake_github` is `github_client::fake`, which
 needs the `fake` feature of their github-client dependency.
 
 ### An outage the workshop's loops meet again is said once
@@ -2836,6 +2836,39 @@ holds it in three rules ("How the list is kept"). The departures file
 lists #2263's names alone: `industry usage reconcile` (#2170), which 2.0.0
 released, is on 2.1 as in 2.0. Readers: a pull request that adds or
 removes a public name, which now runs the generator onto the 2.1 list.
+
+### An upgrade hands the settings it cannot read to the new release
+
+`industry upgrade` used to stop with nothing changed when the new
+release's settings check passed on settings the running release could
+not read (#2337). Now the running release hands the rest of the upgrade
+to the new release's own program: the one it downloaded, checked against
+its `.sha256` and its signature, and ran for the check. That program is
+run as `industry upgrade --continue vX.Y.Z`, the version the host ran,
+from the upgrade's work folder; it reads the settings itself and does
+the rest as the running release would have: the skills repositories, the
+rewrite, the swap, the units and the workshop. The new flag
+`industry upgrade --continue` is on the 2.1 list, and every later release
+keeps it, since the release before hands over with it. It is refused,
+with nothing changed, from any program but the one an upgrade unpacked,
+and with a version that is not one; it takes `--project` and neither
+`--version` nor `--force`. The running release hands over the
+`--project` it was given. The work folder is `/var/lib/industry-upgrade/release`,
+root's and outside the `industry` user's home, with the settings copy for
+the check beside it in `/var/lib/industry-upgrade/settings`; the program
+runs from there, for the check and for the hand-over, only once the
+program and every folder above it is root's, is not a link and is written
+by nobody else. A hand-over ended at its 4 hour bound says the host may be
+half swapped and how to finish: `sudo industry upgrade --version vX.Y.Z
+--force` again, then `sudo industry doctor`. A new release whose check refuses the
+settings, or whose signature does not hold, is not handed anything, as
+before. When the handed-over upgrade fails its check, the old programs
+go back as in any upgrade; the release put back cannot read the
+settings, so its units do not come back, and the error says so and the
+two ways out: put the settings back to what that release read and run
+`sudo industry init --units-only`, or fix the cause and upgrade again.
+Readers: operators, and the next release, whose upgrade from 2.1 needs
+no hop for a settings rename.
 
 ## Contract changes by date
 

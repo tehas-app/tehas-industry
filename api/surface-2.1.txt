@@ -718,6 +718,7 @@ flag industry status --line
 flag industry status --records
 flag industry status --repo
 flag industry status --state
+flag industry upgrade --continue
 flag industry upgrade --force
 flag industry upgrade --project
 flag industry upgrade --version

@@ -19,6 +19,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
        industry doctor [--project NAME]
        industry upgrade [--version vX.Y.Z] [--force] [--project NAME]
+       industry upgrade --continue vX.Y.Z [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
@@ -47,7 +48,11 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   workshop create gives it the new ones and restarts
                   the workshop. Factories are not touched. While a
                   container named concierge, the 1.x concierge's, is
-                  here, it changes nothing and exits 78
+                  here, it changes nothing and exits 78. When this
+                  program cannot read the settings and the release's
+                  check passes, the release's own program finishes it
+                  with --continue and the version the host ran; that
+                  entry is refused anywhere but the upgrade's work folder
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
@@ -927,7 +932,10 @@ fn staging_dir() -> Result<std::path::PathBuf, String> {
 /// ask that project's machines. A value that is not a name stops the
 /// command before it asks anything.
 fn upgrade(args: &[String]) -> Option<ExitCode> {
-    let (wanted, force, project) = parse_upgrade_args(args)?;
+    let (wanted, force, project, from) = parse_upgrade_args(args)?;
+    if from.is_some() && (wanted.is_some() || force) {
+        return None;
+    }
     if let Err(e) = crate::check_project(project.as_deref()) {
         say(&e);
         return code(EX_USAGE);
@@ -948,23 +956,47 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
         Err(_) => None,
     };
     let want = want_project(project.as_deref(), settings.as_ref());
+    if let Some(from) = from {
+        return Some(upgrade_continued(&OnProject::new(want), &l, &from));
+    }
     upgrade_gated(&OnProject::new(want), wanted.as_deref(), force)
 }
 
-/// The arguments of `industry upgrade`: Some with the tag, the force and
-/// the `--project` of the run, None for anything else, which is the usage.
-fn parse_upgrade_args(args: &[String]) -> Option<(Option<String>, bool, Option<String>)> {
-    let (mut wanted, mut force, mut project) = (None, false, None);
+/// `industry upgrade --continue FROM`: this program, unpacked by the
+/// upgrade of a release that cannot read the settings, finishes it
+/// ([`upgrade::carry_on`]), which refuses it anywhere but that upgrade's
+/// work folder.
+fn upgrade_continued<R: HostRunner>(r: &R, l: &Layout, from: &str) -> ExitCode {
+    let done = std::env::current_exe()
+        .map_err(|e| format!("this program's own path: {e}; nothing was changed"))
+        .and_then(|exe| upgrade::carry_on(r, l, &exe, &crate::tag(), from, &mut say));
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            e.lines().for_each(say);
+            ExitCode::from(EX_FAILED)
+        }
+    }
+}
+
+/// The arguments of `industry upgrade`: Some with the tag, the force, the
+/// `--project` of the run and the version of `--continue`, None for
+/// anything else, which is the usage.
+type UpgradeArgs = (Option<String>, bool, Option<String>, Option<String>);
+
+fn parse_upgrade_args(args: &[String]) -> Option<UpgradeArgs> {
+    let (mut wanted, mut force, mut project, mut from) = (None, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--version" => wanted = Some(it.next()?.clone()),
             "--force" => force = true,
             "--project" => project = Some(it.next()?.clone()),
+            upgrade::CONTINUE => from = Some(it.next()?.clone()),
             _ => return None,
         }
     }
-    Some((wanted, force, project))
+    Some((wanted, force, project, from))
 }
 
 /// `industry upgrade` after its argument parsing and the root check: the

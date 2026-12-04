@@ -595,5 +595,5 @@ fn a_sweep_through_the_adapter_says_why_it_read_nothing() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::text::write(&text, &[marker]).unwrap()
+    github_client::ports::write(&text, &[marker]).unwrap()
 }
