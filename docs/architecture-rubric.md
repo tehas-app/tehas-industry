@@ -11,7 +11,7 @@ verbatim. Only the headings were renamed: "3. The rules" is "The rules
 The relative links in the copy resolve against tehas-docs
 `wiki/decisions/`, not this repository: `../components/remanufacturing.md`
 is tehas-docs `wiki/components/remanufacturing.md`, and so on. The
-checks that hold what a grep can hold are in `architecture.toml`; run
+checks that hold what a grep can hold are in `.tehas/architecture.toml`; run
 them with `python3 -I scripts/architecture.py --force`.
 
 How this repository applies R10: the grader gets, beside the code, the
