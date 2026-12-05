@@ -115,11 +115,12 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 ## Coding standard
 
 `.tehas/tehas.toml`'s `[standard] version` says which standard this repository
-follows (`v2` since 2.0.0-alpha.1; see
+follows (`v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
-(tehas-docs, `wiki/decisions/architecture-method.md`). v2 is about where
-knowledge lives, not the code style, which stays as "Style" says. The rules
-in short:
+(tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
+`v3/coding.md`). v2 is about where knowledge lives, not the code style,
+which stays as "Style" says. v3 keeps those rules and adds the rules for
+what a browser runs. The rules in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -132,7 +133,19 @@ in short:
 - R7 tests at the interface, on the ports' fakes;
 - R8 dependencies point inward;
 - R9 expand, then contract;
-- R10 small steps that keep behaviour.
+- R10 small steps that keep behaviour;
+- R11 a page or a view draws on the tehas kit, nothing else, and takes
+  third-party code only as a verified vendor library;
+- R12 every module a person writes is type-checked by one pinned checker
+  in strict mode, escape hatches counted and ratcheting down;
+- R13 the front end keeps a pure model too: no DOM, clock, network or
+  storage inside one;
+- R14 a plugin uses the host's surfaces, never its own copies;
+- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+  `prototype/oracle/`);
+- R16 a front end searches the existing code first, uses what the browser
+  offers natively, and reviews Modern Web Guidance 1.x for the features
+  it touches.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
 counts in `.tehas/architecture.toml`, with its own tests in
@@ -140,8 +153,10 @@ counts in `.tehas/architecture.toml`, with its own tests in
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
 lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
-enforces at `v2` and skips at `v1`; on a pull request run it with
-`--base origin/<base>`. The map of who knows
+enforces at `v2` and above and skips at `v1`; on a pull request run it with
+`--base origin/<base>`. The pointer follows the `v3` line: each run
+resolves the line's latest stamp, and the check libraries and the toolchain
+pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the

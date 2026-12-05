@@ -4,7 +4,7 @@
 //! program, the verb, the flags, the unit. A caller that runs a verb with
 //! no unit, a reload or a version question, asks for the same words minus
 //! the unit. Callers that do not use it yet
-//! are named in the `systemctl-argv` check's `why` in architecture.toml:
+//! are named in the `systemctl-argv` check's `why` in .tehas/architecture.toml:
 //! those that hand the program to a `Runner` helper on its own, the one
 //! that embeds the words in an ssh line, the `--user` verbs and the verbs
 //! with no unit (a reload, a boot question).

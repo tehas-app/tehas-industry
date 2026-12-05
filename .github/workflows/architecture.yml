@@ -1,9 +1,9 @@
-# The architecture test of coding standard v2: scripts/architecture.py
+# The architecture test of coding standard v3: scripts/architecture.py
 # checks what .tehas/architecture.toml lists, and scripts/architecture_test.py tests
 # the script. The script is one file, the same in every repository of the
 # tehas system; it changes in all of them together, never in one copy.
 #
-# The script enforces where .tehas/tehas.toml's [standard] version says v2 and skips
+# The script enforces where .tehas/tehas.toml's [standard] version says v2 or above and skips
 # at v1. On pull requests into refactor/coding-standard-v2, the branch that
 # moved the code to v2, it runs with --force. On every pull request it also
 # compares with the base, so a limit is not raised or a check narrowed without

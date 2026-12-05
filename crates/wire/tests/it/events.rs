@@ -214,7 +214,7 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
     let _ = Event::Unknown;
 }
 
-/// The check `event-names` in architecture.toml holds every name tehas
+/// The check `event-names` in .tehas/architecture.toml holds every name tehas
 /// lists, so no event industry raises, today's four or one it raises later,
 /// can be written as a string outside tehas-ports unseen. A name tehas adds
 /// to `api/events.txt` fails here until the pattern takes it.
@@ -222,14 +222,14 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
 fn the_event_names_check_holds_every_name_tehas_lists() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let rules: toml::Table =
-        toml::from_str(&std::fs::read_to_string(format!("{root}/architecture.toml")).unwrap())
+        toml::from_str(&std::fs::read_to_string(format!("{root}/.tehas/architecture.toml")).unwrap())
             .unwrap();
     let check = rules["check"]
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["id"].as_str() == Some("event-names"))
-        .expect("architecture.toml has the check event-names");
+        .expect(".tehas/architecture.toml has the check event-names");
     let pattern = regex::Regex::new(check["pattern"].as_str().unwrap()).unwrap();
     assert_eq!(
         check["max"].as_integer(),
