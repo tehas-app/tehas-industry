@@ -936,7 +936,7 @@ files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates
 allowed = ["crates/workshop/assets/kit.js"]
 comment = "//"
 max = 19
-why = "19 at the move to v3, measured, a floor: chat.test.html and ticket.test.html build their fixtures by writing raw HTML (14), and landing.js and swap.js draw with innerHTML instead of the kit's Solid (5). Drawing on the kit is R11; the workshop's own kit.js is allowed, it is the kit's home in this repository. The front-end clean-up (tehas-industry#2374) takes them to the kit or leaves a written reason. The aim: 0 outside the kit with a reason."
+why = "19 at the move to v3, measured, a floor: the two test pages name raw HTML 14 times. Eleven of those are reads of innerHTML or outerHTML in the failure messages of chat.test.html's checks, two wrap the innerHTML and outerHTML setters of Element.prototype so the test can log what the page writes, and one is ticket.test.html writing its skeleton fixture. landing.js and swap.js draw with innerHTML instead of the kit's Solid (5). Drawing on the kit is R11; the workshop's own kit.js is allowed: it holds the page helpers the workshop's pages and the wizard share, and it writes no raw HTML today, so it holds none of the count. The kit itself lives under vendor/tehas, and kit-copy counts the lines that load it. The front-end clean-up (tehas-industry#2374) takes the five draws to the kit or leaves a written reason. The aim: 0 outside the kit with a written reason."
 
 [[check]]
 id = "vendor-unlisted"
@@ -986,7 +986,7 @@ pattern = '#\s*type:\s*ignore|\bAny\b'
 files = ["scripts/*.py", "docs/gateway-check/*.py"]
 comment = "#"
 max = 1
-why = "1, a floor: scripts/architecture.py and scripts/architecture_test.py (tehas-standard's, vendored byte for byte and pinned by hash, so never edited here) hold the single match, a docstring line that begins 'Any other value', prose rather than an escape. docs/gateway-check/upstream.py holds none, and no file switches a type check off. The aim: it stays so."
+why = "1, a floor: the single match is scripts/architecture.py:83, a docstring line that begins 'Any other value', prose rather than an escape. That script is tehas-standard's, the same file in every tehas repository and vendored byte for byte, so it is never edited here. scripts/architecture_test.py and docs/gateway-check/upstream.py hold none, and no file switches a type check off. The aim: it stays so."
 
 [[check]]
 id = "sh-escape"
@@ -1005,4 +1005,4 @@ pattern = '\b(?:document|window|localStorage)\b|Date\.now|new Date\(|\bfetch\s*\
 files = ["crates/workshop/assets/*.model.js", "crates/wizard/assets/*.model.js"]
 comment = "//"
 max = 5
-why = "5 at the move to v3, measured, a floor: industry-ticket.model.js makes new Date() three times and industry-chat-talk.model.js twice, each to format the time from the nowMs the model is given, which R13 answers by taking the clock from outside (a pure formatter over a broken-out date, or the parts page passes). The fifth is HIDE_KEY in industry-ticket.model.js, a key named for the tehas ticket page, not a call. The models read no document, window, storage or fetch. The front-end clean-up (tehas-industry#2374) takes these to 0. The aim: 0."
+why = "5 at the move to v3, measured, a floor: industry-ticket.model.js has two new Date() and industry-chat-talk.model.js has two, each to format the time from the nowMs the model is given, which R13 answers by taking the clock from outside (a pure formatter over a broken-out date, or the parts page passes). The fifth is HIDE_KEY in industry-ticket.model.js: its name holds tehas. as text, a key named for the tehas ticket page, not a call. The models read no document, window, storage or fetch. The front-end clean-up (tehas-industry#2374) takes these to 0. The aim: 0."
