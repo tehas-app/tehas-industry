@@ -33,6 +33,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
+# Wipes the buffers of the person's tokens' requests, answers and sealed
+# files before they are freed (#1846).
+zeroize.workspace = true
 
 [dev-dependencies]
 # The oracle of the marker reader's tests (src/ports/tests/markers_oracle.rs):

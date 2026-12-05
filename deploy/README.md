@@ -699,6 +699,34 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
+#### A person's own token
+
+A sandbox, a person's own session on a factory's line, acts on GitHub as
+that person, with a user access token of this app that can do only what
+both the person and the app may. Nothing asks for one yet: this is what
+the app needs before the sandbox is let in. Industry gets the token with
+GitHub's device flow: the person is shown a code and GitHub's address, and
+approves the app there once. Industry keeps the token's refresh token,
+sealed, and makes a fresh token from it before the old one runs out;
+GitHub's refresh tokens last about six months, and one that is revoked or
+past its time asks the person again. It is never the token of the person's
+own `gh` or SSH agent.
+
+Two settings on the app's page are a person's to change, once:
+
+- "Enable Device Flow", under "Identifying and authorizing users", is on.
+  With it off, industry reads the refusal and asks nobody.
+- "Expire user authorization tokens", under "Optional features", stays on,
+  as GitHub sets it for a new app. With it off, GitHub's tokens never
+  expire and come with no refresh token, and industry refuses them.
+
+The refresh tokens are sealed with a key of industry's own,
+`INDUSTRY_SANDBOX_TOKENS_KEY`, 32 random bytes as hex. `sudo industry init`
+generates it into `industry.env`, which only root reads, once industry.toml
+has `[sandbox]`, and says `generated INDUSTRY_SANDBOX_TOKENS_KEY`. A later
+init keeps it: a new key would open none of the tokens kept, and every
+person would approve the app again.
+
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips

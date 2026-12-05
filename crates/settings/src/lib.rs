@@ -633,7 +633,8 @@ pub struct Settings {
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
     /// `[sandbox]`, when industry.toml has it. [`view::Sandbox`] is the
-    /// only way in.
+    /// only way to the section; a factory's own flag is
+    /// [`Factory::sandbox`], which the view reads too.
     pub(crate) sandbox: Option<view::SandboxSection>,
     /// `[front]`: the domain the front proxy serves under and the address
     /// it binds, as this load read and checked them. The file is read for
@@ -1922,7 +1923,10 @@ pub struct Factory {
     /// no field reports.
     pub om_outbox: Option<PathBuf>,
     /// Its own `[sandbox] enabled`. None and true are the same: on when
-    /// industry.toml has `[sandbox]` ([`Settings::sandbox`]).
+    /// industry.toml has `[sandbox]`. Public only so other crates' tests
+    /// can build a `Factory` by its fields: a reader asks
+    /// [`view::Sandbox`], which reads this flag with the section, never
+    /// this field alone.
     pub sandbox: Option<bool>,
 }
 
@@ -5719,7 +5723,13 @@ fn sandbox(b: SandboxFile, problems: &mut Vec<String>) -> view::SandboxSection {
         None => view::SANDBOX_IDLE_DEFAULT,
         Some(v) => match alert_span(&v) {
             Some(Some(seconds)) => std::time::Duration::from_secs(seconds.unsigned_abs()),
-            _ => {
+            Some(None) => {
+                problems.push(format!(
+                    "industry.toml: sandbox idle {v:?} is refused: a sandbox is always saved and removed when idle, so write a span such as \"8h\" or \"90m\" (1m to 30d)"
+                ));
+                view::SANDBOX_IDLE_DEFAULT
+            }
+            None => {
                 problems.push(format!(
                     "industry.toml: sandbox idle {v:?} is not a span such as \"8h\" or \"90m\" (1m to 30d)"
                 ));
