@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard v2 (`tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/v2/v2
+This repository follows tehas-standard v3 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/v3/v3
 
 Rules for agents working in this repository.
 
@@ -114,7 +114,7 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 
 ## Coding standard
 
-`tehas.toml`'s `[standard] version` says which standard this repository
+`.tehas/tehas.toml`'s `[standard] version` says which standard this repository
 follows (`v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
 (tehas-docs, `wiki/decisions/architecture-method.md`). v2 is about where
@@ -135,7 +135,7 @@ in short:
 - R10 small steps that keep behaviour.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
-counts in `architecture.toml`, with its own tests in
+counts in `.tehas/architecture.toml`, with its own tests in
 `scripts/architecture_test.py`. The script is the same file in every
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
