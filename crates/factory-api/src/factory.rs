@@ -13,6 +13,9 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::session::{
+    self, SessionCheck, SessionEnded, SessionFailure, SessionSaved, SessionStarted,
+};
 use crate::{
     Api, ChatHost, Drain, History, HistoryLines, HostMessageSet, LimitSet, LimitShow, OrderSet,
     Status,
@@ -461,6 +464,100 @@ impl<'a, B: Backend> Factory<'a, B> {
         Some(self.ask(question_args(issue)?))
     }
 
+    /// `tehas session start --login <login> --author <author> --json`,
+    /// with `token`, the person's GitHub user access token, on standard
+    /// input and nowhere else: the login's sandbox, a new one or the one
+    /// that runs, which then takes the token. A login, an author or a
+    /// token tehas would refuse runs nothing.
+    pub async fn session_start(
+        &self,
+        login: &str,
+        author: &str,
+        token: &[u8],
+    ) -> Result<SessionStarted, SessionFailure> {
+        let args = crate::session::session_start_args(login, author).ok_or_else(|| {
+            SessionFailure::Refused("a login or an author tehas would refuse".to_owned())
+        })?;
+        let out = self.with_token(&args, token).await?;
+        session::started(&out)
+    }
+
+    /// `tehas session token <name> --json`, with `token` on standard
+    /// input: the session's token file rewritten, before the one it holds
+    /// expires.
+    pub async fn session_token(&self, name: &str, token: &[u8]) -> Result<(), SessionFailure> {
+        let args = crate::session::session_token_args(name).ok_or_else(|| unnamed(name))?;
+        let out = self.with_token(&args, token).await?;
+        match out.status {
+            Some(0) => Ok(()),
+            Some(3) => Err(SessionFailure::Gone),
+            _ => Err(session::other_exit(&out)),
+        }
+    }
+
+    /// `tehas session check <name> --json`: whether the clone holds work
+    /// that is not on GitHub. Exit 3 with the answer is "not clean".
+    pub async fn session_check(&self, name: &str) -> Result<SessionCheck, SessionFailure> {
+        let args = crate::session::session_check_args(name).ok_or_else(|| unnamed(name))?;
+        let out = self.session_run(&args).await?;
+        match out.status {
+            Some(0) => session::answer(&out),
+            Some(3) => session::answer(&out).map_err(|_| SessionFailure::Gone),
+            _ => Err(session::other_exit(&out)),
+        }
+    }
+
+    /// `tehas session save <name> --json`: the work pushed as the person,
+    /// to its rescue branch, and the session ended. A failed push is
+    /// [`SessionFailure::Failed`] and leaves the session as it was.
+    pub async fn session_save(&self, name: &str) -> Result<SessionSaved, SessionFailure> {
+        let args = crate::session::session_save_args(name).ok_or_else(|| unnamed(name))?;
+        let out = self.session_run(&args).await?;
+        match out.status {
+            Some(0) => session::answer(&out),
+            Some(3) => Err(SessionFailure::Gone),
+            _ => Err(session::other_exit(&out)),
+        }
+    }
+
+    /// `tehas session end <name> [--discard] --json`. Without `discard`
+    /// a session that holds work is [`SessionFailure::Unclean`]; one that
+    /// is gone answers as ended.
+    pub async fn session_end(
+        &self,
+        name: &str,
+        discard: bool,
+    ) -> Result<SessionEnded, SessionFailure> {
+        let args = crate::session::session_end_args(name, discard).ok_or_else(|| unnamed(name))?;
+        let out = self.session_run(&args).await?;
+        match out.status {
+            Some(0) => session::answer(&out),
+            Some(3) => Err(SessionFailure::Unclean),
+            _ => Err(session::other_exit(&out)),
+        }
+    }
+
+    async fn session_run(&self, args: &[String]) -> Result<Output, SessionFailure> {
+        self.backend
+            .run(self.name, args)
+            .await
+            .map_err(|e| SessionFailure::Failed(e.to_string()))
+    }
+
+    /// Run `args` with `token` on standard input. The token is checked and
+    /// never shown: a refusal names it only as the token.
+    async fn with_token(&self, args: &[String], token: &[u8]) -> Result<Output, SessionFailure> {
+        if !session::token_ok(token) {
+            return Err(SessionFailure::Refused(
+                "the token is not one line of printable ASCII".to_owned(),
+            ));
+        }
+        self.backend
+            .run_input(self.name, args, token)
+            .await
+            .map_err(|e| SessionFailure::Failed(e.to_string()))
+    }
+
     fn ask(&self, args: Vec<String>) -> Asked<'a, B> {
         Asked {
             factory: *self,
@@ -777,7 +874,7 @@ pub(crate) fn order_args(ask: &OrderAsk) -> Option<Vec<String>> {
     }
 }
 
-fn words(w: &[&str]) -> Vec<String> {
+pub(crate) fn words(w: &[&str]) -> Vec<String> {
     w.iter().map(|a| (*a).to_owned()).collect()
 }
 
@@ -1388,4 +1485,13 @@ impl QuestionOutcome {
         .map_err(|e| format!("tehas question: {e}"))?;
         Ok(QuestionOutcome::Waits { question })
     }
+}
+
+/// A session name that may not go on an argument list, refused before
+/// anything runs.
+fn unnamed(name: &str) -> SessionFailure {
+    SessionFailure::Refused(format!(
+        "{:?} is not a session name industry sends",
+        name.chars().take(40).collect::<String>()
+    ))
 }

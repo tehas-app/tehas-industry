@@ -631,7 +631,13 @@ generator's `NOT_PUBLIC` as building.
   else reads them yet: they stay building until the release that lets a
   person in, and may change until then. The factory name `sandbox`, the
   front door's `sandbox.<domain>`, is refused whether or not `[sandbox]`
-  is there, as `wizard` and `obeya` are. github-client's way to act as
+  is there, as `wizard` and `obeya` are. Its sessions on a factory,
+  `tehas session` (tehas-factory #3427 and #3428, building on tehas's side
+  too): `factory_api::session` (the word `sessions`, the answers and the
+  argument builders), `Status::sessions` and the `Factory::session_*`
+  methods, which industry-loop's `place` and `sweep` call (#1848, #1849).
+  `factory_api::fake`, the fake factory their tests use, is behind the
+  crate's `fake` feature and internal. github-client's way to act as
   the person, `ports::PersonTokens` with `person_tokens`, `DeviceClient`,
   `DeviceCode`, `Polled`, `Fresh`, `TokenFault`, `Kept`, `due` and
   `RENEW_LEFT` (#1846), is building with them: nothing calls it yet, and
