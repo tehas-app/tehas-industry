@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 46] = [
+pub const NOT_PUBLIC: [(&str, Why); 47] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -136,6 +136,9 @@ pub const NOT_PUBLIC: [(&str, Why); 46] = [
     ("setting industry.toml [sandbox] *", Why::Building),
     ("section factory.toml [sandbox]", Why::Building),
     ("setting factory.toml [sandbox] *", Why::Building),
+    // The key a person's kept refresh tokens are sealed with (#1846),
+    // which init makes with `[sandbox]`: the front door reads it.
+    ("secret INDUSTRY_SANDBOX_TOKENS_KEY", Why::Building),
     // Its sessions on a factory, `tehas session` (tehas-factory #3427 and
     // #3428), building on tehas's side too: placed and swept by the
     // industry (#1848, #1849), called by nothing until the front door

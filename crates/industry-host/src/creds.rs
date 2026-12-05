@@ -32,6 +32,12 @@ fn project_layer(f: &str) -> Result<(), String> {
     }
 }
 
+/// The variable in industry's shared layer that holds the key the people's
+/// kept refresh tokens are sealed with, for their sandboxes (#1846): 32
+/// bytes as hex, as github-client's `Kept` takes it, which `industry init`
+/// makes when industry.toml has `[sandbox]`. Only root reads the layer.
+pub const SANDBOX_TOKENS_KEY: &str = "INDUSTRY_SANDBOX_TOKENS_KEY";
+
 /// The layers of industry's own that are not the shared one.
 pub const OWN_LAYERS: [&str; 1] = [settings::MILLWRIGHT];
 
