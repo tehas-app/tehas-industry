@@ -631,7 +631,13 @@ generator's `NOT_PUBLIC` as building.
   else reads them yet: they stay building until the release that lets a
   person in, and may change until then. The refusal of a factory named
   `sandbox` is not building: it is live now ("Changed in 2.1", "No
-  factory may be named `sandbox`").
+  factory may be named `sandbox`"). Its sessions on a factory,
+  `tehas session` (tehas-factory #3427 and #3428, building on tehas's side
+  too): `factory_api::session` (the word `sessions`, the answers and the
+  argument builders), `Status::sessions` and the `Factory::session_*`
+  methods, which industry-loop's `place` and `sweep` call (#1848, #1849).
+  `factory_api::fake`, the fake factory their tests use, is behind the
+  crate's `fake` feature and internal.
 
 ## Reserved for a later 2.x release
 
@@ -3031,10 +3037,58 @@ old one is no longer read.
 host pinned to `v1.1.0-beta.1` sets `v1.1.0-beta.2` in the same change as
 the upgrade. The settings check's floor stays `v1.1.0-beta.1`, and its
 sentence is unchanged. With `memory = "vipune"`, the model is placed in
-the container before Obeya starts (deploy/README.md, "Obeya"). Readers:
-the operators of each host that runs Obeya; the settings repository of
-each such host, whose tag moves with the release; and the end-to-end
-repository, whose manifest records the pair. (#2363)
+the container before Obeya starts (deploy/README.md, "Obeya"); `annex
+apply` places it, with vipune, since "Obeya's container gets vipune and
+its model" below. Readers: the operators of each host that runs Obeya;
+the settings repository of each such host, whose tag moves with the
+release; and the end-to-end repository, whose manifest records the pair.
+(#2363)
+
+### Obeya's container gets vipune and its model
+
+With `[annex.obeya.plant] memory = "vipune"`, `annex apply obeya` installs
+`vipune` 0.20.3 in the container `obeya` as
+`/usr/local/bin/vipune`, with `libstdc++6`, the C++ runtime it is linked
+with, and places the embedding model Obeya v1.1.0-beta.2 reads,
+`BAAI/bge-small-en-v1.5` at the revision tehas-obeya's
+`crates/obeya/tests/vipune-samples/MANIFEST` names, read only, under
+`/var/lib/tehas-obeya/vipune-models/` as the Hugging Face hub lays it out,
+its ref file holding the revision with no newline (#2364). With
+`memory = "local"`, the default, it downloads and installs nothing of
+vipune, and the apply is as it was. Turning `memory = "vipune"` on changes
+Obeya's config, so the next `annex apply` places both. Before, a host that
+set `memory = "vipune"` put both there by hand.
+
+The vipune release and the model's revision are pinned in the program
+(`service_containers::obeya::VIPUNE_PIN`), with the SHA-256 of vipune's
+tarball for each architecture, of the program in it, and of each model
+file. vipune's releases carry no signature, so these sums hold them, as
+Obeya's key and `.sha256` hold Obeya's release. The files are kept in
+root's folder of Obeya's releases, `/var/lib/industry-obeya/vipune-0.20.3/`
+and `/var/lib/industry-obeya/vipune-model-<revision>/`, and seen to be
+root's alone and to have their sums right before they are installed. The
+host's `xz` unpacks the tarball. In the container, the program is checked
+in place against its sum, and the model is checked with `sha256sum` in a
+folder of root's before it is moved to where Obeya reads it; that folder
+is removed at the start of every run. A placed model is kept only when a
+`find`, run before any of it is read, sees all of it root's, written by no
+group and no other user, and plain files and folders, and its files then
+have their pinned sums. `VIPUNE_PIN`'s version, model, revision and model
+sums are tested to be the vendored `versions.env`'s. `obeya::Pair`
+gains `vipune`, the pin `create` is given; `provision`'s `Runner` gains
+`fetch_pinned`, a GET that follows redirects to `https`, only for a file
+checked against a pinned sum.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| With `memory = "vipune"`, `annex apply obeya` downloads vipune's tarball from the release `v0.20.3` of `randomm/vipune` with no credential, and the model's two files from Hugging Face, each once while it is kept with its pinned sum, and installs both in the container. Such a host with no route to GitHub's release downloads or to `huggingface.co` cannot apply Obeya; a host with `memory = "local"` downloads nothing of them | behaviour | Operators of each host that runs Obeya with `memory = "vipune"`: the first `annex apply` after the upgrade downloads about 140 MB and applies again |
+| New refusals of `annex apply obeya`, each `vipune 0.20.3: ` and then: `<file>: its SHA-256 is <hex>, not <hex>, the one industry pins: nothing of it is installed` (the tarball, `vipune-<arch>-unknown-linux-gnu/vipune in <tarball>`, or `BAAI/bge-small-en-v1.5 <path>`); `<tarball> holds no vipune-<arch>-unknown-linux-gnu/vipune`; `xz could not unpack <tarball>: ...`; `<url>: missing or refused (404 or 403)`; `<path> <why>: root installs nothing another user could change or move`; `no build is pinned for <arch>`. Each stops the run, with exit 1, before any container is touched; none can come with `memory = "local"` | refusal, message | Operators who run `annex apply obeya` with `memory = "vipune"` |
+| The container's package step installs `libstdc++6` beside `ca-certificates`, and says `install the trusted roots and vipune's C++ runtime` | behaviour, message | Operators who read the run's lines |
+| A placed model that is root's alone, written by no group and no other user, plain files and folders, and checks with its pinned sums is not placed again; anything else there is replaced. vipune and the model are part of the digest a second run compares, so with `memory = "vipune"` a run after this upgrade applies again once; with `memory = "local"` the digest is as before | behaviour | Operators of each host that runs Obeya |
+| A host that put a `vipune` or a model there by hand: `annex apply` replaces the `vipune`, and the model unless it is root's alone and checks out | behaviour | Operators who set `memory = "vipune"` by hand after #2363 |
+
+No `factory-api` item, public name or sample changes, so the end-to-end
+tests are not affected.
 
 ### No factory may be named `sandbox`
 

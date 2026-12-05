@@ -15,7 +15,9 @@
 //!    into a folder of root's alone and checked on every run against its
 //!    `.sha256` and Obeya's key, and its program unpacked from it, the one
 //!    file it may hold ([`unpack`]), and seen to be root's alone and those
-//!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
+//!    bytes right before it is installed ([`as_checked`]); with Obeya's
+//!    `memory = "vipune"`, vipune and the embedding model it reads, each
+//!    file checked against the SHA-256 [`VIPUNE_PIN`] holds ([`vipune::fetch`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
@@ -64,9 +66,11 @@ pub const PROGRAM: &str = provision::layout::OBEYA_PROGRAM;
 const UNIT: &str = "tehas-obeya.service";
 const DROP_INS: &str = "/etc/systemd/system/tehas-obeya.service.d";
 const STATUS_SH: &str = "cat /proc/$(systemctl show -p MainPID --value tehas-obeya.service)/status";
-/// Obeya keeps no checkout: its trusted roots are all it needs.
-const PACKAGES: [&str; 1] = ["ca-certificates"];
-const HAS_ROOTS: &str = "test -s /etc/ssl/certs/ca-certificates.crt";
+/// Obeya keeps no checkout: its trusted roots are all it needs, and the C++
+/// runtime vipune is linked with.
+const PACKAGES: [&str; 2] = ["ca-certificates", "libstdc++6"];
+const HAS_ROOTS: &str =
+    "test -s /etc/ssl/certs/ca-certificates.crt && dpkg-query -W libstdc++6 >/dev/null 2>&1";
 
 /// What the container gets, all of it read and checked before the first
 /// step. It holds the secrets, so it has no `Debug`.
@@ -76,6 +80,24 @@ pub struct ObeyaMachine<'a> {
     pub bin: &'a Path,
     /// The files, in the order they are written.
     pub puts: Vec<Put>,
+    /// vipune and its model, ready on the host: only with Obeya's
+    /// `memory = "vipune"`.
+    pub vipune: Option<Vipune<'a>>,
+}
+
+/// vipune and its model as the container gets them: what is ready on the
+/// host, the pin it was checked against, and the host's architecture.
+#[derive(Clone, Copy)]
+pub struct Vipune<'a> {
+    pub ready: &'a VipuneReady,
+    pub pin: &'a VipunePin<'a>,
+    pub arch: &'a str,
+}
+
+impl Vipune<'_> {
+    fn steps(&self) -> Result<Vec<Step>, String> {
+        vipune::steps(self.ready, self.pin, self.arch)
+    }
 }
 
 /// Obeya's words for the shared recipe: its names, its paths, and the step
@@ -98,7 +120,7 @@ fn recipe() -> Recipe<'static> {
         status_sh: STATUS_SH,
         packages: &PACKAGES,
         has_packages: HAS_ROOTS,
-        install_words: "install the trusted roots",
+        install_words: "install the trusted roots and vipune's C++ runtime",
         user_words: "make Obeya's user",
         enable_words: "start Obeya at boot",
         restart_words: "start Obeya with what was written",
@@ -124,7 +146,11 @@ pub fn container_steps(image: &str, address: Ipv4Addr) -> Result<Vec<Step>, Stri
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
 pub fn steps(c: &ObeyaMachine<'_>) -> Result<Vec<Step>, String> {
-    service::steps(&recipe(), c.bin, &c.puts)
+    let more = match c.vipune {
+        Some(v) => v.steps()?,
+        None => Vec::new(),
+    };
+    service::steps(&recipe(), c.bin, &c.puts, &more)
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
@@ -295,6 +321,7 @@ fn release_reach<R: Runner>(
 /// from a tarball that is signed with Obeya's key and has the hash its
 /// `.sha256` names. The tarball is downloaded only when it is not there, or
 /// not as checked; it is checked on every run.
+#[allow(clippy::too_many_arguments)]
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -302,11 +329,10 @@ fn program<R: Runner>(
     tokens: &str,
     rel: &Release,
     key: &str,
+    arch: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
-    let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
-    let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
     let data = if let Ok(data) = checked(&dir, key, &rel.tag, arch) {
         data
@@ -383,7 +409,7 @@ pub(crate) fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> 
         .mode(0o700)
         .create(bin)
         .map_err(|e| format!("{}: {e}", bin.display()))?;
-    let written = write_program(bin, &program);
+    let written = write_program(bin, PROGRAM, &program);
     if written.is_err() {
         let _ = std::fs::remove_dir_all(bin);
     }
@@ -482,13 +508,13 @@ fn kind_of(kind: tar::EntryType) -> String {
     }
 }
 
-/// `bin/tehas-obeya`, 0755, by a rename from a file made new, which goes
+/// `bin/<name>`, 0755, by a rename from a file made new, which goes
 /// again when the write fails.
-fn write_program(bin: &Path, program: &[u8]) -> Result<(), String> {
+fn write_program(bin: &Path, name: &str, program: &[u8]) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let at = bin.join(PROGRAM);
-    let new = bin.join(format!(".{PROGRAM}.new"));
+    let at = bin.join(name);
+    let new = bin.join(format!(".{name}.new"));
     let wrote = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -528,9 +554,14 @@ fn puts(config: String, secrets: Vec<(String, String)>, key: &str) -> Vec<Put> {
     service::puts(&recipe(), config, secrets, key, obeya_units())
 }
 
-/// The digest of everything [`steps`] writes: the files and the program.
+/// The digest of everything [`steps`] writes: the files, the program,
+/// and vipune and its model, by the sums they were checked against.
 pub fn digest(c: &ObeyaMachine<'_>) -> Result<String, String> {
-    service::digest(&recipe(), &c.puts, c.bin)
+    let more = c
+        .vipune
+        .map(|v| v.ready.record.as_str())
+        .unwrap_or_default();
+    service::digest(&recipe(), &c.puts, c.bin, more)
 }
 
 /// Obeya's container up to date: its files, its program, its unit started
@@ -544,8 +575,14 @@ fn bring_up<R: Runner>(
     address: Ipv4Addr,
     files: Vec<Put>,
     bin: &Path,
+    v: Option<Vipune<'_>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
+    let more = match v {
+        Some(v) => v.steps().map_err(Stop::Failed)?,
+        None => Vec::new(),
+    };
+    let record = v.map(|v| v.ready.record.as_str()).unwrap_or_default();
     service::bring_up(
         &recipe(),
         r,
@@ -556,6 +593,7 @@ fn bring_up<R: Runner>(
         o.section.listen.port(),
         files,
         bin,
+        (&more, record),
         say,
     )
 }
@@ -578,11 +616,14 @@ fn ask_served<R: Runner>(
 /// `industry_version` goes into Obeya's `config.json` ([`config_json`]);
 /// `obeya_pin` is the one tehas-obeya release this industry runs
 /// (`industry::COMPATIBLE_OBEYA`): a `[annex.obeya.release]` tag other than it
-/// stops the command as a setting (tehas-industry#2105).
+/// stops the command as a setting (tehas-industry#2105). `vipune` is the
+/// vipune release and model that Obeya release reads ([`VIPUNE_PIN`]),
+/// installed only when Obeya's `memory` is `"vipune"`.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
     pub industry_version: &'a str,
     pub obeya_pin: &'a str,
+    pub vipune: &'a VipunePin<'a>,
 }
 
 /// Make Obeya's container or bring it up to date. `loaded` holds the
@@ -631,13 +672,28 @@ pub fn create<R: Runner>(
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
             let bridge = o.bridge().map_err(Stop::Settings)?;
-            let bin = program(r, l, o, &tokens, rel, &release_key, say)?;
+            let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
+            let arch = provision::layout::arch(&machine)
+                .map_err(|e| Stop::Failed(format!("Obeya {}: {e}", rel.tag)))?;
+            let bin = program(r, l, o, &tokens, rel, &release_key, arch, say)?;
+            // A host whose Obeya keeps its own memory fetches nothing of
+            // vipune: turning vipune on changes Obeya's config, so the
+            // apply after it fetches and places them.
+            let ready = match o.section.memory {
+                settings::view::Memory::Vipune => {
+                    Some(vipune::fetch(r, l, pair.vipune, arch, say).map_err(|e| {
+                        Stop::Failed(format!("vipune {}: {e}", pair.vipune.version))
+                    })?)
+                }
+                settings::view::Memory::Local => None,
+            };
             Some((
                 o,
                 obeya_address(bridge),
                 puts(config, secret_files, &key),
                 bin,
                 key,
+                (ready, arch),
             ))
         }
         _ => None,
@@ -645,8 +701,13 @@ pub fn create<R: Runner>(
 
     let mut problems = Vec::new();
     match container {
-        Some((o, address, files, bin, key)) => {
-            bring_up(r, l, s, o, address, files, &bin, say)?;
+        Some((o, address, files, bin, key, (ready, arch))) => {
+            let v = ready.as_ref().map(|ready| Vipune {
+                ready,
+                pin: pair.vipune,
+                arch,
+            });
+            bring_up(r, l, s, o, address, files, &bin, v, say)?;
             // The workshop puts Obeya in the menu only of a factory it serves
             // Obeya for, which it reads when it starts.
             match ask_served(r, o, &key) {
@@ -711,3 +772,7 @@ pub fn obeya_units() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod unpack_tests;
+
+mod vipune;
+
+pub use vipune::{ModelFile, VIPUNE_PIN, VipuneBuild, VipunePin, VipuneReady, vipune_kept};
