@@ -4,7 +4,7 @@
 //! issues and pull requests, markers read out of a comment's body, and
 //! the failures a read meets.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tehas_ports::{
     Actor, BlueprintNo, Blueprints, Bound, ChangeNo, Cursor, Marker, Outcome, ParkMarker, Passing,
@@ -100,13 +100,13 @@ fn comments_since(t: &str) -> String {
     format!("{COMMENTS}&since={t}")
 }
 
+/// The code host handle of `site`, as the factory makes it: the deadline
+/// is the site's own pass length. A hand-written few seconds only measures
+/// how busy the machine is while the player answers at once (#2361). The
+/// delta of a past deadline has its own test.
 fn code_host(site: &super::super::site::GitHub) -> Box<dyn tehas_ports::CodeHost + Send> {
-    site.code_host_until(
-        &Actor::Ours(Scope::Full),
-        C,
-        Instant::now() + Duration::from_secs(20),
-    )
-    .expect("a code host")
+    site.code_host_until(&Actor::Ours(Scope::Full), C, site.deadline())
+        .expect("a code host")
 }
 
 fn numbers_of(d: &tehas_ports::TicketDelta) -> Vec<u64> {

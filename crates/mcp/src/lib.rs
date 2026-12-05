@@ -811,6 +811,13 @@ fn text_of(result: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The room a timing assertion allows a machine that is busy with
+    /// something else, the same room the integration tests allow: enough
+    /// that a slow box fails a bound late rather than passing it by
+    /// accident, small enough that a bound which never fires still fails
+    /// (#2361).
+    const SLOP: Duration = Duration::from_secs(3);
+
     #[test]
     fn a_lookup_s_word_names_the_lookup() {
         // The words the pinned hyper-util writes: `ConnectError`'s `Display`
@@ -846,19 +853,32 @@ mod tests {
 
     #[tokio::test]
     async fn a_lookup_that_hangs_is_named_as_the_lookup() {
-        // #166 itself: the name never comes back. It must end under the
-        // connect bound and say which step it was.
+        // #166 itself: the name never comes back. The words must say which
+        // step ended it, and the time below is the lookup bound the client
+        // takes, waited out once: the room past it, `SLOP`, belongs to the
+        // machine, not to the code (#2361). An answer that waited for the
+        // whole call bound instead is what this bound is there to fail.
         let hangs: Find = Arc::new(|_| Box::pin(std::future::pending()));
         let client =
             Client::with_lookup("http://factory.example:8080/mcp", "k".into(), hangs).unwrap();
         let began = std::time::Instant::now();
         let why = client.status().await.unwrap_err().to_string();
-        assert!(began.elapsed() < CONNECT_TIMEOUT, "{:?}", began.elapsed());
+        assert!(
+            began.elapsed() < LOOKUP_TIMEOUT + SLOP,
+            "{:?}",
+            began.elapsed()
+        );
         assert!(
             why.contains("the name lookup of factory.example:8080"),
             "{why}"
         );
-        assert!(why.contains("no answer in 4 seconds"), "{why}");
+        assert!(
+            why.contains(&format!(
+                "no answer in {} seconds",
+                LOOKUP_TIMEOUT.as_secs()
+            )),
+            "{why}"
+        );
     }
 
     #[tokio::test]
