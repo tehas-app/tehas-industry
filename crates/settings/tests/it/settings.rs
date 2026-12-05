@@ -6913,7 +6913,7 @@ fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
 
 #[test]
 fn a_malformed_sandbox_idle_is_refused() {
-    for idle in ["off", "8 hours", "30s", "31d", "h", "-5m", "", "8H"] {
+    for idle in ["8 hours", "30s", "31d", "h", "-5m", "", "8H", "Off"] {
         let repo = Repo::new();
         repo.factory("acme-web");
         with_sandbox(&repo, &format!("idle = {idle:?}"));
@@ -6924,23 +6924,57 @@ fn a_malformed_sandbox_idle_is_refused() {
             ),
         );
     }
-    for (body, at) in [
-        ("idle = 8", "industry.toml"),
-        ("ttl = \"8h\"", "industry.toml"),
+    // A key of the wrong type, or no key of the section, is refused with
+    // serde's own sentence, pinned whole: the file, then what was expected.
+    for (body, says) in [
+        ("idle = 8", "invalid type: integer `8`, expected a string"),
+        ("ttl = \"8h\"", "unknown field `ttl`, expected `idle`"),
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
         with_sandbox(&repo, body);
-        refused(&repo, at);
+        refused_in(&repo, "industry.toml: ", says);
     }
     // A factory turns it on or off, nothing more: its idle is industry's.
-    for body in ["idle = \"1h\"", "enabled = \"no\""] {
+    for (body, says) in [
+        ("idle = \"1h\"", "unknown field `idle`, expected `enabled`"),
+        (
+            "enabled = \"no\"",
+            "invalid type: string \"no\", expected a boolean",
+        ),
+    ] {
         let repo = Repo::new();
         repo.factory("acme-web");
         with_sandbox(&repo, "");
         factory_sandbox(&repo, "acme-web", body);
-        refused(&repo, "factories/acme-web/factory.toml");
+        refused_in(&repo, "factories/acme-web/factory.toml: ", says);
     }
+}
+
+/// Refused with one problem that starts with `at` and says `says`.
+fn refused_in(repo: &Repo, at: &str, says: &str) {
+    match repo.load() {
+        Ok(_) => panic!("accepted; expected {at}{says:?}"),
+        Err(problems) => assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(at) && p.contains(says)),
+            "{at}{says:?} not in {problems:#?}"
+        ),
+    }
+}
+
+#[test]
+fn a_sandbox_idle_of_off_is_refused_with_the_reason() {
+    // `[alerts]` takes "off"; a sandbox never does, and the sentence says
+    // why, so an operator who knows the alerts' spans is not left guessing.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_sandbox(&repo, "idle = \"off\"");
+    refused(
+        &repo,
+        "industry.toml: sandbox idle \"off\" is refused: a sandbox is always saved and removed when idle, so write a span such as \"8h\" or \"90m\" (1m to 30d)",
+    );
 }
 
 #[test]
