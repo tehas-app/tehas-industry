@@ -750,7 +750,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<Copied, String> {
 
 /// Root's number: the owner a folder must have for a link in it to be
 /// followed on the way to the tree ([`walked`]).
-const ROOT: u32 = 0;
+pub(crate) const ROOT: u32 = 0;
 
 /// The most links [`walked`] follows, as the kernel's own walk.
 const LINKS: usize = 40;
@@ -769,8 +769,10 @@ type Walked = (std::fs::File, std::fs::Metadata, Vec<(u64, u64)>);
 /// in or below a folder another can change, the tree itself included, is
 /// refused with its path. On the host `from` is `/` and `owner` root, so a
 /// link the industry user could put anywhere on the way, the settings
-/// checkout in that user's home included, is never followed.
-fn walked(from: &Path, path: &Path, owner: u32) -> Result<Walked, String> {
+/// checkout in that user's home included, is never followed. The settings'
+/// own edits reach a file of the checkout the same way
+/// ([`crate::checkout`]).
+pub(crate) fn walked(from: &Path, path: &Path, owner: u32) -> Result<Walked, String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
@@ -877,7 +879,10 @@ const UNFOLLOWED: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
 
 /// `at` opened for reading as [`UNFOLLOWED`] says, with what it is, once
 /// that is seen to be a file or a folder.
-fn unfollowed(at: &Path, shown: &str) -> Result<(std::fs::File, std::fs::Metadata), String> {
+pub(crate) fn unfollowed(
+    at: &Path,
+    shown: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new()
         .read(true)
@@ -895,22 +900,33 @@ fn unfollowed(at: &Path, shown: &str) -> Result<(std::fs::File, std::fs::Metadat
 /// `at` opened, once it is shown to be what `seen`, the look that did not
 /// follow a link, saw there: the same file on the same device. A link put
 /// in its place after the look is not followed, and anything else put
-/// there is refused.
+/// there is refused. `what` names the look, so the error says which read
+/// the file changed under.
+pub(crate) fn held_open(
+    at: &Path,
+    seen: &std::fs::Metadata,
+    shown: &str,
+    what: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    let (f, m) = unfollowed(at, shown)?;
+    if (m.dev(), m.ino()) != (seen.dev(), seen.ino()) {
+        return Err(format!("{shown} changed while it was {what}"));
+    }
+    Ok((f, m))
+}
+
+/// [`held_open`] for the copy's own look.
 fn opened(
     at: &Path,
     seen: &std::fs::Metadata,
     shown: &str,
 ) -> Result<(std::fs::File, std::fs::Metadata), String> {
-    let (f, m) = unfollowed(at, shown)?;
-    if (m.dev(), m.ino()) != (seen.dev(), seen.ino()) {
-        return Err(format!("{shown} changed while it was copied"));
-    }
-    Ok((f, m))
+    held_open(at, seen, shown, "copied")
 }
 
 /// `name` in the open folder `dir`, by the folder's descriptor under
 /// `/proc/self/fd`, never by a path a folder above could be swapped in.
-fn through(dir: &std::fs::File, name: impl AsRef<Path>) -> PathBuf {
+pub(crate) fn through(dir: &std::fs::File, name: impl AsRef<Path>) -> PathBuf {
     use std::os::fd::AsRawFd;
     PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name)
 }
