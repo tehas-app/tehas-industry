@@ -629,15 +629,22 @@ generator's `NOT_PUBLIC` as building.
   `[sandbox]` (`idle`) in industry.toml and `[sandbox]` (`enabled`) in
   factory.toml. The settings check reads and checks them, and nothing
   else reads them yet: they stay building until the release that lets a
-  person in, and may change until then. The factory name `sandbox`, the
-  front door's `sandbox.<domain>`, is refused whether or not `[sandbox]`
-  is there, as `wizard` and `obeya` are. Its sessions on a factory,
+  person in, and may change until then. The refusal of a factory named
+  `sandbox` is not building: it is live now ("Changed in 2.1", "No
+  factory may be named `sandbox`"). Its sessions on a factory,
   `tehas session` (tehas-factory #3427 and #3428, building on tehas's side
   too): `factory_api::session` (the word `sessions`, the answers and the
   argument builders), `Status::sessions` and the `Factory::session_*`
   methods, which industry-loop's `place` and `sweep` call (#1848, #1849).
   `factory_api::fake`, the fake factory their tests use, is behind the
-  crate's `fake` feature and internal.
+  crate's `fake` feature and internal. github-client's way to act as
+  the person, `ports::PersonTokens` with `person_tokens`, `DeviceClient`,
+  `DeviceCode`, `Polled`, `Fresh`, `TokenFault`, `Kept`, `due` and
+  `RENEW_LEFT` (#1846), is building with them: nothing calls it yet, and
+  its first caller, the front door, may change it. So is the secret
+  `INDUSTRY_SANDBOX_TOKENS_KEY`, the key the people's refresh tokens are
+  sealed with, which `industry init` generates once industry.toml has
+  `[sandbox]` (the generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
@@ -3089,6 +3096,18 @@ checked against a pinned sum.
 
 No `factory-api` item, public name or sample changes, so the end-to-end
 tests are not affected.
+
+### No factory may be named `sandbox`
+
+`sandbox.<domain>` is the sandbox's front door (epic #1843), so the
+factory name `sandbox` joins industry's own names, as `wizard` and
+`obeya` are. The refusal is live in this release, whether or not
+industry.toml has `[sandbox]`, though the sandbox's settings are building
+("What is building").
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `sandbox` | behaviour, now refused | Operators. A settings repository with a factory named `sandbox` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#1844) |
 
 ## Contract changes by date
 

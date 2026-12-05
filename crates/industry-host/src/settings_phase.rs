@@ -353,6 +353,16 @@ fn secrets<R: Runner, P: Prompt>(
             say(&format!("generated {name}"));
         }
     }
+    // The key the people's refresh tokens are kept sealed with (#1846): 32
+    // bytes as hex, as github-client's `Kept` takes it. Made once: a new
+    // key would open none of the tokens kept.
+    if settings::view::Sandbox::of(s).is_some()
+        && envfile::value_of(&text, creds::SANDBOX_TOKENS_KEY).is_none()
+    {
+        let key = settings::secrets::random_id()?;
+        text = creds::set_value(&text, creds::SANDBOX_TOKENS_KEY, &key)?;
+        say(&format!("generated {}", creds::SANDBOX_TOKENS_KEY));
+    }
     if text != before {
         let (old, new) = (envfile::parse(&before), envfile::parse(&text));
         let stale = new.iter().any(|(name, value)| {
