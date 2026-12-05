@@ -156,7 +156,7 @@ async fn a_spent_pool_is_held_with_no_request_until_its_reset() {
             C,
             PortName::CodeHost,
             false,
-            std::time::Instant::now() + std::time::Duration::from_secs(20),
+            site.deadline(),
         )?;
         let holder = tehas_ports::Holder::Ours(tehas_ports::HolderId::new("installation:77"));
         let ask = || {
@@ -213,7 +213,7 @@ fn a_port_this_copy_does_not_know_fails_closed() {
         C,
         PortName::Unknown,
         false,
-        std::time::Instant::now() + std::time::Duration::from_secs(20),
+        site.deadline(),
     );
     assert_eq!(made.err(), Some(Outcome::Refused(Refusal::Unsupported)));
 }
@@ -344,7 +344,7 @@ fn read(site: &GitHub, holder: &Holder) -> (tehas_ports::Got<()>, tehas_ports::G
             C,
             PortName::CodeHost,
             false,
-            std::time::Instant::now() + std::time::Duration::from_secs(20),
+            site.deadline(),
         )
         .expect("a handle");
     let ask = || Ask::new(Method::GET, READ);
