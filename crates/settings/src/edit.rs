@@ -17,6 +17,7 @@
 //! [`Retag`] moves a factory's tag in a settings checkout. Only the tests
 //! use it since fleet's push went (#1932).
 
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use crate::checkout;
+use crate::rewrite::unfollowed;
 
 /// What `add` and `set` write to a factory's `factory.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -353,13 +355,17 @@ pub fn add(
     let dir = factories.mkdir(name)?;
     let made = (|| -> Result<(), String> {
         for file in &copy {
-            let at = instance.join(file);
-            let bytes = std::fs::read(&at).map_err(|e| format!("{file}: {e}"))?;
-            let mode = std::fs::metadata(&at)
-                .map_err(|e| format!("{file}: {e}"))?
-                .mode()
-                & 0o755;
-            dir.write_new(file, &bytes, mode)?;
+            // Read as the copy reads: the name opened with O_NOFOLLOW and
+            // the mode taken from the opened file, so an instance file
+            // swapped for a link after the look is refused, not read.
+            let (mut f, m) = unfollowed(&instance.join(file), file)?;
+            if !m.is_file() {
+                return Err(format!("{file}: not a plain file"));
+            }
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)
+                .map_err(|e| format!("{file}: {e}"))?;
+            dir.write_new(file, &bytes, m.mode() & 0o755)?;
         }
         dir.write_new("factory.toml", edit_factory("", change)?.as_bytes(), 0o644)?;
         match read_copy(repo) {
