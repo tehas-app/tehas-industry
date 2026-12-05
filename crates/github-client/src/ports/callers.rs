@@ -56,6 +56,9 @@ pub const OM: Caller = Caller::new("industry.om");
 /// upgrade's release read, a laptop's bootstrap. Public because the host's
 /// commands name it (slice 22b).
 pub const HOST: Caller = Caller::new("industry-host.command");
+/// A person's user access tokens of the App, for their sandboxes: the
+/// device flow and a refresh (#1846).
+pub(crate) const SANDBOX: Caller = Caller::new("sandbox.tokens");
 
 /// Every caller name, for the test that keeps them apart.
 pub(crate) const ALL: &[Caller] = &[
@@ -74,4 +77,5 @@ pub(crate) const ALL: &[Caller] = &[
     LOOP,
     OM,
     HOST,
+    SANDBOX,
 ];

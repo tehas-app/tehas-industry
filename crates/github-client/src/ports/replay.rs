@@ -56,6 +56,7 @@ const SECRET_KEYS: &[&str] = &[
     "token",
     "access_token",
     "refresh_token",
+    "device_code",
     "client_secret",
     "password",
 ];
