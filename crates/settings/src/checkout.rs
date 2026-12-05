@@ -216,4 +216,42 @@ impl Folder {
         std::fs::create_dir(through(&self.dir, name)).map_err(|e| format!("{shown}: {e}"))?;
         self.sub(name)
     }
+
+    /// The folder this command made below this one, given back in `made`,
+    /// taken away: its entries go through `made`'s own descriptor, and only
+    /// then is the name removed, through this folder's descriptor, and only
+    /// while that name still holds the very folder `made` opened. Nothing
+    /// is resolved by a path again, so no link at an earlier name can lead
+    /// the removal elsewhere: a name swapped for a link, or for a folder of
+    /// another hand, is refused with its path and left in place, as is a
+    /// made folder holding more than the plain files this command wrote.
+    pub(crate) fn remove_made(&self, name: &str, made: &Folder) -> Result<(), String> {
+        let shown = self.below(name);
+        let mine = made.dir.metadata().map_err(|e| format!("{shown}: {e}"))?;
+        let mut entries: Vec<std::ffi::OsString> = std::fs::read_dir(through(&made.dir, ""))
+            .and_then(|it| it.map(|e| e.map(|e| e.file_name())).collect())
+            .map_err(|e| format!("{shown}: {e}"))?;
+        entries.sort();
+        for entry in entries {
+            let at = through(&made.dir, &entry);
+            let look = std::fs::symlink_metadata(&at).map_err(|e| format!("{shown}: {e}"))?;
+            if !look.is_file() {
+                return Err(format!(
+                    "{shown}/{} is not a plain file this command wrote: the made folder is \
+                     left in place",
+                    entry.to_string_lossy()
+                ));
+            }
+            std::fs::remove_file(&at).map_err(|e| format!("{shown}: {e}"))?;
+        }
+        match self.look(name)? {
+            None => Ok(()),
+            Some(l) if (l.dev(), l.ino()) == (mine.dev(), mine.ino()) && l.is_dir() => {
+                std::fs::remove_dir(through(&self.dir, name)).map_err(|e| format!("{shown}: {e}"))
+            }
+            Some(_) => Err(format!(
+                "{shown} is not the folder this command made: it is left in place"
+            )),
+        }
+    }
 }

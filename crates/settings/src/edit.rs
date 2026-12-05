@@ -369,7 +369,13 @@ pub fn add(
         }
     })();
     if let Err(e) = made {
-        let _ = std::fs::remove_dir_all(repo.join("factories").join(name));
+        // Take back only the folder this call made, through the descriptors
+        // held open: never a path resolved again, which a link at an
+        // earlier name could lead root to remove. A name swapped after the
+        // make is refused and left in place, and the person is told.
+        factories
+            .remove_made(name, &dir)
+            .map_err(|c| format!("{e}; and its clean-up was refused: {c}"))?;
         return Err(e);
     }
     Ok(left)
