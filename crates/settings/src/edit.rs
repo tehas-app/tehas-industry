@@ -344,12 +344,14 @@ pub fn add(
     left.sort();
 
     // The new factory's folder, made in the checkout's own `factories`,
-    // which an empty checkout gets made beside it: a name in another hand
-    // there, a link included, is refused before anything is written.
+    // which an empty checkout gets made beside it. The name is looked at
+    // unfollowed first: a name that is there already, a link, or one in
+    // another hand stops here, before an instance file is read and before
+    // anything is staged, and the factory that is there is left alone.
     let (top, factories_name) = checkout::folder(repo, "factories")?;
     let factories = top.dir(&factories_name)?;
+    let dir = factories.mkdir(name)?;
     let made = (|| -> Result<(), String> {
-        let dir = factories.mkdir(name)?;
         for file in &copy {
             let at = instance.join(file);
             let bytes = std::fs::read(&at).map_err(|e| format!("{file}: {e}"))?;

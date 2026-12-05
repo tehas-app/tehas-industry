@@ -277,6 +277,12 @@ fn add_needs_tag_pool_and_size_and_a_new_name() {
             .unwrap_err()
             .contains("already")
     );
+    // The refused add leaves the factory that is there alone: its folder
+    // and every file of it are still there, as they were written.
+    assert!(r.repo().join("factories/acme-web").is_dir());
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+    assert_eq!(r.read("repo/factories/acme-web/instance.env"), WEB_ENV);
+    assert_eq!(r.read("repo/factories/acme-web/models.json"), "{}");
     assert!(add(&r.repo(), "Acme", &r.instance(), &full).is_err());
     assert!(!r.repo().join("factories/Acme").exists());
 }
