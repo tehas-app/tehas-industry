@@ -9,7 +9,7 @@ the build's own files, inlined as they are.
 
 The room is Obeya's. Where a page leads into it, the prototype shows a stub
 that links to Obeya's prototype
-(<https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html>).
+(<https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html>).
 
 ## Open it
 

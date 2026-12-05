@@ -184,7 +184,7 @@ scenario("the room's stub names Obeya's room, and Room leads to it", async (p, c
   await p.find("main h2", "Obeya's room");
   check("it says the room is not available, plain", !!p.byText(".room-stub p", "not available"));
   const a = p.byText("main a", "Open Obeya's prototype");
-  check("it links Obeya's prototype", !!a && a.href === "https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html");
+  check("it links Obeya's prototype", !!a && a.href === "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html");
   check("it holds nothing of the room", p.all(".room-stub button, .room-stub form, .room-stub textarea").length === 0);
 });
 

@@ -1936,7 +1936,7 @@ parts are `TicketWrites::add_part` and its problem mark `TicketWrites::mark`
 of the project's `bug`. Who may answer the millwright is read with
 `Identity::account_by_login` and `standing`, as the App. The debug output's
 history is the board's `work_item` as the person under `workshop.report`,
-and its report is filed in `tehas-app/tehas-obeya` through a site of that
+and its report is filed in `tehas-app/tehas-annex-obeya` through a site of that
 repository of its own, as the person, never as the App. workshop-sync's
 `Gh` went whole. What going through the ports changes:
 
@@ -1953,7 +1953,7 @@ repository of its own, as the person, never as the App. workshop-sync's
 | The words of a failed call | wizard's wire, Obeya's wire | The wizard and Obeya. A failure GitHub answers with its own server error, an outage or a spent budget is `502` in our words (`GitHub was asked to open the issue: GitHub could not be reached`), where 1.x said GitHub's status (`GitHub answered 503 when asked to ...`). The refusals keep their statuses and texts: `403` `GitHub does not let you ...`, `404` `GitHub cannot find what you asked to ...`, `422` `GitHub would not ...`. A part of a filing or its problem mark GitHub did not take is `502` with the same text as 1.x (`#N was filed, but could not be made a part of #P.`, `#N was filed, but could not be marked as a problem.`); a part already of the same parent is done, one of another parent is refused, never moved |
 | A factory with no site for its tickets | wizard's wire | The wizard. Its routes answer `503` `the workshop does not reach GitHub for this factory` for a factory the workshop has no ticket pages' site of; every watched factory has one, so it is not reached in production |
 | The debug output's history | Obeya's wire | Obeya. `GET /obeya/f/<f>/ticket/<n>/debug` reads the ticket as the person through the board: the newest 1000 comments and the newest 1000 marks put on and 1000 taken off, where 1.x read GitHub's timeline to 2000 events. Past them the oldest are left out and `capped` is true, where 1.x left out the newest. A `label` event's `label` is the site's name of the mark. A `comment`'s `body` is its text with our markers after it as the site writes them, where 1.x gave the body as GitHub held it; its `id` is GitHub's number, as before. A comment too large to read whole reads every comment cut, with `capped` |
-| The debug report | Obeya's wire | Obeya. `GET .../report` asks the repository's facts and `POST .../report` files the issue through a site of `tehas-app/tehas-obeya` as the person, never as the App, as before; a failure is `502` with the texts of 1.x, said in our words in the log |
+| The debug report | Obeya's wire | Obeya. `GET .../report` asks the repository's facts and `POST .../report` files the issue through a site of `tehas-app/tehas-annex-obeya` as the person, never as the App, as before; a failure is `502` with the texts of 1.x, said in our words in the log |
 | A write through the wizard and the sync's kept read | behaviour | People. A filing, a withdrawal, a change, an added point, a part and a problem mark drop what the sync kept of the project, so `tickets` and `releases` on Obeya show them on the next sync, no longer up to 180 s later |
 
 No public name of the surface changes. workshop-sync's `Gh` (`new`,
