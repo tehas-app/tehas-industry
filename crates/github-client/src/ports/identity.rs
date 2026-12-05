@@ -27,6 +27,7 @@
 
 mod accounts;
 mod ask;
+pub(crate) mod device;
 
 pub(crate) use accounts::id_of;
 pub(crate) use ask::read;

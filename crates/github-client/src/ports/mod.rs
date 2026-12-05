@@ -142,6 +142,7 @@ pub(crate) mod marker_text;
 // tickets and blueprints ports (slice 8).
 mod marker_write;
 mod outcome;
+mod person_tokens;
 mod pools;
 mod replay;
 // The REST and GraphQL shapes the write and read modules share (IND-B65).
@@ -184,6 +185,10 @@ pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GhLogin, api_root, gh_files};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
+pub use person_tokens::{
+    DeviceClient, DeviceCode, Fresh, Kept, PersonTokens, Polled, RENEW_LEFT, TokenFault, due,
+    person_tokens,
+};
 pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
 pub use text::{blocked, label_of, mark_of, markers_of, read, write};
 
