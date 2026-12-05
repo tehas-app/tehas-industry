@@ -238,7 +238,7 @@ or the wrong one.
 | remanufacture `read::Product` (no trait) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh on the laptop, and the programs a rollout's steps name | main.rs's `System` | testing::fake_host | the supplier's |
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
-| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 25 sites: lib.rs 14, edit.rs 9, checkout.rs 6. The edit's reads and writes go through the folders checkout.rs holds open, and the files crate's atomic write: `write_atomic_owned` keeps a root-written file the checkout user's (#2357); the copy's tree walk is rewrite.rs's | real temp dirs | ours |
+| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 24 sites: lib.rs 14, edit.rs 4, checkout.rs 6, counted one way: the lines of each file that name a call of `std::fs::`. The edit's reads and writes go through the folders checkout.rs holds open, and the files crate's atomic write: `write_atomic_owned` keeps a root-written file the checkout user's (#2357); the copy's tree walk is rewrite.rs's | real temp dirs | ours |
 
 Not reached through any port: the gh credential (three crates) and the
 service config.json files (written untyped, read typed). Millwright
