@@ -304,6 +304,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 
 - decision (362): none
 - ticket-text (565): none
+- sandbox (216, since #1845): queue (for `login::is_login`). Who may enter a factory's sandbox (epic #1843): `enter`, the pure decision, and `ask`, the one question it needs, put to the identity port its caller hands it. The front door (#1847) will call both; nothing does yet
 - queue (5,381; 5,116 at the fork, 5,336 at I7 step 3): none since I3 (settings at the fork)
 - control (649) is industry-loop's `control` module since I7 step 11, a module of a shell crate: see industry-loop below. The core globs follow it, and `loop-control-inward` holds it to the core's uses
 
@@ -367,6 +368,7 @@ edge checks of a new crate come in the pull request that creates it.
 `core-supplier-words`, `core-inward`):
 
 - decision, ticket-text, queue: none (rubrics too, until 2.0)
+- sandbox: queue (since #1845)
 - control's pure modules, as `industry-loop/src/control/` (a module of a
   shell crate since step 11). Its Cargo.toml no longer guards it, so two kinds
   of check do: the core globs follow it there (`core-effects`,
@@ -894,6 +896,7 @@ the departure is named.
 
 - A sandbox in the pool (#1848, #1849): `decision::place` says whether the pool has room for one more, counting each factory's cycles and sandboxes against the ceiling as `decide` does, and `control::life` is the one rule for a sandbox's life, from its start, what the front door saw of its use and the clock, all passed in. industry-loop's `sandbox` module is the shell: it reads the factories through `factory_api`'s handle, asks the two, and starts or saves through `tehas session`. Its tests drive `factory_api::fake`, a fake factory that keeps sessions as the interface posted on tehas-factory #3424 says.
 - The core reads no files since I3 (`core-effects` 0): rubrics took its files from its caller, until it went with the engineer in 2.0.
+- Who may enter a sandbox (#1845): `sandbox::enter` decides from the login, the factory, the factories whose sandbox is on and GitHub's answer, all passed in, and keeps nothing, so each connection is judged on its own answer. `sandbox::ask` puts the question to the identity port it is handed and maps every failure to an unread answer; it opens no connection itself. `core-effects` reads crates/sandbox/src/** (0).
 - The events (I11): wire's events module decides which events a poll holds (`events::witness`) and calls the listeners; industry-loop's `tick::raise_events` reads history, passes the time in and raises. `core-effects` reads crates/wire/src/events/** since I11's first pull request (0).
 - industry tick.rs kept the gateway's SQLite inside the turn until IND-G10 S1 (2026-11-28): the turn asks `tick::Ledger` and passes its typed `Totals` to the pure fail-closed mapping (`spent_map`), as it had taken the disk guard's hold in beside `--state` (`provision::disk::hold_beside`); `usage_db::UsageDb` is the adapter and keeps rusqlite on its side, in industry-loop's `usage_db.rs`, until the grade's follow-up moves that module to the gateway or its own crate. Other code still holds parts of the gateway's file layout (the "Gateway live.json" and "Gateway records file and rotation name" rows). Both are a written departure past 2.0 to 2.1 (D2, #2031): `usage_db` moves to the gateway or its own crate, and the layout is read from the gateway's own module. status::view read the host's skills record from the disk until I7 step 10, which passes it in from main.rs.
 - Effects beside the pure parts in one module: workshop-sync milestones.rs:644-657 (`write_extra`), activity.rs:49-100 (`read`) and github.rs:1627-1643 (`write_gh_config`); workshop record.rs:46-57 (`write`); industry-loop usage.rs:84-111 and 135-158 (`open_today` opens the files, with the folder and file starts that `rotated_files` reads; `lines_of` reads the records); industry om.rs. workshop-sync's liveness.rs:50-60 (`read_mark` and `write_mark`, beside the pure `due` at 23-41) left this list at IND-G10 S3: the mark's io went to the watch shell, beside `watch::keep_status`, which already read the clock, and liveness keeps the pure read only. IND-G10 slice 9 (2026-11-28) moved some of three of these into their own fns: `extra_text` and `extra_new` decide what the milestones' file holds, `text` makes the record's line, and `open_today` opens the usage read's files, after `rotated_files` has read the folder and each rotated file's start. The effects are still in those modules. A written departure past 2.0 to 2.1 (D2, #2031): each module keeps its decisions in pure fns and its io in the shell that calls them.
