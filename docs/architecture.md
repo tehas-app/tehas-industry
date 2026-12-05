@@ -8,7 +8,7 @@ fork, e0c2fdae on `refactor/coding-standard-v2`, from seventeen readers
 again with the architecture test. Each step that moves knowledge updates
 this page in the same pull request.
 
-A count held by a check names the check (`architecture.toml`); run them
+A count held by a check names the check (`.tehas/architecture.toml`); run them
 with `python3 -I scripts/architecture.py --force`. On a pull request into
 `refactor/coding-standard-v2`, CI's `architecture` job
 (`.github/workflows/architecture.yml`) runs it with `--force --base`, and
@@ -362,7 +362,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 The carve the owner chose on 2026-11-22 ("ports first"; plan, I7). The
 crates are in R8's layers, and a crate depends only on crates in its own
 layer or the layers above it in this list, as each layer's rule says. The
-`architecture.toml` check that holds each rule is named beside it; the
+`.tehas/architecture.toml` check that holds each rule is named beside it; the
 edge checks of a new crate come in the pull request that creates it.
 
 **1. Core** (pure decisions; `core-effects`, `core-untyped`,
@@ -649,7 +649,7 @@ R4's three rows are the 181 written departures of the untyped counts
 ### Fork values
 
 Each check measured at the fork, industry 033fd78a, by today's
-`scripts/architecture.py` and `architecture.toml` (`--root` a checkout of
+`scripts/architecture.py` and `.tehas/architecture.toml` (`--root` a checkout of
 033fd78a, `--force`): the number the final review holds every max to. A
 check whose files did not exist at the fork measures 0 there. A check whose
 files moved since the fork is measured on today's paths, so code that was
@@ -972,7 +972,7 @@ as `String` below, #2032.
 - Fakes in supplier terms: Backend fakes dispatch on tehas argv (industry-loop/tests/it/loop.rs:117-136, industry's before I7 step 14, rewritten in 8 files), about 20 Runner fakes match argv (the machine's lines are the adapter's over them, `over_runner`, or the machine port's fake world since IND-G1), container tests drive the machine port's fake since IND-G1 slice 9, the wizard tests drive the workshop's `/wizard/*` paths (62 literals at rc.1, 55 before the batch's E1 tests). A written departure past 2.0 to 2.1 (D2, #2036): fakes that take typed asks.
 - The code host has recorded contract tests: `github-client` `src/ports/tests/recorded.rs` plays five live read-only recordings of a public repository (`src/ports/tests/samples/recorded/`) through the real `Site`, and its `#[ignore]`d recorder regenerates them. Its GraphQL and token reads wait for a recording an operator runs with the factory's credential. None yet for the other GitHub adapters (workshop-sync's and industry-host's pages are hand-written) or the om tracker (industry's om tests run on tehas's fake site), and none for `mcp::Client` against a factory's MCP server (its tests run on testing::fake_mcp), pi's RPC (workshop-sessions' fake-pi), the model servers behind model-client and the gateway, or vipune (wizard/src/memory.rs). Each is a written departure past 2.0 to 2.1 (D2, #2036): a recorded sample its contract test plays. adopt's `store check` went with the rc.1 batch (#2026): it asks `tehas state check --json`, whose sample and schema tehas vendors (vendor/tehas/api/state-check.*). The Incus answers have theirs since IND-G1 slice 2: `crates/provision/tests/it/incus/record.rs` is an `#[ignore]`d live recorder that writes `tests/samples/incus/live/recorded.json`, the law suite runs on the adapter over `Replay` on the `laws/` samples (`tests/it/incus/laws.rs` and `tests/it/machine_laws.rs`), and `incus/contract.rs` reads the recording's answers back.
 - ~~Test layout: gate-client/tests/gate.rs, decision/tests/decision.rs and ticket-text/tests/neutral.rs are outside `tests/it/main.rs` (github-app's went into github-client's at I7).~~ Gone in the rc.1 batch (#2026): each is a module of its crate's `tests/it` binary (gate-client tests/it/gate.rs, decision tests/it/decision.rs, ticket-text tests/it/neutral.rs).
-- A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `architecture.toml` (`label-words`) or xtask, a written departure past 2.0 to 2.1 (D2, #2036).
+- A workspace lint lives in a crate's test: queue/tests/it/labels.rs:79-131 scans every crate; testing/tests/it/one_of_each.rs and workspace_members.rs likewise. These move into `.tehas/architecture.toml` (`label-words`) or xtask, a written departure past 2.0 to 2.1 (D2, #2036).
 - The release workflow runs the gate with no browser or tsc, so it skips the page and type checks (testing/src/browser.rs:29-31). A written departure past 2.0 to 2.1 (D2, #2036); the fix is a gate change, the owner's.
 
 ### R8 Inward dependencies

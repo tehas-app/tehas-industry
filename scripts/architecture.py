@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # Copyright 2026 Jani Tarvainen
 # SPDX-License-Identifier: Apache-2.0
-"""The architecture test: the mechanical checks of tehas-standard v2.
+"""The architecture test: the mechanical checks of tehas-standard v2 and v3.
 
     scripts/architecture.py [--config FILE] [--base REF] [--summary FILE] [--root DIR] [--force]
 
-The rules are tehas-standard v2's coding standard, sections 4 and 5
-(https://github.com/tehas-app/tehas-standard, `v2/coding.md`). This script
-is one file, the same in every repository that follows v2: tehas-standard's
-`tools/architecture.py`, copied byte for byte to `scripts/architecture.py`,
-its sha256 the one in `tools/architecture.py.sha256`. What it checks is the
-repository's own `architecture.toml`.
+The rules are tehas-standard's coding standard
+(https://github.com/tehas-app/tehas-standard: `v2/coding.md` sections 4
+and 5, `v3/coding.md` sections 4 and 5, `v3/architecture-script.md`). This
+script is one file, the same in every repository that follows v2 or later:
+tehas-standard's `tools/architecture.py`, copied byte for byte to
+`scripts/architecture.py`, its sha256 the one in
+`tools/architecture.py.sha256`. What it checks is the repository's own
+`architecture.toml`. At v2 it does what the v2 script did, but for how it
+reads tracked files (below).
 
 Each `[[check]]` counts the places a regular expression matches in the
 tracked files it names, outside the files where that knowledge is allowed.
@@ -61,17 +64,70 @@ opens on a line matching `start` and closes on the first line matching
 text from the `end` match on is left out. Lines whose first characters are
 the check's `comment` prefix are skipped.
 
+A tracked file is read as it is in the work tree. A symlink is not
+followed, at the path or on the way to it: a target in the repository is
+counted where it lives, once, and one outside it is not read. A dangling
+link and a link loop are no file, like a directory. A file that begins
+with a UTF-16 byte order mark is read as UTF-16, as a browser reads it;
+any other as UTF-8, a byte that is not UTF-8 kept as it is. A file that
+is there but cannot be read stops the run. A check whose files match no
+tracked file it may count counts nothing and holds at any `max`: at v2 the
+summary warns, from v3 it fails.
+
 The repository says which standard it follows in `tehas.toml` at `--root`,
 table `[standard]`: `url`, tehas-standard's, and `version`. Before v2 the
 pointer was the one line of `.tehas/coding-standard`; it is read only for
 `v1`, and the two files are never kept at once. `v1`, or no file, is the
 code as it was before its first refactoring runs: the test says it is
-skipped and passes; `--force` runs it anyway, to see the counts. `v2` is
-enforced. A later standard (`v2.1`, `v3`) comes with the version of this
-script that enforces it, and this one refuses it by name. Any other value,
-a file with no `[standard]` table, an unknown key in it, and a symlink are
-refused. `[platform]` names the toolchains, each at a major v2 allows; the
-other tables of `tehas.toml` have other owners. Both files are read once.
+skipped and passes; `--force` runs v2's checks anyway, to see the counts.
+Any other value, a file with no `[standard]` table, an unknown key in it,
+and a symlink are refused. `[platform]` names the toolchains, each at a
+major the standard allows; the other tables of `tehas.toml` have other
+owners. Both files are read once.
+
+The versions this script knows are the majors `v1`, `v2` and `v3`, and
+every minor of v2 and v3: `vN.M`, M a whole number with no leading
+zero, from 1 for v2 (`v2.1`) and from 0 for the living line v3, whose
+first stamp is `v3.0` (`v3.12`; not `v2.0`, `v3.01` or `v3.1.2`). v1 has
+no minors. They are ordered by number (`v2.9` < `v2.10` < `v3`). A later
+major (`v4`, `v4.1`) is refused by name: this script is tehas-standard v3,
+and v4 brings its own. A minor is enforced as its major, with what each
+version up to it adds (`REQUIRED`); a minor that adds a check comes with
+the script of its tag, which the `architecture` job holds by its sha256.
+The checks run at `v2` and every later version, in order:
+
+- from v2, a check's `rule` is one of its version's rules: R1 to R10 at
+  v2 and its minors, R1 to R14 at v3 and its minors. A rule the version
+  does not have is refused by name.
+- from v3, `architecture.toml` holds R11 to R14's checks where they apply
+  (`REQUIRED`), each a `[[check]]` under its rule, at any `max` with a
+  `why`: the `kit-*` checks and `vendor-unlisted` where the repository has
+  pages or views (an HTML, JavaScript or TypeScript file), `ts-strict` and
+  `ts-escape` for JavaScript and TypeScript, `rs-escape` for Rust,
+  `py-escape` for Python and `sh-escape` for shell scripts (by extension),
+  `model-pure` where there are pages, views or a plugin, and
+  `plugin-provider` in a plugin. Files under a `vendor` or `node_modules`
+  directory, and a plugin's `dist/`, say nothing of what is written here.
+- a plugin is a repository with `tehas-plugin.json` tracked at the root.
+  There R11 to R14's checks and reports count in `src/` only: `dist/` is
+  the host's to vet and the `plugin` job's to compare. Other rules read
+  the whole repository.
+- from v3, `AGENTS.md` names the same version as `[standard] version`: its
+  first "tehas-standard vN" (or "vN.M") is that version, exactly.
+- from v3, each exact pin of a toolchain (`PINS`) is within the major its
+  `[platform]` key names: `channel` in `rust-toolchain.toml` (or the TOML
+  form of `rust-toolchain`), `RUST_VERSION=` and `TSC_VERSION=` in a
+  `versions.env` at the root or one directory down, `RUST_VERSION:`,
+  `TSC_VERSION:` and `typescript@X` in `.github/workflows/`, and
+  `"typescript"` in the root `package.json`: the places repositories keep
+  their pins in. A deeper `versions.env` is a test fixture or a vendored
+  copy, and is not read. A pin of a toolchain `[platform]` does not name
+  fails. A value that is no exact version (`stable`, `^7.0`) is not
+  compared, nor is a toolchain with no pin found; the summary says so for
+  each, and neither fails, since the standard asks for the pin only where
+  the repository has always kept one.
+
+At v2 none of the v3 items is read, so a repository at v2 sees what it saw.
 
 With `--base`, the base must be a commit here, and its files are read by
 their git mode. An adopted standard only goes up: the head may not name a
@@ -79,32 +135,72 @@ lower standard than the base (by the higher of the base's two files, where
 it has both), or none where the base names one, and a `[platform]` the base
 names may not lose a toolchain. A base whose pointer is there but cannot be
 read (not TOML, not UTF-8, a value that is no standard) is not a reason to
-block its repair: the head must then name v2, the highest standard this
-script knows, so nothing can go down, and the summary says the base was
-not compared. A run without `--base` (a push) compares with nothing: the
+block its repair: the head must then name at least the highest version
+the base's pointer files spell out anywhere in their text, and at least
+v2, so nothing it could have meant can go down, and the summary says the
+base was not compared. A run without `--base` (a push) compares with nothing: the
 pull request's run guards the step, and a workflow that wants the guard on
 a push passes the push's previous commit as `--base`.
+
+Where the files are. tehas's own metadata lives in `.tehas/`: the
+pointer is `.tehas/tehas.toml` and the checks `.tehas/architecture.toml`.
+Each is read there when it is there, else at the root (`tehas.toml`,
+`architecture.toml`), as before; a head that keeps both copies of one is
+refused. Without `--config`, or with `--config` naming either of the two
+paths, the base's configuration is found the same way in the base, so the
+pull request that moves the files is compared with the base's root files.
+
+The check libraries (from v2.1). tehas-standard writes the definitions of
+the checks it shares, one library per language profile
+(`checks/<profile>.toml` in the standard); a repository vendors each one it
+uses, byte for byte from the tag it follows, as
+`.tehas/checks/<profile>.toml`. A library holds `version = 1`, its
+`profile` and `[[check]]` tables of `id`, `rule`, `what` and the keys that
+decide what is counted: `pattern` or `standard`, `mode`, `comment`,
+`start`, `end`. The repository's `[[check]]` of the same id holds the rest
+(`files`, `allowed`, `only`, `never`, `max`, `why`): the two are merged by
+id, and a repository check that sets a key the library defines is
+refused. A library check no repository check names counts nothing. A
+repository may keep checks of its own, with ids the libraries do not use.
+
+The pin, in the pointer: `[checks] profiles` names the libraries the
+repository uses, and `[sha256]` maps each vendored file (each library
+named, and the scripts the repository copies from the standard, this one
+among them) to its sha256. Each must be tracked, a regular file, and
+match its hash as git holds it (the index blob, unchanged in the work
+tree), each library named must be listed, and each must be used by a
+check; otherwise the run stops. The base's checks are read with the base's
+own libraries, held to the base's own pin, so a new library version that
+changes a pattern is a changed scope, with its why. A library the base
+names that is missing, off its pin or unreadable stops the run; the head's
+are never read in its place.
+Both tables are v2.1's: a pointer below v2.1 that holds one is refused.
+Nothing is fetched: taking a version is copying its files and their
+hashes, in a pull request.
 
 Exit codes: 0 every check holds or the test is skipped, 1 a check fails, 2 the configuration or
 the repository cannot be read. Needs python3 (3.11 or later) and git. No
 network.
 """
-# tehas-standard v2
+# tehas-standard v3
 
 import argparse
+import datetime
+import errno
+import hashlib
 import os
-import stat
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tomllib
 
-CHECK_KEYS = {"id", "rule", "what", "pattern", "standard", "only", "never", "files", "allowed", "max", "why", "mode", "comment", "start", "end"}
+CHECK_KEYS = {"id", "rule", "what", "pattern", "standard", "only", "never", "files", "allowed", "max", "why", "mode", "comment", "start", "end", "binding"}
 CHECK_REQUIRED = {"id", "rule", "what", "files", "max"}
 # Every key but these decides what a check counts, so changing it moves
 # the count as surely as raising max does.
-NOT_SCOPE = {"id", "rule", "what", "max", "why"}
+NOT_SCOPE = {"id", "rule", "what", "max", "why", "binding"}
 SCOPE_DEFAULTS = {"allowed": [], "mode": "lines", "top": 10, "only": [], "never": []}
 REPORT_KEYS = {"id", "rule", "what", "pattern", "standard", "only", "never", "files", "allowed", "top", "mode", "comment", "start", "end", "why"}
 REPORT_REQUIRED = {"id", "rule", "what", "files"}
@@ -112,18 +208,108 @@ REPORT_REQUIRED = {"id", "rule", "what", "files"}
 FIXED_BY_STANDARD = {"pattern", "mode", "comment", "start", "end"}
 TOP_KEYS = {"version", "method", "review", "check", "report"}
 MODES = {"lines", "spans"}
-RULE = re.compile(r"R([1-9]|10)")
+RULE = re.compile(r"R([1-9][0-9]*)")
 SHOWN = 20
 
 # The pointer, tehas.toml: this script owns [standard] and, for now,
 # [platform]; other tables have other owners.
 STANDARD_FILE = "tehas.toml"
 OLD_STANDARD_FILE = ".tehas/coding-standard"  # the pointer's name before v2; read only for v1
-STANDARD_KEYS = {"url", "version"}
+CONFIG_FILE = "architecture.toml"
+DOT = ".tehas"  # where tehas's own metadata lives; the root is the fallback
+
+# The check libraries and the pin (from v2.1).
+PINNED_FROM = "v2.1"
+LIBRARY_DIR = ".tehas/checks"
+LIBRARY_TOP = {"version", "profile", "check"}
+LIBRARY_KEYS = {"id", "rule", "what", "pattern", "standard", "mode", "comment", "start", "end", "binding"}
+DEFINED_BY_LIBRARY = LIBRARY_KEYS - {"id"}
+PIN_TABLES = {"checks", "sha256"}
+PROFILE = re.compile(r"[a-z][a-z0-9-]*")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+STANDARD_KEYS = {"url", "version", "stamp"}
 STANDARD_URL = "https://github.com/tehas-app/tehas-standard"  # the standard this script checks
-PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2
-STANDARDS = {"v1", "v2"}
-ENFORCED = "v2"  # also the highest STANDARDS holds
+PLATFORM_ALLOWED = {"rust": {"1.x"}, "typescript": {"7.x"}}  # each toolchain's majors at v2 and v3
+SCRIPT = "v3"  # this script's tag: the highest major it knows
+STANDARDS = ("v1", "v2", "v3")  # the majors it knows, in order
+MINORED = ("v2", "v3")  # the majors whose minors (v2.1, v3.1, ...) it knows
+RULES = {"v2": 10, "v3": 14}  # the last rule of each major: R1 to R10, R1 to R14
+ENFORCED = "v2"  # the lowest standard whose checks run; every later one runs them too
+VERSION = re.compile(r"v([1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?")
+LIVING_FROM = 3  # majors from here are born living lines: `vN` names the
+                 # line, `vN.M` a stamp, `vN.0` the first, and a line pointer
+                 # records the stamp it resolved to (proposals/v4-living-line.md
+                 # §8, as the owner revised it on 2026-12-04: the living line
+                 # begins with v3; the tables above grow at a major)
+LIVING_SINCE = {"v2": "v2.1"}  # earlier majors ruled living on 2026-12-03, each
+                               # with its first living stamp; a bare pointer
+                               # with no stamp is the frozen major of history
+STAMP_TAG = re.compile(r"v([1-9][0-9]*)\.([0-9][0-9]*)")  # a named stamp of a line: vN.M (the first stamps)
+DATE_STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:\.([2-9]|[1-9][0-9]+))?")  # a stamp: its date tag
+BINDING = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # the day a library check starts to fail
+FROM_ENV = "TEHAS_STANDARD_FROM"  # where a follower fetches the standard from, for tests and mirrors
+
+# What each version adds (from its coding.md): the checks architecture.toml
+# must hold from that version on, each (id, rule, where it applies). A
+# version requires every entry of itself and of the versions below it, so a
+# minor that adds a check adds a key here ("v3.1") in its own script.
+REQUIRED = {
+    "v3": (
+        ("kit-solid-import", "R11", "web"),
+        ("kit-copy", "R11", "web"),
+        ("kit-own-fetch", "R11", "web"),
+        ("kit-raw-html", "R11", "web"),
+        ("vendor-unlisted", "R11", "web"),
+        ("ts-strict", "R12", "js"),
+        ("ts-escape", "R12", "js"),
+        ("rs-escape", "R12", "rust"),
+        ("py-escape", "R12", "python"),
+        ("sh-escape", "R12", "shell"),
+        ("model-pure", "R13", "web or plugin"),
+        ("plugin-provider", "R14", "plugin"),
+    ),
+}
+# Where a requirement applies, by the tracked files' extensions. Files under
+# a `vendor` or `node_modules` directory are third-party code, and a
+# plugin's `dist/` is built from its `src/`: neither says what is written here.
+LANGUAGES = {
+    "js": {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"},
+    "rust": {".rs"},
+    "python": {".py"},
+    "shell": {".sh", ".bash"},
+}
+PAGES = {".html", ".htm"}
+NOT_OWN = {"vendor", "node_modules"}
+APPLIES = {
+    "web": "the repository has pages or views",
+    "js": "it holds JavaScript or TypeScript",
+    "rust": "it holds Rust",
+    "python": "it holds Python",
+    "shell": "it holds shell scripts",
+    "web or plugin": "it has pages, views or a plugin's core",
+    "plugin": "it is a plugin",
+}
+PLUGIN_FILE = "tehas-plugin.json"  # a plugin's manifest, at the root
+PLUGIN_RULES = {"R11", "R12", "R13", "R14"}  # in a plugin, these read src/ only
+AGENTS_FILE = "AGENTS.md"
+AGENTS_NAMES = re.compile(r"tehas-standard (v[0-9]+(?:\.[0-9]+)?)")
+
+# Where a repository pins a toolchain exactly: (toolchain, the tracked
+# files, as globs, the regular expression whose group 1 is the version).
+# Generic conventions, none of them one repository's; a pin elsewhere is
+# not seen, and the summary says so.
+WORKFLOWS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
+VERSIONS_FILES = ("versions.env", "*/versions.env")
+PINS = (
+    ("rust", ("rust-toolchain.toml", "rust-toolchain"), r"^\s*channel\s*=\s*[\"']([^\"']*)[\"']"),
+    ("rust", VERSIONS_FILES, r"^\s*(?:export\s+)?RUST_VERSION=[\"']?([^\"'\s#]*)"),
+    ("rust", WORKFLOWS, r"^\s*RUST_VERSION\s*:\s*[\"']?([^\"'\s#]*)"),
+    ("typescript", VERSIONS_FILES, r"^\s*(?:export\s+)?TSC_VERSION=[\"']?([^\"'\s#]*)"),
+    ("typescript", WORKFLOWS, r"^\s*TSC_VERSION\s*:\s*[\"']?([^\"'\s#]*)"),
+    ("typescript", WORKFLOWS, r"\btypescript@([0-9][^\s\"'`]*)"),
+    ("typescript", ("package.json",), r"^\s*\"typescript\"\s*:\s*\"([^\"]*)\""),
+)
+EXACT = re.compile(r"([0-9]+)\.[0-9]+(\.[0-9]+)?([-+][0-9A-Za-z.-]+)?")
 
 class ConfigError(Exception):
     pass
@@ -180,13 +366,32 @@ def matches_any(path, globs):
     return any(g.match(path) for g in globs)
 
 
-def parse(text, where):
-    """The configuration, every problem at once."""
+def parse(text, where, level=ENFORCED, defs=None):
+    """The configuration, every problem at once. A check's rule is one of
+    the rules of `level`, the standard the checks run at. `defs` are the
+    libraries' checks by id ({id: (definition, library)}): a check of the
+    same id takes its definition from there and may not set it itself."""
+    last = RULES[major(level)]
     try:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{where}: {e}")
     problems = []
+    for c in doc.get("check", []) if isinstance(doc.get("check"), list) else []:
+        if isinstance(c, dict) and "binding" in c and not (defs and c.get("id") in defs):
+            problems.append(f"{where}: check {c.get('id')!s}: binding is a library's key, the day its check "
+                            f"starts to fail; a repository's own check binds at once")
+    if defs and isinstance(doc.get("check"), list):
+        merged = []
+        for c in doc["check"]:
+            if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] in defs:
+                definition, lib = defs[c["id"]]
+                for k in sorted(DEFINED_BY_LIBRARY & c.keys()):
+                    problems.append(f"{where}: check {c['id']}: {k} is defined by the standard's library {lib}; "
+                                    f"leave it out, or give the check an id of its own")
+                c = {**definition, **{k: v for k, v in c.items() if k not in DEFINED_BY_LIBRARY}}
+            merged.append(c)
+        doc["check"] = merged
     for k in doc:
         if k not in TOP_KEYS:
             problems.append(f"{where}: unknown key {k!r}")
@@ -210,8 +415,12 @@ def parse(text, where):
                 if cid in seen:
                     problems.append(f"{name}: the id is used twice")
                 seen.add(cid)
-            if "rule" in c and not (isinstance(c["rule"], str) and RULE.fullmatch(c["rule"])):
-                problems.append(f"{name}: rule must be one of R1 to R10")
+            if "rule" in c:
+                m = RULE.fullmatch(c["rule"]) if isinstance(c["rule"], str) else None
+                if not m:
+                    problems.append(f"{name}: rule must be one of R1 to R{last}")
+                elif int(m.group(1)) > last:
+                    problems.append(f"{name}: rule must be one of R1 to R{last}; {c['rule']} is not a rule of {level}")
             std = c.get("standard")
             if ("pattern" in c) == ("standard" in c):
                 problems.append(f"{name}: name exactly one of pattern and standard")
@@ -807,27 +1016,52 @@ def reader(root):
     """What the checks count in: a tracked file's text, or None when there is
     no file to read (gone, a directory). A byte that is not UTF-8 is kept as
     a surrogate (surrogateescape), so a file is always counted: one bad byte
-    must not hide the matches around it. A file that is there but cannot be
-    read (its permissions, say) is a ConfigError, never "no text"."""
+    must not hide the matches around it. A file that begins with a UTF-16
+    byte order mark is read as UTF-16, as a browser reads it, so its text
+    is not hidden between NUL bytes. A file that is there but cannot be
+    read (its permissions, say) is a ConfigError, never "no text".
+
+    A symlink is not followed, at the path or on the way to it: its target,
+    when it is tracked, is counted where it lives, once, and a target outside
+    the repository is not read. A dangling link and a link loop (ELOOP) are
+    no file, like a directory."""
+    linked = {"": False}
+
+    def under_link(directory):
+        if directory not in linked:
+            linked[directory] = (under_link(posixpath.dirname(directory))
+                                 or os.path.islink(os.path.join(root, directory)))
+        return linked[directory]
+
+    def cannot(path, e):
+        # a directory on the way that cannot be searched, say: the file is
+        # there, so it is never counted as empty
+        return ConfigError(f"{path}: tracked, but cannot be read ({e.strerror or e}); "
+                           f"a file the checks cannot read is never counted as empty")
+
     def read(path):
         full = os.path.join(root, path)
         try:
-            mode = os.stat(full).st_mode
+            mode = os.lstat(full).st_mode
         except (FileNotFoundError, NotADirectoryError):
             return None
         except OSError as e:
-            # a directory on the way that cannot be searched, say: the file
-            # is there, so it is never counted as empty
-            raise ConfigError(f"{path}: tracked, but cannot be read ({e.strerror or e}); "
-                              f"a file the checks cannot read is never counted as empty")
-        if not stat.S_ISREG(mode):
+            if e.errno == errno.ELOOP:
+                return None
+            raise cannot(path, e)
+        if not stat.S_ISREG(mode) or under_link(posixpath.dirname(path)):
             return None
         try:
-            with open(full, "rb") as f:
-                return f.read().decode("utf-8", "surrogateescape")
+            fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "rb") as f:
+                data = f.read()
         except OSError as e:
-            raise ConfigError(f"{path}: tracked, but cannot be read ({e.strerror or e}); "
-                              f"a file the checks cannot read is never counted as empty")
+            if e.errno == errno.ELOOP:    # it became a link since the lstat
+                return None
+            raise cannot(path, e)
+        if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return data.decode("utf-16", "replace")
+        return data.decode("utf-8", "surrogateescape")
     return read
 
 
@@ -892,39 +1126,68 @@ class Commit:
         return decoded(git_bytes("show", f"{self.ref}:./{name}", cwd=self.root), self.where(name))
 
 
-def run(root, config_path, base, summary, notes=()):
+def run(root, config_path, base, summary, notes=(), level=ENFORCED, platform=None,
+        defs=None, base_config=None, base_defs=None, profiles=(), pin_name=STANDARD_FILE, named=None):
+    """The checks of `config_path` at `level`, the standard they run at,
+    merged with the libraries' `defs`. The base's are `base_config` (the
+    same path when not given) with `base_defs` (the head's when None).
+    AGENTS.md names the pointer's `named` version: the line, where `level`
+    is the stamp the pointer records."""
     with open(os.path.join(root, config_path), encoding="utf-8") as f:
         text = f.read()
-    doc = parse(text, config_path)
+    doc = parse(text, config_path, level, defs)
+    used = {defs[c["id"]][1] for c in doc.get("check", []) if defs and c["id"] in defs}
+    for p in profiles:
+        if f"{LIBRARY_DIR}/{p}.toml" not in used:
+            raise ConfigError(f"{pin_name}: [checks] profiles names {p}, and no check uses it; "
+                              f"vendor and pin only the libraries the repository uses")
     files = tracked(root)
     read = reader(root)
     failures, rows, notes = [], [], list(notes)
+    plugin = PLUGIN_FILE in files
+    own_src = [p for p in files if p.startswith("src/")]
+
+    def files_of(entry):
+        # In a plugin, R11 to R14 read src/; dist/ is the host's to vet.
+        return own_src if plugin and entry.get("rule") in PLUGIN_RULES else files
 
     base_checks = None
     base_reports = None
     if base:
-        base_text = Commit(root, base).read(config_path)
+        base_config = base_config or config_path
+        base_text = Commit(root, base).read(base_config)
         if base_text is None:
-            notes.append(f"The base {base} has no {config_path}; nothing to compare with.")
+            notes.append(f"The base {base} has no {base_config}; nothing to compare with.")
         else:
-            base_doc = parse(base_text, f"{base}:{config_path}")
+            base_doc = parse(base_text, f"{base}:{base_config}", level, defs if base_defs is None else base_defs)
             base_checks = {c["id"]: c for c in base_doc.get("check", [])}
             base_reports = {r["id"]: r for r in base_doc.get("report", [])}
 
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     for c in doc.get("check", []):
-        hits = count(c, files, read)
+        hits = count(c, files_of(c), read)
         now, limit = len(hits), c["max"]
         state = "holds"
+        # a library check with a binding day later than today warns first:
+        # its count is shown, and it fails from that day
+        grace = c.get("binding", "") > today
+        said = []
         if now > limit:
             state = "rose"
-            failures.append(f"{c['id']} ({c['rule']}): {now} places, {limit} allowed. {c['what']}.")
+            said.append(f"{c['id']} ({c['rule']}): {now} places, {limit} allowed. {c['what']}.")
             for path, n, line in hits[:SHOWN]:
-                failures.append(f"    {path}:{n}: {line[:160]}")
+                said.append(f"    {path}:{n}: {line[:160]}")
             if len(hits) > SHOWN:
-                failures.append(f"    and {len(hits) - SHOWN} more")
+                said.append(f"    and {len(hits) - SHOWN} more")
         elif now < limit:
             state = "fell"
-            failures.append(f"{c['id']} ({c['rule']}): {now} places, fewer than {limit}. Set max = {now} in {config_path}, so it cannot rise again.")
+            said.append(f"{c['id']} ({c['rule']}): {now} places, fewer than {limit}. Set max = {now} in {config_path}, so it cannot rise again.")
+        if said and grace:
+            state += f", binding {c['binding']}"
+            notes.append(f"Warning: {said[0]} The library's check binds from {c['binding']}; until then this "
+                         f"does not fail.")
+        else:
+            failures += said
         if limit > 0 and not c.get("why", "").strip():
             state = "no why"
             failures.append(f"{c['id']} ({c['rule']}): max is {limit} with no why. Write in its why why the count is not 0 yet, and the step that lowers it.")
@@ -961,10 +1224,25 @@ def run(root, config_path, base, summary, notes=()):
             if changed and (not why or why == b.get("why", "").strip()):
                 failures.append(f"{rid} ({r['rule']}): {', '.join(changed)} changed from the base without a new why. Write in its why what the report now lists and why, or keep the base's.")
 
+    for c in doc.get("check", []):
+        if not in_scope(c, files_of(c)):
+            said = (f"{c['id']} ({c['rule']}): its files match no tracked file it may count, so it counts nothing "
+                    f"and holds at any max. Name the files it is for.")
+            if rank(level) >= rank("v3"):
+                failures.append(said)
+            else:
+                notes.append(f"Warning: {said} From v3 this fails.")
+    if rank(level) >= rank("v3"):
+        failures += required(doc, files, plugin, level, config_path)
+        failures += agents_named(root, level, named)
+        pinned, said = pins(files, read, platform)
+        failures += pinned
+        notes += said
+
     reports = []
     for r in doc.get("report", []):
         per = {}
-        for path, _, _ in count(r, files, read):
+        for path, _, _ in count(r, files_of(r), read):
             per[path] = per.get(path, 0) + 1
         top = sorted(per.items(), key=lambda kv: (-kv[1], kv[0]))[: r.get("top", 10)]
         reports.append((r, sum(per.values()), top))
@@ -981,6 +1259,110 @@ def run(root, config_path, base, summary, notes=()):
     if failures:
         out += ["", "### What fails", "", "```"] + failures + ["```"]
     return write(out, summary, 1 if failures else 0)
+
+
+def in_scope(entry, files):
+    """Whether any tracked file is one `entry` reads: in its files, not in
+    its allowed."""
+    include = [glob_re(g) for g in entry["files"]]
+    allowed = [glob_re(g) for g in entry.get("allowed", [])]
+    return any(matches_any(p, include) and not matches_any(p, allowed) for p in files)
+
+
+def present(files, plugin):
+    """What the repository holds of its own, as the keys of APPLIES."""
+    exts = set()
+    for p in files:
+        if NOT_OWN & set(p.split("/")[:-1]) or (plugin and p.startswith("dist/")):
+            continue
+        exts.add(posixpath.splitext(p)[1].lower())
+    found = {lang for lang, own in LANGUAGES.items() if exts & own}
+    if "js" in found or exts & PAGES:
+        found.add("web")
+    if plugin:
+        found.add("plugin")
+    if found & {"web", "plugin"}:
+        found.add("web or plugin")
+    return found
+
+
+def required(doc, files, plugin, level, config_path):
+    """The checks `level` requires where they apply, each there as a
+    [[check]] under its rule. A max above 0 is the ratchet's business (its
+    why); a check that is missing is a failure."""
+    here = {c["id"]: c for c in doc.get("check", [])}
+    found, failures = present(files, plugin), []
+    for version, entries in REQUIRED.items():
+        if rank(version) > rank(level):
+            continue
+        for cid, rule, where in entries:
+            if where not in found:
+                continue
+            c = here.get(cid)
+            if c is None:
+                failures.append(f"{cid} ({rule}): required at {level}, since {APPLIES[where]}, and {config_path} "
+                                f"has no such check. Add it, at today's count with a why if that is above 0.")
+            elif c["rule"] != rule:
+                failures.append(f"{cid} ({c['rule']}): this check is {rule}'s at {level}; write rule = \"{rule}\".")
+    return failures
+
+
+def agents_named(root, level, named=None):
+    """AGENTS.md names the standard the repository follows, the same as
+    [standard] version: the pointer's own words (`named`), which for a line
+    pointer is the line even though the checks run at its recorded stamp."""
+    level = named or level
+    text = WorkTree(root).read(AGENTS_FILE)
+    if text is None:
+        return [f"{AGENTS_FILE}: missing; from v3 it names the standard first: "
+                f"\"This repository follows tehas-standard {level} (`{STANDARD_FILE}`)\"."]
+    m = AGENTS_NAMES.search(text)
+    if not m:
+        return [f"{AGENTS_FILE}: names no tehas-standard version; write "
+                f"\"This repository follows tehas-standard {level} (`{STANDARD_FILE}`)\" in its first section."]
+    if m.group(1) != level:
+        return [f"{AGENTS_FILE}: names tehas-standard {m.group(1)}, and {STANDARD_FILE} says {level}; "
+                f"name the same version in both."]
+    return []
+
+
+def pins(files, read, platform):
+    """Each exact pin the repository writes (PINS) against its [platform]:
+    (failures, notes). A pin outside its major, or of a toolchain [platform]
+    does not name, fails. A value that is no exact version (`stable`, `^7.0`)
+    and a toolchain with no pin found are noted, not failed: the standard
+    asks for the pin where the repository has always kept one, and a pin
+    this script does not find is not compared."""
+    platform = platform if isinstance(platform, dict) else {}
+    failures, notes, seen = [], [], set()
+    for tool, globs, pattern in PINS:
+        where = [glob_re(g) for g in globs]
+        regex = re.compile(pattern, re.MULTILINE)
+        for path in files:
+            if not matches_any(path, where):
+                continue
+            text = read(path)
+            if text is None:
+                continue
+            for m in regex.finditer(text):
+                n, value = text.count("\n", 0, m.start()) + 1, m.group(1)
+                at = f"{path}:{n}"
+                exact = EXACT.fullmatch(value)
+                if not exact:
+                    notes.append(f"{at}: {tool} {value!r} is not an exact version, so it is not compared with [platform].")
+                    continue
+                seen.add(tool)
+                allowed = platform.get(tool)
+                if allowed is None:
+                    failures.append(f"{at}: pins {tool} {value}, and [platform] names no {tool}; "
+                                    f"name it there, at a major this standard allows "
+                                    f"({', '.join(sorted(PLATFORM_ALLOWED[tool]))}).")
+                elif exact.group(1) != allowed.split(".")[0]:
+                    failures.append(f"{at}: pins {tool} {value}, outside [platform] {tool} = \"{allowed}\".")
+    for tool in sorted(set(platform) - seen):
+        looked = sorted({g for t, globs, _ in PINS if t == tool for g in globs})
+        notes.append(f"[platform] {tool}: no exact pin found (looked in {', '.join(looked)}), so none is compared.")
+    return failures, notes
 
 
 def write(out, summary, code):
@@ -1003,20 +1385,348 @@ def pointer(tree, history=False):
     old file saying `v2` (until the move lands), or both files through a
     commit that skipped the check, so neither rule applies there, and the
     higher of the two counts."""
-    text, old_text = tree.read(STANDARD_FILE), tree.read(OLD_STANDARD_FILE)
+    found, doc = pointer_doc(tree, history)
+    return found, (None if doc is None else doc.get("platform"))
+
+
+def pointer_doc(tree, history=False):
+    """(the standard a tree names, its pointer as parsed TOML or None); see
+    pointer(). A tree's pointer is read once: the answer, or the refusal, is
+    kept on the tree."""
+    kept = getattr(tree, "pointer_kept", None)
+    if kept is None or kept[0] != history:
+        try:
+            kept = (history, read_pointer(tree, history), None)
+        except ConfigError as e:
+            kept = (history, None, e)
+        tree.pointer_kept = kept
+    if kept[2] is not None:
+        raise kept[2]
+    return kept[1]
+
+
+def read_pointer(tree, history):
+    name, text = located(tree, STANDARD_FILE, history)
+    old_text = tree.read(OLD_STANDARD_FILE)
     if not history and text is not None and old_text is not None:
-        raise ConfigError(f"{OLD_STANDARD_FILE} and {STANDARD_FILE} are both here; keep {STANDARD_FILE} alone")
+        raise ConfigError(f"{OLD_STANDARD_FILE} and {name} are both here; keep {name} alone")
     found, doc = [], None
     if text is not None:
-        doc = parse_toml(text, tree.where(STANDARD_FILE))
-        found.append(standard_in_doc(doc, tree.where(STANDARD_FILE)))
+        doc = parse_toml(text, tree.where(name))
+        found.append(standard_in_doc(doc, tree.where(name), history))
     if old_text is not None:
         old = standard_in_line(old_text, tree.where(OLD_STANDARD_FILE))
         if not history and old != "v1":
             raise ConfigError(f"{OLD_STANDARD_FILE} says {old}; move it to {STANDARD_FILE} as [standard] "
                               f"url = \"{STANDARD_URL}\", version = \"{old}\"")
         found.append(old)
-    return (max(found, key=rank) if found else None), (None if doc is None else doc.get("platform"))
+    level = max(found, key=rank) if found else None
+    # a pointer frozen at a named stamp (v3.1) runs at it; a date stamp and
+    # a follower run at the line, the checks of its major
+    if level is not None and isinstance((doc or {}).get("standard"), dict):
+        stamp = doc["standard"].get("stamp")
+        if isinstance(stamp, str) and STAMP_TAG.fullmatch(stamp):
+            level = stamp
+    return level, doc
+
+
+def located(tree, name, history=False):
+    """(the path, its text) of one of tehas's files: `.tehas/<name>` when it
+    is there, else `<name>` at the root; (the root path, None) when neither
+    is. At the head both at once are refused: one copy is the truth. The
+    base is history, and its `.tehas/` copy counts."""
+    dotted = f"{DOT}/{name}"
+    text = tree.read(dotted)
+    if text is not None:
+        if not history and tree.read(name) is not None:
+            raise ConfigError(f"{dotted} and {name} are both here; keep {dotted} alone")
+        return dotted, text
+    return name, tree.read(name)
+
+
+def config_name(tree, history=False):
+    """The configuration's path: `.tehas/architecture.toml` when it is there,
+    else `architecture.toml`. Only its place is decided here; run() reads it."""
+    dotted = f"{DOT}/{CONFIG_FILE}"
+    here = tree.read(dotted) is not None
+    if here and not history and tree.read(CONFIG_FILE) is not None:
+        raise ConfigError(f"{dotted} and {CONFIG_FILE} are both here; keep {dotted} alone")
+    return dotted if here else CONFIG_FILE
+
+
+def pinned_bytes(root, path):
+    """The bytes of the tracked regular file `path` as git holds it (its
+    index blob, so line-ending conversion in the work tree does not change
+    it), or ConfigError: not tracked, a symlink or under one, or changed in
+    the work tree."""
+    parts = path.split("/")
+    for i in range(1, len(parts)):
+        if os.path.islink(os.path.join(root, *parts[:i])):
+            raise ConfigError(f"{path}: under a symlink; a vendored file is the file itself")
+    entry = git("ls-files", "-s", "-z", "--", path, cwd=root).split("\0")[0].split()
+    if len(entry) < 2:
+        raise ConfigError(f"{path}: pinned in [sha256], and not tracked; commit the vendored file")
+    if entry[0] == "120000":
+        raise ConfigError(f"{path}: a symlink; a vendored file is the file itself")
+    if entry[0] not in ("100644", "100755"):
+        raise ConfigError(f"{path}: not a regular file (mode {entry[0]})")
+    if subprocess.run(["git", "diff", "--quiet", "--", path], cwd=root).returncode != 0:
+        raise ConfigError(f"{path}: changed in the work tree; a vendored file is never edited. "
+                          f"Take it from the standard's tag again")
+    return git_bytes("cat-file", "blob", entry[1], cwd=root)
+
+
+def safe_path(path):
+    """A path inside the repository, written plainly: relative, no `.` or
+    `..` part, no empty part, no backslash."""
+    return (isinstance(path, str) and path and not path.startswith("/") and "\\" not in path
+            and all(p not in ("", ".", "..") for p in path.split("/")))
+
+
+def pin_of(doc, name, found, line=None):
+    """(the profiles, {path: sha256}) the pointer pins, checked, or ((), {})
+    when it pins nothing. Both tables are v2.1's. A follower of `line`
+    names its profiles and vendors no library: the libraries are the
+    line's latest, read at each run."""
+    doc = doc or {}
+    if not PIN_TABLES & doc.keys():
+        return (), {}
+    if found is None or rank(found) < rank(PINNED_FROM):
+        raise ConfigError(f"{name}: [checks] and [sha256] are {PINNED_FROM}'s; this pointer names "
+                          f"{found or 'no standard'}. Raise it to {PINNED_FROM}, or take the tables out")
+    checks, sums = doc.get("checks", {}), doc.get("sha256", {})
+    if not isinstance(checks, dict) or not isinstance(sums, dict):
+        raise ConfigError(f"{name}: [checks] and [sha256] must be tables")
+    extra = sorted(set(checks) - {"profiles"})
+    if extra:
+        raise ConfigError(f"{name}: [checks] has keys this script does not know: {', '.join(extra)}")
+    profiles = checks.get("profiles", [])
+    if not (isinstance(profiles, list) and all(isinstance(p, str) and PROFILE.fullmatch(p) for p in profiles)):
+        raise ConfigError(f"{name}: [checks] profiles must be a list of names such as \"rust\"")
+    if len(set(profiles)) != len(profiles):
+        raise ConfigError(f"{name}: [checks] profiles names a profile twice")
+    for path, digest in sums.items():
+        if not safe_path(path):
+            raise ConfigError(f"{name}: [sha256] {path!r}: a path in the repository, relative, with no . or .. part")
+        if not (isinstance(digest, str) and SHA256.fullmatch(digest)):
+            raise ConfigError(f"{name}: [sha256] {path}: the sha256 in 64 lowercase hex digits")
+    if line is not None:
+        vendored = sorted(path for path in sums if path.startswith(f"{LIBRARY_DIR}/"))
+        if vendored:
+            raise ConfigError(f"{name}: version = \"{line}\" follows the line, whose libraries are read at each "
+                              f"run, and [sha256] pins {', '.join(vendored)}; take the vendored libraries out "
+                              f"(dot_tehas.py sync --version {line}), or freeze with stamp = \"<date tag>\"")
+        return tuple(profiles), dict(sums)
+    for p in profiles:
+        if f"{LIBRARY_DIR}/{p}.toml" not in sums:
+            raise ConfigError(f"{name}: [checks] profiles names {p}, and [sha256] has no "
+                              f"\"{LIBRARY_DIR}/{p}.toml\"; pin each library the repository uses")
+    return tuple(profiles), dict(sums)
+
+
+def verify_pin(root, sums, name):
+    """Each pinned file is tracked, the file itself, and has its sha256."""
+    for path in sorted(sums):
+        got = hashlib.sha256(pinned_bytes(root, path)).hexdigest()
+        if got != sums[path]:
+            raise ConfigError(f"{path}: sha256 {got}, and {name} [sha256] pins {sums[path]}; the vendored copy "
+                              f"is changed. Copy the file byte for byte from the standard's tag, or take a new "
+                              f"version with its hashes")
+
+
+def library(text, where, profile):
+    """A check library's checks by id, every problem at once."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{where}: {e}")
+    problems = [f"{where}: unknown key {k!r}" for k in doc if k not in LIBRARY_TOP]
+    if doc.get("version") != 1:
+        problems.append(f"{where}: version must be 1")
+    if doc.get("profile") != profile:
+        problems.append(f"{where}: profile must be {profile!r}, the name of its file")
+    entries = doc.get("check", [])
+    if not (isinstance(entries, list) and all(isinstance(c, dict) for c in entries)):
+        problems.append(f"{where}: check must be an array of tables ([[check]])")
+        entries = []
+    out = {}
+    for n, c in enumerate(entries, 1):
+        name = f"{where}: check {c.get('id', n)!s}"
+        problems += [f"{name}: unknown key {k!r} (scope and counts are the repository's)"
+                     for k in sorted(c.keys() - LIBRARY_KEYS)]
+        problems += [f"{name}: {k} is missing" for k in sorted({"id", "rule", "what"} - c.keys())]
+        if ("pattern" in c) == ("standard" in c):
+            problems.append(f"{name}: name exactly one of pattern and standard")
+        for k in ("pattern", "start", "end"):
+            if k in c:
+                try:
+                    re.compile(c[k])
+                except (re.error, TypeError) as e:
+                    problems.append(f"{name}: {k}: {e}")
+        if "binding" in c and not (isinstance(c["binding"], str) and BINDING.fullmatch(c["binding"])):
+            problems.append(f"{name}: binding is the day the check starts to fail, written YYYY-MM-DD")
+        cid = c.get("id")
+        if isinstance(cid, str):
+            if cid in out:
+                problems.append(f"{name}: the id is used twice")
+            out[cid] = dict(c)
+    if problems:
+        raise ConfigError("\n".join(problems))
+    return out
+
+
+def libraries_at_base(base, live=None):
+    """The base's library checks, read from the base's own vendored files and
+    held to the base's own pin, so a library that changes a pattern is a
+    changed scope. They are never borrowed from the head: a library the base
+    names that is missing, changed against its pin or not readable stops the
+    run, naming the file. A base whose pointer cannot be read at all lends
+    nothing: its checks are read with no library, and checks that need one
+    cannot be read either."""
+    try:
+        _, doc = pointer_doc(base, history=True)
+    except Unreadable:
+        return {}
+    name = base.where(located(base, STANDARD_FILE, history=True)[0])
+    doc = doc or {}
+    line = follows(doc)
+    sums_here = doc.get("sha256", {}) if isinstance(doc.get("sha256", {}), dict) else {}
+    if line is not None and not any(path.startswith(f"{LIBRARY_DIR}/") for path in sums_here):
+        # a base that followed the line is read with the line's latest
+        # libraries, the same the head reads: what moved is the stamp's
+        checks = doc.get("checks", {})
+        profiles = checks.get("profiles", []) if isinstance(checks, dict) else None
+        if not (isinstance(profiles, list) and all(isinstance(p, str) and PROFILE.fullmatch(p) for p in profiles)):
+            raise ConfigError(f"{name}: [checks] profiles is not a list of names; the base's checks cannot be read")
+        held = live.get(line) if live is not None else None
+        return libraries(held or Line(line), profiles)
+    checks, sums = doc.get("checks", {}), doc.get("sha256", {})
+    profiles = checks.get("profiles", []) if isinstance(checks, dict) else None
+    if not (isinstance(profiles, list) and all(isinstance(p, str) and PROFILE.fullmatch(p) for p in profiles)):
+        raise ConfigError(f"{name}: [checks] profiles is not a list of names; the base's checks cannot be read")
+    sums = sums if isinstance(sums, dict) else {}
+    for p in profiles:
+        path = f"{LIBRARY_DIR}/{p}.toml"
+        if base.read(path) is None:
+            raise ConfigError(f"{base.where(path)}: the base names the library {p}, and it is not there; "
+                              f"the base's checks cannot be read")
+        got = hashlib.sha256(git_bytes("show", f"{base.ref}:./{path}", cwd=base.root)).hexdigest()
+        if got != sums.get(path):
+            raise ConfigError(f"{base.where(path)}: sha256 {got}, and the base's pin says {sums.get(path)}; "
+                              f"the base's checks cannot be read with a library its pin does not hold")
+    return libraries(base, profiles)
+
+
+def libraries(tree, profiles):
+    """{id: (definition, library path)} of the profiles' vendored libraries
+    in `tree`. An id two libraries define is refused."""
+    defs = {}
+    for p in profiles:
+        path = f"{LIBRARY_DIR}/{p}.toml"
+        text = tree.read(path)
+        if text is None:
+            raise ConfigError(f"{tree.where(path)}: [checks] profiles names {p}, and its library is not here")
+        for cid, c in library(text, tree.where(path), p).items():
+            if cid in defs:
+                raise ConfigError(f"{tree.where(path)}: check {cid} is defined by {defs[cid][1]} too; "
+                                  f"an id belongs to one library")
+            defs[cid] = (c, path)
+    return defs
+
+
+def follows(doc):
+    """The line a pointer follows, or None: `version = "vN"` of a line
+    from LIVING_FROM with no `stamp`. Each run resolves that line's latest
+    stamp. `v2` with no stamp is the frozen v2 of history, not a follower."""
+    table = (doc or {}).get("standard")
+    if not isinstance(table, dict) or table.get("stamp") is not None:
+        return None
+    version = table.get("version")
+    if isinstance(version, str) and VERSION.fullmatch(version) and "." not in version \
+            and int(version[1:]) >= LIVING_FROM:
+        return version
+    return None
+
+
+def cache_dir(source):
+    """The cache that keeps a follower's last resolution: one bare
+    repository per source, under $XDG_CACHE_HOME (or ~/.cache)."""
+    home = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    key = hashlib.sha256(source.encode()).hexdigest()[:16]
+    return os.path.join(home, "tehas-standard", key)
+
+
+def quiet_git(*args, cwd):
+    """(returncode, stdout) of git, with no prompt for credentials."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=env)
+    return r.returncode, r.stdout.decode("utf-8", "replace")
+
+
+class Line:
+    """A line's latest stamp, read from the standard: the head tag `vN`, the
+    date tag it names, and the tree of its commit. `read` maps a vendored
+    library's path (`.tehas/checks/rust.toml`) to the line's own
+    (`v3/checks/rust.toml`) in that tree."""
+
+    def __init__(self, line, source=None):
+        self.line = line
+        self.source = source or os.environ.get(FROM_ENV) or STANDARD_URL
+        self.repo = cache_dir(self.source)
+        self.notes = []
+        self.ref = f"refs/tehas/{line}"
+        if not os.path.isdir(self.repo):
+            os.makedirs(self.repo, exist_ok=True)
+            quiet_git("init", "--quiet", "--bare", cwd=self.repo)
+        code, _ = quiet_git("fetch", "--quiet", "--depth=1", "--no-tags", self.source,
+                            f"+refs/tags/{line}:{self.ref}", cwd=self.repo)
+        if code != 0:
+            if quiet_git("rev-parse", "--verify", "--quiet", f"{self.ref}^{{commit}}", cwd=self.repo)[0] != 0:
+                raise ConfigError(f"{line}: cannot read the line's head from {self.source}, and nothing is cached "
+                                  f"at {self.repo}; a follower needs the network once, or freeze the repository "
+                                  f"with stamp = \"<date tag>\" and vendored libraries (dot_tehas.py sync)")
+            self.notes.append(f"Warning: {self.source} could not be reached; the checks ran at the last "
+                              f"resolution of {line}, cached at {self.repo}.")
+        if quiet_git("cat-file", "-t", self.ref, cwd=self.repo)[1].strip() != "tag":
+            raise ConfigError(f"{line}: the head is not an annotated tag in {self.source}")
+        self.commit = quiet_git("rev-parse", f"{self.ref}^{{commit}}", cwd=self.repo)[1].strip()
+        subject = quiet_git("for-each-ref", "--format=%(contents:subject)", self.ref, cwd=self.repo)[1].strip()
+        m = re.fullmatch(rf"tehas-standard {re.escape(line)} head at (\S+)", subject)
+        if not m:
+            raise ConfigError(f"{line}: the head's subject reads {subject!r}, not "
+                              f"\"tehas-standard {line} head at <stamp>\"")
+        self.stamp = m.group(1)
+
+    def show(self, path):
+        code, out = quiet_git("show", f"{self.commit}:{path}", cwd=self.repo)
+        return out if code == 0 else None
+
+    def read(self, path):
+        if path.startswith(f"{LIBRARY_DIR}/"):
+            path = f"{self.line}/checks/{path[len(LIBRARY_DIR) + 1:]}"
+        return self.show(path)
+
+    def where(self, path):
+        if path.startswith(f"{LIBRARY_DIR}/"):
+            path = f"{self.line}/checks/{path[len(LIBRARY_DIR) + 1:]}"
+        return f"tehas-standard {self.stamp}:{path}"
+
+
+def script_behind(root, sums, line):
+    """A note when a vendored copy of this script differs from the one at
+    the line's latest stamp: the libraries follow the line at each run,
+    the script by `dot_tehas.py sync`."""
+    try:
+        theirs = git_bytes("show", f"{line.commit}:tools/architecture.py", cwd=line.repo)
+    except ConfigError:
+        theirs = None
+    notes = []
+    for path in sorted(sums):
+        if path.endswith("/architecture.py") and theirs is not None:
+            if hashlib.sha256(theirs).hexdigest() != sums[path]:
+                notes.append(f"Note: {path} is not the script of {line.line}'s latest stamp ({line.stamp}); "
+                             f"take it with dot_tehas.py sync --version {line.line}.")
+    return notes
 
 
 def parse_toml(text, name):
@@ -1036,7 +1746,34 @@ def verify_base(root, base):
         raise ConfigError(f"--base {base}: not a commit in {root}; fetch it, or pass a ref that exists")
 
 
-def no_downgrade(base, found, platform):
+def stamp_of(doc):
+    """The pointer's `[standard] stamp`, or None."""
+    table = (doc or {}).get("standard")
+    return table.get("stamp") if isinstance(table, dict) else None
+
+
+def line_ok(was, found, base_doc, head_doc):
+    """Whether a head at the same line as its base is no downgrade: a
+    follower of the line never is, and a date stamp is not when the base
+    froze at no later date."""
+    if found is None or was is None or major(found) != major(was) or not living(found):
+        return False
+    if follows(head_doc) is not None:
+        return True
+    head_stamp, base_stamp = date_rank(stamp_of(head_doc)), date_rank(stamp_of(base_doc))
+    if head_stamp is not None:
+        # from a named stamp or from following, onto a date stamp of the line
+        return base_stamp is None or head_stamp >= base_stamp
+    return False
+
+
+def date_rank(stamp):
+    """A date stamp's place in the order (2026-12-05 < 2026-12-05.2), or None."""
+    m = DATE_STAMP.fullmatch(stamp) if isinstance(stamp, str) else None
+    return (m.group(1), int(m.group(2) or 1)) if m else None
+
+
+def no_downgrade(base, found, platform, head_doc=None):
     """Adopted standards only go up: refuse a head that names a lower standard
     than its base, or none where the base names one. The same for
     `[platform]`: a toolchain the base names may not disappear. `base` is a
@@ -1044,38 +1781,70 @@ def no_downgrade(base, found, platform):
     come back.
 
     A base whose pointer is there but Unreadable would refuse every pull
-    request, the one that repairs it too. Then the head must name ENFORCED,
-    the highest standard this script knows, so it cannot be lower than
-    whatever the base meant. The base's [platform] is still compared when
+    request, the one that repairs it too. Then the head must name at least
+    the highest version the base's pointer files spell out anywhere in
+    their text (a comment too), and at least ENFORCED: what the base meant
+    is not known, so the head may not be lower than anything it could have
+    meant that this script knows. The base's [platform] is still compared when
     its file is TOML (only its [standard] is bad); it is not compared only
     when the file cannot be parsed at all."""
     try:
         was, before = pointer(base, history=True)
     except Unreadable as e:
-        if found != ENFORCED:
-            raise ConfigError(f"{e}; with the base's standard unreadable, this head must name {ENFORCED}, "
-                              f"the highest standard this script knows")
+        floor = spelled_out(base)
+        if found is None or rank(found) < rank(floor):
+            raise ConfigError(f"{e}; with the base's standard unreadable, this head must name {floor} or later, "
+                              f"the highest version the base's pointer spells out")
         parsed, before = base_platform(base)
         platform_kept(base, before, platform)
         compared = ("its [platform] is compared" if parsed
                     else "the base's [platform] is not compared, since its file cannot be parsed")
-        return [f"The base's standard cannot be read ({e}). This head names {ENFORCED}, the highest this "
-                f"script knows, so it is no downgrade; {compared}."]
-    if was is not None and (found is None or rank(found) < rank(was)):
+        return [f"The base's standard cannot be read ({e}). This head names {found}, at or above {floor}, "
+                f"the highest version the base's pointer spells out, so it is no downgrade; {compared}."]
+    base_doc = pointer_doc(base, history=True)[1]
+    earlier = (was is not None and found is not None and major(found) == major(was)
+               and date_rank(stamp_of(head_doc)) is not None and date_rank(stamp_of(base_doc)) is not None
+               and date_rank(stamp_of(head_doc)) < date_rank(stamp_of(base_doc)))
+    if earlier or (was is not None and (found is None or rank(found) < rank(was))
+                   and not line_ok(was, found, base_doc, head_doc)):
         raise ConfigError(f"the standard goes down from {was} at {base.ref} to {found or 'none'}; "
                           f"an adopted standard only goes up")
     platform_kept(base, before, platform)
     return []
 
 
+SPELLED = re.compile(r"(?<![\w.])v[1-9][0-9]*(?:\.[1-9][0-9]*)?(?!\w|\.[0-9])")
+
+
+def spelled_out(base):
+    """The highest version this script knows that the base's pointer files
+    spell out in their text, read as bytes, and ENFORCED at least."""
+    best = ENFORCED
+    for name in (f"{DOT}/{STANDARD_FILE}", STANDARD_FILE, OLD_STANDARD_FILE):
+        try:
+            text = base.read(name)
+        except Unreadable:
+            text = git_bytes("show", f"{base.ref}:./{name}", cwd=base.root).decode("utf-8", "replace")
+        except ConfigError:
+            continue
+        for v in SPELLED.findall(text or ""):
+            try:
+                v = checked_version(v, name)
+            except ConfigError:
+                continue
+            if rank(v) > rank(best):
+                best = v
+    return best
+
+
 def base_platform(base):
     """(whether the base's tehas.toml parsed as TOML, its [platform]), for a
     base whose [standard] is bad."""
     try:
-        text = base.read(STANDARD_FILE)
+        name, text = located(base, STANDARD_FILE, history=True)
         if text is None:
             return False, None
-        return True, parse_toml(text, base.where(STANDARD_FILE)).get("platform")
+        return True, parse_toml(text, base.where(name)).get("platform")
     except ConfigError:
         return False, None
 
@@ -1096,11 +1865,23 @@ def platform_kept(base, before, platform):
                               f"a declared toolchain only moves forward")
 
 
+def living(version):
+    """Whether a version belongs to a living line: a major from LIVING_FROM,
+    or one of LIVING_SINCE."""
+    return int(major(version)[1:]) >= LIVING_FROM or major(version) in LIVING_SINCE
+
+
 def rank(version):
+    """A version's place in the order: v2 < v2.1 < v2.10 < v3."""
     return tuple(int(n) for n in version[1:].split("."))
 
 
-def standard_in_doc(doc, name):
+def major(version):
+    """`v3` for `v3` and `v3.1`."""
+    return version.split(".")[0]
+
+
+def standard_in_doc(doc, name, history=False):
     table = doc.get("standard")
     if table is None:
         # Fail closed: a file that exists names its standard. A near miss
@@ -1122,6 +1903,29 @@ def standard_in_doc(doc, name):
     if url != STANDARD_URL:
         raise Unreadable(f"{name}: [standard] url is {url!r}; this script checks {STANDARD_URL} only, "
                          f"and another standard brings its own script")
+    stamp = table.get("stamp")
+    if stamp is not None:
+        # the optional key that freezes a line pointer at one stamp: a date
+        # tag of the line, or one of its first named stamps (v3.0, v3.1).
+        # With no stamp, `vN` follows the line: each run resolves the latest
+        if "." in version:
+            raise Unreadable(f"{name}: stamp freezes a line pointer; version {version} is a stamp itself")
+        if not living(version):
+            raise Unreadable(f"{name}: {version} is a frozen line, it has no stamps to freeze at")
+        m = STAMP_TAG.fullmatch(stamp) if isinstance(stamp, str) else None
+        dated = isinstance(stamp, str) and DATE_STAMP.fullmatch(stamp)
+        if dated:
+            try:
+                datetime.date.fromisoformat(dated.group(1))
+            except ValueError:
+                dated = None
+        if not dated and (not m or f"v{m.group(1)}" != version):
+            raise Unreadable(f"{name}: stamp {stamp!r} is not a stamp of {version}; write the date tag of the "
+                             f"stamp to freeze at, such as \"2026-12-05\", or leave stamp out to follow the line")
+        first = LIVING_SINCE.get(version, f"{version}.0")
+        if m and rank(stamp) < rank(first):
+            raise Unreadable(f"{name}: stamp {stamp} is below {version}'s first stamp {first}; "
+                             f"what came before it is frozen history")
     return version
 
 
@@ -1135,18 +1939,29 @@ def standard_in_line(text, name):
 
 
 def known():
-    return ", ".join(sorted(STANDARDS))
+    def spelled(v):
+        if v not in MINORED:
+            return v
+        if int(v[1:]) >= LIVING_FROM:
+            return f"{v} with its stamp, {v}.0, {v}.1, ..."
+        return f"{v}, {v}.1, {v}.2, ..."
+    return ", ".join(spelled(v) for v in STANDARDS)
 
 
 def checked_version(value, name):
+    """A version this script knows: a major of STANDARDS, or a minor `vN.M`
+    (M from 1, no leading zero) of a major in MINORED. A later major is
+    refused by name; anything else is no standard."""
     if not isinstance(value, str):
         raise Unreadable(f"{name}: the version must be a string such as \"v2\"")
-    if re.fullmatch(r"v[1-9][0-9]*(\.[0-9]+)?", value) and value not in STANDARDS:
+    m = VERSION.fullmatch(value)
+    if m and int(m.group(1)) > rank(SCRIPT)[0]:
         # Not Unreadable: a base at a later standard is no repair to make,
         # it asks for that standard's script.
-        raise ConfigError(f"{name}: standard {value} is newer than this script, "
-                          f"which knows {known()}; take the architecture.py that defines {value}")
-    if value not in STANDARDS:
+        raise ConfigError(f"{name}: standard {value} is newer than this script; this script is tehas-standard "
+                          f"{SCRIPT}, take the script of {value} for {value}")
+    if not m or (m.group(2) and major(value) not in MINORED) or \
+            (m.group(2) == "0" and int(m.group(1)) < LIVING_FROM):
         raise Unreadable(f"{name}: {value!r} is not a standard; write one of {known()}")
     return value
 
@@ -1182,22 +1997,56 @@ def skipped(found, summary, notes=()):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--config", default="architecture.toml")
+    ap.add_argument("--config", help=f"the checks (default {DOT}/{CONFIG_FILE}, else {CONFIG_FILE})")
     ap.add_argument("--base", help="the pull request's base, as a git ref")
     ap.add_argument("--summary", default=os.environ.get("GITHUB_STEP_SUMMARY"), help="a file to append the summary to")
     ap.add_argument("--root", default=".")
     ap.add_argument("--force", action="store_true", help=f"run the checks below standard {ENFORCED}")
+    ap.add_argument("--from", dest="source", help=f"where a follower reads the standard (default ${FROM_ENV}, "
+                                                  f"else {STANDARD_URL})")
     a = ap.parse_args(argv)
     try:
-        found, platform = pointer(WorkTree(a.root))
+        head = WorkTree(a.root)
+        found, doc = pointer_doc(head)
+        platform = None if doc is None else doc.get("platform")
         check_platform(platform)
-        notes = []
+        named = stamp = None
+        if found is not None and isinstance((doc or {}).get("standard"), dict):
+            named = doc["standard"].get("version")
+            stamp = doc["standard"].get("stamp")
+        line = follows(doc) if found is not None else None
+        live = {}
+        if stamp:
+            print(f"architecture: {named} frozen at {stamp}")
+        name = located(head, STANDARD_FILE)[0]
+        profiles, sums = pin_of(doc, name, found, line)
+        verify_pin(a.root, sums, name)
+        if line is not None:
+            live[line] = Line(line, a.source)
+            print(f"architecture: {line} resolved to {live[line].stamp} ({live[line].commit[:12]})")
+        config_names = (CONFIG_FILE, f"{DOT}/{CONFIG_FILE}")
+        by_name = a.config is None or a.config in config_names
+        config = config_name(head) if by_name else a.config
+        if a.config is not None and by_name and a.config != config:
+            raise ConfigError(f"--config {a.config}: this repository's checks are {config}")
+        notes, base_config, base_defs = [], None, None
+        if line is not None:
+            notes += live[line].notes + script_behind(a.root, sums, live[line])
         if a.base:
             verify_base(a.root, a.base)
-            notes = no_downgrade(Commit(a.root, a.base), found, platform)
-        if found != ENFORCED and not a.force:
+            base = Commit(a.root, a.base)
+            notes += no_downgrade(base, found, platform, doc)
+            # a known name is found in the base the same way, so the pull
+            # request that moves the file is still compared with its base
+            base_config = config_name(base, history=True) if by_name else a.config
+            base_defs = libraries_at_base(base, live)
+        enforced = found is not None and rank(found) >= rank(ENFORCED)
+        if not enforced and not a.force:
             return skipped(found, a.summary, notes)
-        return run(a.root, a.config, a.base, a.summary, notes)
+        defs = libraries(live[line] if line is not None else head, profiles)
+        # --force below v2 runs v2's checks, and only those
+        return run(a.root, config, a.base, a.summary, notes, found if enforced else ENFORCED, platform,
+                   defs, base_config, base_defs, profiles, name, named=named)
     except (ConfigError, OSError) as e:
         print(f"architecture: {e}", file=sys.stderr)
         return 2

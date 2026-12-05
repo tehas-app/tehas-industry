@@ -2,7 +2,7 @@
 //!
 //! A caller that runs git asks this to write the words: the program, then
 //! the arguments. Callers that do not use it yet are named in the
-//! `git-argv` check's `why` in architecture.toml: those that hand the
+//! `git-argv` check's `why` in .tehas/architecture.toml: those that hand the
 //! program to a `Runner` helper on its own, the four crates with no path
 //! to provision, and xtask.
 
