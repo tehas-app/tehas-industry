@@ -184,9 +184,10 @@ impl Folder {
         .map_err(|e| format!("{shown}: {e}"))
     }
 
-    /// `bytes` written at `name`, which must not be there yet: a name put
-    /// there between the look and the open is passed over as a taken
-    /// staging name is, link included.
+    /// `bytes` written at `name`, which must not be there when it is
+    /// looked at: the bytes are staged beside the name and renamed over
+    /// it, so a name put there after the look is replaced by that rename,
+    /// link included, and never opened nor followed.
     pub(crate) fn write_new(&self, name: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
         let shown = self.below(name);
         if self.look(name)?.is_some() {
