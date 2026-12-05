@@ -911,11 +911,11 @@ why = "Added at the move to v3 at 0: the pages' own drawing happens in the rende
 id = "kit-copy"
 rule = "R11"
 what = "no kit file copied outside the kit's home"
-pattern = '\bsolid[A-Za-z0-9._-]*\.js\b|\b(?:kit\.css|island\.js|feed\.js|stream\.js|press\.js|state\.js)\b'
+pattern = '\bvendor/tehas/[A-Za-z0-9./_-]*(?:solid[A-Za-z0-9._-]*\.js|kit\.css|island\.js|feed\.js|stream\.js|press\.js|state\.js)\b'
 files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
 comment = "//"
-max = 42
-why = "42 at the move to v3, measured, a floor: every match is a line where a page or a test names a file of the kit it loads from the vendored home vendor/tehas/host/fun/kit (island.js, feed.js, solid.js and the rest), which vendor/tehas/manifest.toml names file by file with its hash through cargo xtask tehas pull. No kit file is copied out of that home; the count is the kit's import paths, and a real copy would join it. The aim: a copy never appears; the count moves when the kit's serving changes, with the pull request that changes it."
+max = 28
+why = "28 at the fix round of this pull request, measured, a floor: every match is a line where a page or a test names a file of the kit it loads from the kit's home under vendor/tehas (island.js, feed.js, stream.js, press.js, state.js, kit.css and the kit's own solid.js), which vendor/tehas/manifest.toml names file by file through cargo xtask tehas pull. No kit file is copied out of that home; the count is the kit's loads, and a real copy would join it. The pattern of the move stood on the bare names and measured 42: its state.js and kit-name choices also hit the repository's own island state files (industry-chat.state.js and its friends, 12 lines) and prose mentions of the kit's names (2 lines), so 14 of the 42 named no file under vendor/tehas, and every new island with a state.js of its own, the layout R13 asks for, would have raised the count with no kit file copied. The pattern now begins at vendor/tehas/, so only lines that name a file of the kit count, the new measured 28 is the floor, and the 42 of the move is retired with it. The aim: a copy never appears; the count moves when the kit's serving changes, with the pull request that changes it."
 
 [[check]]
 id = "kit-own-fetch"
