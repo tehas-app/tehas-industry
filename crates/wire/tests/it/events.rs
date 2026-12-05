@@ -221,9 +221,10 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
 #[test]
 fn the_event_names_check_holds_every_name_tehas_lists() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let rules: toml::Table =
-        toml::from_str(&std::fs::read_to_string(format!("{root}/.tehas/architecture.toml")).unwrap())
-            .unwrap();
+    let rules: toml::Table = toml::from_str(
+        &std::fs::read_to_string(format!("{root}/.tehas/architecture.toml")).unwrap(),
+    )
+    .unwrap();
     let check = rules["check"]
         .as_array()
         .unwrap()
