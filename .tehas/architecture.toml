@@ -952,12 +952,11 @@ why = "38 at the move to v3, measured, a floor: every match is a path into vendo
 id = "ts-strict"
 rule = "R12"
 what = "no opting out of TypeScript's strict mode"
-pattern = "\\b(?:strict|strictNullChecks|noImplicitAny)[\"']?\\s*:\\s*false|@ts-nocheck"
+pattern = "\\b(?:strict|strictNullChecks|noImplicitAny)[\"']?\\s*:\\s*false|@ts-nocheck|\"--strict\""
 files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs", "crates/xtask/src/types.rs"]
-allowed = ["crates/xtask/src/types.rs"]
 comment = "//"
-max = 0
-why = "0 at the move to v3: no web file opts out of strict mode by itself. The single opt-out is the checker itself: crates/xtask/src/types.rs runs tsc with strict off, the way AGENTS.md says (the scripts predate the check; tsc 7 checks them with JSDoc, not strict yet), so it is allowed there and nowhere else. The front-end clean-up (tehas-industry#2374) types the scripts and turns strict on in that one place; the check then bites in earnest. The aim: 0, with no second opt-out."
+max = 1
+why = "1 at the fix round of this pull request, measured, a floor: the one opt-out is the checker itself: crates/xtask/src/types.rs runs tsc with strict off, the way AGENTS.md says (the scripts predate the check; tsc 7 checks them with JSDoc, not strict yet). It turns strict off as two items of its options array, the string \"--strict\" and, on the next line, the string \"false\". The single-line strict: false pattern of the move could not see that, so the allowed entry described a guard that did not exist: ticket #2375 expected a count above 0, and v3 R12 makes this count the ratchet. The pattern now matches the --strict item too, the file is no longer an allowed file, and the opt-out holds the floor at its measured 1: a second opt-out, in that file or in a web file, takes the count above the floor and stops the gate. The rise from 0 to the measured count is the ruling of the move's counted read, this pull request. The front-end clean-up (tehas-industry#2374) types the scripts and turns strict on in that one place; the check then bites in earnest. The aim: 0, with no second opt-out."
 
 [[check]]
 id = "ts-escape"
