@@ -354,6 +354,7 @@
 //! builds its own GitHub API paths from it.
 
 pub mod bridge;
+mod checkout;
 mod edit;
 pub mod envfile;
 mod rewrite;

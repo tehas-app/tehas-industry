@@ -102,7 +102,7 @@ or the wrong one.
 
 | Piece of knowledge | Owner | Also known in (counts) |
 | --- | --- | --- |
-| industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5), settings/src/rewrite.rs rewrites a 1.0.x tree to the 2.0 form for `industry upgrade`, `industry settings check` and `cargo xtask config-check`, and says what an instance is (`is_instance`) (I12, pull request 1) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
+| industry.toml and factory.toml layout | settings/src/lib.rs reads them, settings/src/edit.rs writes them (since I5) through settings/src/checkout.rs, which holds each file open the way the copy holds the tree and refuses a link or a file of another hand (#2357), settings/src/rewrite.rs rewrites a 1.0.x tree to the 2.0 form for `industry upgrade`, `industry settings check` and `cargo xtask config-check`, and says what an instance is (`is_instance`) (I12, pull request 1) | `settings-files` 0 (12 before I5: industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs, fleet/src/push.rs); xtask surface walks the structs |
 | A factory directory's files | settings `FACTORY_FILES`, `instance_files`, `workshop_files` (since I5) | 11 joins of `instance.env` and 3 of `millwright.env` outside settings |
 | instance.env keys | none in settings (no constant); settings/src/lib.rs is the check's `allowed` | `instance-env-keys` 23: factory-api/src/tests/settings_rules.rs 16 (tehas's rules sample), workshop/src/config.rs 3, provision/src/create.rs (industry's before I7 step 12), industry-host/src/github_setup.rs, industry wizard.rs, remanufacture factory.rs (industry/src/remanufacture.rs before I7 step 10); inside settings 14 literals |
 | The secrets file grammar | settings/src/envfile.rs | a second reader `env_value` (lib.rs:5884, used 10 times outside), millwright.rs:37-43 (a third parser); D2, #2029 |
@@ -237,7 +237,7 @@ or the wrong one.
 | remanufacture `read::Product` (no trait) | reading a clone | git | real git | the supplier's |
 | fleet `run::Runner` | ssh on the laptop, and the programs a rollout's steps name | main.rs's `System` | testing::fake_host | the supplier's |
 | `testing::fake_host::Host` | a fake command host | itself | it is the fake | the supplier's: prefix-matched argv |
-| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 29 sites: lib.rs 17, edit.rs 12 (the atomic write, 1 more, is the files crate's since I4 slice 3D, re-exported as `settings::write_atomic`). The writer in edit.rs does not go through `write_atomic` yet, a follow-up | real temp dirs | ours |
+| settings (no trait) | the settings repository: settings reads and writes `industry.toml` and `factory.toml` alone (I5) | std::fs inline, 25 sites: lib.rs 14, edit.rs 9, checkout.rs 6. The edit's reads and writes go through the folders checkout.rs holds open, and the files crate's atomic write: `write_atomic_owned` keeps a root-written file the checkout user's (#2357); the copy's tree walk is rewrite.rs's | real temp dirs | ours |
 
 Not reached through any port: the gh credential (three crates) and the
 service config.json files (written untyped, read typed). Millwright
