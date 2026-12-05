@@ -964,12 +964,11 @@ why = "1 at the fix round of this pull request, measured, a floor: the opt-out i
 [[check]]
 id = "ts-escape"
 rule = "R12"
-what = "no TypeScript escape: @ts-ignore, @ts-nocheck, any or {*}"
-pattern = '@ts-(?:ignore|nocheck)|\bany\b|\{\*\}'
+what = "no TypeScript escape: @ts-ignore, @ts-nocheck, @ts-expect-error, any or {*}"
+pattern = '@ts-(?:ignore|nocheck|expect-error)|\A(?!\s*//).*(?:\bany\b|\{\*\})'
 files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
-comment = "//"
 max = 83
-why = "83 at the move to v3, measured, a floor. Most are the word any in plain language and JSDoc of the pages' own scripts: ticket.parts.test.js holds 78 (its sample HTML says 'any phone' and its mocks carry {any} in JSDoc), and the rest are JSDoc any (kit.js, industry-wizard.model.js) and prose or sample words (milestones.js, ticket.test.html). No file holds an @ts-ignore or @ts-nocheck. The front-end clean-up (tehas-industry#2374) types the scripts, gives the samples their own data file and lowers this. The aim: 0 in new code, and the old ratchets down."
+why = "83 at the fifth fix round of this pull request, measured, a floor: the count the fixed pattern measures, set with no headroom above it. All 83 are the word any in plain language and JSDoc of the pages' own scripts: ticket.parts.test.js holds 78 (its sample HTML says 'any phone' and its mocks carry {any} in JSDoc), industry-wizard.model.js 2, kit.js 1, ticket.test.html 1 and milestones.js 1; none is an @ts directive and none is {*}. The check holds no comment key on purpose, the reason sh-escape names: with comment set to // the script drops every line that begins with // before matching, so a // @ts-ignore or // @ts-nocheck on its own line counted 0 and @ts-expect-error was not in the pattern at all: the check could not see the escape it exists to catch (the counted read of round 3). Without the key the pattern itself keeps both sides of the seam: @ts-ignore, @ts-nocheck and @ts-expect-error count on every line, comment lines among them, and the word any or {*} counts only on a line that does not begin with //, so the eight prose any that sit in // comment lines (chat.test.html 2, industry-ticket.render.js, landing.js, milestones.js 2, ticket.test.html, landing_models.test.mjs) stay out of the count, as they did under the key. No file holds an @ts directive today (grep finds none). The front-end clean-up (tehas-industry#2374) types the scripts, gives the samples their own data file and lowers this. The aim: 0 in new code, and the old ratchets down."
 
 [[check]]
 id = "rs-escape"
