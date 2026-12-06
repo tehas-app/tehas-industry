@@ -9,7 +9,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-pub use queue::paths::{meets, path, paths, shared};
+pub use queue::{meets, paths, shared};
 use tehas_ports::{
     Act, BlueprintNo, BoardAsk, Bound, ChangeAsk, ChangeFilter, Depth, Filter, Mark, Ref, Site,
     State,

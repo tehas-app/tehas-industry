@@ -45,13 +45,13 @@ fn the_last_copy_of_a_refused_factory_is_kept() {
 
     let mut current = settings::load_each(&repo).unwrap();
     assert!(!current.factories.contains_key("acme-api"));
-    industry_loop::refused::keep_last(&mut current, Some(&last)).unwrap();
+    industry_loop::keep_last(&mut current, Some(&last)).unwrap();
     assert_eq!(current.factories["acme-api"], last.factories["acme-api"]);
     assert!(current.refused.contains_key("acme-api"), "still refused");
 
     let mut first = settings::load_each(&repo).unwrap();
     assert_eq!(
-        industry_loop::refused::keep_last(&mut first, None),
+        industry_loop::keep_last(&mut first, None),
         Err(vec!["acme-api".to_owned()]),
         "no copy, so what it runs cannot be counted"
     );
@@ -64,7 +64,7 @@ fn the_lines_say_each_refused_factory_and_its_problems() {
         vec!["factories/acme-api/sandbox.txt: not a file a factory has".to_owned()],
     )]);
     assert_eq!(
-        industry_loop::refused::lines(&refused),
+        industry_loop::lines(&refused),
         [
             "factories/acme-api is refused for its own files; the others go on:",
             "  factories/acme-api/sandbox.txt: not a file a factory has",

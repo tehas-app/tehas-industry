@@ -1238,8 +1238,9 @@ pub(crate) fn setup(site: Arc<GitHub>) -> Setup {
 }
 
 /// The setup of a program whose tickets come from another site: GitHub is
-/// the code host, built to serve that realm alone, and `links` says which
-/// changes each ticket has.
+/// the code host, built to serve that realm alone, and holds the
+/// blueprints of the issues realm too, named as its site; `links` says
+/// which changes each ticket has.
 pub(crate) fn split(
     code_host: Arc<GitHub>,
     tickets: Arc<dyn Site>,
@@ -1251,8 +1252,10 @@ pub(crate) fn split(
     if !tickets.realms().contains(&Realm::Tickets) {
         return Err("the tickets site of a split setup serves the tickets realm".to_owned());
     }
+    let code_host: Arc<dyn Site> = code_host;
     Ok(Setup::Split(Split {
-        code_host,
+        code_host: Arc::clone(&code_host),
+        issues: code_host,
         tickets,
         links,
     }))

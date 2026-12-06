@@ -14,8 +14,8 @@ use super::prompt::Prompt;
 use super::release;
 use super::settings_phase::{self, Needs};
 use provision::create::{Runner, Step, run_steps};
+use provision::layout::Answers;
 use provision::layout::Layout;
-use provision::layout::answers::{self, Answers};
 use service_containers::names;
 
 /// The loop's unit, which reads the App's key and ID from the shared layer.
@@ -41,7 +41,7 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
     if let Some(a) = preseed {
         return Ok(a);
     }
-    if let Some(a) = answers::load(l).map_err(Stop::Settings)? {
+    if let Some(a) = provision::layout::load(l).map_err(Stop::Settings)? {
         return Ok(a);
     }
     let url = p
@@ -62,7 +62,7 @@ fn answers<P: Prompt>(l: &Layout, preseed: Option<Answers>, p: &mut P) -> Result
             format!("settings_dir = {}\n", toml_string(dir.trim()))
         }
     );
-    answers::parse(&text).map_err(Stop::Settings)
+    provision::layout::parse(&text).map_err(Stop::Settings)
 }
 
 fn strs(a: &[&str]) -> Vec<String> {
@@ -87,12 +87,12 @@ fn millwright_factories(s: &Settings) -> Option<Vec<String>> {
 /// a release whose program list cannot be read, the list the removal of a
 /// left-behind program is decided from. True when a unit changed.
 pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> Result<bool, Stop> {
-    let a = answers::load(l)
+    let a = provision::layout::load(l)
         .map_err(Stop::Settings)?
         .ok_or_else(|| Stop::Settings("no answers yet: run sudo industry init".to_owned()))?;
     let dir = settings_phase::settings_dir(l, &a);
-    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
-    let millwright = millwright_factories(&s);
+    let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
+    let millwright = millwright_factories(&loaded.settings);
     let listed = release::host_programs().map_err(Stop::Failed)?;
     let changed = machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?;
     part_link(l, say);
@@ -177,8 +177,8 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Err(Stop::Settings(report.problems.join("\n")));
     }
     let a = answers(l, preseed, p)?;
-    if answers::load(l).map_err(Stop::Settings)?.as_ref() != Some(&a) {
-        answers::save(l, &a).map_err(Stop::Failed)?;
+    if provision::layout::load(l).map_err(Stop::Settings)?.as_ref() != Some(&a) {
+        provision::layout::save(l, &a).map_err(Stop::Failed)?;
     }
     let dir = settings_phase::settings_dir(l, &a);
     let mut changed = machine::write_fix_files(l, &report.fixes).map_err(Stop::Failed)?;
@@ -191,8 +191,9 @@ pub fn run<R: HostRunner, P: Prompt>(
     if needs.deploy_key.is_some() {
         return Ok(Outcome::Waiting(needs));
     }
-    let s = settings_phase::load(&dir).map_err(Stop::Settings)?;
-    let millwright = millwright_factories(&s);
+    let loaded = settings_phase::load(l, &dir).map_err(Stop::Settings)?;
+    let s = &loaded.settings;
+    let millwright = millwright_factories(s);
     if millwright.is_some()
         && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
     {
@@ -213,8 +214,8 @@ pub fn run<R: HostRunner, P: Prompt>(
         return Ok(Outcome::Waiting(needs));
     }
     if let Some(domain) = &a.names {
-        let bridge = settings::bridge::bridge(&s).map_err(Stop::Settings)?;
-        let sites = settings::view::names::Sites::of(&s, bridge.0);
+        let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
+        let sites = settings::view::Sites::of(s, bridge.0);
         names::apply(r, l, domain, bridge, &sites, say).map_err(Stop::Failed)?;
     } else if !s.developers.is_empty() {
         say(
@@ -229,7 +230,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     // The units that read the shared layer, the loop among them.
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
-    for u in check::running(&s) {
+    for u in check::running(s) {
         let on = provision::systemd_argv("enable", &["--now"], u);
         start.push(
             Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
@@ -267,7 +268,7 @@ pub fn run<R: HostRunner, P: Prompt>(
                 .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
         }
     }
-    check::run(r, l, &s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
+    check::run(r, l, s, say).map_err(|lines| Stop::Failed(lines.join("\n")))?;
 
     for name in s.factories.keys() {
         if check::found(r, name) == Ok(check::Found::Missing) {

@@ -13,32 +13,68 @@
 //! transports, and with the `fakes` feature the fake world and the replay
 //! of recorded samples. Their modules stay private, so the port adds no
 //! module a test can reach.
+//!
+//! Five modules stay public: the factory made ([`create`]), its machine
+//! drained, upgraded, started and stopped ([`lifecycle`]), the host's
+//! layout ([`layout`], with the answers `init` keeps, the release names
+//! and the system units named there), the GitHub reads of an install
+//! ([`github`]) and the disk guard ([`disk`]). The others are
+//! crate-private, the factory API's backend over Incus with them, and
+//! every item a reader names from them has a name here at the root. Where
+//! two of them declare the same name, or one of them and the root, the
+//! root spells it with its module's word (`ANALYTICS_REASON_MAX` and
+//! `HOLD_REASON_MAX`, `analytics_answer_of` and `history_answer_of`,
+//! `AnalyticsRefusal` beside the port's `Refusal`,
+//! `archive_lock` and `history_lock`, `history_read` and `hold_read`,
+//! `hold_write` and `journal_write`); each keeps its declared name in its
+//! own module.
 
-pub mod adopt;
-pub mod analytics;
-pub mod archive;
-mod bounds;
 pub mod create;
 pub mod disk;
 pub mod github;
-pub mod history;
-pub mod hold;
-pub mod journal;
 pub mod layout;
 pub mod lifecycle;
 
+mod adopt;
+mod analytics;
+mod archive;
+mod bounds;
 mod downloads;
 mod git;
+mod history;
+mod hold;
 mod incus;
+mod journal;
 mod machines;
 mod systemd;
 
+pub use adopt::{
+    STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
+};
+pub use analytics::{
+    Answer, FEATURE, KEY_ENV, POST_MAX_TIME, Post, REASON_MAX as ANALYTICS_REASON_MAX,
+    Refusal as AnalyticsRefusal, SAYS_OFF, SETTINGS, answer_of as analytics_answer_of, key, note,
+    pending, pending_at, pending_dir, pending_name, read_json, read_note, read_state,
+};
+pub use archive::{
+    COPY_BOUND, CURSOR, CYCLES, Cursor, FIRST_CURSOR, HISTORY_DIR_MODE, Job, LOCK, Unready,
+    archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
+};
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+pub use history::{
+    KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
+    lock as history_lock, no_answer, read as history_read,
+};
+pub use hold::{
+    CHAT, Hold, REASON_MAX as HOLD_REASON_MAX, check_reason, clear, read as hold_read, shown, who,
+    write as hold_write,
+};
 /// The factory API's backend over Incus: its place is the adapter's
-/// (`incus::factory`, IND-G1 slice 12), and this is its one path for the
+/// (`incus::factory`, IND-G1 slice 12), and these are its names for the
 /// callers that run a factory's own commands: industry, industry-host,
 /// service-containers and this crate's own modules.
-pub use incus::factory as backend;
+pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
+pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
 /// The git argv owner's one fn, named here for its callers outside the
 /// crate: service-containers and industry-host build a git command's

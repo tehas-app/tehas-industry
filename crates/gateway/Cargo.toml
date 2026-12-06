@@ -12,6 +12,8 @@ name = "industry-gateway"
 path = "src/main.rs"
 
 [dependencies]
+# The route table of #2091 answers from axum (proxy.rs).
+axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 http-body.workspace = true
@@ -31,6 +33,8 @@ site = { path = "../site" }
 [dev-dependencies]
 decision = { path = "../decision" }
 testing = { path = "../testing" }
+# A paused clock for routes.rs's `start_paused` test.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

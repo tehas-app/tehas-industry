@@ -6,26 +6,21 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use industry_host::HostRunner;
-use industry_host::bootstrap;
-use industry_host::check;
-use industry_host::creds::{self, elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::creds::{self, elevate, elevate_annex, elevate_wizard, elevate_workshop};
 use industry_host::github_setup::{self, RealClock};
 use industry_host::init::{self, Outcome, Stop};
 use industry_host::preflight;
-use industry_host::prompt::{Never, Terminal};
-use industry_host::release;
-use industry_host::settings_phase::{self, Needs};
-use industry_host::skill_repos;
 use industry_host::upgrade;
+use industry_host::{HostRunner, Needs, Never, Terminal};
 use provision::create::{OnProject, Runner, System, run_steps};
 use provision::layout::Layout;
-use provision::layout::answers;
+use provision::layout::Loaded;
 
 pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --units-only
        industry bootstrap USER@HOST [--preseed FILE] [--version vX.Y.Z]
        industry doctor [--project NAME]
        industry upgrade [--version vX.Y.Z] [--force] [--project NAME]
+       industry upgrade --continue vX.Y.Z [--project NAME]
        industry secrets set NAME [--factory PROJECT]   (the value on stdin)
        industry secrets unset NAME... [--factory PROJECT]
        industry secrets list [--factory PROJECT]
@@ -54,7 +49,11 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   workshop create gives it the new ones and restarts
                   the workshop. Factories are not touched. While a
                   container named concierge, the 1.x concierge's, is
-                  here, it changes nothing and exits 78
+                  here, it changes nothing and exits 78. When this
+                  program cannot read the settings and the release's
+                  check passes, the release's own program finishes it
+                  with --continue and the version the host ran; that
+                  entry is refused anywhere but the upgrade's work folder
   secrets         set one secret, remove some, or list the names of a
                   layer. unset takes several names, writes the layer once
                   and restarts its readers once; it refuses them all when
@@ -92,7 +91,7 @@ pub const USAGE: &str = "       industry init [--preseed FILE] | --dump | --unit
                   It touches the fleet state directory and nothing else
   On a host init set up, run as root without --repo, the factory commands
   run as industry with that factory's secrets, workshop create, wizard
-  create and obeya create as root with millwright's";
+  create and annex apply as root with millwright's";
 
 // The statuses the host commands end with, named: 1, 64, 77 and 78, the
 // same statuses as the binary's own in main.rs, with the meanings
@@ -105,6 +104,8 @@ pub const EX_REFUSED: u8 = 77;
 pub const EX_CONFIG: u8 = 78;
 
 fn say(line: &str) {
+    #[cfg(test)]
+    tests::said(line);
     // The GitHub wizard's link is pasted into a browser whole: no prefix.
     if line.starts_with("data:text/html;base64,") {
         eprintln!("{line}");
@@ -115,14 +116,35 @@ fn say(line: &str) {
 
 /// Whether `/proc/self/status` says the process is root.
 pub fn is_root(status: &str) -> bool {
-    status
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))
-        .and_then(|u| u.split_whitespace().nth(1))
-        == Some("0")
+    provision::layout::effective_uid(status) == Some(0)
+}
+
+/// The host the commands act on: the machine itself. A test of this module
+/// puts it in a folder of the test's ([`tests`]), whose owner the commands
+/// then run as, as root runs them.
+fn host() -> Layout {
+    #[cfg(test)]
+    if let Some(l) = tests::host() {
+        return l;
+    }
+    Layout::system()
+}
+
+/// The settings of the host `l`, loaded as root loads them
+/// ([`provision::layout::load_settings`]): from a copy of root's own, kept while
+/// they are, when the command runs as root. None before init has run.
+fn host_settings(l: &Layout) -> Result<Option<Loaded>, String> {
+    match provision::layout::load(l)? {
+        Some(a) => industry_host::load(l, &industry_host::settings_dir(l, &a)).map(Some),
+        None => Ok(None),
+    }
 }
 
 fn root() -> Result<(), ExitCode> {
+    #[cfg(test)]
+    if tests::host().is_some() {
+        return Ok(());
+    }
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     if is_root(&status) {
         Ok(())
@@ -142,22 +164,35 @@ fn wizard(rest: &[String]) -> Option<ExitCode> {
     as_root(rest, elevate_wizard)
 }
 
-/// `obeya create` on a host init set up: run as root, without `--repo`.
-fn obeya(rest: &[String]) -> Option<ExitCode> {
-    as_root(rest, elevate_obeya)
+/// `annex apply [<name>]` on a host init set up: run as root, without
+/// `--repo`. The name goes on as given: `main.rs` takes it or refuses it
+/// with the registry's sentence.
+fn annex(rest: &[String]) -> Option<ExitCode> {
+    let name = match rest {
+        [apply] if apply == "apply" => None,
+        [apply, name] if apply == "apply" && !name.starts_with('-') => Some(name.as_str()),
+        _ => return None,
+    };
+    elevated(|l, dir, layer| elevate_annex(l, dir, layer, name))
 }
 
 fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     if rest != ["create"] {
         return None;
     }
+    elevated(elevate)
+}
+
+/// Run what `elevate` names through `systemd-run` as root, on a host init
+/// set up, when this is root; None otherwise, for `main.rs` to parse.
+fn elevated(elevate: impl Fn(&Layout, &Path, bool) -> Vec<String>) -> Option<ExitCode> {
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let a = answers::load(&l).ok().flatten()?;
+    let a = provision::layout::load(&l).ok().flatten()?;
     if !is_root(&status) {
         return None;
     }
-    let dir = settings_phase::settings_dir(&l, &a);
+    let dir = industry_host::settings_dir(&l, &a);
     let layer = l
         .credstore()
         .join(creds::layer(Some(settings::MILLWRIGHT)))
@@ -175,12 +210,12 @@ fn as_root(rest: &[String], elevate: fn(&Layout, &Path, bool) -> Vec<String>) ->
 }
 
 /// The factory commands a host's `industry factory …` may run: the names
-/// `main.rs` parses, taken from the one list in `industry_host::ops`
+/// `main.rs` parses, taken from the one list in `industry_host::Op`
 /// so the two cannot drift apart. A name added to `Op` is the host's name
 /// too; a hand-kept array here would be a command the host refused and no
 /// test noticed.
 pub fn factory_ops() -> [&'static str; 9] {
-    industry_host::ops::Op::NAMES
+    industry_host::Op::NAMES
 }
 
 fn code(c: u8) -> Option<ExitCode> {
@@ -228,7 +263,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
         }
     }
     if dump {
-        return match answers::load(&l) {
+        return match provision::layout::load(&l) {
             Ok(Some(a)) => {
                 print!("{}", a.to_toml());
                 code(0)
@@ -254,7 +289,7 @@ fn init(args: &[String]) -> Option<ExitCode> {
         Some(path) => {
             let a = match std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|t| answers::parse(&t))
+                .and_then(|t| provision::layout::parse(&t))
             {
                 Ok(a) => a,
                 Err(e) => {
@@ -291,13 +326,13 @@ fn init(args: &[String]) -> Option<ExitCode> {
 /// have in place: `bootstrap` installs the release's skills before the host
 /// has its settings, and `upgrade` is what fetches the others.
 fn skills_waiting(l: &Layout) {
-    let Ok(Some(a)) = answers::load(l) else {
+    let Ok(Some(loaded)) = host_settings(l) else {
         return;
     };
-    let Ok(s) = settings_phase::load(&settings_phase::settings_dir(l, &a)) else {
-        return;
-    };
-    if skill_repos::pending(&s.skills, &skill_repos::installed(&l.skills())) {
+    if industry_host::pending(
+        &loaded.settings.skills,
+        &industry_host::installed(&l.skills()),
+    ) {
         say("the skills repositories of the settings are not in place: \
              sudo industry upgrade fetches them and puts them there");
     }
@@ -376,15 +411,14 @@ fn host_memory_gib() -> Option<u32> {
 }
 
 fn doctor_run(project: Option<&str>) -> ExitCode {
-    let l = Layout::system();
+    let l = host();
     // The settings are read before the host is asked: `[backend] project`
     // is what the port carries and what the warning compares against.
-    let loaded = match answers::load(&l) {
-        Ok(Some(a)) => Some(settings_phase::load(&settings_phase::settings_dir(&l, &a))),
-        Ok(None) => None,
-        Err(e) => Some(Err(e)),
-    };
-    let settings = loaded.as_ref().and_then(|r| r.as_ref().ok());
+    let loaded = host_settings(&l).transpose();
+    let settings = loaded
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|loaded| &loaded.settings);
     let want = want_project(project, settings);
     let src = want.as_ref().map(|_| {
         if project.is_some() {
@@ -407,18 +441,21 @@ fn doctor_run(project: Option<&str>) -> ExitCode {
     }
     let mut bad = report.problems;
     match loaded {
-        Some(Ok(s)) => {
-            if let Ok(b) = settings::bridge::bridge(&s) {
+        Some(Ok(loaded)) => {
+            let s = &loaded.settings;
+            if let Ok(b) = settings::bridge::bridge(s) {
                 bad.extend(preflight::clashes(&facts, b));
             }
-            if let Err(lines) = check::doctor(&r, &l, &s, &mut say) {
+            if let Err(lines) = industry_host::doctor(&r, &l, s, &mut say) {
                 bad.extend(lines);
             }
-            bad.extend(check::sizes(&r, &s, &mut say));
+            bad.extend(industry_host::sizes(&r, s, &mut say));
             let cpus = std::thread::available_parallelism()
                 .map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
             match host_memory_gib() {
-                Some(gib) if cpus > 0 => check::fits(&s, cpus, gib).iter().for_each(|n| say(n)),
+                Some(gib) if cpus > 0 => industry_host::fits(s, cpus, gib)
+                    .iter()
+                    .for_each(|n| say(n)),
                 _ => say(
                     "the host's CPUs or memory could not be read: the factories' sizes are not checked against it",
                 ),
@@ -526,8 +563,8 @@ fn github(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    let (l, r) = (Layout::system(), System);
-    let a = match answers::load(&l) {
+    let (l, r) = (host(), System);
+    let a = match provision::layout::load(&l) {
         Ok(Some(a)) => a,
         Ok(None) => {
             say("init has not run on this host");
@@ -538,14 +575,16 @@ fn github(args: &[String]) -> Option<ExitCode> {
             return code(78);
         }
     };
-    let dir = settings_phase::settings_dir(&l, &a);
-    let s = match settings_phase::load(&dir) {
-        Ok(s) => s,
+    let loaded = match industry_host::load(&l, &industry_host::settings_dir(&l, &a)) {
+        Ok(loaded) => loaded,
         Err(e) => {
             e.lines().for_each(say);
             return code(78);
         }
     };
+    // Every file of the settings is read from the tree they were loaded
+    // from: root's copy.
+    let (s, dir) = (&loaded.settings, loaded.dir());
     let secrets = match creds::read(&r, &l, &creds::layer(None)) {
         Ok(t) => t,
         Err(e) => {
@@ -561,7 +600,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
     if sub == "check" {
         let industry = match &o.factory {
             Some(_) => None,
-            None => Some(github_setup::check(&r, &s, &dir, &a.settings_url, &secrets)),
+            None => Some(github_setup::check(&r, s, dir, &a.settings_url, &secrets)),
         };
         // Each factory with an app of its own, or the one --factory names.
         let own: Vec<&String> = match &o.factory {
@@ -577,7 +616,7 @@ fn github(args: &[String]) -> Option<ExitCode> {
         for name in own {
             reports.push(
                 creds::read(&r, &l, &creds::layer(Some(name)))
-                    .and_then(|t| github_setup::check_factory(&r, &s, &dir, name, &t)),
+                    .and_then(|t| github_setup::check_factory(&r, s, dir, name, &t)),
             );
         }
         let mut status = 0;
@@ -600,8 +639,8 @@ fn github(args: &[String]) -> Option<ExitCode> {
     let done = github_setup::setup(
         &r,
         &l,
-        &s,
-        &dir,
+        s,
+        dir,
         &a.settings_url,
         &o,
         &mut Terminal,
@@ -629,20 +668,19 @@ fn developer(args: &[String]) -> Option<ExitCode> {
     if let Err(c) = root() {
         return Some(c);
     }
-    let (l, r) = (Layout::system(), System);
-    let s = match answers::load(&l) {
-        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)),
-        Ok(None) => Err("init has not run on this host".to_owned()),
-        Err(e) => Err(e),
-    };
-    let s = match s {
-        Ok(s) => s,
+    let (l, r) = (host(), System);
+    let loaded = match host_settings(&l) {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            say("init has not run on this host");
+            return code(78);
+        }
         Err(e) => {
             e.lines().for_each(say);
             return code(78);
         }
     };
-    match creds::developer_key(&r, &l, &s.developers, name, &mut say) {
+    match creds::developer_key(&r, &l, &loaded.settings.developers, name, &mut say) {
         Ok(key) => {
             println!("{key}");
             code(0)
@@ -679,32 +717,58 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
     let given = dir?;
     // A 1.0.x tree is judged as the upgrade leaves it: rewritten, on a copy,
     // so the check never writes the settings it is given.
-    let scratch =
-        std::env::temp_dir().join(format!("industry-settings-check-{}", std::process::id()));
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let scratch = match check_scratch(&status, &Layout::system()) {
+        Ok(scratch) => scratch,
+        Err(e) => {
+            say(&e);
+            return code(EX_FAILED);
+        }
+    };
     let _ = std::fs::remove_dir_all(&scratch);
     let checked = check_rewritten(&given, &scratch, secrets.as_deref());
     let _ = std::fs::remove_dir_all(&scratch);
     checked
 }
 
+/// Where `industry settings check` copies the settings it judges, for the
+/// process `status` (`/proc/self/status`) describes on the host `l`. Run
+/// as root, the copy root writes and loads is put in the upgrade's own
+/// folder ([`Layout::upgrade`]), root's alone and made so
+/// ([`upgrade::root_only`]), never in the temporary folder others may
+/// write; run as another user, in the temporary folder.
+pub fn check_scratch(status: &str, l: &Layout) -> Result<PathBuf, String> {
+    let name = format!("industry-settings-check-{}", std::process::id());
+    if !is_root(status) {
+        return Ok(std::env::temp_dir().join(name));
+    }
+    let dir = l.upgrade();
+    upgrade::root_only(&dir)?;
+    Ok(dir.join(name))
+}
+
 fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<ExitCode> {
-    match settings::rewritten_copy(given, dir) {
-        Ok(changes) => changes
+    match settings::copy(given, dir, true) {
+        Ok(rewrite) => rewrite
             .iter()
+            .flat_map(|r| &r.changes)
             .for_each(|c| say(&format!("industry upgrade rewrites {c}"))),
         Err(e) => {
             say(&e);
             return code(78);
         }
     }
-    match settings::load(dir) {
-        Ok(s) => {
+    // The copy is root's own when root runs the check, and is loaded as
+    // every other load of the settings is.
+    match provision::layout::load_settings(&host(), dir) {
+        Ok(loaded) => {
+            let s = &loaded.settings;
             s.notes.iter().for_each(|n| say(n));
-            let mut refused = provision::lifecycle::unsupported(&s);
-            refused.extend(provision::lifecycle::unset_required(&s));
+            let mut refused = provision::lifecycle::unsupported(s);
+            refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(match secrets {
-                Some(secrets) => secrets_refused_in(&s, dir, secrets),
-                None => host_secrets_refused(&s, dir),
+                Some(secrets) => secrets_refused_in(s, dir, secrets),
+                None => host_secrets_refused(s, dir),
             });
             if !refused.is_empty() {
                 refused.iter().for_each(|p| say(p));
@@ -768,7 +832,7 @@ pub fn host_secrets_refused_on<R: Runner>(
     dir: &Path,
     l: &Layout,
 ) -> Vec<String> {
-    if !is_root(status) || !matches!(answers::load(l), Ok(Some(_))) {
+    if !is_root(status) || !matches!(provision::layout::load(l), Ok(Some(_))) {
         return Vec::new();
     }
     let mut out: Vec<String> = match upgrade::container_left(r) {
@@ -812,11 +876,11 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
     }
     let l = Layout::system();
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let a = answers::load(&l).ok().flatten()?;
+    let a = provision::layout::load(&l).ok().flatten()?;
     if !is_root(&status) {
         return None;
     }
-    let dir = settings_phase::settings_dir(&l, &a);
+    let dir = industry_host::settings_dir(&l, &a);
     // systemd-run starts the command afresh, so the person who asked is
     // passed on for a drain's or stop's hold note.
     let by = std::env::var("SUDO_USER")
@@ -824,7 +888,7 @@ fn factory(rest: &[String]) -> Option<ExitCode> {
         .ok();
     let mut args = vec![format!(
         "--setenv=INDUSTRY_BY={}",
-        provision::hold::who(by.as_deref())
+        provision::who(by.as_deref())
     )];
     args.extend(elevate(&l, &dir, rest));
     let ran = std::process::Command::new("systemd-run")
@@ -870,28 +934,28 @@ fn bootstrap_run(target: &str, tag: &str, preseed: Option<&Path>) -> Result<Exit
     if !uname.ok() {
         return Err(format!("ssh {target}: {}", uname.failure()));
     }
-    let arch = provision::layout::release::arch(&String::from_utf8_lossy(&uname.stdout))?;
+    let arch = provision::layout::arch(&String::from_utf8_lossy(&uname.stdout))?;
     let dir = staging_dir()?;
     let done = (|| {
         say(&format!("download {tag} for {arch}"));
-        bootstrap::download(&r, tag, arch, &dir)?;
-        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
+        industry_host::download(&r, tag, arch, &dir)?;
+        let [tarball, _, sig] = provision::layout::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
-        release::verify(&data, &signature, tag, &tarball)?;
+        industry_host::verify(&data, &signature, tag, &tarball)?;
         say(&format!("{tarball}: the signature holds"));
         run_steps(
             &r,
-            &bootstrap::install_steps(target, tag, arch, &dir, preseed)?,
+            &industry_host::bootstrap_install_steps(target, tag, arch, &dir, preseed)?,
             &mut say,
         )
     })();
     let _ = std::fs::remove_dir_all(&dir);
     done?;
     let status = std::process::Command::new("ssh")
-        .args(bootstrap::init_command(
+        .args(industry_host::init_command(
             target,
-            preseed.map(|_| bootstrap::remote_preseed()),
+            preseed.map(|_| industry_host::remote_preseed()),
         ))
         .status()
         .map_err(|e| format!("ssh: {e}"))?;
@@ -932,7 +996,10 @@ fn staging_dir() -> Result<std::path::PathBuf, String> {
 /// ask that project's machines. A value that is not a name stops the
 /// command before it asks anything.
 fn upgrade(args: &[String]) -> Option<ExitCode> {
-    let (wanted, force, project) = parse_upgrade_args(args)?;
+    let (wanted, force, project, from) = parse_upgrade_args(args)?;
+    if from.is_some() && (wanted.is_some() || force) {
+        return None;
+    }
     if let Err(e) = crate::check_project(project.as_deref()) {
         say(&e);
         return code(EX_USAGE);
@@ -944,32 +1011,55 @@ fn upgrade(args: &[String]) -> Option<ExitCode> {
     // concierge gate must see the same project the machines live in, or a
     // container in the named project reads absent and the gate lets the
     // upgrade through.
-    let l = Layout::system();
-    let settings = match answers::load(&l) {
-        Ok(Some(a)) => settings_phase::load(&settings_phase::settings_dir(&l, &a)).ok(),
-        Ok(None) => None,
-        // The settings of this host do not read: upgrade::run will say so
-        // with its own words; the gate asks no project it cannot know.
-        Err(_) => None,
+    let l = host();
+    // Settings of this host that do not read: upgrade::run says so with
+    // its own words; the gate asks no project it cannot know. Root's copy
+    // goes once the project is read.
+    let want = {
+        let loaded = host_settings(&l).ok().flatten();
+        want_project(project.as_deref(), loaded.as_ref().map(|l| &l.settings))
     };
-    let want = want_project(project.as_deref(), settings.as_ref());
+    if let Some(from) = from {
+        return Some(upgrade_continued(&OnProject::new(want), &l, &from));
+    }
     upgrade_gated(&OnProject::new(want), wanted.as_deref(), force)
 }
 
-/// The arguments of `industry upgrade`: Some with the tag, the force and
-/// the `--project` of the run, None for anything else, which is the usage.
-fn parse_upgrade_args(args: &[String]) -> Option<(Option<String>, bool, Option<String>)> {
-    let (mut wanted, mut force, mut project) = (None, false, None);
+/// `industry upgrade --continue FROM`: this program, unpacked by the
+/// upgrade of a release that cannot read the settings, finishes it
+/// ([`upgrade::carry_on`]), which refuses it anywhere but that upgrade's
+/// work folder.
+fn upgrade_continued<R: HostRunner>(r: &R, l: &Layout, from: &str) -> ExitCode {
+    let done = std::env::current_exe()
+        .map_err(|e| format!("this program's own path: {e}; nothing was changed"))
+        .and_then(|exe| upgrade::carry_on(r, l, &exe, &crate::tag(), from, &mut say));
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            e.lines().for_each(say);
+            ExitCode::from(EX_FAILED)
+        }
+    }
+}
+
+/// The arguments of `industry upgrade`: Some with the tag, the force, the
+/// `--project` of the run and the version of `--continue`, None for
+/// anything else, which is the usage.
+type UpgradeArgs = (Option<String>, bool, Option<String>, Option<String>);
+
+fn parse_upgrade_args(args: &[String]) -> Option<UpgradeArgs> {
+    let (mut wanted, mut force, mut project, mut from) = (None, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--version" => wanted = Some(it.next()?.clone()),
             "--force" => force = true,
             "--project" => project = Some(it.next()?.clone()),
+            upgrade::CONTINUE => from = Some(it.next()?.clone()),
             _ => return None,
         }
     }
-    Some((wanted, force, project))
+    Some((wanted, force, project, from))
 }
 
 /// `industry upgrade` after its argument parsing and the root check: the
@@ -985,10 +1075,10 @@ pub fn upgrade_gated<R: HostRunner>(r: &R, wanted: Option<&str>, force: bool) ->
         Ok(None) => {}
     }
     let verify = |dir: &Path, tag: &str, arch: &str| {
-        let [tarball, _, sig] = provision::layout::release::files(tag, arch);
+        let [tarball, _, sig] = provision::layout::files(tag, arch);
         let data = std::fs::read(dir.join(&tarball)).map_err(|e| e.to_string())?;
         let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| e.to_string())?;
-        release::verify(&data, &signature, tag, &tarball)
+        industry_host::verify(&data, &signature, tag, &tarball)
     };
     match upgrade::run(
         r,
@@ -1048,7 +1138,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         "factory" => return factory(rest),
         "workshop" => return workshop(rest),
         "wizard" => return wizard(rest),
-        "obeya" => return obeya(rest),
+        "annex" => return annex(rest),
         "version" if rest.is_empty() => {
             println!("{}", crate::tag());
             Some(ExitCode::SUCCESS)
@@ -1061,4 +1151,99 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         eprintln!("usage:\n{USAGE}");
         Some(ExitCode::from(EX_USAGE))
     })
+}
+
+/// The commands of the host that load its settings, run as root runs them:
+/// the host in a folder of the test's, whose owner stands in for root, so
+/// the settings are loaded as root loads them ([`provision::layout::load_settings`]).
+/// The checkout holds its factories as a link to a folder outside it, which
+/// root must not read: each stops on the link's path. A command that loaded
+/// the checkout itself would find no industry.toml there and say so
+/// instead.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOST: RefCell<Option<Layout>> = const { RefCell::new(None) };
+        static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn host() -> Option<Layout> {
+        HOST.with(|h| h.borrow().clone())
+    }
+
+    pub(super) fn said(line: &str) {
+        SAID.with(|s| s.borrow_mut().push(line.to_owned()));
+    }
+
+    const LINK: &str = "factories is a symbolic link";
+
+    /// `run` on the host as root sees it, init's answers kept, and what it
+    /// said.
+    fn on_linked_host<T>(run: impl FnOnce(&Layout) -> T) -> (T, Vec<String>) {
+        let root = testing::TestDir::new("industry-host-root-load");
+        let l = Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let outside = root.join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("factories")).unwrap();
+        provision::layout::save(
+            &l,
+            &provision::layout::Answers {
+                settings_url: "git@github.com:example-org/settings.git".to_owned(),
+                settings_dir: None,
+                names: None,
+            },
+        )
+        .unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l.clone()));
+        SAID.with(|s| s.borrow_mut().clear());
+        let got = run(&l);
+        HOST.with(|h| *h.borrow_mut() = None);
+        (got, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn stopped_on_the_link(code: Option<ExitCode>, said: &[String]) {
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(said.iter().any(|l| l.contains(LINK)), "{said:#?}");
+    }
+
+    #[test]
+    fn github_check_loads_the_settings_as_root() {
+        let (code, said) = on_linked_host(|_| github(&args(&["check"])));
+        stopped_on_the_link(code, &said);
+    }
+
+    #[test]
+    fn github_setup_loads_the_settings_as_root() {
+        let (code, said) = on_linked_host(|_| github(&args(&["setup"])));
+        stopped_on_the_link(code, &said);
+    }
+
+    #[test]
+    fn developer_key_loads_the_settings_as_root() {
+        let (code, said) = on_linked_host(|_| developer(&args(&["key", "ada"])));
+        stopped_on_the_link(code, &said);
+    }
+
+    /// doctor, the upgrade's look at the project and init's look at the
+    /// skills repositories go on, each in its own words, when the settings
+    /// do not load; what they load is this.
+    #[test]
+    fn the_host_settings_of_doctor_upgrade_and_init_load_as_root() {
+        let (got, _) = on_linked_host(host_settings);
+        let e = got.expect_err("loaded through the link");
+        assert!(e.contains(LINK), "{e}");
+    }
 }

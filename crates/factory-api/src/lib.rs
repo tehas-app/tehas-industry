@@ -12,6 +12,8 @@
 //! [`settings_rules`] the console's check of the instance settings, and
 //! [`disk`] `tehas disk [--full] --json`. [`factory`] is the one way to
 //! reach a factory: a handle over a backend, a named method per command.
+//! [`session`] reads `tehas session`, a person's sandbox (building), and
+//! `fake`, behind its feature, is a fake factory that keeps sessions.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -35,6 +37,11 @@ pub mod factory;
 pub mod mcp;
 pub mod settings_rules;
 pub mod store;
+
+pub mod session;
+
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 
 #[cfg(test)]
 mod tests;
@@ -308,6 +315,13 @@ pub struct Status {
     /// another change's.
     #[serde(default, deserialize_with = "previews")]
     pub previews: Option<Vec<Preview>>,
+    /// The sandboxes running, from a tehas that names the word
+    /// [`session::SESSIONS`] (#1848). Some empty list when the field is left out:
+    /// none runs. None when it is there and does not read whole: the
+    /// sandboxes were not read, and the loop counts the last ones known,
+    /// as it counts a silent factory's cycles.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub sessions: Option<Vec<session::Session>>,
 }
 
 impl Status {

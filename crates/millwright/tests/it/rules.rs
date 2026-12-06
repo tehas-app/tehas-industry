@@ -5,9 +5,9 @@
 use std::collections::BTreeSet;
 
 use millwright::check::{self, Decision, Precedent};
-use millwright::comment;
 use millwright::facts::{self, Factory, Facts, Read, Skip};
 use millwright::marker::Action;
+use millwright::{markers, question_of, render};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -197,13 +197,13 @@ fn millwright_s_marker_from_before_the_rename_no_longer_counts() {
 fn a_comment_carries_the_marker_tehas_reads_beside_its_words() {
     for a in [Action::Retry, Action::Person, Action::Ask] {
         let d = decision(a);
-        let markers = comment::markers(&d).expect("markers");
+        let markers = markers(&d).expect("markers");
         assert_eq!(millwright::marker::decision(&markers, 7), Some(a));
         assert_eq!(
             item::decision_of(&item::written(&d, "acme/web", "m", "alice"), 7),
             Some(a)
         );
-        let body = comment::render(&d, "acme/web", "m", "alice");
+        let body = render(&d, "acme/web", "m", "alice");
         assert!(body.contains("**Precedent:** #3"));
         assert!(!body.contains("<!--"), "the words hold no marker: {body}");
     }
@@ -214,7 +214,7 @@ fn the_model_s_text_pings_nobody_and_hides_nothing() {
     let mut d = decision(Action::Person);
     d.why = "Ask @alice <!-- hidden -->".into();
     d.note = Some("Tell @bob.".into());
-    let body = comment::render(&d, "acme/web", "m", "alice");
+    let body = render(&d, "acme/web", "m", "alice");
     assert!(!body.contains("@alice") && !body.contains("@bob"));
     assert!(body.contains("@\u{200b}alice"));
     assert_eq!(
@@ -248,7 +248,7 @@ fn rendered_with(text: &str) -> Vec<String> {
     ask.options = vec![text.into(), "No.".into()];
     [person, ask]
         .iter()
-        .map(|d| comment::render(d, "acme/web", "m", "alice"))
+        .map(|d| render(d, "acme/web", "m", "alice"))
         .collect()
 }
 
@@ -277,9 +277,9 @@ fn the_model_s_plain_text_stays_as_it_was() {
 
 #[test]
 fn a_question_is_read_back_from_the_comment() {
-    let body = comment::render(&decision(Action::Ask), "acme/web", "m", "alice");
+    let body = render(&decision(Action::Ask), "acme/web", "m", "alice");
     assert_eq!(
-        comment::question_of(&body).as_deref(),
+        question_of(&body).as_deref(),
         Some("Should the export include hidden columns?")
     );
     assert!(body.contains("- Yes, all columns.\n- No, visible ones only."));
@@ -292,7 +292,7 @@ fn a_precedent_comment_links_to_it() {
         issue: 3,
         comment: Some("55".into()),
     }];
-    let body = comment::render(&d, "acme/web", "m", "alice");
+    let body = render(&d, "acme/web", "m", "alice");
     assert!(body.contains("https://github.com/acme/web/issues/3#issuecomment-55"));
 }
 
@@ -324,7 +324,7 @@ fn issues_not_parked_or_busy_are_not_millwright_s() {
     assert_eq!(skip(&i), Skip::NotParked);
     for busy in facts::BUSY {
         let mut i = parked();
-        i.labels.push(github_client::ports::text::label_of(&busy));
+        i.labels.push(github_client::ports::label_of(&busy));
         assert_eq!(skip(&i), Skip::Busy(busy));
     }
 }
@@ -577,7 +577,7 @@ fn a_decision_and_its_label_are_one_start() {
 #[test]
 fn the_comment_names_the_host_start_and_the_approving_person() {
     let d = decision(Action::Retry);
-    let host = comment::render(&d, "acme/web", "m", "alice");
+    let host = render(&d, "acme/web", "m", "alice");
     assert!(
         host.contains("`tehas start`, for `alice`'s approval"),
         "{host}"
@@ -585,11 +585,11 @@ fn the_comment_names_the_host_start_and_the_approving_person() {
     assert!(!host.contains("grant"), "{host}");
     assert!(!host.contains("applies `tehas:ready`"), "{host}");
     assert_eq!(
-        millwright::marker::decision(&comment::markers(&d).unwrap(), 7),
+        millwright::marker::decision(&markers(&d).unwrap(), 7),
         Some(Action::Retry)
     );
     // A login is shown as text: it pings nobody and closes no code span.
-    let odd = comment::render(&d, "acme/web", "m", "@al`ice");
+    let odd = render(&d, "acme/web", "m", "@al`ice");
     assert!(odd.contains("for `@\u{200b}alice`'s approval"), "{odd}");
 }
 
@@ -764,7 +764,7 @@ fn the_script_s_question_is_known_by_its_asked_line() {
     i.comments.clear();
     let d = check::script_ask(&decide(&i)).unwrap();
     assert_eq!(d.asked, Some(facts::NO_PARK_KEY));
-    let markers = comment::markers(&d).expect("markers");
+    let markers = markers(&d).expect("markers");
     assert_eq!(
         millwright::marker::asked(&markers).as_deref(),
         Some(facts::NO_PARK_KEY)

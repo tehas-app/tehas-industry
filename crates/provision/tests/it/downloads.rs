@@ -1,6 +1,10 @@
 //! The reading of `latest` and the shape of a download's URL (#1824).
 
-use provision::layout::release::{ROOT, read_latest, url};
+use std::io;
+
+use provision::Output;
+use provision::create::Runner;
+use provision::layout::{ROOT, read_latest, url};
 
 #[test]
 fn latest_is_one_stable_tag_alone() {
@@ -67,7 +71,7 @@ fn fetch_answers_from_inside_a_runtime() {
         .unwrap();
     rt.block_on(async {
         for _ in 0..2 {
-            let got = provision::layout::release::fetch(
+            let got = Fetches.fetch(
                 "https://example.invalid/x",
                 64,
                 std::time::Duration::from_secs(2),
@@ -75,6 +79,28 @@ fn fetch_answers_from_inside_a_runtime() {
             assert!(got.is_err(), "{got:?}");
         }
     });
+}
+
+/// A runner that keeps the GET every runner has unless a test gives its
+/// own, the downloads module's `fetch`, and asks and runs nothing else.
+struct Fetches;
+
+impl Runner for Fetches {
+    fn machines(&self) -> impl provision::Machines + '_ {
+        provision::over_runner(self)
+    }
+
+    fn machine_host(&self) -> impl provision::MachineHost + '_ {
+        provision::over_runner(self)
+    }
+
+    fn ask(&self, _: &str, _: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "asks nothing"))
+    }
+
+    fn run(&self, _: &str, _: &[String]) -> io::Result<Output> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "runs nothing"))
+    }
 }
 
 #[test]

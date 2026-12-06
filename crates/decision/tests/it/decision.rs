@@ -32,6 +32,7 @@ fn up(name: &str, priority: Priority, running: u32, waiting: u32) -> Factory {
         disk_held: false,
         wip: None,
         waiting_review: None,
+        sandboxes: 0,
     }
 }
 
@@ -263,6 +264,7 @@ fn a_stale_factory_does_not_hold_the_pool() {
             disk_held: false,
             wip: None,
             waiting_review: None,
+            sandboxes: 0,
         },
         up("other", Normal, 0, 5),
     ];
@@ -429,6 +431,7 @@ fn the_clock_stops_while_down() {
         disk_held: false,
         wip: None,
         waiting_review: None,
+        sandboxes: 0,
     };
     assert_eq!(stopped_by(down), 30 + HOUR);
 }

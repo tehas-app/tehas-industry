@@ -14,7 +14,8 @@ use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
 use provision::create::Runner;
-use provision::layout::answers::Answers;
+use provision::layout::Answers;
+use provision::layout::Loaded;
 use provision::layout::{Layout, USER};
 use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
 
@@ -330,7 +331,7 @@ fn secrets<R: Runner, P: Prompt>(
     }
     // The same for Obeya's key: the workshop and Obeya both get it.
     if s.obeya_on() {
-        generated.push(settings::OBEYA_KEY.to_owned());
+        generated.push(settings::view::annex::ANNEX_OBEYA_KEY.to_owned());
     }
     // The workshop calls the gateway with millwright's key.
     if s.millwright.is_some() || s.workshop.is_some() {
@@ -351,6 +352,16 @@ fn secrets<R: Runner, P: Prompt>(
             text = creds::set_value(&text, &name, &new_key()?)?;
             say(&format!("generated {name}"));
         }
+    }
+    // The key the people's refresh tokens are kept sealed with (#1846): 32
+    // bytes as hex, as github-client's `Kept` takes it. Made once: a new
+    // key would open none of the tokens kept.
+    if settings::view::Sandbox::of(s).is_some()
+        && envfile::value_of(&text, creds::SANDBOX_TOKENS_KEY).is_none()
+    {
+        let key = settings::secrets::random_id()?;
+        text = creds::set_value(&text, creds::SANDBOX_TOKENS_KEY, &key)?;
+        say(&format!("generated {}", creds::SANDBOX_TOKENS_KEY));
     }
     if text != before {
         let (old, new) = (envfile::parse(&before), envfile::parse(&text));
@@ -390,15 +401,15 @@ pub fn run<R: HostRunner, P: Prompt>(
             ..Needs::default()
         });
     }
-    let s = load(&settings_dir(l, a))?;
-    let b = settings::bridge::bridge(&s)?;
+    let loaded = load(l, &settings_dir(l, a))?;
+    let s = &loaded.settings;
+    let b = settings::bridge::bridge(s)?;
     let clashes = preflight::clashes(facts, b);
     if !clashes.is_empty() {
         return Err(clashes.join("\n"));
     }
     network(&r.host(), b, a.names.as_deref(), say)?;
-    let dir = settings_dir(l, a);
-    let (secrets, github, app_key) = secrets(r, l, &s, &dir, &a.settings_url, p, say)?;
+    let (secrets, github, app_key) = secrets(r, l, s, loaded.dir(), &a.settings_url, p, say)?;
     Ok(Needs {
         deploy_key: None,
         secrets,
@@ -407,7 +418,9 @@ pub fn run<R: HostRunner, P: Prompt>(
     })
 }
 
-/// The settings, with every problem on a line of its own.
-pub fn load(dir: &Path) -> Result<Settings, String> {
-    settings::load(dir).map_err(|p| p.to_string())
+/// The settings under `dir` on the host `l`, loaded as root loads them
+/// ([`provision::layout::load_settings`]: from a copy of root's own when the command
+/// runs as root), with every problem on a line of its own.
+pub fn load(l: &Layout, dir: &Path) -> Result<Loaded, String> {
+    provision::layout::load_settings(l, dir).map_err(|p| p.to_string())
 }

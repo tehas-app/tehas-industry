@@ -27,10 +27,38 @@
       "behind": null
     },
     "rukas": {
+      "image": null,
       "version": null,
       "latest": null,
       "behind": null
+    },
+    "manager": {
+      "name": null,
+      "version": null
     }
   },
-  "readOnly": true
+  "readOnly": true,
+  "queued": [],
+  "awaiting": [],
+  "stopped": [],
+  "completed": [],
+  "noResources": false,
+  "starts": [
+    {
+      "issue": 7,
+      "how": "cycle",
+      "at": "2026-10-16T15:00:00Z",
+      "workspace": "factory-7",
+      "change": {
+        "title": "The console keeps the last line",
+        "branch": "v2/console-last-line",
+        "body": "The console file keeps the last line of each step, so the answer holds one line of its own."
+      }
+    },
+    {
+      "issue": 9,
+      "how": "refresh",
+      "at": "2026-10-17T08:00:00Z"
+    }
+  ]
 }

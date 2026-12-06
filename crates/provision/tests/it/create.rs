@@ -16,7 +16,7 @@ use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
@@ -370,6 +370,7 @@ impl Fake {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             },
         );
     }
@@ -720,6 +721,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     )
     .unwrap();
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -739,7 +741,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -747,6 +748,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
+        sandbox: None,
         app: None,
     };
     let size = settings::Size {
@@ -840,6 +842,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -859,7 +862,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -867,6 +869,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
+        sandbox: None,
         app: None,
     };
     let size = settings::Size {
@@ -1282,6 +1285,7 @@ impl Dirs {
         s.factories = BTreeMap::from([(
             "acme-web".to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: "acme-web".to_owned(),
                 dir: self.repo.join("factories/acme-web"),
@@ -1301,7 +1305,6 @@ impl Dirs {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -1309,6 +1312,7 @@ impl Dirs {
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
+                sandbox: None,
                 app: None,
             },
         )]);
@@ -1772,10 +1776,10 @@ fn a_factory_through_the_gateway_needs_a_good_key() {
 
 #[test]
 fn the_providers_and_the_endpoint_are_read_from_a_models_json() {
-    // Industry's copy at the gateway (`settings::view::push::models` makes it).
+    // Industry's copy at the gateway (`settings::view::models` makes it).
     let models = r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/main/v1",
         "apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#;
-    assert_eq!(settings::view::push::providers(models).unwrap(), ["fleet"]);
+    assert_eq!(settings::view::providers(models).unwrap(), ["fleet"]);
     assert_eq!(
         endpoint(models, "fleet").unwrap(),
         "http://192.0.2.1:8480/main/v1"
@@ -2084,6 +2088,7 @@ fn answered(stdout: Vec<u8>) -> Output {
         status: Some(0),
         stdout,
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -2677,7 +2682,7 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::secrets::is_industry_env(settings::GITHUB_APP_KEY));
 }
 
-/// The lines `settings::view::push::instance_env` writes before the size's: the app
+/// The lines `settings::view::instance_env` writes before the size's: the app
 /// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
@@ -2883,6 +2888,7 @@ const MCP_KEY: &str = "mcpkey0123456789abcdefghijklmnopqrstuv";
 
 fn chat_of(factories: &[&str]) -> settings::Workshop {
     settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
         pass_minutes: 10,
@@ -2894,7 +2900,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     }
 }
@@ -3794,6 +3799,7 @@ fn state(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -4895,7 +4901,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         .join("../xtask/tests/fixtures/config-check/acme");
     let root = testing::TestDir::new("provision-secret-names");
     let copy = root.join("acme");
-    settings::rewritten_copy(&fixture, &copy).unwrap();
+    settings::copy(&fixture, &copy, true).unwrap();
     let s = settings::load(&copy).unwrap();
     let mut checked = 0;
     for f in s.factories.values() {
@@ -4914,7 +4920,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             .filter(|(_, v)| stand_ins.iter().any(|s| s.as_str() == *v))
             .map(|(n, _)| n.to_owned())
             .collect();
-        let names = settings::view::push::secret_names(&s, f).unwrap();
+        let names = settings::view::secret_names(&s, f).unwrap();
         assert_eq!(pushed, names, "{}", f.name);
         checked += names.len();
     }

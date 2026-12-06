@@ -2,7 +2,7 @@
 //! for real, read back by the chat's own reader. Here, beside the workshop,
 //! because it runs millwright, which the sessions do not depend on.
 
-use workshop_sessions::ask::{deck, parse_row};
+use workshop_sessions::{deck, parse_row};
 
 /// A stamp as `ask open` prints it: to the minute, which is what the tool
 /// keeps, so the tests say what the deck really receives.
@@ -12,14 +12,14 @@ const NOW: &str = "2026-11-04T13:33";
 /// every ask is live and the rows are the tool's whole output.
 struct AllOpen;
 
-impl millwright::mem::subject::Subjects for AllOpen {
-    fn subjects(&self, _repo: &str, numbers: &[u64]) -> millwright::mem::subject::Read {
+impl millwright::mem::Subjects for AllOpen {
+    fn subjects(&self, _repo: &str, numbers: &[u64]) -> millwright::mem::Read {
         numbers
             .iter()
             .map(|n| {
-                let open = millwright::mem::subject::Subject {
+                let open = millwright::mem::Subject {
                     pull: false,
-                    is: millwright::mem::subject::Is::Open,
+                    is: millwright::mem::Is::Open,
                     // 2026-11-04T00:00:00Z.
                     updated: tehas_ports::At::new(1_793_750_400),
                     marks: Vec::new(),

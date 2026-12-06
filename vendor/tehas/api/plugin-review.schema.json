@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-review.schema.json",
   "title": "tehas plugin review --json",
-  "description": "What tehas plugin review <name> [<commit>] --json prints, version 1: a commit of a plugin of TEHAS_PLUGINS as fetched and read for a person to grant. Plugins are a feature still being built, so this is not contract until the release that ships them. commit is the commit reviewed and pin the one TEHAS_PLUGINS names. asks are the manifest's, each with what it lets the plugin do and whether the grants line grants it at this commit; unasked are grants the manifest does not ask for, which give nothing. bases are the Dockerfile's base images, pulled by digest, with their ONBUILD triggers. model says, for a plugin that asks for the model, where the product model's provider runs, the one the cycle's main role uses (PI_ENSEMBLE_SUBAGENT_PROVIDER): here is true for a loopback address or one of the host's own names. It is null when the plugin does not ask for the model. changes is what changed since the pin's manifest, null for the pin itself or when the pin's manifest could not be read. refusals are the rules the commit breaks; with any, the command exits 3. settings are the lines to write to grant it. A commit whose manifest cannot be fetched or read prints nothing here and exits 1. console/ops/src/plugin/review.rs holds what the command prints to the samples beside this file, and console/core/src/plugin/schema.rs holds the samples to this schema.",
+  "description": "What tehas plugin review <name> [<commit>] --json prints, version 1: a commit of a plugin of TEHAS_PLUGINS as fetched and read for a person to grant. Plugins are a feature still being built, so this is not contract until the release that ships them. commit is the commit reviewed and pin the one TEHAS_PLUGINS names. asks are the manifest's, each with what it lets the plugin do and whether the grants line grants it at this commit; unasked are grants the manifest does not ask for, which give nothing. bases were the 1.x Dockerfile's base images, pulled by digest, with their ONBUILD triggers; a 2.2 manifest has no build, so the field is empty until it is taken out. model says, for a plugin that asks for the model, where the product model's provider runs, the one the cycle's main role uses (PI_ENSEMBLE_SUBAGENT_PROVIDER): here is true for a loopback address or one of the host's own names. It is null when the plugin does not ask for the model. changes is what changed since the pin's manifest, null for the pin itself or when the pin's manifest could not be read. refusals are the rules the commit breaks; with any, the command exits 3. settings are the lines to write to grant it. dist_sha256 is the hash of the commit's dist/ (plugin spec 2.0.0, part 3): the sha256 of the listing sha256sum prints of its files in the byte order of their names, null when the manifest could not be read; its rules' refusals are among refusals, and a moved pin's changes say when it changed. left names what part 3 asks that the review does not check yet. A commit whose manifest cannot be fetched or read prints nothing here and exits 1. console/ops/src/plugin/review.rs holds what the command prints to the samples beside this file, and console/core/src/plugin/schema.rs holds the samples to this schema.",
   "type": "object",
   "required": [
     "api",
@@ -11,6 +11,7 @@
     "commit",
     "pin",
     "manifest_sha256",
+    "dist_sha256",
     "label",
     "license",
     "build",
@@ -22,7 +23,8 @@
     "warnings",
     "changes",
     "refusals",
-    "settings"
+    "settings",
+    "left"
   ],
   "additionalProperties": false,
   "properties": {
@@ -47,6 +49,13 @@
     },
     "manifest_sha256": {
       "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dist_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^[0-9a-f]{64}$"
     },
     "label": {
@@ -174,6 +183,12 @@
       }
     },
     "settings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "left": {
       "type": "array",
       "items": {
         "type": "string"

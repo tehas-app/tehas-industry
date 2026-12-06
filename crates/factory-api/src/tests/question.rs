@@ -34,6 +34,7 @@ impl Backend for Fake {
                 status: Some(0),
                 stdout: PARK.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             })
         }
     }
@@ -51,6 +52,7 @@ fn out(status: Option<i32>, stdout: &str) -> Output {
         status,
         stdout: stdout.as_bytes().to_vec(),
         stderr: "why".to_owned(),
+        stderr_bytes: 0,
     }
 }
 

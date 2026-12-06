@@ -1,0 +1,17 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r8",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "asks": [
+    "live:status",
+    "live:running",
+    "live:analytics",
+    "live:plugins",
+    "model:1000",
+    "clock:daily@00:00,01:00,02:00,03:00,04:00,05:00,06:00,07:00",
+    "clock:daily@08:00,09:00,10:00,11:00,12:00,13:00,14:00,15:00",
+    "clock:mon-fri@16:00,17:00,18:00,19:00,20:00,21:00,22:00,23:00",
+    "clock:sat,sun@16:30"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/preview.schema.json",
+  "title": "tehas preview --json",
+  "description": "What tehas preview --json prints, version 1: the previews of the open pull requests and of the default branch, as the preview supervisor last wrote them to live/previews.json. host/docs/api.md says what each field means. Objects are closed, so a field tehas adds must be added here too; a program that reads the object still accepts fields it does not know. state none means the previews have not written a list yet, which exits 3; unreadable means the list cannot be read or parsed, which exits 1. The command reads the one file and loads no settings, so it has no 78. console/src/preview/list.rs checks that the command prints the sample beside this file.",
+  "type": "object",
+  "required": ["api", "state"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {"const": 1},
+    "state": {"enum": ["ok", "none", "unreadable"]},
+    "generatedAt": {"type": "string", "format": "date-time"},
+    "disk": {
+      "type": "object",
+      "required": ["freeBytes", "low", "minFreeBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "freeBytes": {"type": ["integer", "null"], "minimum": 0},
+        "low": {"type": "boolean"},
+        "minFreeBytes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "lastSweep": {
+      "type": ["object", "null"],
+      "required": ["time", "removed"],
+      "additionalProperties": false,
+      "properties": {
+        "time": {"type": ["string", "null"], "format": "date-time"},
+        "removed": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "previews": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "name", "sha", "state", "reason", "time", "title", "url", "address"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": ["integer", "null"], "minimum": 1},
+          "name": {"type": ["string", "null"]},
+          "sha": {"type": ["string", "null"]},
+          "state": {
+            "type": ["string", "null"],
+            "description": "An open list: building, serving, build-failed, no-recipe, no-space, over-limit. A program accepts a state it does not know."
+          },
+          "reason": {"type": ["string", "null"]},
+          "time": {"type": ["string", "null"], "format": "date-time"},
+          "title": {
+            "description": "The pull request's title as GitHub gave it, printed as read: the preview reads no word of its shape. null when the state has none, the default branch's always."
+          },
+          "url": {
+            "description": "The pull request's address as GitHub gave it, printed as read. null when the state has none."
+          },
+          "address": {
+            "type": ["string", "null"],
+            "description": "Where it serves, while it serves; null otherwise."
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"state": {"const": "ok"}},
+        "required": ["state"]
+      },
+      "then": {
+        "required": ["generatedAt", "disk", "lastSweep", "previews"]
+      }
+    }
+  ]
+}

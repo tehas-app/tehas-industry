@@ -17,7 +17,7 @@
 
 pub(crate) mod argv;
 mod classify;
-pub mod factory;
+pub(crate) mod factory;
 pub(crate) mod transport;
 
 use std::net::Ipv4Addr;
@@ -38,6 +38,15 @@ use crate::machines::{
 use argv::{Line, PROGRAM};
 use factory::Output;
 use transport::{How, OverRunner, Transport};
+
+/// The most bytes a guest `cat` may answer on either output stream. The
+/// files read this way are written by the factory's own parts and capped
+/// at their writers: the view-list file at 64 KiB, the milestone files at
+/// a few hundred bytes. The read takes one byte past this at most from
+/// either end and stops the command there: an end past the cap is named
+/// and refused as one that does not read, rather than taken into the
+/// host's memory.
+const READ_MAX: usize = 1024 * 1024;
 
 /// How a caller of today words a failure of one operation: in front of an
 /// error that kept the command from answering (`io`), and in front of an
@@ -246,6 +255,40 @@ impl<T: Transport> IncusMachines<T> {
     /// Incus refused the exec.
     fn root_ask(&self, op: Op, what: &What, line: &Line) -> Got<Output> {
         let out = self.ask(op, what, line)?;
+        if let Some(fault) = classify::exec_refused(&out, what.exit.as_deref()) {
+            return Err(fault);
+        }
+        Ok(out)
+    }
+
+    /// A question asked in a machine as root, read no further than one
+    /// byte past `cap` on either end: an end past the cap is named and
+    /// refused as one that does not read, and the command is already
+    /// stopped.
+    fn root_ask_capped(&self, op: Op, what: &What, line: &Line, cap: usize) -> Got<Output> {
+        let out = self
+            .t
+            .ask_capped(line, cap)
+            .map_err(|e| classify::io(op, &e, How::Ask.bound(), what.io.as_deref()))?;
+        if out.stdout.len() > cap {
+            return Err(what.unread(
+                op,
+                &format!(
+                    "the guest answered {} bytes, more than the {cap} a file may be",
+                    out.stdout.len()
+                ),
+            ));
+        }
+        let seen = out.stderr_bytes.max(out.stderr.len());
+        if seen > cap {
+            return Err(what.unread(
+                op,
+                &format!(
+                    "the guest wrote {} bytes to standard error, more than the {cap} a stream may be",
+                    seen
+                ),
+            ));
+        }
         if let Some(fault) = classify::exec_refused(&out, what.exit.as_deref()) {
             return Err(fault);
         }
@@ -541,7 +584,8 @@ impl<T: Transport> Machines for IncusMachines<T> {
 
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
         let what = What::none();
-        let out = self.root_ask(Op::Read, &what, &argv::cat(&self.project, t.name(), p))?;
+        let line = argv::cat(&self.project, t.name(), p);
+        let out = self.root_ask_capped(Op::Read, &what, &line, READ_MAX)?;
         if out.ok() {
             Ok(Some(out.stdout))
         } else if classify::missing_file(&out) {

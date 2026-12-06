@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use tar::EntryType;
 
-use super::{PADDING_MAX, PROGRAM_MAX, program_in, unpack};
+use super::{PADDING_MAX, PROGRAM_MAX, as_checked, program_in, unpack};
 
 const NAME: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
 const PROGRAM: &[u8] = b"the program";
@@ -406,5 +406,36 @@ fn data_after_the_tars_end_is_refused_and_zeros_are_not() {
         "padding",
         &gzip(&endless),
         &format!("{NAME} holds more than {PADDING_MAX} bytes of padding"),
+    );
+}
+
+/// The program about to be installed is the checked tarball's, byte for
+/// byte: one whose bytes are not is refused, though only root can change
+/// it, and the one [`unpack`] wrote passes.
+#[test]
+fn a_program_whose_bytes_are_not_the_checked_tarballs_is_refused() {
+    let root = testing::TestDir::new("obeya-as-checked");
+    let l = provision::layout::Layout::under(&root);
+    let data = gzip(&tar_of(&[file(b"tehas-obeya", PROGRAM)]));
+    let bin = l.obeya_releases().join("v1.0.0/bin");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    // Written by their owner alone, as on a host: the umask of the tests
+    // may let the group write.
+    let mut at = l.root.clone();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for c in bin.parent().unwrap().strip_prefix(&l.root).unwrap() {
+        at.push(c);
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    unpack(&data, NAME, &bin).unwrap();
+    as_checked(&l, &bin, &data, NAME).unwrap();
+    std::fs::write(bin.join("tehas-obeya"), b"another program").unwrap();
+    let e = as_checked(&l, &bin, &data, NAME).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{}: not the program {NAME} holds, as it was checked",
+            bin.join("tehas-obeya").display()
+        )
     );
 }

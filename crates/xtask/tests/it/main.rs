@@ -2,7 +2,10 @@
 //! A test file of its own would link a program of its own, with every
 //! dependency in it again.
 
+mod a2ui;
 mod config_check;
+mod guides;
+mod openapi;
 mod quick;
 mod renamed;
 mod retired;

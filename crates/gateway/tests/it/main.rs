@@ -7,5 +7,6 @@ mod config;
 mod gaps_lock;
 mod live;
 mod proxy;
+mod routes;
 mod samples;
 mod usage;

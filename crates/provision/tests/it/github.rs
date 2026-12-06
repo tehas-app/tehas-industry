@@ -9,7 +9,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use github_client::ports::HOST;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::{
     App, Reach, Scope, ambient_token, download_release, is_public, mint, mint_read,
@@ -299,6 +299,7 @@ impl Runner for Laptop {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             }),
             _ => Err(io::Error::new(io::ErrorKind::NotFound, "not here")),
         }

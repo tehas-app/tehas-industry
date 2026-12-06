@@ -1,0 +1,31 @@
+# The functions the world tehas:plugin@2.0.0 (plugin.wit) imports, one per
+# line as <interface>.<function>, and a resource's method as
+# <interface>.<resource>.<method>. A test holds the WIT to this list
+# (console/plugin-api/tests/wit_laws.rs), so a function is added on purpose.
+# A line is one name, with no spaces and no trailing comment, and a name
+# appears once. The order means nothing.
+# It is the host API table of the plugin spec (floating file, part 5), with
+# WIT's kebab-case names. markdown.pages is not in 2.0.0: it comes as a
+# minor of its own.
+fs.read
+fs.list
+fs.stat
+fs.write
+fs.remove
+git.head
+git.diff
+git.show
+git.tree
+git.blob
+git.is-ancestor
+git.default-branch
+git.status
+git.log
+git.files
+model.chat
+run.module
+wasm.load
+wasm.module.call
+wasm.module.copy-in
+wasm.module.copy-out
+log.log

@@ -4,8 +4,22 @@
 //! clock or files: the loop passes them in.
 //!
 //! `refresh` decides which pull requests the loop asks a factory to refresh.
+//! It is crate-private: what a reader names from it is named here, and its
+//! `Answer`, which this module's own `Answer` would shadow, is spelled
+//! `RefreshAnswer`, as the loop's turn has long called it.
+//!
+//! `sandbox` holds a sandbox's one rule for life and the rescue branches
+//! kept for a person's next login (#1849); its names are named here.
 
-pub mod refresh;
+pub(crate) mod refresh;
+mod sandbox;
+
+pub use refresh::{
+    Answer as RefreshAnswer, Ask, Busy, By, Closing, HOLD_WARN_AFTER, Held, Line, Open, Outcome,
+    RECHECK, RETRIES, RETRY_AFTER, Record, Records, decide, hold, settle,
+};
+
+pub use sandbox::{Life, Rescue, Rescues, Use, life};
 
 use decision::{Allowance, Factory, Priority, Report, Seconds, Why};
 use factory_api::{LimitSet, Status};
@@ -47,6 +61,9 @@ pub fn observe(
             disk_held: false,
             wip: None,
             waiting_review: None,
+            // The loop sets the last count known: as for the cycles, a
+            // factory that does not answer still counts its sandboxes.
+            sandboxes: 0,
         };
     };
     let running = u32::try_from(s.running.len()).unwrap_or(u32::MAX);
@@ -74,6 +91,12 @@ pub fn observe(
         disk_held: false,
         wip: None,
         waiting_review: None,
+        // Unread, the loop sets the last count known, as for a silent
+        // factory.
+        sandboxes: s
+            .sessions
+            .as_ref()
+            .map_or(0, |l| u32::try_from(l.len()).unwrap_or(u32::MAX)),
     }
 }
 

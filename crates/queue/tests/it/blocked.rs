@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use queue::Unnamed;
-use queue::blocked::{
-    Held, Link, Linked, Links, Note, Reads, Says, held_by, last_marker, link_numbers, links,
+use queue::{
+    BlockedLink, Held, Linked, Links, Note, Reads, Says, held_by, last_marker, link_numbers, links,
     marker, named,
 };
 use tehas_ports::{ItemName, MarkName, Marker, MarkerKind, ProjectName, Ref, TicketKey};
@@ -182,15 +182,15 @@ fn a_hold_without_a_counted_marker_says_why() {
     );
 }
 
-fn link(n: u64, open: bool, repo: &str) -> Link {
-    Link {
+fn link(n: u64, open: bool, repo: &str) -> BlockedLink {
+    BlockedLink {
         number: Some(n),
         open: Some(open),
         repo: Some(repo.to_owned()),
     }
 }
 
-fn whole(links: Vec<Link>) -> Linked {
+fn whole(links: Vec<BlockedLink>) -> Linked {
     Linked { links, whole: true }
 }
 
@@ -240,7 +240,7 @@ fn links_that_do_not_all_read_hold() {
         whole: false,
     };
     assert_eq!(links(&cut, repo), Links::Unreadable);
-    let no_state = Link {
+    let no_state = BlockedLink {
         open: None,
         ..link(5, true, repo)
     };
@@ -250,7 +250,7 @@ fn links_that_do_not_all_read_hold() {
 #[test]
 fn every_link_of_the_repository_counts_against_a_second_write() {
     let repo = "acme/web";
-    let no_repo = Link {
+    let no_repo = BlockedLink {
         repo: None,
         ..link(7, true, repo)
     };

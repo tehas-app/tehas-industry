@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `web` names the pages' scripts and styles by hash and checks the scripts' types, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite"
+description = "Developer steps run with cargo xtask: `tehas pull` brings the factory's files at a tag into vendor/tehas, `web` names the pages' scripts and styles by hash and checks the scripts' types, `surface` writes the list of public names, `config-check` loads a settings checkout as 2.0 after the upgrade's rewrite, `hop` runs the signed 2.0 release on the settings of the guide from 2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,9 +20,32 @@ tar.workspace = true
 provision = { path = "../provision" }
 settings = { path = "../settings" }
 site = { path = "../site" }
+# The oracle's built-pages fixture (`oracle-fixture`, #2095): the workshop's
+# own router, served in process and seeded with a sample world. Dev-only:
+# xtask ships nothing, and no route here is reachable outside the fixture.
+bytes.workspace = true
+github-client = { path = "../github-client" }
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+queue = { path = "../queue" }
+tehas-ports.workspace = true
+tokio.workspace = true
+wire = { path = "../wire" }
+workshop = { path = "../workshop" }
+workshop-auth = { path = "../workshop-auth" }
+workshop-sessions = { path = "../workshop-sessions" }
+workshop-sync = { path = "../workshop-sync" }
 
 [dev-dependencies]
-testing = { path = "../testing" }
+# The validator the a2ui tests run the fixtures through. No default
+# features: `resolve-http` would bring reqwest, and the tests fetch
+# nothing, the registry is built from the files on disk and `.offline()`
+# refuses any retrieval.
+jsonschema = { version = "0.64.0", default-features = false }
+testing = { path = "../testing", features = ["schema"] }
+# The reader's own parser, for the factory's catalog document (#2189).
+a2ui = { path = "../a2ui" }
 
 [lints]
 workspace = true

@@ -1,0 +1,2625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tehas industry</title>
+<!-- The industry's prototype, coding standard v3 rule R15, step 1: today's
+     industry pages as the build draws them, under Obeya's shell. One static
+     file, served without a build; every factory, ticket and line is sample
+     data, and the presses answer with canned words.
+
+     The shell is Obeya's prototype's (tehas-obeya prototype/index.html):
+     its tokens, its base, its top bar, its foot and its addresses. The room
+     is Obeya's and stays in Obeya's prototype; a link into it here leads to
+     a stub that names it.
+
+     The eight views copy what the industry's templates and scripts draw
+     today, with their headings, panels, buttons, labels and texts: the
+     landing page, sign-in, the chat, a ticket, a factory, its milestones,
+     its releases and the ticket wizard. Their styles are the build's own
+     files, inlined below as they are, and each view turns on the sheets its
+     template links, so the views do not fight. Pages with no top bar today
+     (sign-in, a factory, milestones, releases, the wizard) are framed by
+     the shell here, which is the target of the one-shell work. Each page's
+     own foot is the shell's here: they all say the same.
+
+     A sample world is chosen with ?sample=<name>, read in one place
+     ("Samples"): default, signed-out, empty-chat, unread. -->
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style id="css-shell">
+/* Obeya's tokens and base. The tokens are beesknees26's, as the views'. */
+:root {
+  color-scheme: light;
+  --font: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --type-small: 10px; --radius: 6px;
+  --field: #f7f8f5; --surface: #fff; --surface-quiet: #f7f8f5;
+  --accent: #eaf4ec; --accent-soft: #edf6ef;
+  --text: #20231f; --text-quiet: #515850; --text-faint: #858c83; --text-cool: #286544;
+  --text-on-good: #fff;
+  --line: #e2e5dd; --rule: #e9ebe6; --edge: 1px; --frame: var(--edge) solid var(--line); --focus: 2px solid var(--good);
+  --bar: #fff; --bar-text: #20231f; --bar-quiet: #636c62;
+  --good: #387953; --bad: #c45342;
+  --shadow-card: 0 4px 20px rgb(27 45 30 / 0.035), 0 1px 3px rgb(27 45 30 / 0.025);
+  --shadow-card-up: 0 1px 0 rgb(27 45 30 / 0.04), 0 8px 24px rgb(27 45 30 / 0.08);
+  --ring: 0 0 0 3px color-mix(in srgb, var(--good) 18%, transparent);
+  --stripe: 0 1px 0 var(--rule);
+  --stage-proto: #7566a8; --stage-proto-soft: #f3f0fa;
+  --stage-line: #526a87; --stage-line-soft: #f0f4fa;
+  --stage-build: #348260; --stage-build-soft: #edf7f0;
+  --stage-review: #a56b2c; --stage-review-soft: #fff6e9;
+  --stage-stop: #bd5b4b; --stage-stop-soft: #fff1ed;
+  --stage-ship: #5573aa; --stage-ship-soft: #eef3fb;
+}
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--field); color: var(--text); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: var(--focus); outline-offset: 2px; }
+
+/* The shell: Obeya's top bar, page and foot. Its classes are Obeya's with
+   "obeya-" read as "shell-", and its top bar, mark and foot renamed, so the
+   industry's own .topbar, .mark and .foot rules never reach them. */
+body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.shell-bar { grid-row: 1; } .shell-bar[hidden] { display: none; } .shell-view { grid-row: 2; } body > .shell-foot { grid-row: 3; }
+.shell-view { min-height: 0; overflow: auto; }
+:root { --shell-foot-slim: 32px; }
+.shell-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; border-top: var(--edge) solid var(--rule); color: var(--text-faint); font-size: max(var(--type-small), 12px); }
+.shell-foot.slim { margin: 0 clamp(16px, 2.4vw, 32px); padding-block: 0; height: var(--shell-foot-slim); line-height: calc(var(--shell-foot-slim) - var(--edge)); }
+.shell-bar { display: flex; align-items: center; gap: 36px; min-height: 64px; padding: 0 28px; background: var(--bar); color: var(--bar-text); box-shadow: var(--stripe); position: relative; z-index: 6; }
+.shell-mark { display: flex; align-items: center; gap: 12px; white-space: nowrap; color: inherit; text-decoration: none; }
+.shell-mark .shell-logo { width: 44px; height: 44px; flex: none; }
+.shell-mark .shell-wordmark { width: auto; height: 26px; flex: none; }
+.shell-repo { padding-left: 12px; border-left: var(--edge) solid var(--rule); font-size: 15px; font-weight: 600; color: var(--text-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; align-self: center; }
+@media (max-width: 700px) { .shell-repo { display: none; } }
+.shell-nav { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.shell-nav-btn { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; border: 0; border-radius: 99px; background: none; font-size: 14px; font-weight: 500; color: var(--bar-quiet); text-decoration: none; white-space: nowrap; cursor: pointer; }
+.shell-nav-btn:hover, .shell-nav-btn[aria-current="page"] { background: var(--surface-quiet); color: var(--bar-text); }
+.shell-nav-btn[aria-current="page"] { background: var(--accent); color: var(--text-cool); font-weight: 600; }
+.shell-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--bar-text); white-space: nowrap; }
+.shell-user i { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--stage-proto-soft); color: var(--stage-proto); }
+@media (max-width: 900px) { .shell-bar { gap: 16px; padding: 0 16px; } .shell-mark .shell-logo { width: 32px; height: 32px; } .shell-mark .shell-wordmark { height: 20px; } }
+
+/* The room's stub: a pointer to Obeya's prototype, nothing of the room. */
+.room-stub { max-width: 720px; }
+.room-stub a { color: var(--text-cool); }
+/* The wizard is a dock on a factory's dashboard, about 420px wide. */
+.wizard-frame { height: 100%; max-width: 420px; margin: 0 auto; border-inline: var(--frame); background: var(--surface); }
+</style>
+<style id="css-theme">
+/* Beesknees26: the business look as redrawn in 2026. Ink and one muted green
+   on a near-white ground, white panels with faint edges and soft shadows,
+   IBM Plex, and no motion. Light; dark only where a page sets data-mode="dark"
+   at the viewer's pick, never from the system setting. The palette is
+   the drawing's own: text and quiet text are at least 4.5:1 on their grounds,
+   the faint labels about 3.4:1.
+
+   Sets the same tokens as pixel.css, which says what each one is for. Every
+   page names this file unless the instance sets TEHAS_DESIGN=pixel. IBM Plex is under the SIL Open Font
+   License, in IBMPlex-OFL.txt beside this file. */
+
+
+:root {
+  color-scheme: light;
+  --font: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-code: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-smoothing: antialiased;
+  --type-small: 10px;
+  --type-body: 14px;
+  --type-big: 28px;
+  --radius: 6px;
+  --modes: light dark;
+
+  --field: #f7f8f5;
+  --field-pattern: none;
+
+  --surface: #fff;
+  --surface-quiet: #f7f8f5;
+  --surface-head: #fff;
+  --accent: #eaf4ec;
+  --accent-soft: #edf6ef;
+
+  --text: #20231f;
+  --text-quiet: #515850;
+  --text-faint: #858c83;
+  --text-cool: #286544;
+  --text-warm: #c45342;
+  --text-on-good: #fff;
+  --text-on-bad: #fff;
+
+  --line: #e2e5dd;
+  --rule: #e9ebe6;
+
+  --edge: 1px;
+  --frame: var(--edge) solid var(--line);
+  --focus: 2px solid var(--good);
+
+  --screen: #0f1512;
+  --screen-text: #e4eae6;
+  --screen-quiet: #9aa59f;
+  --bar: #fff;
+  --bar-text: #20231f;
+  --bar-quiet: #636c62;
+
+  --good: #387953;
+  --bad: #c45342;
+
+  --shadow-card: 0 4px 20px rgb(27 45 30 / 0.035), 0 1px 3px rgb(27 45 30 / 0.025);
+  --shadow-card-up: 0 1px 0 rgb(27 45 30 / 0.04), 0 8px 24px rgb(27 45 30 / 0.08);
+  --shadow-sign: 0 1px 3px rgb(0 0 0 / 0.06);
+  --shadow-sign-up: 0 3px 12px rgb(15 35 22 / 0.05);
+  --ring: 0 0 0 3px color-mix(in srgb, var(--good) 18%, transparent);
+  --stripe: 0 1px 0 var(--rule);
+
+  --lift: none;
+  --press: none;
+  --press-sign: none;
+
+  --stage-proto: #7566a8;
+  --stage-proto-soft: #f3f0fa;
+  --stage-line: #526a87;
+  --stage-line-soft: #f0f4fa;
+  --stage-build: #348260;
+  --stage-build-soft: #edf7f0;
+  --stage-review: #a56b2c;
+  --stage-review-soft: #fff6e9;
+  --stage-stop: #bd5b4b;
+  --stage-stop-soft: #fff1ed;
+  --stage-ship: #5573aa;
+  --stage-ship-soft: #eef3fb;
+
+  /* Series colours, drawn on the dark screen: light, muted marks. */
+  --band-1: #77ba8d;
+  --band-2: #a9bce4;
+  --band-3: #e4b777;
+  --band-4: #c0b1ea;
+  --band-5: #a0b6d4;
+  --band-6: #eb9b8c;
+  --band-7: #a3d7b0;
+  --band-8: #c9d6ee;
+  --piece-1: #eaf4ec;
+  --piece-2: #77ba8d;
+  --piece-3: #e4b777;
+  --piece-4: #a0b6d4;
+  --piece-text: #20231f;
+}
+
+/* The dark set, only where the viewer picked it. */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --field: #141915;
+  --surface: #1b211c;
+  --surface-quiet: #141915;
+  --surface-head: #1b211c;
+  --accent: #213829;
+  --accent-soft: #213829;
+  --text: #e9ebe6;
+  --text-quiet: #bbc2b8;
+  --text-faint: #919a90;
+  --text-cool: #a3d7b0;
+  --text-warm: #ea8b78;
+  --text-on-good: #141915;
+  --text-on-bad: #141915;
+  --line: #394139;
+  --rule: #2b332d;
+  --screen: #060908;
+  --bar: #1b211c;
+  --bar-text: #e9ebe6;
+  --bar-quiet: #bbc2b8;
+  --good: #77ba8d;
+  --bad: #ea8b78;
+  --stage-proto: #c0b1ea;
+  --stage-proto-soft: #302a42;
+  --stage-line: #a0b6d4;
+  --stage-line-soft: #25303c;
+  --stage-build: #83c9a1;
+  --stage-build-soft: #20382b;
+  --stage-review: #e4b777;
+  --stage-review-soft: #3a2e21;
+  --stage-stop: #eb9b8c;
+  --stage-stop-soft: #3b2926;
+  --stage-ship: #a9bce4;
+  --stage-ship-soft: #273247;
+}
+
+/* No motion: nothing pops in, blinks or lifts. */
+*, *::before, *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* The logo is square. The markup is sized for pixel's factory. */
+.brand img { width: 50px; height: 50px; }
+
+/* The wordmark is a black drawing: dark mode turns it white. The product tag
+   sits beside it in small capitals. */
+.brand .wordmark { width: auto; height: 28px; }
+:root[data-mode="dark"] .brand .wordmark { filter: invert(1); }
+.brand small {
+  font-size: var(--type-small);
+  line-height: 1;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-quiet);
+}
+</style>
+<style id="css-pages">
+/* The rules other pages wear over the theme: the base, the top bar, the logo
+   mark, the panels and the foot. Obeya and industry's workshop take them from
+   a release by selector, top-level rules only, so a selector here keeps its
+   exact text; a rename stops their builds. Every colour, edge and size is the
+   theme's token. No page of tehas links this file: the manual and the
+   dashboard draw their own in manual.css. */
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { background: var(--field); scroll-padding-top: 84px; }
+body {
+  margin: 0;
+  background-color: var(--field);
+  background-image: var(--field-pattern);
+  color: var(--text);
+  font: var(--type-body)/1.5 var(--font);
+  -webkit-font-smoothing: var(--font-smoothing);
+}
+a { color: inherit; }
+a:focus-visible, button:focus-visible { outline: var(--focus); outline-offset: 2px; }
+h1, h2, h3, p { margin: 0; }
+b { font-weight: 600; }
+.topbar { position: sticky; top: 0; z-index: 5; background: var(--bar); color: var(--bar-text); box-shadow: var(--stripe); }
+.mark { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 700; font-size: max(var(--type-small), 18px); letter-spacing: -0.055em; }
+.mark img { display: block; width: 26px; height: 26px; }
+.mark small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--bar-quiet); border-left: var(--edge) solid var(--line); padding-left: 13px; margin-left: 2px; }
+.panel { background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); min-width: 0; overflow: hidden; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; padding: 24px 28px 21px; background: var(--surface-head); border-bottom: var(--edge) solid var(--rule); }
+.panel-head h2 { font-size: max(var(--type-small), 18px); font-weight: 700; letter-spacing: -0.025em; line-height: 1.3; }
+.panel-head > span { font-size: max(var(--type-small), 12px); color: var(--text-faint); }
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; margin-top: 48px; padding-block: 34px 56px; border-top: var(--edge) solid var(--rule); color: var(--text-faint); font-size: max(var(--type-small), 12px); }
+</style>
+<style id="css-kit">
+/* The kit's rules, out of their @layer kit: jsdom's CSS parser does not
+   read @layer, and a sheet it cannot parse is a page error. */
+/* The kit's rules (host/docs/frontend.md, "Styling"). An island's element is
+   named by its page, so its server HTML marks it: data-tehas-island lays it
+   out as a block, data-tehas-island="contents" as its children. The rules
+   hold before any script runs. */
+
+[data-tehas-island] {
+  display: block;
+}
+
+[data-tehas-island="contents"] {
+  display: contents;
+}
+
+.tehas-empty {
+  color: var(--text-quiet, GrayText);
+}
+
+.tehas-busy {
+  color: var(--text-faint, GrayText);
+  font-size: var(--type-small, smaller);
+}
+
+.tehas-busy[hidden] {
+  display: none;
+}
+
+.tehas-failed {
+  border-inline-start: 3px solid var(--bad, currentColor);
+  padding-inline-start: 0.5em;
+}
+
+.tehas-ago {
+  white-space: nowrap;
+}
+</style>
+<style id="css-industry">
+/* What industry adds to the factory's theme, which the pages load first from
+   the pinned tehas release (vendor/tehas/host/fun/theme-beesknees26.css). The
+   theme has no motion. The one exception here: a sign that work is under way
+   moves, since a still one reads as stuck. Two kinds only, a button whose
+   press is on its way and the dots of an answer being thought. Still where
+   motion is reduced. */
+button[aria-busy="true"] { cursor: progress; }
+button[aria-busy="true"]:disabled { opacity: 0.8; cursor: progress; }
+button[aria-busy="true"]::after {
+  content: "";
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-left: 0.5em;
+  vertical-align: -0.1em;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: busy-turn 0.7s linear infinite !important;
+}
+@keyframes busy-turn { to { transform: rotate(360deg); } }
+
+.dots { display: inline-flex; align-items: center; gap: 4px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--good); animation: busy-dot 1.2s ease-in-out infinite !important; }
+.dots i:nth-child(2) { animation-delay: 0.15s !important; }
+.dots i:nth-child(3) { animation-delay: 0.3s !important; }
+@keyframes busy-dot {
+  0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy="true"]::after { animation: none !important; border-right-color: currentColor; opacity: 0.6; }
+  .dots i { animation: none !important; opacity: 0.6; }
+}
+</style>
+<style id="css-chat">
+/* The chat page and the landing page, on the beesknees26 tokens of
+   theme.css. Every colour, typeface, edge and shadow is a token.
+
+   The base, the top bar, the logo mark, the panels and the foot are the
+   factory dashboard's, the rules of the pinned release's pages.css that
+   the server serves before this file (site::theme::SHARED), so the chat
+   looks of a piece with a factory's dashboard. What follows them here only
+   tightens their sizes for a page that holds two panels side by side. The
+   chat and the queue follow the agreed mockup,
+   docs/specs/2026-10-29-millwright-chat/mockup.html. */
+
+/* The base */
+input:focus-visible { outline: var(--focus); outline-offset: 2px; }
+code { font: 0.92em var(--font-code); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) / 2); padding: 0 4px; }
+
+/* The top bar */
+.topbar { display: flex; align-items: center; gap: clamp(16px, 2.6vw, 40px); min-height: 56px; padding: 0 clamp(16px, 2.4vw, 32px); }
+.mark { font-weight: 600; font-size: max(var(--type-small), 16px); letter-spacing: -0.03em; white-space: nowrap; }
+.mark img { flex: none; }
+/* The wordmark is sized by its height; its width comes from the file. */
+.mark .wordmark { width: auto; height: 26px; }
+.mark small { padding-left: 11px; margin-left: 0; }
+.tabs { display: flex; gap: clamp(14px, 2vw, 28px); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; align-self: stretch; }
+.tab { display: flex; align-items: center; gap: 7px; font: inherit; font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--bar-quiet); background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 2px; white-space: nowrap; cursor: pointer; }
+.tab:hover { color: var(--bar-text); }
+a.tab { text-decoration: none; }
+.landing section[id] { scroll-margin-top: 20px; }
+.tab[aria-selected="true"] { color: var(--text-cool); border-bottom-color: var(--good); font-weight: 600; }
+.tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }
+.links { display: flex; align-items: center; gap: 18px; white-space: nowrap; font-size: max(var(--type-small), 13px); }
+.links a { color: var(--bar-quiet); text-decoration: none; }
+.links a:hover { color: var(--bar-text); text-decoration: underline; text-underline-offset: 3px; }
+.who { color: var(--bar-quiet); }
+.signout { margin: 0; }
+.signout button { font: inherit; color: var(--bar-quiet); background: none; border: var(--edge) solid var(--line); border-radius: var(--radius); padding: 3px 10px; cursor: pointer; }
+.signout button:hover { color: var(--bar-text); border-color: var(--bar-quiet); }
+
+/* The panels */
+.panel-head { gap: 8px 16px; padding: 14px 20px 13px; }
+.panel-head h2 { font-size: max(var(--type-small), 16px); font-weight: 600; }
+.presence { font-size: max(var(--type-small), 12px); color: var(--text-faint); }
+
+/* The pill, one colour per state */
+.pill { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: max(var(--type-small), 11px); font-weight: 500; line-height: 1.6; padding: 2px 9px; border-radius: calc(var(--radius) * 99); color: var(--text-quiet); background: var(--surface-quiet); white-space: nowrap; text-decoration: none; }
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill[data-state="run"] { color: var(--text-cool); background: var(--accent); }
+.pill[data-state="run"]::before { background: var(--good); box-shadow: var(--ring); }
+.pill[data-state="go"] { color: var(--text-cool); background: var(--surface-quiet); }
+.pill[data-state="wait"] { color: var(--stage-review); background: var(--stage-review-soft); }
+.pill[data-state="ask"] { color: var(--stage-stop); background: var(--stage-stop-soft); }
+a.pill:hover { text-decoration: underline; text-underline-offset: 2px; }
+
+/* The two panels */
+.layout { display: grid; grid-template-columns: minmax(340px, 5fr) minmax(0, 7fr); gap: 20px; padding: 20px clamp(16px, 2.4vw, 32px); height: calc(100vh - 56px - var(--foot-slim)); height: calc(100dvh - 56px - var(--foot-slim)); }
+.layout > .panel, .layout > [data-tehas-island] > .panel { display: flex; flex-direction: column; min-height: 0; }
+.who-here { display: flex; align-items: center; gap: 12px; }
+.take { font: inherit; font-size: max(var(--type-small), 12px); font-weight: 500; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 4px 10px; cursor: pointer; }
+.take:hover { border-color: var(--good); }
+
+/* The conversation */
+.stream { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+.msg { max-width: 85%; padding: 9px 13px; border-radius: calc(var(--radius) * 2); overflow-wrap: anywhere; }
+/* A short log sits at the bottom, next to the box, as a long one does. */
+.stream > :first-child { margin-top: auto; }
+.msg .body { white-space: pre-wrap; }
+/* A message's Markdown */
+.msg .body.md { white-space: normal; }
+.md :where(ul, ol, pre, blockquote, hr) { margin: 0; }
+.md > * + * { margin-top: 8px; }
+.md h3, .md h4 { font-size: 1em; font-weight: 600; letter-spacing: -0.01em; }
+.md h3 { font-size: 1.08em; }
+.md ul, .md ol { padding-left: 22px; }
+.md li + li, .md li > ul, .md li > ol { margin-top: 2px; }
+.md blockquote { padding-left: 11px; border-left: 3px solid var(--line); color: var(--text-quiet); }
+.md hr { border: 0; border-top: var(--edge) solid var(--rule); }
+.md pre { padding: 8px 10px; overflow-x: auto; background: var(--surface); border: var(--edge) solid var(--rule); border-radius: var(--radius); }
+.md pre code { background: none; border: 0; padding: 0; white-space: pre; }
+.md a { color: var(--text-cool); text-underline-offset: 2px; }
+.md .table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: max(var(--type-small), 13px); }
+.md th, .md td { text-align: left; vertical-align: top; padding: 4px 9px; border: var(--edge) solid var(--rule); }
+.md th { font-weight: 600; background: var(--surface-head); }
+.mw { align-self: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-bottom-left-radius: calc(var(--radius) / 2); }
+.me { align-self: flex-end; background: var(--good); color: var(--text-on-good); border-bottom-right-radius: calc(var(--radius) / 2); }
+.who { font-size: max(var(--type-small), 11px); color: var(--text-faint); margin-bottom: 2px; }
+.sender { align-self: flex-start; background: var(--surface); border: var(--edge) dashed var(--line); border-bottom-left-radius: calc(var(--radius) / 2); }
+.ask { background: var(--stage-stop-soft); border-color: color-mix(in srgb, var(--stage-stop) 30%, transparent); }
+.ask .who { color: var(--stage-stop); font-weight: 500; }
+.btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.btn { font-size: max(var(--type-small), 12px); font-weight: 500; padding: 4px 10px; border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); text-decoration: none; }
+.btn:hover { border-color: var(--good); color: var(--text-cool); }
+button.btn { font: inherit; cursor: pointer; }
+button.btn:disabled { opacity: 0.55; cursor: default; }
+button.btn:disabled:hover { border-color: var(--line); color: var(--text); }
+/* What waits on the administrator, read from the reports in this chat. It is
+   the one part of a report a person answers by pressing, so it is set apart
+   from the prose and held above the box the answer would otherwise be typed
+   into. */
+.waits-panel { flex: none; border-top: var(--edge) solid var(--rule); background: var(--surface-quiet); padding: 12px 20px 14px; }
+.waits-panel[hidden] { display: none; }
+.waits { display: flex; flex-direction: column; gap: 10px; }
+.wait { padding: 10px 12px; background: var(--surface); border: var(--edge) solid color-mix(in srgb, var(--stage-stop) 30%, transparent); border-radius: calc(var(--radius) * 1.6); }
+.wait-q { display: flex; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.wait-n { flex: none; font-weight: 600; color: var(--text-cool); text-decoration: none; }
+.wait-n:hover { text-decoration: underline; text-underline-offset: 3px; }
+.wait-typed { margin: 6px 0 0; font-size: max(var(--type-small), 12px); color: var(--text-faint); }
+.note { align-self: center; max-width: 92%; text-align: center; font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 2px 11px; border: var(--edge) dashed var(--line); border-radius: calc(var(--radius) * 99); overflow-wrap: anywhere; }
+.note.local { color: var(--stage-stop); border-color: color-mix(in srgb, var(--stage-stop) 35%, transparent); }
+/* A message's time, a link to it, and a button to copy that link. Shown on
+   hover where there is one, always on a touch screen. */
+.stamp { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: max(var(--type-small), 11px); color: var(--text-faint); }
+/* The bubble is a colour of its own, so Markdown takes its colours from it. */
+.me .md a, .me .md blockquote, .me .md hr { color: inherit; }
+.me .md blockquote, .me .md hr, .me .md th, .me .md td { border-color: currentColor; }
+.me .md pre, .me .md th, .me .md :not(pre) > code { color: inherit; background: color-mix(in srgb, var(--text-on-good) 14%, transparent); border-color: color-mix(in srgb, var(--text-on-good) 30%, transparent); }
+.me .stamp { flex-direction: row-reverse; justify-content: flex-start; color: inherit; opacity: 0.8; }
+.stamp .at { color: inherit; text-decoration: none; }
+.stamp .at:hover { text-decoration: underline; text-underline-offset: 2px; }
+.copy { font: inherit; color: inherit; background: none; border: var(--edge) solid transparent; border-radius: var(--radius); padding: 0 6px; cursor: pointer; }
+.copy:hover { border-color: currentColor; }
+.copy.done { border-color: currentColor; }
+@media (hover: hover) {
+  .msg .copy { opacity: 0; }
+  .msg:hover .copy, .msg:focus-within .copy, .copy.done { opacity: 1; }
+}
+/* The line a link points at. */
+.msg.is-target, .note.is-target { outline: 2px solid var(--good); outline-offset: 3px; }
+/* Millwright has a message and has not answered yet. */
+.thinking { display: flex; align-items: center; gap: 8px; padding: 0 20px 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+/* Its dots are .dots in theme-industry.css. */
+.compose { display: flex; gap: 8px; padding: 12px; border-top: var(--edge) solid var(--rule); }
+.compose textarea { height: var(--industry-box-height, auto); flex: 1; min-width: 0; max-height: 40vh; resize: none; font: inherit; padding: 9px 12px; color: var(--text); border: var(--edge) solid var(--line); border-radius: var(--radius); background: var(--field); }
+.compose textarea:focus-visible { outline: 0; border-color: var(--good); box-shadow: var(--ring); }
+.compose button { font: inherit; font-weight: 500; padding: 0 16px; border: 0; border-radius: var(--radius); background: var(--good); color: var(--text-on-good); cursor: pointer; }
+/* The field the clipboard's fallback copies from, out of sight. */
+.copy-field { position: fixed; opacity: 0; }
+.compose :disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* The queue */
+/* A move is on its way to the server. */
+.panel[aria-busy="true"] .queue { opacity: 0.6; cursor: progress; }
+.queue { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+.label { font-size: var(--type-small); font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); margin: 0 0 7px; }
+/* Two cards a row at most, and one a row once half the strip is under
+   240px: three side by side left each title too narrow to read. The 5px
+   leaves room for the 8px gap without rounding a second column away. */
+.list.prio { border: 1.5px dashed color-mix(in srgb, var(--good) 40%, transparent); background: var(--accent-soft); border-radius: calc(var(--radius) * 1.5); padding: 8px; min-height: 54px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, max(240px, calc(50% - 5px))), 1fr)); gap: 8px; align-items: start; }
+.list.prio:empty::before { content: "Drop an item here to make it go next"; color: var(--text-faint); font-size: max(var(--type-small), 12px); padding: 8px 6px; }
+.next { font-size: max(var(--type-small), 12px); color: var(--text-quiet); background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: var(--radius); padding: 7px 11px; }
+.next b { color: var(--text-cool); }
+.next.is-paused { color: var(--stage-review); background: var(--stage-review-soft); }
+.next .warn { color: inherit; }
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.list { display: flex; flex-direction: column; gap: 6px; min-height: 60px; border-radius: calc(var(--radius) * 1.5); }
+.list.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: 3px; }
+.panel.chat.over { outline: 2px dashed color-mix(in srgb, var(--good) 45%, transparent); outline-offset: -3px; }
+.empty { font-size: max(var(--type-small), 12px); color: var(--text-faint); padding: 8px 2px; }
+.item { display: flex; gap: 8px; align-items: flex-start; background: var(--surface); border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; cursor: grab; min-width: 0; }
+.item:hover { border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
+.item:active { cursor: grabbing; }
+.item.dragging { opacity: 0.4; }
+.item[draggable="false"] { cursor: default; }
+.item[draggable="false"] .grip { opacity: 0.35; }
+.grip { color: var(--text-faint); font-family: var(--font-code); line-height: 1.5; user-select: none; }
+.num { font: max(var(--type-small), 12px)/1.75 var(--font-code); color: var(--text-cool); min-width: 38px; text-decoration: none; }
+a.num:hover { text-decoration: underline; text-underline-offset: 3px; }
+.title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.meta { display: block; font-size: max(var(--type-small), 12px); color: var(--text-faint); margin-top: 1px; }
+.item:has(> .parts) { flex-wrap: wrap; }
+.parts { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; margin: 2px 0 0 20px; min-width: 0; }
+.item.part { background: var(--surface-quiet); border-color: var(--rule); padding: 4px 8px; font-size: max(var(--type-small), 12px); }
+.item.part .num { min-width: 34px; font-size: max(var(--type-small), 11px); }
+.is-reader .item { cursor: default; }
+.item.fixed:hover { border-color: var(--line); }
+.item.part.fixed:hover { border-color: var(--rule); }
+.item.fixed .grip { visibility: hidden; }
+/* What runs now: shown, not handled, so nothing looks like it can be grabbed. */
+.now { display: flex; flex-direction: column; gap: 6px; }
+.work[draggable="true"] { cursor: grab; }
+.work[draggable="true"]:active { cursor: grabbing; }
+.work.dragging { opacity: 0.4; }
+.work { display: flex; gap: 8px; align-items: flex-start; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-left: 3px solid var(--good); border-radius: calc(var(--radius) * 1.33); padding: 8px 10px; min-width: 0; }
+
+/* The landing page */
+/* The foot, which names the release. Under the landing page it lines up
+   with the panels; under the chat it is one short line, so the chat still
+   fits the screen with it. */
+:root { --foot-slim: 32px; }
+.foot { margin-top: 0; margin-inline: max(clamp(16px, 2.4vw, 32px), calc((100% - 1100px) / 2 + clamp(16px, 2.4vw, 32px))); padding-block: 18px 40px; }
+.foot.slim { margin-inline: clamp(16px, 2.4vw, 32px); padding-block: 0; height: var(--foot-slim); line-height: calc(var(--foot-slim) - var(--edge)); }
+
+.landing { max-width: 1100px; margin: 0 auto; padding: 28px clamp(16px, 2.4vw, 32px) 56px; display: grid; gap: 20px; }
+.landing .lede { color: var(--text-quiet); }
+.landing .pad { padding: 16px 20px; }
+.endpoints dl { margin: 0; }
+.endpoints dt { font-weight: 600; }
+.endpoints dd { margin: 2px 0 12px; color: var(--text-quiet); }
+.endpoints dd code { color: var(--text); overflow-wrap: anywhere; }
+.features ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; list-style: none; }
+.landing table { width: 100%; border-collapse: collapse; }
+.landing th { text-align: left; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding: 11px 20px; border-bottom: var(--edge) solid var(--rule); }
+.landing td { padding: 12px 20px; font-size: max(var(--type-small), 13px); border-bottom: var(--edge) solid var(--rule); vertical-align: top; }
+.landing tr:last-child td { border-bottom: 0; }
+.landing td a { color: var(--text-cool); text-decoration: none; margin-right: 12px; white-space: nowrap; }
+.landing td a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.landing .problem { display: block; color: var(--stage-stop); margin-top: 3px; overflow-wrap: anywhere; }
+.landing .blockers { margin: 3px 0 0; padding-left: 1.2em; overflow-wrap: anywhere; }
+.landing .quiet { color: var(--text-faint); }
+/* Industry's alerts: a banner per factory, in the stop colour the problems
+   use, above the pools. */
+.landing .alerts { border-color: var(--stage-stop); background: var(--stage-stop-soft); }
+.landing .alerts .panel-head { background: transparent; }
+.landing .alerts ul { margin: 0; padding: 12px 20px 14px 38px; display: grid; gap: 6px; font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
+.landing .alerts .alert-kind { color: var(--stage-stop); }
+.landing .alerts a { color: var(--text-cool); white-space: nowrap; }
+/* The line's record and the liveness, a row of two. */
+.landing .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.landing .tag { font: 500 max(var(--type-small), 11px) var(--font-code); color: var(--text-quiet); }
+.landing .table-wrap { overflow-x: auto; }
+.factory-name { font-size: max(var(--type-small), 15px); font-weight: 600; color: var(--text-quiet); overflow-wrap: anywhere; }
+.noscript { padding: 24px; }
+
+/* The token panel. A model's colour is a class, since the page's policy
+   refuses inline styles. These are theme tokens and tints of them, without
+   the stage red, which reads as a fault. The theme is muted, so any pair
+   comes no further apart than delta E 5.3 under colour blindness: the gaps,
+   the legend and the table carry identity too. Change the set with the
+   dataviz validator in hand. */
+.usage .m1 { --mark: var(--stage-ship); }
+.usage .m2 { --mark: var(--stage-review); }
+.usage .m3 { --mark: var(--stage-build); }
+.usage .m4 { --mark: color-mix(in srgb, var(--stage-proto) 75%, var(--surface)); }
+.usage .m5 { --mark: color-mix(in srgb, var(--stage-review) 75%, var(--surface)); }
+.usage .m6 { --mark: color-mix(in srgb, var(--stage-build) 60%, var(--surface)); }
+.usage .m0 { --mark: var(--text-faint); }
+.usage rect[class^="m"] { fill: var(--mark); }
+.swatch { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--mark); }
+
+.usage .panel-head > span { color: var(--text-quiet); }
+.usage-note { padding: 9px 20px; color: var(--text); background: var(--stage-review-soft); border-bottom: var(--edge) solid var(--rule); font-size: max(var(--type-small), 13px); overflow-wrap: anywhere; }
+
+.usage-nows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 16px 32px; padding: 16px 20px; border-bottom: var(--edge) solid var(--rule); }
+.usage-pace { padding: 14px 20px 16px; border-bottom: var(--edge) solid var(--rule); }
+.usage-pace { display: grid; gap: 8px; }
+.usage-pace h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-now h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-figure { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.usage-none { font-size: max(var(--type-small), 16px); font-weight: 500; line-height: 35px; color: var(--text-quiet); }
+.usage-split { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.usage-split li { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.usage-split span:not(.n) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.usage-split .rate { flex: none; min-width: 9ch; text-align: right; color: var(--text-cool); font-variant-numeric: tabular-nums; }
+.usage-split .n, .usage-table .n, .usage-models .n { font-variant-numeric: tabular-nums; }
+.usage-unknown { color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
+p.usage-unknown { margin-top: 6px; }
+/* The line of the last seconds: a box that stretches to the column, with a
+   stroke that keeps its width. */
+.usage-line { margin: 0; min-width: 0; display: flex; flex-direction: column; }
+.usage-line svg { display: block; width: 100%; height: 100%; min-height: 96px; flex: 1; overflow: visible; }
+/* The graph: the rate now and the 5-minute mean beside the line. */
+.usage-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 24px; margin-top: 6px; }
+.usage-figures { display: flex; flex-direction: column; gap: 12px; min-width: 8ch; }
+.usage-rate { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+.usage-rate b { font-size: clamp(36px, 5vw, 48px); font-weight: 650; letter-spacing: -0.035em; line-height: 1.1; }
+.usage-rate small { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-avg .usage-rate b { font-size: clamp(24px, 3.2vw, 32px); font-weight: 600; color: var(--text-faint); }
+.usage-avg .usage-rate small { color: var(--text-faint); }
+.usage-sub { font-size: var(--type-small); color: var(--text-quiet); }
+.usage-avg .usage-sub { color: var(--text-faint); }
+.usage-noline { align-self: center; color: var(--text-quiet); font-size: max(var(--type-small), 13px); }
+/* The last hour: one slim line under the row. */
+.usage-hour { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; padding-top: 12px; border-top: var(--edge) solid var(--rule); }
+.usage-hour h3 { font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); }
+.usage-hour .usage-figure { font-size: clamp(22px, 3vw, 28px); }
+.usage-hour .usage-split { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0; }
+.usage-hour p.usage-unknown { margin: 0; }
+.usage-line-area { fill: color-mix(in srgb, var(--text-cool) 14%, transparent); }
+.usage-line-stroke { fill: none; stroke: var(--text-cool); stroke-width: 1.5; stroke-linejoin: round; }
+.usage-line figcaption { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: var(--type-small); color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+.usage-graph { padding: 14px 20px 16px; display: grid; gap: 10px; min-width: 0; }
+.usage-switch { display: inline-flex; justify-self: start; gap: 0; margin: 0; padding: 2px; min-width: 0; border: var(--edge) solid var(--line); border-radius: calc(var(--radius) * 1.33); background: var(--surface-quiet); }
+.usage-switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.usage-switch label { min-height: 32px; display: flex; align-items: center; padding: 0 12px; border-radius: var(--radius); font-size: max(var(--type-small), 13px); font-weight: 500; color: var(--text-quiet); cursor: pointer; }
+.usage-switch label:hover { color: var(--text); }
+.usage-switch label:has(:checked) { color: var(--text-cool); background: var(--surface); box-shadow: var(--shadow-sign); font-weight: 600; }
+.usage-switch label:has(:focus-visible) { outline: var(--focus); outline-offset: 1px; }
+/* Out of sight but not out of the keyboard's way. */
+.usage-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+
+.usage-span { display: grid; gap: 8px; min-width: 0; }
+.usage-graph:has(input[value="days"]:checked) [data-span="hours"],
+.usage-graph:has(input[value="hours"]:checked) [data-span="days"] { display: none; }
+.usage-total { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.usage-total b { color: var(--text); }
+.usage-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding: 0; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.usage-legend li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+
+.usage-plot { display: flex; min-width: 0; }
+.usage-axis { flex: none; }
+.usage-axis text { fill: var(--text-quiet); font-size: 12px; text-anchor: end; font-variant-numeric: tabular-nums; }
+.usage-bars { flex: 1; min-width: 0; overflow: visible; }
+.usage-bars .tick { fill: var(--text-quiet); font-size: 12px; text-anchor: middle; }
+.usage-bars .grid { stroke: var(--rule); }
+.usage-bars .base { stroke: var(--line); }
+.usage-bars .hit { fill: transparent; }
+.usage-bars .bar { cursor: pointer; outline: 0; }
+.usage-bars .bar:hover .hit, .usage-bars .bar.is-on .hit { fill: var(--accent-soft); }
+.usage-bars .bar:focus-visible .hit { fill: var(--accent-soft); stroke: var(--good); stroke-width: 2; }
+.usage-detail { font-size: max(var(--type-small), 13px); color: var(--text-quiet); white-space: pre-line; overflow-wrap: anywhere; padding: 8px 10px; background: var(--surface-quiet); border-radius: var(--radius); }
+.usage-table summary { cursor: pointer; font-size: max(var(--type-small), 13px); color: var(--text-quiet); padding: 4px 0; width: fit-content; }
+.usage-table summary:hover { color: var(--text); }
+.usage-table summary:focus-visible { outline: var(--focus); outline-offset: 2px; }
+.landing .usage-table th, .landing .usage-table td, .landing .usage-models th, .landing .usage-models td { padding: 6px 10px; }
+.usage-table .n, .usage-models .n { text-align: right; }
+.usage-models { font-size: max(var(--type-small), 13px); }
+.usage-models .swatch { margin-right: 6px; }
+.usage-models td:first-child { overflow-wrap: anywhere; }
+
+/* Millwright's activity. Without the script every view shows under its
+   heading; with it, the switch picks one and the headings go. */
+.act-body { padding: 14px 20px 16px; display: grid; gap: 12px; min-width: 0; }
+.act-switch { flex-wrap: wrap; max-width: 100%; }
+.activity:not(.is-switched) .act-switch { display: none; }
+.activity.is-switched .act-tab h3 { display: none; }
+.act-tab { display: grid; gap: 6px; min-width: 0; }
+.act-tab[hidden] { display: none; }
+.act-tab h3 { margin: 6px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.act-tab .lede { margin: 0; }
+.act-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.act-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 0; border-bottom: var(--edge) solid var(--rule); min-width: 0; }
+.act-list li:last-child { border-bottom: 0; }
+.act-list time { min-width: 6.5em; font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; color: var(--text-quiet); }
+.act-factory { font-size: max(var(--type-small), 13px); font-weight: 600; }
+/* A factory's own view needs no factory name on every row. */
+.act-tab:not([data-tab=""]) .act-factory { display: none; }
+.act-ticket { font-size: max(var(--type-small), 13px); font-variant-numeric: tabular-nums; }
+.act-verb { font-size: max(var(--type-small), 12px); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-cool); }
+.act-why { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+
+/* The achievements panel. The cards are a grid of four, two where the page
+   narrows and one on a phone. The three medals keep their word beside them
+   always, so neither rests on colour, and every colour is checked against the
+   ground it actually paints on: the card's own --surface-quiet, #f7f8f5 in the
+   light theme and #141915 in the dark one. Gold, silver and bronze are 7.2:1,
+   10.1:1 and 7.7:1 light and 11.1:1, 13.7:1 and 8.1:1 dark; the line naming a
+   read that broke is 7.0:1 light and --stage-review 9.6:1 dark. All past 4.5:1,
+   the least of them gold in the light theme. */
+.ach-body { padding: 14px 20px 16px; display: grid; gap: 14px; min-width: 0; }
+.ach-switch { flex-wrap: wrap; max-width: 100%; }
+.achievements:not(.is-switched) .ach-switch { display: none; }
+.achievements.is-switched .ach-tab h3 { display: none; }
+.ach-tab { display: grid; gap: 12px; min-width: 0; }
+.ach-tab[hidden] { display: none; }
+.ach-tab h3 { margin: 2px 0 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.ach-head { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.ach-head b { color: var(--text); }
+.ach-group { margin: 0; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.ach-count { font-weight: 500; letter-spacing: 0; color: var(--text-quiet); }
+.ach-group-wrap { display: grid; gap: 8px; min-width: 0; }
+.ach-none, .ach-more { font-size: max(var(--type-small), 13px); color: var(--text-quiet); }
+.ach-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ach-card { display: flex; flex-direction: column; gap: 6px; background: var(--surface-quiet); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 1.33); padding: 10px 12px; min-width: 0; }
+.ach-card.is-epic { border-color: color-mix(in srgb, var(--stage-ship) 40%, var(--rule)); }
+.ach-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.ach-issue { font: max(var(--type-small), 12px)/1.6 var(--font-code); color: var(--text-cool); text-decoration: none; }
+a.ach-issue:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ach-name { font-size: max(var(--type-small), 13px); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.ach-epic, .ach-factory { font-size: max(var(--type-small), 11px); font-weight: 500; color: var(--text-quiet); background: var(--surface); border: var(--edge) solid var(--rule); border-radius: calc(var(--radius) * 99); padding: 1px 8px; white-space: nowrap; }
+.ach-epic { color: var(--stage-ship); }
+.ach-desc { font-size: max(var(--type-small), 12px); color: var(--text-quiet); overflow-wrap: anywhere; }
+.ach-num { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px 8px; align-content: start; font-size: max(var(--type-small), 12px); }
+.ach-num dt { color: var(--text-faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: var(--type-small); padding-top: 2px; }
+.ach-num dd { margin: 0; color: var(--text-quiet); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.ach-num dd b { color: var(--text); }
+/* Its own colour, not --stage-review: that is 4.16:1 on --surface-quiet in the
+   light theme, under the 4.5:1 the card's text has to hold. */
+.ach-stale { display: block; color: #7a4a12; }
+/* The cards are from the last good poll: a fetch that answered the token panel
+   but not the achievements block leaves the grid on screen, and it must not
+   read as current. Set by landing.js, so no server render carries it and the
+   dead-rule test cannot see it drawn; the client's own seam. */
+.achievements.is-stale .ach-body { opacity: 0.55; }
+/* The medal: a shape of its own, with its word beside it always. */
+.ach-mark { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: max(var(--type-small), 11px); font-weight: 500; }
+.ach-mark i { flex: none; width: 10px; height: 12px; background: currentColor; clip-path: polygon(50% 100%, 0 34%, 18% 0, 82% 0, 100% 34%); }
+.ach-gold { color: #6b4e12; }
+.ach-silver { color: #3a3f38; }
+.ach-bronze { color: #7a3f22; }
+.ach-none-mark { color: var(--text-faint); }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: minmax(0, 1fr); height: auto; padding: 14px 16px 24px; gap: 14px; }
+  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: min(78vh, 680px); height: min(78dvh, 680px); }
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .ach-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .landing .pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .topbar { flex-wrap: wrap; gap: 0 14px; padding: 8px 16px 0; }
+  .mark { min-height: 40px; }
+  .links { margin-left: auto; gap: 14px; }
+  .tabs { order: 3; flex-basis: 100%; gap: 22px; }
+  .tab { padding: 10px 2px 9px; }
+  .layout > .panel.chat, .layout > [data-tehas-island] > .panel.chat { height: 72vh; height: 72dvh; }
+  .panel-head { padding: 12px 16px; }
+  .stream { padding: 14px 14px; }
+  .msg { max-width: 92%; }
+  .queue { padding: 14px; }
+  /* A row a block: six columns do not fit a phone. */
+  .landing table, .landing tbody, .landing tr, .landing td { display: block; }
+  .landing thead { display: none; }
+  .landing tr { padding: 10px 16px; border-bottom: var(--edge) solid var(--rule); }
+  .landing tr:last-child { border-bottom: 0; }
+  .landing td { display: flex; gap: 12px; padding: 3px 0; border: 0; }
+  .landing td::before { content: attr(data-label); flex: none; width: 76px; font-size: var(--type-small); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding-top: 2px; }
+  .landing td > b { display: block; }
+  .landing td:first-child { flex-wrap: wrap; }
+  .landing .problem { flex-basis: 100%; }
+  /* One column: a model's name and number stay on one line. */
+  .usage-nows { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; gap: 14px; }
+  .usage-pair { grid-template-columns: minmax(0, 1fr); }
+  .usage-figures { flex-direction: row; flex-wrap: wrap; gap: 8px 28px; }
+  .usage-note { padding: 9px 16px; }
+  .usage-graph, .usage-pace { padding: 12px 16px 14px; }
+  .act-body { padding: 12px 16px 14px; }
+  .ach-body { padding: 12px 16px 14px; }
+  .ach-grid { grid-template-columns: minmax(0, 1fr); }
+  .usage-axis { width: 38px; }
+  .landing .usage-table tr, .landing .usage-models tr { padding: 8px 0; }
+  .landing .usage-table td, .landing .usage-models td { padding: 2px 0; }
+  .usage-table .n, .usage-models .n { text-align: left; }
+}
+
+/* The sign-in page. Here and not in the page: the policy allows no inline style. */
+.signin-page { min-height: 100dvh; display: flex; flex-direction: column; }
+.signin { flex: 1; display: grid; place-items: center; padding: 32px 16px; }
+.signin-card { width: min(100%, 420px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 40px 32px 32px; text-align: center; }
+.signin-card > img { width: 120px; height: 120px; display: block; margin: 0 auto 20px; }
+.signin-card h1 { display: flex; align-items: center; justify-content: center; gap: 13px; margin-bottom: 14px; }
+.signin-card .wordmark { display: block; width: auto; height: 40px; }
+.signin-card h1 small { font-weight: 500; font-size: var(--type-small); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-quiet); border-left: var(--edge) solid var(--line); padding-left: 13px; }
+.signin-card p { color: var(--text-quiet); margin-bottom: 28px; }
+.signin-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; width: 100%; font: inherit; font-weight: 600; font-size: 15px; text-decoration: none; color: var(--text-cool); background: var(--accent); border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 12px 16px; }
+.signin-button:hover { background: var(--accent-soft); }
+
+/* The Milestones view: the current and the next milestone side by side,
+   one above the other on a phone. */
+.milestones .factory-name a { color: inherit; }
+.ms-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; }
+.ms-note { padding: 9px 14px; border-radius: var(--radius); background: var(--stage-review-soft); color: var(--text); overflow-wrap: anywhere; }
+.ms-note.bad { background: var(--stage-stop-soft); }
+.milestones h3 { font-size: max(var(--type-small), 13px); font-weight: 600; margin: 14px 0 6px; }
+.ms-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.ms-list li { overflow-wrap: anywhere; }
+.ms-list a { color: var(--text-cool); }
+.ms-list .btns { display: inline-flex; margin: 0 0 0 8px; vertical-align: middle; }
+.ms-progress { display: flex; align-items: center; gap: 10px; font-size: max(var(--type-small), 12px); color: var(--text-quiet); }
+.ms-progress progress { flex: 1; min-width: 0; accent-color: var(--good); }
+.ms-target { margin: 0 0 16px; color: var(--text-quiet); }
+.ms-later + .ms-later { margin-top: 18px; padding-top: 14px; border-top: var(--edge) solid var(--line); }
+.ms-pick { font: inherit; max-width: 14em; margin-right: 6px; }
+</style>
+<style id="css-ticket">
+/* The ticket page, on the beesknees26 tokens of theme.css, after the
+   agreed mockups in docs/specs/2026-11-05-ticket-state/ (ticket-page.html,
+   ticket-page-locked.html, ticket-page-waits.html). chat.css gives the base,
+   the top bar and the foot; every class here is tk- so nothing of the chat
+   page applies by accident. */
+
+a.mark { color: inherit; text-decoration: none; }
+.tk-links { margin-left: auto; }
+
+.tk { max-width: 1280px; margin: 0 auto; padding: 20px clamp(16px, 2.4vw, 32px) 24px; }
+.tk-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 16px; }
+.tk-head h1 { font-size: clamp(18px, 2.2vw, 24px); font-weight: 600; letter-spacing: -0.03em; flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.tk-head h1 a { color: var(--text-quiet); font-weight: 500; text-decoration: none; }
+.tk-head h1 a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.tk-github { font-size: 13px; color: var(--text-quiet); white-space: nowrap; text-underline-offset: 3px; }
+.tk-github:hover { color: var(--text); }
+.tk-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 3px 10px; border: var(--edge) solid currentColor; max-width: 100%; overflow-wrap: anywhere; }
+.tk-state[data-tone="run"] { background: var(--stage-build-soft); color: var(--stage-build); }
+.tk-state[data-tone="ask"] { background: var(--stage-stop-soft); color: var(--stage-stop); }
+.tk-state[data-tone="wait"] { background: var(--stage-review-soft); color: var(--stage-review); }
+.tk-state[data-tone="go"] { background: var(--stage-line-soft); color: var(--stage-line); }
+.tk-state[data-tone="idle"] { background: var(--surface-quiet); color: var(--text-quiet); }
+.tk-error { padding: 12px 16px; border: var(--edge) solid var(--bad); border-radius: var(--radius); background: var(--stage-stop-soft); color: var(--text); margin-bottom: 16px; }
+
+.tk-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 20px; align-items: start; }
+.tk-switch { display: none; }
+.tk-pane { display: flex; flex-direction: column; height: min(78vh, 760px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); overflow: hidden; min-width: 0; }
+.tk-ph { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 14px 18px 12px; border-bottom: var(--edge) solid var(--rule); }
+.tk-ph h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+.tk-ph span { font-size: 12px; color: var(--text-quiet); }
+
+/* The progress line at the top: the stages, and the box under the current
+   one, after docs/specs/2026-11-05-ticket-state/ticket-progress.html. */
+.tk-progress { position: relative; background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2.33); box-shadow: var(--shadow-card); padding: 16px 18px; margin-bottom: 16px; }
+/* A place held for what is not known yet: the line before the factory was
+   read, and the panes before the first view. */
+.tk-progress.tk-pending { min-height: 58px; box-sizing: border-box; }
+.tk-pending { background: var(--surface-quiet); }
+.tk-c-idea, .tk-c-plan { --c: var(--stage-proto); --c-soft: var(--stage-proto-soft); }
+.tk-c-line { --c: var(--stage-line); --c-soft: var(--stage-line-soft); }
+.tk-c-prod { --c: var(--stage-build); --c-soft: var(--stage-build-soft); }
+.tk-c-review { --c: var(--stage-review); --c-soft: var(--stage-review-soft); }
+.tk-c-ship { --c: var(--stage-ship); --c-soft: var(--stage-ship-soft); }
+.tk-c-stop { --c: var(--stage-stop); --c-soft: var(--stage-stop-soft); }
+.tk-c-idle { --c: var(--text-faint); --c-soft: var(--surface-quiet); }
+.tk-top { display: flex; align-items: flex-start; gap: 10px; }
+.tk-top .tk-st { flex: 1; min-width: 0; }
+.tk-hide { flex: none; font: inherit; font-size: 11px; font-weight: 500; white-space: nowrap; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
+.tk-hide:hover { color: var(--text-cool); border-color: var(--good); }
+.tk-detail[hidden] { display: none; }
+.tk-st { display: flex; align-items: flex-start; list-style: none; margin: 0; padding: 0; position: relative; }
+.tk-sn { flex: 1; display: flex; flex-direction: column; align-items: center; position: relative; min-width: 0; text-align: center; }
+.tk-sn::before { content: ""; position: absolute; top: 11px; left: -50%; right: 50%; height: 2px; background: var(--line); }
+.tk-sn:first-child::before { display: none; }
+.tk-sn.tk-m-done::before, .tk-sn.tk-m-now::before, .tk-sn.tk-m-wait::before { background: var(--c); }
+.tk-dot { width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); z-index: 1; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--surface); }
+.tk-sn.tk-m-done .tk-dot { background: var(--c); border-color: var(--c); }
+.tk-sn.tk-m-now .tk-dot { border-color: var(--c); background: var(--c-soft); box-shadow: 0 0 0 4px var(--c-soft); }
+.tk-sn.tk-m-now .tk-dot::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.tk-sn.tk-m-stop .tk-dot { background: var(--stage-stop); border-color: var(--stage-stop); box-shadow: 0 0 0 4px var(--stage-stop-soft); }
+.tk-sn.tk-m-stop b { color: var(--stage-stop); }
+.tk-sn.tk-m-wait .tk-dot { border-color: var(--stage-review); background: var(--stage-review-soft); box-shadow: 0 0 0 4px var(--stage-review-soft); }
+.tk-sn.tk-m-wait .tk-dot::after { content: "⏸"; font-size: 10px; color: var(--stage-review); }
+.tk-sn.tk-m-wait b { color: var(--stage-review); }
+.tk-sn.tk-m-end .tk-dot { background: var(--line); border-color: var(--text-faint); }
+.tk-sn b { font-size: 12px; font-weight: 600; margin-top: 6px; white-space: nowrap; }
+.tk-sn small { font-size: 11px; color: var(--text-quiet); white-space: nowrap; }
+.tk-sn.tk-m-todo b, .tk-sn.tk-m-end b, .tk-sn.tk-m-end small { color: var(--text-faint); font-weight: 500; }
+
+.tk-detail { position: relative; left: var(--x, 0px); display: grid; gap: 8px; align-content: center; box-sizing: border-box; width: max-content; min-width: calc(2 / 6 * 100%); max-width: 100%; height: 96px; margin-top: 16px; padding: 12px 14px; border-radius: 10px; background: var(--c-soft); border: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); }
+.tk-detail::before { content: ""; position: absolute; top: -8px; left: calc(var(--px, 50%) - 7px); width: 12px; height: 12px; background: var(--c-soft); border-left: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); border-top: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); transform: rotate(45deg); }
+.tk-detail.tk-free { left: 0; }
+.tk-detail.tk-free::before { display: none; }
+.tk-dl, .tk-ask { display: flex; flex-wrap: nowrap; white-space: nowrap; gap: 6px 16px; align-items: baseline; font-size: 13px; }
+.tk-what { font-weight: 600; font-size: 14px; }
+.tk-c-stop .tk-what { color: var(--stage-stop); }
+.tk-q { color: var(--text-quiet); }
+.tk-q b { color: var(--text); font-weight: 600; }
+.tk-dl a, .tk-ask a { color: var(--text-cool); font-weight: 600; }
+.tk-ask { gap: 6px 14px; }
+.tk-ask > b { color: var(--stage-review); font-weight: 600; }
+.tk-ask .tk-q { color: var(--text); }
+.tk-rounds { display: inline-flex; gap: 4px; vertical-align: middle; margin-left: 6px; }
+.tk-rounds i { width: 22px; height: 8px; border-radius: 4px; background: var(--line); }
+.tk-rounds i.d { background: var(--c); opacity: .55; }
+.tk-rounds i.n { background: var(--c); }
+.tk-rounds i.x { background: var(--stage-stop); }
+.tk-ticks { display: flex; gap: 3px; }
+.tk-ticks i { flex: 1; height: 6px; border-radius: 3px; background: var(--line); }
+.tk-ticks i.d { background: var(--c); opacity: .55; }
+.tk-ticks i.n { background: var(--c); }
+.tk-usl { font-size: 10px; color: var(--text-faint); }
+
+@media (max-width: 700px) {
+  .tk-progress { padding: 14px 12px; }
+  .tk-top { flex-direction: column; align-items: stretch; gap: 8px; }
+  .tk-hide { order: -1; align-self: flex-end; }
+  .tk-sn small { display: none; }
+  .tk-sn b { font-size: 11px; }
+  .tk-detail { width: auto; left: 0; height: 144px; }
+  .tk-dl, .tk-ask { flex-wrap: wrap; white-space: normal; }
+}
+@media (max-width: 480px) {
+  .tk-sn b { font-size: 10px; white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* The lines above the chat: worked on, or waits. */
+.tk-banner { padding: 10px 18px; border-bottom: var(--edge) solid var(--rule); color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.tk-banner b { font-weight: 600; }
+.tk-banner.lock { background: var(--stage-build-soft); }
+.tk-banner.lock b { color: var(--stage-build); }
+.tk-banner.waits { background: var(--stage-line-soft); }
+.tk-banner.waits b { color: var(--stage-line); }
+.tk-banner a { color: var(--text-cool); font-weight: 600; }
+
+/* The chat: the one place to act. */
+.tk-thread { flex: 1; overflow-y: auto; padding: 16px clamp(10px, 2vw, 20px); display: flex; flex-direction: column; gap: 8px; background: var(--surface-quiet); }
+.tk-thread > :first-child { margin-top: auto; }
+.tk-empty { align-self: center; font-size: 13px; color: var(--text-quiet); text-align: center; max-width: 420px; }
+.tk-ev { align-self: center; max-width: 100%; text-align: center; font-size: 12px; color: var(--text-quiet); background: var(--surface); border: var(--frame); border-radius: 999px; padding: 2px 12px; overflow-wrap: anywhere; }
+.tk-msg { max-width: min(80%, 560px); background: var(--surface); color: var(--text); border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 8px 12px 6px; box-shadow: var(--shadow-sign); overflow-wrap: anywhere; }
+.tk-msg.me { align-self: flex-end; background: var(--accent); border-color: color-mix(in srgb, var(--good) 30%, var(--line)); border-top-right-radius: 3px; }
+.tk-msg.them { align-self: flex-start; border-top-left-radius: 3px; }
+.tk-propose { align-self: flex-start; max-width: min(80%, 560px); display: grid; gap: 4px; }
+.tk-thinking { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-quiet); padding: 2px 4px; }
+.tk-who { font-size: 12px; font-weight: 600; color: var(--text-cool); margin-bottom: 2px; }
+.tk-msg p { font-size: 14px; line-height: 1.45; white-space: pre-wrap; }
+.tk-meta { display: flex; justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-quiet); margin-top: 4px; }
+.tk-log { font: inherit; font-size: 11px; font-weight: 600; color: var(--text-cool); background: var(--surface); border: var(--edge) solid var(--good); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
+.tk-log:disabled { opacity: 0.45; cursor: default; }
+.tk-nolog { font-size: 11px; color: var(--text-cool); }
+.tk-filed { color: var(--text-cool); font-weight: 600; }
+.tk-filed a { color: inherit; }
+
+/* The question that waits, as buttons. */
+.tk-question { align-self: flex-start; max-width: min(80%, 560px); background: var(--surface); border: var(--frame); border-radius: calc(var(--radius) * 2); border-top-left-radius: 3px; padding: 8px 12px; }
+.tk-question p { font-size: 14px; }
+.tk-choices { display: grid; gap: 6px; margin-top: 10px; }
+.tk-choice { font: inherit; font-size: 13px; font-weight: 600; text-align: center; padding: 8px 10px; border-radius: var(--radius); border: var(--edge) solid var(--good); background: var(--surface); color: var(--text-cool); cursor: pointer; overflow-wrap: anywhere; }
+.tk-choice:hover:not(:disabled) { background: var(--accent-soft); }
+.tk-choice:disabled { opacity: 0.5; cursor: default; }
+.tk-note { font-size: 11px; color: var(--text-quiet); text-align: center; margin-top: 4px; }
+
+.tk-compose { border-top: var(--edge) solid var(--rule); background: var(--surface); padding: 10px 12px; display: grid; gap: 8px; }
+.tk-quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.tk-quick button { font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; border: var(--frame); background: var(--surface); color: var(--text); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+.tk-quick button:hover:not(:disabled) { border-color: var(--good); color: var(--text-cool); }
+.tk-quick button:disabled { opacity: 0.45; cursor: default; }
+.tk-reason { display: flex; gap: 8px; flex-wrap: wrap; }
+.tk-reason input { flex: 1 1 200px; min-width: 0; font: inherit; font-size: 13px; border: var(--frame); border-radius: var(--radius); padding: 6px 10px; background: var(--surface-quiet); color: var(--text); }
+.tk-reason button, .tk-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; white-space: nowrap; }
+.tk-reason button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
+.tk-walk .tk-note { flex: 1 1 100%; text-align: left; margin: 0; }
+.tk-edit { display: grid; gap: 6px; }
+.tk-edit .tk-edit-body { font-size: 13px; color: var(--text); }
+.tk-changing { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); }
+.tk-changing span { flex: 1 1 200px; min-width: 0; }
+.tk-changing button { font: inherit; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 3px 10px; background: var(--surface); color: var(--text-quiet); cursor: pointer; }
+.tk-row { display: flex; gap: 8px; align-items: flex-end; }
+.tk-row textarea { flex: 1; min-width: 0; font: inherit; font-size: 14px; resize: none; min-height: 40px; border: var(--frame); border-radius: calc(var(--radius) * 2); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+/* The box grows with its text up to ten lines, then scrolls. field-sizing
+   is the browser's own: where it is missing the box stays one line and
+   scrolls, which is how it was. */
+.tk-row textarea { field-sizing: content; line-height: 1.45; max-height: calc(10lh + 20px); overflow-y: auto; }
+.tk-row textarea:read-only { color: var(--text-quiet); cursor: progress; }
+.tk-row textarea::placeholder { color: var(--text-quiet); }
+.tk-hint { font-size: 11px; color: var(--text-quiet); }
+.tk-said { font-size: 12px; color: var(--text-warm); }
+
+/* "Add to logbook": the comment to read and edit before it posts. */
+.tk-dlg { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); box-sizing: border-box; padding: 0; border: var(--frame); border-radius: calc(var(--radius) * 2); background: var(--surface); color: var(--text); }
+.tk-dlg::backdrop { background: rgb(0 0 0 / 0.45); }
+.tk-dlg-form { display: grid; gap: 10px; padding: 16px; }
+.tk-dlg-form h2 { margin: 0; font-size: 16px; }
+.tk-dlg-text { font: inherit; font-size: 14px; line-height: 1.45; min-height: 220px; max-height: 60vh; resize: vertical; border: var(--frame); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-quiet); color: var(--text); }
+.tk-dlg-row { display: flex; justify-content: flex-end; gap: 8px; }
+.tk-dlg-row button { font: inherit; font-weight: 600; font-size: 13px; border: var(--edge) solid var(--good); border-radius: calc(var(--radius) * 2); padding: 8px 14px; background: var(--accent); color: var(--text-cool); cursor: pointer; }
+.tk-dlg-row button.quiet { background: var(--surface); border-color: var(--line); color: var(--text-quiet); }
+.tk-dlg-row button:disabled { opacity: 0.5; cursor: default; }
+
+/* The logbook: a plain read-only list, no bubbles, no buttons. */
+.tk-book { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.tk-book li { padding: 12px 18px; border-bottom: var(--edge) solid var(--rule); }
+.tk-line1 { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-quiet); margin-bottom: 3px; }
+.tk-line1 b { color: var(--text); font-weight: 600; }
+.tk-line1 a { color: inherit; }
+.tk-book p { font-size: 13px; line-height: 1.45; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-md { font-size: 13px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.tk-md pre { overflow-x: auto; }
+.tk-kind { font-size: 11px; font-weight: 600; color: var(--text-cool); }
+.tk-more { margin-top: 4px; font-size: 12px; color: var(--text-quiet); }
+.tk-more a { color: inherit; }
+.tk-ro { padding: 10px 18px; border-top: var(--edge) solid var(--rule); font-size: 12px; color: var(--text-quiet); background: var(--surface-quiet); }
+
+@media (max-width: 900px) {
+  .tk-grid { grid-template-columns: minmax(0, 1fr); }
+  .tk-switch { display: flex; gap: 4px; background: var(--surface); border: var(--frame); border-radius: 999px; padding: 3px; margin-bottom: 12px; }
+  .tk-switch button { flex: 1; font: inherit; font-size: 13px; font-weight: 600; border: 0; border-radius: 999px; padding: 7px; background: none; color: var(--text-quiet); cursor: pointer; }
+  .tk-switch button[aria-selected="true"] { background: var(--accent); color: var(--text-cool); }
+  .tk-grid[data-show="chat"] .tk-logbook, .tk-grid[data-show="logbook"] .tk-chat { display: none; }
+  .tk-pane { height: calc(100dvh - 230px); min-height: 360px; }
+  .tk-msg, .tk-question, .tk-propose { max-width: 88%; }
+  .topbar .mark small, .tk-links .who { display: none; }
+}
+/* The chat holds every form it may show and the page shows the one opened:
+   a hidden one stays hidden whatever its own display. */
+.tk .tk-chat [hidden] { display: none; }
+
+/* Attaching files: the button before the box, the chosen files above it
+   as chips, and a sent file in the chat as one line. */
+.tk-row .tk-attach { background: var(--surface); border-color: var(--line); color: var(--text-quiet); font-weight: 500; padding: 8px 12px; }
+.tk-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tk-files li { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px; border: var(--frame); border-radius: 999px; padding: 2px 4px 2px 10px; background: var(--surface-quiet); }
+.tk-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tk-chip-size { color: var(--text-quiet); white-space: nowrap; }
+.tk-files button { font: inherit; line-height: 1; border: 0; border-radius: 999px; width: 22px; height: 22px; background: transparent; color: var(--text-quiet); cursor: pointer; }
+.tk-files button:hover { background: var(--surface); color: var(--text); }
+.tk-file .tk-chip { margin: 0; overflow-wrap: anywhere; }
+.tk-file .tk-chip span { color: var(--text-quiet); font-size: 12px; }
+</style>
+<style id="css-wizard">
+/* The ticket wizard, as the dock on a factory's dashboard shows it: about
+   420px wide, or a phone's width, never wider than the frame. */
+
+/* Every colour and typeface is a token of the factory's theme, which the
+   page loads first (vendor/tehas/host/fun/theme-beesknees26.css), and the
+   busy signs are industry's additions to it (theme-industry.css). */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--surface);
+  color: var(--text);
+  font: var(--type-body)/1.4 var(--font);
+  overflow-x: hidden;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.top h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill {
+  flex: none;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--surface-quiet);
+  color: var(--text-quiet);
+  white-space: nowrap;
+}
+
+.log,
+.modal {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.modal {
+  flex: none;
+  margin: 12px;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-quiet);
+}
+
+.modal > * {
+  margin: 0;
+}
+
+.modal-title {
+  font-size: 15px;
+}
+
+.b {
+  max-width: 85%;
+  padding: 8px 10px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.bot {
+  background: var(--surface-quiet);
+  align-self: flex-start;
+}
+
+.me {
+  background: var(--good);
+  color: var(--text-on-good);
+  align-self: flex-end;
+}
+
+.thinking {
+  color: var(--text-quiet);
+}
+
+.chg {
+  display: block;
+  margin: 2px 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+  opacity: 0.9;
+}
+
+.note {
+  margin: 0;
+  align-self: center;
+  max-width: 100%;
+  font-size: 12px;
+  color: var(--text-quiet);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-quiet);
+}
+
+.chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  border: 1px solid var(--text-cool);
+  color: var(--text-cool);
+  background: transparent;
+  border-radius: 16px;
+  padding: 6px 12px;
+  min-height: 32px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+/* An open issue to go to instead: a link drawn as the first chip. */
+.chip.go {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border-color: var(--good);
+  color: var(--good);
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.card > p {
+  margin: 0;
+}
+
+.card.small {
+  gap: 2px;
+}
+
+.card-body {
+  white-space: pre-wrap;
+}
+
+.muted {
+  font-size: 12px;
+  color: var(--text-quiet);
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.row.spread {
+  justify-content: space-between;
+}
+
+.btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+  min-height: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.btn.p {
+  background: var(--good);
+  border-color: var(--good);
+  color: var(--text-on-good);
+}
+
+.btn.d {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+/* Send belongs to the chat; filing is the page's one weighty press, so the
+   two never look alike. */
+.btn.send {
+  border-color: var(--text-cool);
+  color: var(--text-cool);
+  background: transparent;
+}
+
+.btn.file-it {
+  background: var(--good);
+  border-color: var(--good);
+  color: var(--text-on-good);
+  font-weight: 600;
+  font-size: 14px;
+  padding: 8px 16px;
+  min-height: 40px;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.x {
+  flex: none;
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  min-height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.foot {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.said {
+  margin: 0;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-quiet);
+  overflow-wrap: anywhere;
+}
+
+/* "File it on GitHub" sits in a bar of its own, under the typing box and
+   apart from the chat. */
+.file {
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.box {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.box textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font: inherit;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.box textarea::placeholder {
+  color: var(--text-quiet);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+/* After filing, the log holds the ticket's page and nothing else. */
+.log.framed {
+  padding: 0;
+}
+
+.ticket-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  display: block;
+}
+
+.thinking { display: inline-flex; align-items: center; gap: 8px; }
+</style>
+</head>
+<body>
+<header class="shell-bar">
+  <!-- The brand as Obeya's top bar has it: the logo and the logotype, both
+       copied verbatim from tehas host/fun/, and the product's name. -->
+  <a class="shell-mark" href="#/" aria-label="tehas industry">
+    <svg class="shell-logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 720" aria-hidden="true" focusable="false">
+      <rect x="48" y="48" width="624" height="624" rx="80" fill="#1A7547"/>
+      <g fill="#FFFFFF">
+        <path d="M138 220 L286 335 L286 220 L434 335 L434 220 L582 335 L582 415 L138 415 Z"/>
+        <path class="bit-column" data-column="1" d="M141.250000 414.0 L147.750000 414.0 L147.750000 474.0 L151.000000 474.0 L151.000000 534.0 L138.000000 534.0 L138.000000 474.0 L141.250000 474.0 Z"/>
+        <path class="bit-column" data-column="2" d="M160.684211 414.0 L173.684211 414.0 L173.684211 474.0 L170.434211 474.0 L170.434211 534.0 L163.934211 534.0 L163.934211 474.0 L160.684211 474.0 Z"/>
+        <path class="bit-column" data-column="3" d="M183.368421 414.0 L196.368421 414.0 L196.368421 474.0 L193.118421 474.0 L193.118421 534.0 L186.618421 534.0 L186.618421 474.0 L183.368421 474.0 Z"/>
+        <path class="bit-column" data-column="4" d="M206.052632 414.0 L219.052632 414.0 L219.052632 474.0 L215.802632 474.0 L215.802632 534.0 L209.302632 534.0 L209.302632 474.0 L206.052632 474.0 Z"/>
+        <path class="bit-column" data-column="5" d="M231.986842 414.0 L238.486842 414.0 L238.486842 474.0 L238.486842 474.0 L238.486842 534.0 L231.986842 534.0 L231.986842 474.0 L231.986842 474.0 Z"/>
+        <path class="bit-column" data-column="6" d="M251.421053 414.0 L264.421053 414.0 L264.421053 474.0 L264.421053 474.0 L264.421053 534.0 L251.421053 534.0 L251.421053 474.0 L251.421053 474.0 Z"/>
+        <path class="bit-column" data-column="7" d="M277.355263 414.0 L283.855263 414.0 L283.855263 474.0 L287.105263 474.0 L287.105263 534.0 L274.105263 534.0 L274.105263 474.0 L277.355263 474.0 Z"/>
+        <path class="bit-column" data-column="8" d="M300.039474 414.0 L306.539474 414.0 L306.539474 474.0 L306.539474 474.0 L306.539474 534.0 L300.039474 534.0 L300.039474 474.0 L300.039474 474.0 Z"/>
+        <path class="bit-column" data-column="9" d="M322.723684 414.0 L329.223684 414.0 L329.223684 474.0 L329.223684 474.0 L329.223684 534.0 L322.723684 534.0 L322.723684 474.0 L322.723684 474.0 Z"/>
+        <path class="bit-column" data-column="10" d="M342.157895 414.0 L355.157895 414.0 L355.157895 474.0 L351.907895 474.0 L351.907895 534.0 L345.407895 534.0 L345.407895 474.0 L342.157895 474.0 Z"/>
+        <path class="bit-column" data-column="11" d="M364.842105 414.0 L377.842105 414.0 L377.842105 474.0 L374.592105 474.0 L374.592105 534.0 L368.092105 534.0 L368.092105 474.0 L364.842105 474.0 Z"/>
+        <path class="bit-column" data-column="12" d="M390.776316 414.0 L397.276316 414.0 L397.276316 474.0 L400.526316 474.0 L400.526316 534.0 L387.526316 534.0 L387.526316 474.0 L390.776316 474.0 Z"/>
+        <path class="bit-column" data-column="13" d="M413.460526 414.0 L419.960526 414.0 L419.960526 474.0 L419.960526 474.0 L419.960526 534.0 L413.460526 534.0 L413.460526 474.0 L413.460526 474.0 Z"/>
+        <path class="bit-column" data-column="14" d="M432.894737 414.0 L445.894737 414.0 L445.894737 474.0 L445.894737 474.0 L445.894737 534.0 L432.894737 534.0 L432.894737 474.0 L432.894737 474.0 Z"/>
+        <path class="bit-column" data-column="15" d="M458.828947 414.0 L465.328947 414.0 L465.328947 474.0 L468.578947 474.0 L468.578947 534.0 L455.578947 534.0 L455.578947 474.0 L458.828947 474.0 Z"/>
+        <path class="bit-column" data-column="16" d="M478.263158 414.0 L491.263158 414.0 L491.263158 474.0 L491.263158 474.0 L491.263158 534.0 L478.263158 534.0 L478.263158 474.0 L478.263158 474.0 Z"/>
+        <path class="bit-column" data-column="17" d="M504.197368 414.0 L510.697368 414.0 L510.697368 474.0 L510.697368 474.0 L510.697368 534.0 L504.197368 534.0 L504.197368 474.0 L504.197368 474.0 Z"/>
+        <path class="bit-column" data-column="18" d="M523.631579 414.0 L536.631579 414.0 L536.631579 474.0 L533.381579 474.0 L533.381579 534.0 L526.881579 534.0 L526.881579 474.0 L523.631579 474.0 Z"/>
+        <path class="bit-column" data-column="19" d="M546.315789 414.0 L559.315789 414.0 L559.315789 474.0 L559.315789 474.0 L559.315789 534.0 L546.315789 534.0 L546.315789 474.0 L546.315789 474.0 Z"/>
+        <path class="bit-column" data-column="20" d="M572.250000 414.0 L578.750000 414.0 L578.750000 474.0 L582.000000 474.0 L582.000000 534.0 L569.000000 534.0 L569.000000 474.0 L572.250000 474.0 Z"/>
+      </g>
+    </svg>
+    <svg class="shell-wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="136 231 1544 438" role="img" aria-label="tehas"><g fill="#000000"><path d="M 284.930 642.273 Q 241.767 642.273 219.624 620.411 Q 197.482 598.549 197.482 556.507 L 197.482 412.442 L 156.000 412.442 L 156.000 347.977 L 176.741 347.977 Q 193.558 347.977 199.724 339.849 Q 205.890 331.721 205.890 316.586 L 205.890 268.377 L 280.446 268.377 L 280.446 347.977 L 338.745 347.977 L 338.745 412.442 L 280.446 412.442 L 280.446 577.808 L 334.260 577.808 L 334.260 642.273 Z"/>
+<path d="M 517.005 649.000 Q 483.371 649.000 457.024 638.069 Q 430.678 627.138 412.459 607.238 Q 394.241 587.338 384.991 558.749 Q 375.742 530.161 375.742 494.845 Q 375.742 460.090 384.711 431.782 Q 393.680 403.473 411.338 383.293 Q 428.996 363.113 454.782 352.182 Q 480.568 341.251 513.641 341.251 Q 550.078 341.251 576.145 353.583 Q 602.211 365.915 618.748 386.656 Q 635.284 407.397 642.852 434.585 Q 650.420 461.772 650.420 491.482 L 650.420 516.146 L 461.509 516.146 L 461.509 520.631 Q 461.509 549.780 477.205 566.877 Q 492.900 583.975 526.534 583.975 Q 552.321 583.975 568.577 573.604 Q 584.833 563.234 598.848 548.659 L 640.329 600.231 Q 620.710 623.214 589.038 636.107 Q 557.366 649.000 517.005 649.000 Z M 515.323 402.352 Q 490.098 402.352 475.803 418.889 Q 461.509 435.425 461.509 462.893 L 461.509 467.377 L 564.653 467.377 L 564.653 462.332 Q 564.653 435.425 552.601 418.889 Q 540.549 402.352 515.323 402.352 Z"/>
+<path d="M 948.081 481.952 L 798.970 481.952 L 798.970 642.273 L 713.764 642.273 L 713.764 251.000 L 798.970 251.000 L 798.970 406.837 L 1033.287 406.837 L 1033.287 642.273 L 948.081 642.273 Z"/>
+<path d="M 1332.629 642.273 Q 1310.206 642.273 1295.351 628.259 Q 1280.496 614.245 1276.572 590.701 L 1273.209 590.701 Q 1266.482 619.290 1243.499 634.145 Q 1220.516 649.000 1186.882 649.000 Q 1142.597 649.000 1119.053 625.456 Q 1095.510 601.913 1095.510 563.234 Q 1095.510 516.707 1129.424 494.004 Q 1163.338 471.301 1221.637 471.301 L 1268.164 471.301 L 1268.164 452.803 Q 1268.164 431.501 1256.953 418.889 Q 1245.741 406.276 1219.395 406.276 Q 1194.730 406.276 1180.155 416.927 Q 1165.580 427.577 1156.051 441.031 L 1106.721 397.307 Q 1124.659 370.961 1151.846 356.106 Q 1179.034 341.251 1225.561 341.251 Q 1288.344 341.251 1319.736 368.718 Q 1351.128 396.186 1351.128 448.879 L 1351.128 577.808 L 1378.596 577.808 L 1378.596 642.273 Z M 1217.713 591.262 Q 1238.454 591.262 1253.309 582.293 Q 1268.164 573.324 1268.164 553.144 L 1268.164 518.389 L 1227.803 518.389 Q 1179.034 518.389 1179.034 551.462 L 1179.034 559.870 Q 1179.034 576.127 1189.124 583.694 Q 1199.214 591.262 1217.713 591.262 Z"/>
+<path d="M 1533.873 649.000 Q 1491.269 649.000 1462.120 635.266 Q 1432.971 621.532 1409.987 596.307 L 1458.757 546.977 Q 1474.452 564.355 1493.512 574.445 Q 1512.571 584.535 1536.675 584.535 Q 1561.340 584.535 1570.870 576.968 Q 1580.400 569.400 1580.400 556.507 Q 1580.400 535.766 1550.690 531.842 L 1518.737 527.918 Q 1419.517 515.586 1419.517 437.107 Q 1419.517 415.806 1427.645 398.148 Q 1435.773 380.490 1450.628 367.877 Q 1465.483 355.265 1486.505 348.258 Q 1507.526 341.251 1533.873 341.251 Q 1556.856 341.251 1574.514 344.334 Q 1592.171 347.417 1605.905 353.303 Q 1619.639 359.189 1631.131 367.877 Q 1642.622 376.566 1653.834 387.217 L 1606.186 435.986 Q 1592.171 421.972 1574.514 413.844 Q 1556.856 405.715 1538.357 405.715 Q 1517.056 405.715 1508.086 412.442 Q 1499.117 419.169 1499.117 430.380 Q 1499.117 442.152 1505.564 448.599 Q 1512.010 455.045 1529.949 457.848 L 1563.022 462.332 Q 1660.000 475.225 1660.000 550.901 Q 1660.000 572.203 1651.031 590.141 Q 1642.062 608.079 1625.525 621.252 Q 1608.988 634.425 1585.725 641.713 Q 1562.461 649.000 1533.873 649.000 Z"/>
+</g></svg>
+    <span class="shell-repo">industry</span>
+  </a>
+  <nav class="shell-nav" id="shell-nav" aria-label="Industry"></nav>
+  <span class="shell-user" id="shell-user"></span>
+</header>
+<div class="shell-view" id="view" data-view=""></div>
+<footer class="shell-foot slim" id="shell-foot">tehas industry v2.0.0-rc.1</footer>
+
+<script>
+"use strict";
+// ---- Samples ----
+// The one place the address's ?sample= is read. A name not known is the
+// default world. Each world is plain data shaped like the build's route
+// snapshot fixtures (crates/workshop/tests/fixtures/), at their "now".
+const NOW = 1793280000;
+const VERSION = "2.0.0-rc.1";
+const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html";
+const SAMPLES = ["default", "signed-out", "empty-chat", "unread"];
+const SAMPLE = (() => {
+  const m = /[?&]sample=([^&#]*)/.exec(location.search);
+  let name = "default";
+  if (m) try { name = decodeURIComponent(m[1].replace(/\+/g, " ")); } catch (_) { name = "default"; }
+  return SAMPLES.includes(name) ? name : "default";
+})();
+
+const USAGE_PANEL = "<div class=\"panel-head\"><h2>Token use</h2><span>Through the gateway. Times are UTC. Read 2 days ago.</span></div>\n<p class=\"usage-note\">The last numbers, read 2 days ago.</p>\n<div class=\"usage-nows\"><div class=\"usage-now\" id=\"usage-flight\"><h3>Requests in flight</h3><p class=\"usage-figure\">6</p><ul class=\"usage-split\"><li><i class=\"swatch m1\"></i><span>m</span><span class=\"n\">4</span></li><li><i class=\"swatch m2\"></i><span>large</span><span class=\"n\">2</span></li></ul></div><div class=\"usage-now usage-graph-now\" id=\"usage-second\"><h3>Output tokens per second, last 5 minutes</h3><div class=\"usage-pair\"><div class=\"usage-figures\"><div class=\"usage-now-rate\"><p class=\"usage-rate\"><b>\u2013</b><small>t/s</small></p><p class=\"usage-sub\">now, 6 requests in flight</p></div><div class=\"usage-avg\"><p class=\"usage-rate\"><b>1</b><small>t/s</small></p><p class=\"usage-sub\">5-minute average</p></div></div><p class=\"usage-noline\">No line: no seconds have come from the gateway.</p></div></div><div class=\"usage-hour\"><h3>Tokens, last 60 minutes</h3><p class=\"usage-figure\">8,000</p><ul class=\"usage-split\"><li><i class=\"swatch m1\"></i><span>m</span><span class=\"n\">7,500</span></li><li><i class=\"swatch m2\"></i><span>large</span><span class=\"n\">500</span></li></ul><p class=\"usage-unknown\">61% of input from the cache</p><p class=\"usage-unknown\">2 requests with unknown usage</p></div></div>\n<div class=\"usage-graph\">\n<fieldset class=\"usage-switch\"><legend>Span shown</legend><label><input type=\"radio\" name=\"usage-span\" value=\"hours\" checked>24 hours</label><label><input type=\"radio\" name=\"usage-span\" value=\"days\">30 days</label></fieldset>\n<div class=\"usage-span\" data-span=\"hours\"><p class=\"usage-total\"><b>2,220</b> tokens, 16 requests, in these 24 hours. <b>44%</b> of input came from the cache. <span class=\"usage-unknown\">4 requests with unknown usage.</span></p><ul class=\"usage-legend\"><li><i class=\"swatch m1\"></i>m</li><li><i class=\"swatch m2\"></i>large</li></ul><div class=\"usage-plot\"><svg class=\"usage-axis\" width=\"46\" height=\"196\" aria-hidden=\"true\"><text x=\"38\" y=\"174.0\">0</text><text x=\"38\" y=\"93.0\">2,500</text><text x=\"38\" y=\"12.0\">5,000</text></svg><svg class=\"usage-bars\" width=\"100%\" height=\"196\" role=\"group\" aria-label=\"Tokens per hour, by model\"><line class=\"base\" x1=\"0\" x2=\"100%\" y1=\"170.0\" y2=\"170.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"89.0\" y2=\"89.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"8.0\" y2=\"8.0\"/><text class=\"tick\" x=\"22.917%\" y=\"190\">18:00</text><text class=\"tick\" x=\"47.917%\" y=\"190\">00:00</text><text class=\"tick\" x=\"72.917%\" y=\"190\">06:00</text><text class=\"tick\" x=\"97.917%\" y=\"190\">12:00</text><g class=\"bar\" data-bar=\"2026-11-01T11\" role=\"img\"><title>2026-11-01 11:00 UTC\nm: 1,500 tokens, 1,200 input (800 cached, 67%), 300 output, 9 requests\nlarge: 600 tokens, 500 input, 100 output, 4 requests, 2 unknown</title><rect class=\"hit\" x=\"91.667%\" width=\"4.167%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"92.500%\" width=\"2.500%\" y=\"121.4\" height=\"48.6\"/><rect class=\"m2\" x=\"92.500%\" width=\"2.500%\" y=\"102.0\" height=\"17.4\" rx=\"3\"/><rect class=\"m2\" x=\"92.500%\" width=\"2.500%\" y=\"105.0\" height=\"14.4\"/></g><g class=\"bar\" data-bar=\"2026-11-01T12\" role=\"img\"><title>2026-11-01 12:00 UTC\nm: 120 tokens, 100 input, 20 output, 1 request</title><rect class=\"hit\" x=\"95.833%\" width=\"4.167%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"96.667%\" width=\"2.500%\" y=\"166.1\" height=\"3.9\" rx=\"3\"/><rect class=\"m1\" x=\"96.667%\" width=\"2.500%\" y=\"169.1\" height=\"0.9\"/></g></svg></div><p class=\"usage-detail\" aria-live=\"polite\" hidden></p><div class=\"usage-models table-wrap\"><table><thead><tr><th>Model</th><th class=\"n\">Requests</th><th class=\"n\">Input a request</th><th class=\"n\">Output a request</th><th class=\"n\">Cache hits</th><th class=\"n\">Tokens/s a request</th></tr></thead><tbody>\n<tr><td data-label=\"Model\"><i class=\"swatch m1\"></i>m</td><td class=\"n\" data-label=\"Requests\">10</td><td class=\"n\" data-label=\"Input\">130</td><td class=\"n\" data-label=\"Output\">32</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n<tr><td data-label=\"Model\"><i class=\"swatch m2\"></i>large</td><td class=\"n\" data-label=\"Requests\">4</td><td class=\"n\" data-label=\"Input\">250</td><td class=\"n\" data-label=\"Output\">50</td><td class=\"n\" data-label=\"Hits\">0%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n</tbody></table></div><details class=\"usage-table\"><summary>Every bar by model</summary><div class=\"table-wrap\"><table><thead><tr><th>Hour</th><th>Model</th><th class=\"n\">Input</th><th class=\"n\">Output</th><th class=\"n\">Cached</th><th class=\"n\">Hits</th><th class=\"n\">Tokens/s</th><th class=\"n\">Requests</th><th class=\"n\">Unknown</th></tr></thead><tbody>\n<tr><td data-label=\"Hour\">2026-11-01 12:00 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">100</td><td class=\"n\" data-label=\"Output\">20</td><td class=\"n\" data-label=\"Cached\">0</td><td class=\"n\" data-label=\"Hits\">0%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">1</td><td class=\"n\" data-label=\"Unknown\">0</td></tr>\n<tr><td data-label=\"Hour\">2026-11-01 11:00 UTC</td><td data-label=\"Model\">large</td><td class=\"n\" data-label=\"Input\">500</td><td class=\"n\" data-label=\"Output\">100</td><td class=\"n\" data-label=\"Cached\">0</td><td class=\"n\" data-label=\"Hits\">0%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">4</td><td class=\"n\" data-label=\"Unknown\">2</td></tr>\n<tr><td data-label=\"Hour\">2026-11-01 11:00 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">1,200</td><td class=\"n\" data-label=\"Output\">300</td><td class=\"n\" data-label=\"Cached\">800</td><td class=\"n\" data-label=\"Hits\">67%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">9</td><td class=\"n\" data-label=\"Unknown\">0</td></tr>\n</tbody></table></div></details></div>\n<div class=\"usage-span\" data-span=\"days\"><p class=\"usage-total\"><b>103,620</b> tokens, 50 requests, in these 30 days. <b>45%</b> of input came from the cache. <span class=\"usage-unknown\">5 requests with unknown usage.</span></p><ul class=\"usage-legend\"><li><i class=\"swatch m2\"></i>large</li><li><i class=\"swatch m1\"></i>m</li></ul><div class=\"usage-plot\"><svg class=\"usage-axis\" width=\"46\" height=\"196\" aria-hidden=\"true\"><text x=\"38\" y=\"174.0\">0</text><text x=\"38\" y=\"93.0\">100K</text><text x=\"38\" y=\"12.0\">200K</text></svg><svg class=\"usage-bars\" width=\"100%\" height=\"196\" role=\"group\" aria-label=\"Tokens per day, by model\"><line class=\"base\" x1=\"0\" x2=\"100%\" y1=\"170.0\" y2=\"170.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"89.0\" y2=\"89.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"8.0\" y2=\"8.0\"/><text class=\"tick\" x=\"5.000%\" y=\"190\">4 Oct</text><text class=\"tick\" x=\"28.333%\" y=\"190\">11 Oct</text><text class=\"tick\" x=\"51.667%\" y=\"190\">18 Oct</text><text class=\"tick\" x=\"75.000%\" y=\"190\">25 Oct</text><text class=\"tick\" x=\"98.333%\" y=\"190\">1 Nov</text><g class=\"bar\" data-bar=\"2026-10-31\" role=\"img\"><title>2026-10-31 UTC\nlarge: 102,000 tokens, 90,000 input (40,000 cached, 44%), 12,000 output, 40 requests, 5 unknown</title><rect class=\"hit\" x=\"93.333%\" width=\"3.333%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m2\" x=\"94.000%\" width=\"2.000%\" y=\"87.4\" height=\"82.6\" rx=\"3\"/><rect class=\"m2\" x=\"94.000%\" width=\"2.000%\" y=\"90.4\" height=\"79.6\"/></g><g class=\"bar\" data-bar=\"2026-11-01\" role=\"img\"><title>2026-11-01 UTC\nm: 1,620 tokens, 1,300 input (800 cached, 62%), 320 output, 10 requests</title><rect class=\"hit\" x=\"96.667%\" width=\"3.333%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"97.333%\" width=\"2.000%\" y=\"168.7\" height=\"1.3\"/></g></svg></div><p class=\"usage-detail\" aria-live=\"polite\" hidden></p><div class=\"usage-models table-wrap\"><table><thead><tr><th>Model</th><th class=\"n\">Requests</th><th class=\"n\">Input a request</th><th class=\"n\">Output a request</th><th class=\"n\">Cache hits</th><th class=\"n\">Tokens/s a request</th></tr></thead><tbody>\n<tr><td data-label=\"Model\"><i class=\"swatch m2\"></i>large</td><td class=\"n\" data-label=\"Requests\">40</td><td class=\"n\" data-label=\"Input\">2,571</td><td class=\"n\" data-label=\"Output\">342</td><td class=\"n\" data-label=\"Hits\">44%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n<tr><td data-label=\"Model\"><i class=\"swatch m1\"></i>m</td><td class=\"n\" data-label=\"Requests\">10</td><td class=\"n\" data-label=\"Input\">130</td><td class=\"n\" data-label=\"Output\">32</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n</tbody></table></div><details class=\"usage-table\"><summary>Every bar by model</summary><div class=\"table-wrap\"><table><thead><tr><th>Day</th><th>Model</th><th class=\"n\">Input</th><th class=\"n\">Output</th><th class=\"n\">Cached</th><th class=\"n\">Hits</th><th class=\"n\">Tokens/s</th><th class=\"n\">Requests</th><th class=\"n\">Unknown</th></tr></thead><tbody>\n<tr><td data-label=\"Day\">2026-11-01 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">1,300</td><td class=\"n\" data-label=\"Output\">320</td><td class=\"n\" data-label=\"Cached\">800</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">10</td><td class=\"n\" data-label=\"Unknown\">0</td></tr>\n<tr><td data-label=\"Day\">2026-10-31 UTC</td><td data-label=\"Model\">large</td><td class=\"n\" data-label=\"Input\">90,000</td><td class=\"n\" data-label=\"Output\">12,000</td><td class=\"n\" data-label=\"Cached\">40,000</td><td class=\"n\" data-label=\"Hits\">44%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">40</td><td class=\"n\" data-label=\"Unknown\">5</td></tr>\n</tbody></table></div></details></div>\n</div>\n";
+const FACTORY_USAGE_PANEL = "<div class=\"panel-head\"><h2>Token use</h2><span>Through the gateway. Times are UTC. Read 2 days ago.</span></div>\n<p class=\"usage-note\">The last numbers, read 2 days ago.</p>\n<div class=\"usage-nows\"><div class=\"usage-now\" id=\"usage-flight\"><h3>Requests in flight</h3><p class=\"usage-figure\">3</p><ul class=\"usage-split\"><li><i class=\"swatch m1\"></i><span>m</span><span class=\"n\">3</span></li></ul></div><div class=\"usage-now usage-graph-now\" id=\"usage-second\"><h3>Output tokens per second, last 5 minutes</h3><div class=\"usage-pair\"><div class=\"usage-figures\"><div class=\"usage-now-rate\"><p class=\"usage-rate\"><b>\u2013</b><small>t/s</small></p><p class=\"usage-sub\">now, 3 requests in flight</p></div><div class=\"usage-avg\"><p class=\"usage-rate\"><b>1</b><small>t/s</small></p><p class=\"usage-sub\">5-minute average</p></div></div><p class=\"usage-noline\">No line: no seconds have come from the gateway.</p></div></div><div class=\"usage-hour\"><h3>Tokens, last 60 minutes</h3><p class=\"usage-figure\">7,500</p><ul class=\"usage-split\"><li><i class=\"swatch m1\"></i><span>m</span><span class=\"n\">7,500</span></li></ul><p class=\"usage-unknown\">65% of input from the cache</p></div></div>\n<div class=\"usage-graph\">\n<fieldset class=\"usage-switch\"><legend>Span shown</legend><label><input type=\"radio\" name=\"usage-span\" value=\"hours\" checked>24 hours</label><label><input type=\"radio\" name=\"usage-span\" value=\"days\">30 days</label></fieldset>\n<div class=\"usage-span\" data-span=\"hours\"><p class=\"usage-total\"><b>1,620</b> tokens, 10 requests, in these 24 hours. <b>62%</b> of input came from the cache.</p><ul class=\"usage-legend\"><li><i class=\"swatch m1\"></i>m</li></ul><div class=\"usage-plot\"><svg class=\"usage-axis\" width=\"46\" height=\"196\" aria-hidden=\"true\"><text x=\"38\" y=\"174.0\">0</text><text x=\"38\" y=\"93.0\">1,000</text><text x=\"38\" y=\"12.0\">2,000</text></svg><svg class=\"usage-bars\" width=\"100%\" height=\"196\" role=\"group\" aria-label=\"Tokens per hour, by model\"><line class=\"base\" x1=\"0\" x2=\"100%\" y1=\"170.0\" y2=\"170.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"89.0\" y2=\"89.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"8.0\" y2=\"8.0\"/><text class=\"tick\" x=\"22.917%\" y=\"190\">18:00</text><text class=\"tick\" x=\"47.917%\" y=\"190\">00:00</text><text class=\"tick\" x=\"72.917%\" y=\"190\">06:00</text><text class=\"tick\" x=\"97.917%\" y=\"190\">12:00</text><g class=\"bar\" data-bar=\"2026-11-01T11\" role=\"img\"><title>2026-11-01 11:00 UTC\nm: 1,500 tokens, 1,200 input (800 cached, 67%), 300 output, 9 requests</title><rect class=\"hit\" x=\"91.667%\" width=\"4.167%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"92.500%\" width=\"2.500%\" y=\"48.5\" height=\"121.5\" rx=\"3\"/><rect class=\"m1\" x=\"92.500%\" width=\"2.500%\" y=\"51.5\" height=\"118.5\"/></g><g class=\"bar\" data-bar=\"2026-11-01T12\" role=\"img\"><title>2026-11-01 12:00 UTC\nm: 120 tokens, 100 input, 20 output, 1 request</title><rect class=\"hit\" x=\"95.833%\" width=\"4.167%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"96.667%\" width=\"2.500%\" y=\"160.3\" height=\"9.7\" rx=\"3\"/><rect class=\"m1\" x=\"96.667%\" width=\"2.500%\" y=\"163.3\" height=\"6.7\"/></g></svg></div><p class=\"usage-detail\" aria-live=\"polite\" hidden></p><div class=\"usage-models table-wrap\"><table><thead><tr><th>Model</th><th class=\"n\">Requests</th><th class=\"n\">Input a request</th><th class=\"n\">Output a request</th><th class=\"n\">Cache hits</th><th class=\"n\">Tokens/s a request</th></tr></thead><tbody>\n<tr><td data-label=\"Model\"><i class=\"swatch m1\"></i>m</td><td class=\"n\" data-label=\"Requests\">10</td><td class=\"n\" data-label=\"Input\">130</td><td class=\"n\" data-label=\"Output\">32</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n</tbody></table></div><details class=\"usage-table\"><summary>Every bar by model</summary><div class=\"table-wrap\"><table><thead><tr><th>Hour</th><th>Model</th><th class=\"n\">Input</th><th class=\"n\">Output</th><th class=\"n\">Cached</th><th class=\"n\">Hits</th><th class=\"n\">Tokens/s</th><th class=\"n\">Requests</th></tr></thead><tbody>\n<tr><td data-label=\"Hour\">2026-11-01 12:00 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">100</td><td class=\"n\" data-label=\"Output\">20</td><td class=\"n\" data-label=\"Cached\">0</td><td class=\"n\" data-label=\"Hits\">0%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">1</td></tr>\n<tr><td data-label=\"Hour\">2026-11-01 11:00 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">1,200</td><td class=\"n\" data-label=\"Output\">300</td><td class=\"n\" data-label=\"Cached\">800</td><td class=\"n\" data-label=\"Hits\">67%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">9</td></tr>\n</tbody></table></div></details></div>\n<div class=\"usage-span\" data-span=\"days\"><p class=\"usage-total\"><b>1,620</b> tokens, 10 requests, in these 30 days. <b>62%</b> of input came from the cache.</p><ul class=\"usage-legend\"><li><i class=\"swatch m1\"></i>m</li></ul><div class=\"usage-plot\"><svg class=\"usage-axis\" width=\"46\" height=\"196\" aria-hidden=\"true\"><text x=\"38\" y=\"174.0\">0</text><text x=\"38\" y=\"93.0\">1,000</text><text x=\"38\" y=\"12.0\">2,000</text></svg><svg class=\"usage-bars\" width=\"100%\" height=\"196\" role=\"group\" aria-label=\"Tokens per day, by model\"><line class=\"base\" x1=\"0\" x2=\"100%\" y1=\"170.0\" y2=\"170.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"89.0\" y2=\"89.0\"/><line class=\"grid\" x1=\"0\" x2=\"100%\" y1=\"8.0\" y2=\"8.0\"/><text class=\"tick\" x=\"5.000%\" y=\"190\">4 Oct</text><text class=\"tick\" x=\"28.333%\" y=\"190\">11 Oct</text><text class=\"tick\" x=\"51.667%\" y=\"190\">18 Oct</text><text class=\"tick\" x=\"75.000%\" y=\"190\">25 Oct</text><text class=\"tick\" x=\"98.333%\" y=\"190\">1 Nov</text><g class=\"bar\" data-bar=\"2026-11-01\" role=\"img\"><title>2026-11-01 UTC\nm: 1,620 tokens, 1,300 input (800 cached, 62%), 320 output, 10 requests</title><rect class=\"hit\" x=\"96.667%\" width=\"3.333%\" y=\"0.0\" height=\"170.0\"/><rect class=\"m1\" x=\"97.333%\" width=\"2.000%\" y=\"38.8\" height=\"131.2\" rx=\"3\"/><rect class=\"m1\" x=\"97.333%\" width=\"2.000%\" y=\"41.8\" height=\"128.2\"/></g></svg></div><p class=\"usage-detail\" aria-live=\"polite\" hidden></p><div class=\"usage-models table-wrap\"><table><thead><tr><th>Model</th><th class=\"n\">Requests</th><th class=\"n\">Input a request</th><th class=\"n\">Output a request</th><th class=\"n\">Cache hits</th><th class=\"n\">Tokens/s a request</th></tr></thead><tbody>\n<tr><td data-label=\"Model\"><i class=\"swatch m1\"></i>m</td><td class=\"n\" data-label=\"Requests\">10</td><td class=\"n\" data-label=\"Input\">130</td><td class=\"n\" data-label=\"Output\">32</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td></tr>\n</tbody></table></div><details class=\"usage-table\"><summary>Every bar by model</summary><div class=\"table-wrap\"><table><thead><tr><th>Day</th><th>Model</th><th class=\"n\">Input</th><th class=\"n\">Output</th><th class=\"n\">Cached</th><th class=\"n\">Hits</th><th class=\"n\">Tokens/s</th><th class=\"n\">Requests</th></tr></thead><tbody>\n<tr><td data-label=\"Day\">2026-11-01 UTC</td><td data-label=\"Model\">m</td><td class=\"n\" data-label=\"Input\">1,300</td><td class=\"n\" data-label=\"Output\">320</td><td class=\"n\" data-label=\"Cached\">800</td><td class=\"n\" data-label=\"Hits\">62%</td><td class=\"n\" data-label=\"Tokens/s\">-</td><td class=\"n\" data-label=\"Requests\">10</td></tr>\n</tbody></table></div></details></div>\n</div>\n";
+
+function world(sample) {
+  const w = {
+    sample,
+    login: "snap-person",
+    domain: "example.org",
+    // The factories in [workshop], with ticket pages: name to owner/name.
+    repos: { "acme-web": "acme/acme-web", "acme-api": "acme/acme-api" },
+    // The factories with a token page.
+    known: ["acme-web", "acme-api", "acme-docs"],
+    // The factories with a chat tab, as /api/factories names them.
+    chat: [
+      { name: "acme-api", waiting: false, repo: "acme/acme-api", origin: "acme-api" },
+      { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
+    ],
+    obeya: ["acme-web"],
+    obeyaUrl: "http://obeya.example.org",
+    status: {
+      at: NOW - 12,
+      pools: [
+        { name: "main", ceiling: 4, max_wait: 86400, factories: [
+          { name: "acme-web", priority: "high", tag: "v0.10.2", installed: "v0.10.2", running: 1, cycles: 2, plan: true, why: "given", held: 0, problem: null,
+            alerts: [{ kind: "Paused", since: NOW - 3 * 3600, text: "The queue is paused: a label could not be read.", link: "https://github.com/acme/acme-web/issues/31" }] },
+          { name: "acme-api", priority: "low", tag: "v0.9.0", installed: null, running: 0, cycles: 0, plan: false, why: "held for priority", held: 600, problem: "status: <script>alert(1)<\/script>", alerts: [] },
+        ] },
+        { name: "spare", ceiling: 1, max_wait: 3600, factories: [
+          { name: "acme-docs", priority: "normal", tag: "v0.10.1", installed: "v0.10.0", running: 0, cycles: null, plan: null, why: null, held: 0, problem: null, alerts: [] },
+        ] },
+      ],
+      // The line's record, a column per factory, as queue::line::rows words it.
+      lines: [
+        ["acme-web", ["2 min ago", "2 of 4", "1", "3", "1", "2 h ago", "0", "no", "1", "2 min ago", "on", "2026-11-03", "0"]],
+        ["acme-api", ["3 min ago", "0 of 2", "0", "1", "0", "none", "0", "no", "0", "3 min ago", "off", "2026-11-02", "1"]],
+        ["acme-docs", null],
+      ],
+      liveness: [
+        { name: "chat", failing_since: null },
+        { name: "wizard", failing_since: null },
+        { name: "obeya", failing_since: NOW - 300, why: "no answer on /health" },
+      ],
+      features: ["workshop", "obeya", "archive"],
+      disk: { host: "forge", hold: { holding: false, fs: { mount: "/", free: "412 GiB", total: "1.8 TiB" }, stale: false, why: "Free space is above the floor of 200 GiB" } },
+    },
+    activity: [
+      { at: NOW - 600, factory: "acme-web", issue: 2, verb: "started", detail: "It can start and a lane is free." },
+      { at: NOW - 3600, factory: "acme-web", issue: 3, verb: "asked", detail: "It needs approval before it is built: the plan touches the payment step." },
+      { at: NOW - 7200, factory: "acme-api", issue: 0, verb: "held", detail: "The pool is full; acme-web goes first by priority." },
+    ],
+    achievements: {
+      head: { epics: 1, tickets: 2, hours: 5.5, tokens: { output: 120000, input: 980000 }, success: 92 },
+      epics: [{ factory: "acme-web", issue: 20, title: "Checkout rework", epic: true, parts_done: 2, parts: 2, description: "The cart and the payment step are reworked together, so the totals are worked out once.", hours: 4.0, parts_per_day: 3.0, success: 100, mark: "Gold", tokens: { output: 90000, input: 700000 }, closed_at: NOW - 27 * 3600 }],
+      tickets: [
+        { factory: "acme-web", issue: 21, title: "Cart totals", epic: false, description: "Totals are worked out once, in one place.", hours: 2.5, throughput: 64, lines: 160, success: 90, mark: "Silver", tokens: { output: 20000, input: 180000 }, closed_at: NOW - 49 * 3600 + 1800 },
+        { factory: "acme-web", issue: 22, title: "Payment step", epic: false, description: "", hours: 1.5, throughput: 12, lines: 18, success: 80, mark: "Bronze", tokens: null, closed_at: NOW - 4 * 86400 },
+      ],
+    },
+    endpoints: [{ pool: "main", url: "http://gateway.example.org/main/v1", models: ["m", "large"] }],
+    // The chat: each factory's queue, its lines and what waits on the administrator.
+    presence: { here: 1, holder: "snap-person", you: "snap-person" },
+    queues: {
+      "acme-web": {
+        order: { priority: [{ issue: 9 }], epics: [1], loose: [9, 10, 1] },
+        view: {
+          epics: { 1: { epic: 1, title: "Maps", parts: [{ issue: 2, title: "Draw the map tiles", state: "CanStart" }, { issue: 3, title: "Pin the shops on the map", state: "NeedsApproval" }] } },
+          loose: { 9: { issue: 9, title: "The footer overlaps the chat on phones", state: "CanStart" }, 10: { issue: 10, title: "Typo in the help text", state: "Held" }, 1: { issue: 1, title: "Add the snapshot", state: "Running" } },
+        },
+        next: [2], held: { 10: "held by hand" }, paused: null,
+      },
+      "acme-api": { order: { priority: [], epics: [], loose: [] }, view: { epics: {}, loose: {} }, next: [], held: {}, paused: null },
+    },
+    tokens: { 1: { input: 10000, output: 2400 } },
+    lines: {
+      "acme-web": [
+        { seq: 1, line: { kind: "factory", text: "acme-web started #1 Add the snapshot.", at: NOW - 3000 } },
+        { seq: 2, line: { kind: "admin", text: "What is #3 waiting on?", at: NOW - 2400 }, html: "<p>What is #3 waiting on?</p>" },
+        { seq: 3, line: { kind: "millwright", text: "#3 needs approval.", at: NOW - 2350 }, html: "<p><b>#3</b> needs approval before it is built. Its plan touches the payment step, so a person reads it first.</p>" },
+        { seq: 4, line: { kind: "question", text: "Approve #3?", at: NOW - 2300, links: ["https://github.com/acme/acme-web/issues/3"] }, html: "<p>Approve the plan of #3?</p>" },
+        { seq: 5, line: { kind: "note", text: "hello from the snapshot", at: NOW - 600 } },
+      ],
+      "acme-api": [],
+    },
+    waits: {
+      "acme-web": [{ issue: 3, question: "Approve the plan of #3?", options: ["Approve", "Hold it"], link: "acme/acme-web/issues/3" }],
+      "acme-api": [],
+    },
+    // The ticket pages, by "<factory>/<n>": the view the stream's parts are drawn from.
+    tickets: {
+      "acme-web/1": {
+        factory: "acme-web", issue: 1, title: "Add the snapshot", url: "https://github.com/acme/acme-web/issues/1", you: "snap-person",
+        state: { says: "In tehas:p-production", tone: "build" }, lock: null, waits: null,
+        actions: [{ kind: "hold", text: "Hold", enabled: true }],
+        walk: { may_withdraw: false, may_change: true },
+        assistant: { on: true, thinking: false },
+        chat: [
+          { kind: "line", text: "Blueprint approved by snap-person.", at: NOW - 5400 },
+          { kind: "say", id: 11, who: "snap-person", text: "Does the snapshot cover the chat page too?", at: NOW - 4000 },
+          { kind: "assistant", id: 12, html: "<p>Yes. The blueprint names the chat page, the landing page and the ticket page.</p>", at: NOW - 3990, may_log: true },
+        ],
+        logbook: [
+          { who: "snap-person", kind: "opened", at: NOW - 86400, url: "https://github.com/acme/acme-web/issues/1", html: "<p>Every page the workshop serves gets a snapshot test.</p>", more: 0 },
+          { who: "acme-web", kind: "blueprint", at: NOW - 7200, url: "https://github.com/acme/acme-web/issues/1#issuecomment-2", html: "<p>Plan: one snapshot per route, with the headers and a short form of the body.</p>", more: 412 },
+          { who: "snap-person", kind: "", at: NOW - 5400, url: "https://github.com/acme/acme-web/issues/1#issuecomment-3", html: "<p>Approved.</p>", more: 0 },
+        ],
+        progress: {
+          stages: [
+            { key: "idea", name: "Idea", mark: "done", fact: { text: "filed" } },
+            { key: "line", name: "In line", mark: "done", fact: { text: "2 h" } },
+            { key: "plan", name: "Blueprint", mark: "done", fact: { text: "approved" } },
+            { key: "prod", name: "Production", mark: "now", fact: { text: "cycle 2" } },
+            { key: "review", name: "Review", mark: "todo", fact: { text: "" } },
+            { key: "ship", name: "Shipped", mark: "todo", fact: { text: "" } },
+          ],
+          detail: { at: 3, tone: "build", ask: false, rows: [[{ kind: "what", text: "Being built" }], [{ kind: "value", pre: "Cycle ", value: "2", post: " of the build" }]], ticks: { at: 3, total: 5 } },
+        },
+      },
+    },
+    // The managed factories' Milestones views, as milestones.json says them.
+    milestones: {
+      "acme-web": {
+        repo: "acme/acme-web", latest: "0.9.1", own_releases: false, hand: false,
+        current: { number: 1, title: "0.9 Ripeä Ilves", version: "0.9", open_issues: 0, closed_issues: 1, epics: [] },
+        next: { number: 2, title: "0.10 Rohkea Karhu", version: "0.10", open_issues: 2, closed_issues: 3, epics: [{ number: 1, title: "Maps" }] },
+        later: [],
+        backlog: { number: 3, title: "0.11 Viisas Ilves", version: "0.11", open_issues: 4, closed_issues: 0, epics: [] },
+        target: "0.10 Rohkea Karhu", epics: [{ number: 40, title: "Dark mode for the dashboard" }],
+        patch_holds: [{ number: 23, title: "Typo in the footer" }], pending: null,
+        buttons: { patch: "0.9.2", minor: "0.10.0" },
+      },
+    },
+    // The wizard: who is signed in, what they may do, their drafts.
+    wizard: { can_file: true, drafts: [{ id: 7, title: "Dark mode for the dashboard", kind: "feature", touched: NOW - 2 * 86400, expiry: { state: "soon", days_left: 3 } }] },
+  };
+  if (sample === "signed-out") w.login = null;
+  if (sample === "empty-chat") {
+    for (const f of w.chat) f.waiting = false;
+    w.queues["acme-web"] = { order: { priority: [], epics: [], loose: [] }, view: { epics: {}, loose: {} }, next: [], held: {}, paused: null };
+    w.lines = { "acme-web": [], "acme-api": [] };
+    w.waits = { "acme-web": [], "acme-api": [] };
+    w.tokens = {};
+  }
+  if (sample === "unread") {
+    w.status = null;
+    w.activity = null;
+    w.achievements = null;
+    w.wizard.drafts = [];
+  }
+  return w;
+}
+const W = world(SAMPLE);
+// The factory's site, where a ticket page lives: here, the ticket's route.
+const ticketRoute = (factory, n) => "#/f/" + encodeURIComponent(factory) + "/t/" + n;
+
+// ---- Helpers ----
+const $ = (id) => document.getElementById(id);
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+// kit.js's el: an element with attributes, text and children.
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "text") e.textContent = v;
+    else if (k === "class") e.className = v;
+    else e.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+const fmt = (n) => Number(n).toLocaleString("en-US");
+// usage::ago, as the pages print it.
+function ago(s) {
+  s = Math.max(0, s);
+  if (s < 120) return s + " s ago";
+  if (s < 7200) return Math.floor(s / 60) + " min ago";
+  if (s < 172800) return Math.floor(s / 3600) + " h ago";
+  return Math.floor(s / 86400) + " days ago";
+}
+// pages::when: a moment as a <time>, with how long ago it was.
+function whenTag(at) {
+  const iso = new Date(at * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+  const shown = iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
+  return `<time datetime="${esc(iso)}" title="${esc(shown)}">${ago(NOW - at)}</time>`;
+}
+// The ticket page's clock: the time today, the day too before today.
+function clock(at) {
+  const d = new Date(at * 1000);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === new Date(NOW * 1000).toDateString()) return time;
+  return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
+}
+const LOGO = "data:image/svg+xml," + encodeURIComponent(document.querySelector(".shell-logo").outerHTML.replace('class="shell-logo" ', ""));
+const WORDMARK = "data:image/svg+xml," + encodeURIComponent(document.querySelector(".shell-wordmark").outerHTML.replace('class="shell-wordmark" ', ""));
+// The build's images by their paths, here drawn from the shell's own.
+const img = (html) => html.replace(/src="\/favicon\.svg"/g, `src="${LOGO}"`).replace(/src="\/tehas-logotype\.svg"/g, `src="${WORDMARK}"`);
+
+// ---- Landing ----
+// pages::landing and its panels (pages.rs, alerts.rs, record.rs,
+// liveness_panel.rs, activity_panel.rs, achievements_panel.rs, usage.rs),
+// as the server writes them.
+function issueLink(cls, factory, n) {
+  return W.repos[factory]
+    ? `<a class="${cls}" href="${ticketRoute(factory, n)}" target="_blank" rel="noopener">#${n}</a>`
+    : `<span class="${cls}">#${n}</span>`;
+}
+function allowance(f) {
+  const decided = f.cycles != null && f.plan != null && f.why != null
+    ? `${f.cycles} ${f.cycles === 1 ? "cycle" : "cycles"}, plan ${f.plan ? "on" : "off"}: ${esc(f.why)}`
+    : "<span class=\"quiet\">not decided yet</span>";
+  return f.held > 0 ? `${decided} (held ${f.held} s)` : decided;
+}
+function factoryRow(f) {
+  const e = esc(f.name);
+  let tag = f.tag ? `<span class="tag">${esc(f.tag)}</span>` : "<span class=\"quiet\">unknown</span>";
+  if (f.tag && f.installed && f.installed !== f.tag) tag += `<span class="problem">at ${esc(f.installed)}</span>`;
+  const problem = f.problem ? `<span class="problem">${esc(f.problem)}</span>` : "";
+  let links = `<a href="//${e}.${esc(W.domain)}/" target="_blank" rel="noopener">dashboard ↗</a>`;
+  if (W.chat.some((c) => c.name === f.name)) links += `<a href="#/chat/${e}">chat</a>`;
+  // Into Obeya, on its own site: the build links there, and the room's
+  // stub is the shell's Room entry, not this link (#2098).
+  if (W.obeya.includes(f.name)) links += `<a href="${W.obeyaUrl}/f/${e}/" target="_blank" rel="noopener">Obeya ↗</a>`;
+  if (W.known.includes(f.name)) links += `<a href="#/factory/${e}">tokens</a>`;
+  return `<tr><td data-label="Factory"><b>${e}</b>${problem}</td><td data-label="Tag">${tag}</td><td data-label="Priority">${esc(f.priority)}</td><td data-label="Running">${f.running}</td><td data-label="Allowance">${allowance(f)}</td><td data-label="Links">${links}</td></tr>\n`;
+}
+function poolPanel(p) {
+  const running = p.factories.reduce((n, f) => n + f.running, 0);
+  const rows = p.factories.map(factoryRow).join("") || "<tr><td colspan=\"6\" class=\"quiet\">No factory in this pool.</td></tr>\n";
+  return `<section class="panel" id="pool-${esc(p.name)}">\n<div class="panel-head"><h2>Pool ${esc(p.name)}</h2><span>${running} of ${p.ceiling} cycles running · max wait ${p.max_wait} s</span></div>\n<div class="table-wrap"><table>\n<thead><tr><th>Factory</th><th>Tag</th><th>Priority</th><th>Running</th><th>Allowance</th><th>Links</th></tr></thead>\n<tbody>\n${rows}</tbody></table></div>\n</section>\n`;
+}
+function banners(s) {
+  if (!s) return "";
+  let out = "";
+  if (s.disk && s.disk.hold.holding) {
+    out += "<section class=\"panel alerts\" role=\"alert\"><div class=\"panel-head\"><h2>The disk guard is on</h2><a href=\"#disk\">Disk panel ↓</a></div>\n<ul><li><b class=\"alert-kind\">Hold</b>: every factory has a limit of 0. Running cycles go on; no new one starts.</li></ul></section>\n";
+  }
+  for (const p of s.pools) for (const f of p.factories) {
+    if (!f.alerts.length) continue;
+    out += `<section class="panel alerts" role="alert"><div class="panel-head"><h2>${esc(f.name)} needs a look</h2><span>Industry's alerts</span></div>\n<ul>`;
+    for (const a of [...f.alerts].sort((x, y) => y.since - x.since)) {
+      const link = a.link ? ` <a href="${esc(a.link)}" target="_blank" rel="noopener">open ↗</a>` : "";
+      out += `<li><b class="alert-kind">${esc(a.kind)}</b> since ${whenTag(a.since)}: ${esc(a.text)}${link}</li>`;
+    }
+    out += "</ul></section>\n";
+  }
+  return out;
+}
+const LINE_LABELS = ["Recorded", "Slots allowed", "Slots busy", "CanStart", "NeedsApproval", "Oldest NeedsApproval", "Waits", "Stuck", "Running", "Queue read", "Shift", "Last shift ended on", "Guard holds"];
+function linePanel(s) {
+  if (!s || !s.lines.length) return "";
+  const missing = s.lines.filter(([, r]) => !r).length;
+  const head = missing ? `0 stale, ${missing} missing` : "as of each factory's last pass";
+  const headRow = "<th></th>" + s.lines.map(([n]) => `<th>${esc(n)}</th>`).join("");
+  const rows = LINE_LABELS.map((label, i) => `<tr><th>${label}</th>` + s.lines.map(([, r]) => r
+    ? `<td>${esc(r[i])}</td>`
+    : "<td><span class=\"problem\">no record: it has no record</span></td>").join("") + "</tr>\n").join("");
+  return `<section class="panel" id="line">\n<div class="panel-head"><h2>Line</h2><span>${head}</span></div>\n<div class="table-wrap"><table>\n<thead><tr>${headRow}</tr></thead>\n<tbody>\n${rows}</tbody></table></div>\n</section>\n`;
+}
+function duration(s) {
+  if (s < 120) return s + " s";
+  if (s < 7200) return Math.floor(s / 60) + " min";
+  if (s < 172800) return Math.floor(s / 3600) + " h";
+  return Math.floor(s / 86400) + " days";
+}
+function livenessPanel(s) {
+  const parts = s ? s.liveness : [];
+  if (!parts.length) return "";
+  const failing = parts.filter((p) => p.failing_since != null).length;
+  const head = failing ? `${failing} of ${parts.length} failing` : "every part working";
+  const rows = parts.map((p) => `<tr><td>${esc(p.name)}</td><td>${p.failing_since != null
+    ? `<span class="problem">failing for ${duration(NOW - p.failing_since)}: ${esc(p.why || "")}</span>` : "working"}</td></tr>\n`).join("");
+  return `<section class="panel" id="liveness">\n<div class="panel-head"><h2>Liveness</h2><span>${head}</span></div>\n<div class="table-wrap"><table>\n<thead><tr><th>Part</th><th>State</th></tr></thead>\n<tbody>\n${rows}</tbody></table></div>\n</section>\n`;
+}
+function factoryNames() { return W.status ? W.status.pools.flatMap((p) => p.factories.map((f) => f.name)) : W.known; }
+function activityPanel() {
+  let out = "<section class=\"panel activity\" id=\"activity\"><div class=\"panel-head\"><h2>Millwright activity</h2><span>What it did to the factories' tickets, and why</span></div>\n";
+  if (!W.activity) return out + "<p class=\"lede pad\">Millwright's memory has not been read yet. It is read every 30 seconds.</p></section>\n";
+  const names = factoryNames();
+  out += "<div class=\"act-body\">\n<fieldset class=\"usage-switch act-switch\"><legend>Factory</legend><label><input type=\"radio\" name=\"activity\" value=\"\" checked>All</label>";
+  for (const f of names) out += `<label><input type="radio" name="activity" value="${esc(f)}">${esc(f)}</label>`;
+  out += "</fieldset>\n";
+  const tab = (name, key) => {
+    const acts = W.activity.filter((a) => !key || a.factory === key);
+    const rows = acts.length ? "<ol class=\"act-list\">\n" + acts.map((a) => `<li>${whenTag(a.at)}<span class="act-factory">${esc(a.factory)}</span>${a.issue
+      ? issueLink("act-ticket", a.factory, a.issue) : "<span class=\"act-ticket quiet\">factory</span>"}<b class="act-verb">${esc(a.verb)}</b><p class="act-why">${esc(a.detail)}</p></li>\n`).join("") + "</ol>\n"
+      : "<p class=\"lede\">No actions logged yet.</p>\n";
+    return `<div class="act-tab" data-tab="${esc(key)}"><h3>${esc(name)}</h3>\n${rows}</div>\n`;
+  };
+  out += tab("All", "");
+  for (const f of names) out += tab(f, f);
+  return out + "</div></section>\n";
+}
+function achievementsBody(only) {
+  const a = W.achievements;
+  if (!a) return "<p class=\"lede pad\">The achievements have not been read yet. Each factory's closed issues and history are read every 10 minutes.</p>\n";
+  const names = only ? [only] : factoryNames();
+  const tabs = only ? [{ key: only, name: only }] : [{ key: "", name: "All" }, ...names.map((n) => ({ key: n, name: n }))];
+  let out = "<div class=\"ach-body\">\n";
+  if (!only && names.length > 1) {
+    out += "<fieldset class=\"usage-switch ach-switch\"><legend>Factory</legend><label><input type=\"radio\" name=\"achievements\" value=\"\" checked>All</label>";
+    for (const f of names) out += `<label><input type="radio" name="achievements" value="${esc(f)}">${esc(f)}</label>`;
+    out += "</fieldset>\n";
+  }
+  const card = (c, tab) => {
+    let o = `<li class="ach-card${c.epic ? " is-epic" : ""}"><p class="ach-title">${issueLink("ach-issue", c.factory, c.issue)}<b class="ach-name">${esc(c.title)}</b>`;
+    if (c.epic) o += `<span class="ach-epic">epic, ${c.parts_done} of ${c.parts} parts</span>`;
+    if (!tab) o += `<span class="ach-factory">${esc(c.factory)}</span>`;
+    o += "</p>\n";
+    if (c.description) o += `<p class="ach-desc">${esc(c.description)}</p>\n`;
+    o += "<dl class=\"ach-num\">";
+    if (c.hours != null) o += `<dt>Active</dt><dd><b>${c.hours.toFixed(1)} h</b></dd>`;
+    const under = c.epic ? `${c.parts_done} of ${c.parts} parts in ${c.hours.toFixed(1)} h` : `${c.lines} lines in ${c.hours.toFixed(1)} h`;
+    if (c.parts_per_day != null) o += `<dt>Throughput</dt><dd><b>${c.parts_per_day.toFixed(1)}</b> parts/day <span class="quiet">${under}</span></dd>`;
+    else if (c.throughput != null) o += `<dt>Throughput</dt><dd><b>${c.throughput}</b> lines/h <span class="quiet">${under}</span></dd>`;
+    if (c.success != null) o += `<dt>Success</dt><dd><b>${c.success}%</b><span class="ach-mark ach-${c.mark.toLowerCase()}"><i aria-hidden="true"></i>${c.mark}</span></dd>`;
+    if (c.tokens) o += `<dt>Tokens</dt><dd>${fmt(c.tokens.output)} output, ${fmt(c.tokens.input)} input</dd>`;
+    o += `<dt>Closed</dt><dd>${whenTag(c.closed_at)}</dd></dl>\n</li>\n`;
+    return o;
+  };
+  const group = (one, name, cards, tab) => {
+    const many = one.toLowerCase() + "s";
+    if (!cards.length) return `<div class="ach-group-wrap"><h4 class="ach-group">${name}</h4><p class="ach-none">No ${many} finished in the last 7 days.</p></div>\n`;
+    return `<div class="ach-group-wrap"><h4 class="ach-group">${name} <span class="ach-count">${cards.length}</span></h4>\n<ul class="ach-grid">\n${cards.map((c) => card(c, tab)).join("")}</ul></div>\n`;
+  };
+  for (const t of tabs) {
+    const mine = (c) => !t.key || c.factory === t.key;
+    const epics = a.epics.filter(mine), tickets = a.tickets.filter(mine);
+    const h = a.head;
+    const head = epics.length + tickets.length
+      ? `<p class="ach-head"><b>${epics.length}</b> ${epics.length === 1 ? "epic" : "epics"} and <b>${tickets.length}</b> ${tickets.length === 1 ? "ticket" : "tickets"} finished, <b>${h.hours.toFixed(1)}</b> active hours, <b>${fmt(h.tokens.output + h.tokens.input)}</b> tokens for the 7 days (${fmt(h.tokens.output)} output, ${fmt(h.tokens.input)} input), <b>${h.success}%</b> of cycles went through.</p>\n`
+      : `<p class="ach-head">${esc(t.name)} has not been read yet: its closed issues and its history are read every 10 minutes.</p>\n`;
+    out += `<div class="ach-tab" data-tab="${esc(t.key)}">${only ? "" : `<h3>${esc(t.name)}</h3>\n`}${head}${group("Epic", "Epics", epics, t.key)}${group("Ticket", "Tickets", tickets, t.key)}</div>\n`;
+  }
+  return out + "</div>\n";
+}
+const achievementsPanel = (only) => `<section class="panel achievements" id="achievements"><div class="panel-head"><h2>Achievements</h2><span>What the factories finished in the last 7 days</span></div>\n${achievementsBody(only)}</section>\n`;
+const usageSection = (panel) => `<section class="panel usage" id="usage"><p class="usage-note" id="usage-offline" hidden>This page cannot reach the server. These numbers are not updating.</p><div id="usage-body">${panel}</div></section>\n`;
+function endpointsPanel() {
+  if (!W.endpoints.length) return "";
+  return "<section class=\"panel endpoints\" id=\"endpoints\"><div class=\"panel-head\"><h2>Endpoints</h2><span>For tools on your own machine</span></div>\n<dl class=\"pad\">"
+    + W.endpoints.map((e) => `<dt>${esc(e.pool)}</dt><dd><code>${esc(e.url)}</code><br>${e.models.length ? e.models.map(esc).join(", ") : "no models"}</dd>`).join("")
+    + "</dl>\n<p class=\"lede pad\">Give a tool the base URL and your own key. What you use counts toward your project. Ask the owner for a key: <code>sudo industry developer key &lt;name&gt;</code> on the host.</p></section>\n";
+}
+function featuresPanel(s) {
+  if (!s || !s.features.length) return "";
+  return "<section class=\"panel features\" id=\"features\"><div class=\"panel-head\"><h2>Features</h2><span>Switched on in industry.toml</span></div>\n<ul class=\"pad\">"
+    + s.features.map((n) => `<li><code>${esc(n)}</code></li>`).join("") + "</ul></section>\n";
+}
+function diskPanel(s) {
+  if (!s || !s.disk) return "";
+  const h = s.disk.hold;
+  const host = s.disk.host ? `<b>${esc(s.disk.host)}</b>` : "<span class=\"quiet\">a host whose name was not read</span>";
+  const state = h.holding ? "<span class=\"problem\">Hold in force: every factory has a limit of 0. Running cycles go on; no new one starts.</span>" : "No hold: the factories start cycles as the pools allow.";
+  const fs = h.fs ? ` <code>${esc(h.fs.mount)}</code>: ${esc(h.fs.free)} free of ${esc(h.fs.total)}.` : "";
+  const stale = h.stale ? " <span class=\"problem\">The guard's finding is stale.</span>" : "";
+  return `<section class="panel" id="disk">\n<div class="panel-head"><h2>Disk</h2><span>${h.holding ? "holding" : "no hold"}</span></div>\n<p class="lede pad">${host}:${fs} ${state}</p>\n<p class="lede pad">${esc(h.why)}.${stale}</p>\n</section>\n`;
+}
+// pages::tabs: a menu item per section with an id, named by its heading.
+function tabsOf(body) {
+  let out = "";
+  for (const m of body.matchAll(/<section[^>]* id="([^"]+)"[^>]*>([\s\S]*?)(?=<section|$)/g)) {
+    const h = /<h2>([\s\S]*?)<\/h2>/.exec(m[2]);
+    if (h) out += `<a class="tab" href="#${m[1]}">${h[1]}</a>`;
+  }
+  return out;
+}
+function signout() {
+  return "<form class=\"signout\" method=\"post\" action=\"/auth/signout\"><button type=\"submit\">Sign out</button></form>";
+}
+function drawLanding(root) {
+  const s = W.status;
+  let body = "";
+  if (s) body += `<p class="lede">Industry's last turn was ${Math.max(0, NOW - s.at)} s ago.</p>\n`;
+  body += banners(s);
+  if (!s) body += "<section class=\"panel\"><div class=\"panel-head\"><h2>Factories</h2></div><p class=\"lede pad\">Industry's status has not been read yet. It is read every 30 seconds.</p></section>\n";
+  else if (!s.pools.length) body += "<p class=\"lede\">No pools.</p>\n";
+  else for (const p of s.pools) body += poolPanel(p);
+  body += usageSection(USAGE_PANEL);
+  const line = linePanel(s), live = livenessPanel(s);
+  body += line && live ? `<div class="pair">\n${line}${live}</div>\n` : line + live;
+  body += activityPanel() + achievementsPanel(null) + endpointsPanel() + featuresPanel(s) + diskPanel(s);
+  const title = W.domain;
+  document.title = title;
+  root.innerHTML = img(`<header class="topbar">
+  <div class="mark" title="${esc(title)}"><img src="/favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="/tehas-logotype.svg" alt="tehas" width="92" height="26"><small>industry</small></div>
+  <nav class="tabs" aria-label="Sections">${tabsOf(body)}</nav>
+  <div class="links">${W.chat.length ? "<a href=\"#/chat\">Chat</a>" : ""}<span class="who">${esc(W.login)}</span>${signout()}</div>
+</header>
+<main class="landing">
+${body}
+</main>`);
+  switches(root);
+}
+// The activity and achievements panels show one factory at a time once the
+// page's script runs (landing.js); without it every view shows.
+function switches(root) {
+  for (const [panel, tab] of [[".activity", ".act-tab"], [".achievements", ".ach-tab"]]) {
+    const p = root.querySelector(panel);
+    if (!p || !p.querySelector("fieldset")) continue;
+    p.classList.add("is-switched");
+    const show = () => {
+      const on = p.querySelector("fieldset input:checked");
+      for (const t of p.querySelectorAll(tab)) t.hidden = t.dataset.tab !== (on ? on.value : "");
+    };
+    p.addEventListener("change", show);
+    show();
+  }
+}
+
+// ---- Sign-in ----
+// pages::signin (signin.html). Pressing the button stands in for GitHub's
+// sign-in: it signs in as the sample's person and carries on.
+function drawSignin(root) {
+  document.title = "Sign in · tehas industry";
+  root.innerHTML = img(`<main class="signin">
+  <div class="signin-card">
+    <img src="/favicon.svg" alt="tehas" width="120" height="120">
+    <h1><img class="wordmark" src="/tehas-logotype.svg" alt="tehas" width="141" height="40"><small>industry</small></h1>
+    <p>Sign in to see the factories and their work.</p>
+    <a class="signin-button" href="#/" data-signin>Sign in with GitHub</a>
+  </div>
+</main>`);
+}
+
+// ---- Chat ----
+// chat.js lays out the bar, the talk and the queue; the islands
+// (industry-chat-bar, -talk, -queue .render.js) draw them from the store.
+// Here they are drawn once from the sample and drawn again on a press.
+const PILLS = { Running: ["running", "run"], Planning: ["blueprint", "run"], CanStart: ["can start", "go"], NeedsApproval: ["needs approval", "ask"], Held: ["held", "quiet"], InReview: ["in review", "quiet"] };
+const chatState = { current: null, sent: {} };
+function factoryOf(name) { return W.chat.find((f) => f.name === name); }
+function issueUrl(f, n) { return f && f.repo ? ticketRoute(f.name, n) : null; }
+function pillOf(f, state, n) {
+  const [text, kind] = PILLS[state] || [String(state || "unknown"), "quiet"];
+  const href = kind === "ask" ? issueUrl(f, n) : null;
+  return { text: href ? text + " ↗" : text, kind, href };
+}
+function epicPill(parts) {
+  const run = parts.find((p) => p.state === "Running");
+  if (run) return { text: "running #" + run.issue, kind: "run", href: null };
+  if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go", href: null };
+  if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask", href: null };
+  if (!parts.length) return { text: "no open parts", kind: "quiet", href: null };
+  return { text: "held", kind: "quiet", href: null };
+}
+function num(f, n) {
+  const href = issueUrl(f, n);
+  return href ? el("a", { class: "num", href, target: "_blank", rel: "noopener", text: "#" + n }) : el("span", { class: "num", text: "#" + n });
+}
+function pillEl(p) {
+  return p.href
+    ? el("a", { class: "pill", "data-state": p.kind, href: p.href, target: "_blank", rel: "noopener", text: p.text })
+    : el("span", { class: "pill", "data-state": p.kind, text: p.text });
+}
+function titleEl(title, meta, extra) {
+  return el("span", { class: "title" }, el("span", { class: "title-text", text: title }), meta ? el("span", { class: "meta", text: meta }) : null, extra || null);
+}
+function itemEl(f, kind, n, title, pill, meta, from, parts) {
+  const fixed = kind === "issue" && pill.kind === "run";
+  const e = el("div", { class: "item" + (fixed ? " fixed" : "") + (from === "part" ? " part" : ""), "data-kind": kind, "data-n": n, "data-from": from, draggable: "true" },
+    el("span", { class: "grip", "aria-hidden": "true", text: "⋮⋮" }), num(f, n), titleEl(title, meta), pillEl(pill));
+  if (parts && parts.length) e.append(el("div", { class: "parts" }, ...parts));
+  return e;
+}
+function queueEl(name) {
+  const f = factoryOf(name), q = W.queues[name];
+  const working = (s) => s === "Running" || s === "Planning";
+  const now = [], prio = [], epics = [], loose = [];
+  for (const n of q.order.epics) {
+    const e = q.view.epics[n];
+    if (!e) continue;
+    for (const p of e.parts) if (working(p.state)) now.push([p, e]);
+    const head = e.parts.find((p) => p.state === "CanStart");
+    const meta = (e.parts.length === 1 ? "1 open part" : e.parts.length + " open parts") + (head ? " · next #" + head.issue : "");
+    const parts = e.parts.map((p) => itemEl(f, "issue", p.issue, p.title, pillOf(f, p.state, p.issue), null, "part", null));
+    if (!q.order.priority.some((p) => p.epic === n)) epics.push(itemEl(f, "epic", n, e.title, epicPill(e.parts), meta, "epics", parts));
+  }
+  for (const n of q.order.loose) {
+    const i = q.view.loose[n];
+    if (!i) continue;
+    if (working(i.state)) { now.push([i, null]); continue; }
+    if (!q.order.priority.some((p) => p.issue === n)) loose.push(itemEl(f, "issue", n, i.title, pillOf(f, i.state, n), null, "loose", null));
+  }
+  for (const p of q.order.priority) {
+    if (p.epic !== undefined) { const e = q.view.epics[p.epic]; if (e) prio.push(itemEl(f, "epic", e.epic, e.title, epicPill(e.parts), "epic", "prio", null)); continue; }
+    const i = q.view.loose[p.issue];
+    if (i) prio.push(itemEl(f, "issue", p.issue, i.title, pillOf(f, i.state, p.issue), null, "prio", null));
+  }
+  const work = now.map(([i, e]) => {
+    const t = W.tokens[i.issue];
+    const tok = t ? { known: true, text: fmt(t.input + t.output) + " tokens · " + fmt(t.input) + " in, " + fmt(t.output) + " out", title: "From the gateway's records of the last 8 days. They count an answer when it ends." }
+      : { known: false, text: "Tokens: not counted yet", title: null };
+    return el("div", { class: "work", "data-n": i.issue, draggable: "true" }, num(f, i.issue),
+      titleEl(i.title, e ? "part of epic #" + e.epic + " " + e.title : null, el("span", { class: "meta tokens", "data-known": String(tok.known), title: tok.title, text: tok.text })),
+      pillEl(pillOf(f, i.state, i.issue)));
+  });
+  const list = (n, cls, items, empty) => el("div", { class: cls, "data-list": n }, ...items, empty && !items.length ? el("p", { class: "empty", text: empty }) : null);
+  const next = el("div", { class: q.paused ? "next is-paused" : "next" });
+  if (q.paused) next.append(el("b", { class: "warn", text: "The queue is paused: " }), q.paused + " No label changes until it can be read.");
+  else if (!q.next.length) next.append("Nothing is marked to go next: every lane is busy, or nothing can start.");
+  else {
+    next.append("Next up when a slot frees: ");
+    q.next.forEach((n, i) => {
+      if (i) next.append(", ");
+      next.append(el("b", { text: "#" + n }));
+      const epic = Object.values(q.view.epics).find((e) => e.parts.some((p) => p.issue === n));
+      if (q.order.priority.some((p) => p.issue === n)) next.append(" (from Priority)");
+      else if (epic) next.append(" (part of epic #" + epic.epic + ")");
+    });
+    const held = Object.entries(q.held);
+    if (held.length) {
+      next.append(" Held out of the start order: ");
+      held.forEach(([n, why], i) => { if (i) next.append("; "); next.append(el("b", { text: "#" + n }), ", as " + why); });
+    }
+    next.append(".");
+  }
+  return el("section", { class: "panel queue-panel", "aria-label": "Queue" },
+    el("div", { class: "panel-head" }, el("h2", { text: "Queue" }), el("span", { text: "drag to reorder · nothing is created or closed here" })),
+    el("div", { class: "queue" },
+      el("div", {}, el("p", { class: "label", text: "Working on now: runs to its end, nothing here stops it" }),
+        el("div", { class: "now" }, ...work, work.length ? null : el("p", { class: "empty", text: "Nothing is running." }))),
+      el("div", {}, el("p", { class: "label", text: "Priority: goes next, ahead of everything" }), list("prio", "prio list", prio, null)),
+      next,
+      el("div", { class: "cols" },
+        el("div", {}, el("p", { class: "label", text: "Epics" }), list("epics", "list", epics, "No open epics.")),
+        el("div", {}, el("p", { class: "label", text: "Bugs and chores (in no epic)" }), list("loose", "list", loose, "No open bugs or chores.")))));
+}
+// industry-chat-talk.model.js lineView: what a line of the stream draws as.
+function lineEl(name, seq, line, html, marked) {
+  const cls = { millwright: "msg mw", question: "msg mw ask", admin: "msg me", sender: "msg sender" }[line.kind];
+  if (!cls) return el("div", { class: "note " + line.kind + (marked ? " is-target" : ""), id: "l" + seq, text: line.text });
+  const who = { millwright: "Millwright", question: "Millwright · needs you", admin: null, sender: (line.from || "A sender") + " · a program, not the administrator" }[line.kind];
+  const body = el("div", { class: "body md" });
+  body.innerHTML = html;
+  const links = (line.links || []).filter((u) => /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(issues|pull)\/[0-9]+$/.test(u));
+  const at = new Date(line.at * 1000);
+  const stamp = at.toDateString() === new Date(NOW * 1000).toDateString()
+    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : at.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return el("div", { class: cls + (marked ? " is-target" : ""), id: "l" + seq }, who ? el("div", { class: "who", text: who }) : null, body,
+    links.length ? el("div", { class: "btns" }, ...links.map((u) => el("a", { class: "btn", href: u, target: "_blank", rel: "noopener", text: "Open #" + u.split("/").pop() + " on GitHub ↗" }))) : null,
+    el("div", { class: "stamp" }, el("a", { class: "at", href: "#/chat/" + encodeURIComponent(name) + "/" + seq, text: stamp }),
+      el("button", { class: "copy", type: "button", "aria-label": "Copy a link to this message", text: "Copy link" })));
+}
+function talkEl(name, seq) {
+  const f = factoryOf(name);
+  const p = W.presence;
+  const here = p.here === 1 ? "1 person here" : p.here + " people here";
+  const who = !p.holder ? "no one has control" : p.holder === p.you ? "you have control" : p.holder + " has control";
+  const stream = el("div", { class: "stream", role: "log", "aria-live": "polite" });
+  for (const l of W.lines[name] || []) stream.append(lineEl(name, l.seq, l.line, l.html || "", l.seq === seq));
+  for (const [i, text] of (chatState.sent[name] || []).entries()) {
+    stream.append(lineEl(name, 100 + i, { kind: "admin", text, at: NOW }, "<p>" + esc(text) + "</p>", false));
+  }
+  const waits = W.waits[name] || [];
+  const waitEls = waits.map((r) => el("div", { class: "wait" },
+    el("div", { class: "wait-q" }, el("a", { class: "wait-n", href: issueUrl(f, r.issue) || "https://github.com/" + r.link, target: "_blank", rel: "noopener", text: "#" + r.issue }), el("span", { text: r.question })),
+    r.options.length ? el("div", { class: "btns" }, ...r.options.map((o) => el("button", { class: "btn", type: "button", "data-choice": o, "data-issue": r.issue, text: o })))
+      : el("p", { class: "wait-typed", text: "Answer it in the box below." })));
+  const box = el("textarea", { rows: "1", "aria-label": "Message", autocomplete: "off", maxlength: "4000", placeholder: "Message millwright about " + name });
+  return el("section", { class: "panel chat", "aria-label": "Conversation" },
+    el("div", { class: "panel-head" }, el("h2", { text: "Millwright" }),
+      el("div", { class: "who-here" }, el("span", { class: "presence", text: here + " · " + who }), el("button", { class: "take", type: "button", hidden: true, text: "Take control" }))),
+    stream,
+    el("div", { class: "thinking", role: "status", hidden: true }, el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")), el("span", { text: "Millwright is thinking" })),
+    el("section", { class: "waits-panel", "aria-label": "What waits on you", hidden: !waits.length },
+      el("p", { class: "label", text: "What waits on you: press a choice, and millwright acts on the next pass" }),
+      el("div", { class: "waits", "aria-live": "polite" }, ...waitEls)),
+    el("form", { class: "compose", "data-compose": "" }, box, el("button", { type: "submit", text: "Send" })));
+}
+function drawChat(root, route) {
+  document.title = "Millwright chat";
+  const names = W.chat.map((f) => f.name);
+  const name = names.includes(route.factory) ? route.factory : names.includes(chatState.current) ? chatState.current : names[0];
+  chatState.current = name || null;
+  const domain = W.domain;
+  const tabs = el("nav", { class: "tabs", role: "tablist", "aria-label": "Factories" },
+    ...W.chat.map((f) => el("button", { class: "tab", type: "button", role: "tab", "data-factory": f.name, "aria-selected": String(f.name === name) },
+      f.name, f.waiting ? el("span", { class: "dot", title: "millwright is waiting for you" }) : null)));
+  const links = el("div", { class: "links" }, el("a", { href: "#/", text: "Landing page" }),
+    el("a", { class: "out", target: "_blank", rel: "noopener", href: name ? "//" + name + "." + domain + "/" : null, text: name ? name + " dashboard ↗" : "" }),
+    el("span", { class: "who", text: W.login }));
+  links.insertAdjacentHTML("beforeend", signout());
+  const app = el("div", { id: "app", "data-login": W.login });
+  app.append(
+    el("header", { class: "topbar" },
+      el("div", { class: "mark", title: domain }, el("img", { src: LOGO, alt: "", width: 26, height: 26 }), el("img", { class: "wordmark", src: WORDMARK, alt: "tehas", width: 92, height: 26 }), el("small", { text: "industry" })),
+      tabs, links),
+    el("main", { class: "layout" }, name ? talkEl(name, route.seq) : el("section", { class: "panel chat", "aria-label": "Conversation" },
+      el("div", { class: "stream", role: "log" }, el("div", { class: "note local", text: "No factory has a chat." }))), name ? queueEl(name) : null));
+  root.replaceChildren(app);
+}
+
+// ---- Ticket ----
+// pages::ticket (ticket.html) with its four parts as ticket_parts.rs draws
+// them from the ticket's view; the page's script (industry-ticket.render.js)
+// fills the times and works the switch and the status box.
+const TK_STAGE_KEYS = ["idea", "line", "plan", "prod", "review", "ship"];
+function tkHead(v) {
+  return `<div class="tk-head" data-part="head"><h1><a href="${esc(v.url)}" rel="noreferrer">#${v.issue}</a> ${esc(v.title)}</h1><span class="tk-state" data-tone="${esc(v.state.tone)}">${esc(v.state.says)}</span><a class="tk-github" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a></div>`;
+}
+function tkPart(p, ask) {
+  const q = (inner) => `<span class="tk-q">${inner}</span>`;
+  if (p.kind === "what") return ask ? `<b>${esc(p.text)}</b>` : `<span class="tk-what">${esc(p.text)}</span>`;
+  if (p.kind === "text") return q(esc(p.text));
+  if (p.kind === "value") return q(`${esc(p.pre)}<b>${esc(p.value)}</b>${esc(p.post)}`);
+  return "";
+}
+function tkProgress(v) {
+  const p = v.progress, d = p.detail;
+  let out = "<section class=\"tk-progress\" data-part=\"progress\" aria-label=\"Where the ticket is in the factory\"><div class=\"tk-top\"><ol class=\"tk-st\">";
+  p.stages.forEach((s, i) => {
+    const glyph = s.mark === "done" ? "✓" : s.mark === "stop" ? "!" : "";
+    out += `<li class="tk-sn tk-m-${s.mark} tk-c-${TK_STAGE_KEYS[i]}"${d.at === i ? " aria-current=\"step\"" : ""}><span class="tk-dot" aria-hidden="true">${glyph}</span><b>${esc(s.name)}</b><small>${s.fact.text ? esc(s.fact.text) : "&nbsp;"}</small></li>`;
+  });
+  out += `</ol><button type="button" class="tk-hide" aria-controls="tk-status" aria-expanded="false">Show status</button></div><div class="tk-detail tk-c-${esc(d.tone)}" id="tk-status" hidden>`;
+  for (const row of d.rows) out += `<div class="${d.ask ? "tk-ask" : "tk-dl"}">${row.map((x) => tkPart(x, d.ask)).join("")}</div>`;
+  if (d.ticks) {
+    out += "<div class=\"tk-ticks\" aria-hidden=\"true\">";
+    for (let i = 1; i <= d.ticks.total; i++) out += i < d.ticks.at ? "<i class=\"d\"></i>" : "<i class=\"n\"></i>";
+    out += `</div><div class="tk-usl">step ${d.ticks.at} of ${d.ticks.total}</div>`;
+  }
+  return out + "</div></section>";
+}
+function tkLogButton(row, v) {
+  return `<button class="tk-log" type="button" data-log="${row.id}"${row.kind === "say" ? " data-mine" : ""} data-text="${esc(row.text || "")}"${v.lock ? " disabled" : ""} title="${esc(v.lock || "Read and edit it, then post it to the ticket on GitHub as you")}">Add to logbook</button>`;
+}
+function tkChat(v) {
+  const n = v.issue;
+  let out = `<section class="tk-pane tk-chat" data-part="chat" aria-label="Your chat"><div class="tk-ph"><h2>Your chat about #${n}</h2><span>only you see this</span></div>`;
+  if (v.lock) out += `<div class="tk-banner lock" role="status"><b>Being worked on. </b>${esc(v.lock)} You can still talk here.</div>`;
+  out += "<div class=\"tk-thread\" aria-live=\"polite\">";
+  out += `<div class="tk-msg them tk-opening" hidden><p>Filed as #${n}. Nothing is being worked on yet.</p>${v.walk.may_change ? "<div class=\"tk-choices\"><button class=\"tk-choice\" type=\"button\" data-open=\"change\">Change it</button></div>" : ""}</div>`;
+  if (!v.chat.length) out += `<p class="tk-empty">Only you see this chat.${v.assistant.on ? " Ask the assistant anything about it." : ""} Write a note, then press "Add to logbook" on it to post it to #${n} as you.</p>`;
+  for (const row of v.chat) {
+    const at = `<span data-when="${row.at}"></span>`;
+    if (row.kind === "line") out += `<div class="tk-ev">${esc(row.text)} · ${at}</div>`;
+    else if (row.kind === "assistant") out += `<div class="tk-msg them"><div class="tk-who">Assistant</div><div class="md tk-md">${row.html}</div><div class="tk-meta">${at}${row.may_log ? tkLogButton(row, v) : ""}</div></div>`;
+    else out += `<div class="tk-msg me"><div class="tk-who">${esc(row.who)}</div><p>${esc(row.text)}</p><div class="tk-meta">${at}${tkLogButton(row, v)}</div></div>`;
+  }
+  out += "</div><div class=\"tk-compose\">";
+  out += `<div class="tk-quick" role="toolbar" aria-label="Actions on #${n}">`;
+  if (v.walk.may_change) out += "<button type=\"button\" data-kind=\"change\" data-open=\"change\">Change it</button>";
+  for (const a of v.actions) out += `<button type="button" data-kind="${esc(a.kind)}"${a.kind === "hold" ? " data-open=\"hold\"" : ""}>${esc(a.text)}</button>`;
+  out += "</div>";
+  if (v.walk.may_change) out += "<div class=\"tk-changing\" data-form=\"change\" role=\"status\" hidden><span>Say what to change. The assistant shows you the new title and text, and nothing is saved until you press \"Save to GitHub\".</span><button type=\"button\" class=\"quiet\" data-close>Not now</button></div>";
+  if (v.actions.some((a) => a.kind === "hold")) out += "<form class=\"tk-reason\" data-form=\"hold\" hidden><input type=\"text\" maxlength=\"300\" placeholder=\"Why is it held?\" aria-label=\"Why is it held?\"><button type=\"submit\">Hold</button><button type=\"button\" class=\"quiet\" data-close>Not now</button></form>";
+  const asks = `Message about #${n}`;
+  const attach = v.assistant.on ? "<input type=\"file\" class=\"tk-file-input\" multiple hidden><button type=\"button\" class=\"tk-attach\" data-attach title=\"Attach files: text, PDF, Office, OpenDocument or images\" aria-label=\"Attach files\">Attach</button>" : "";
+  out += `<ul class="tk-files" aria-label="Files to send" hidden></ul><div class="tk-row">${attach}<textarea rows="1" placeholder="${asks}" aria-label="${asks}" data-ask="${asks}"${v.walk.may_change ? ` data-change="What should change in #${n}?"` : ""}></textarea><button type="button" data-send>Send</button></div><div class="tk-said" role="alert" hidden></div>`;
+  const hint = v.lock ? "Locked while the work runs: logging opens again when it stops."
+    : `Messages stay in the chat. Press "Add to logbook" on one to post it to #${n} as you.${v.assistant.on ? " Attached files are read for the assistant and never go to the logbook." : ""}`;
+  return out + `<div class="tk-hint">${esc(hint)}</div></div></section>`;
+}
+function tkLogbook(v) {
+  let out = `<section class="tk-pane tk-logbook" data-part="logbook" data-count="${v.logbook.length}" aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2><span>the record on GitHub · read only</span></div><ul class="tk-book">`;
+  for (const e of v.logbook) {
+    const what = e.kind === "opened" ? " opened the issue" : e.kind ? ` <span class="tk-kind">${esc(e.kind)}</span>` : "";
+    out += `<li><div class="tk-line1"><span><b>${esc(e.who)}</b>${what}</span><a href="${esc(e.url)}" rel="noreferrer" data-when="${e.at}"></a></div>`;
+    if (e.html) out += `<div class="md tk-md">${e.html}</div>`;
+    if (e.more > 0) out += `<div class="tk-more"><a href="${esc(e.url)}" target="_blank" rel="noopener noreferrer">${e.more} more characters on GitHub ↗</a></div>`;
+    out += "</li>";
+  }
+  return out + "</ul><div class=\"tk-ro\">A reference: every entry is a comment on GitHub. Entries come from the chat, one press each.</div></section>";
+}
+function drawTicket(root, route) {
+  const v = W.tickets[route.factory + "/" + route.n];
+  if (!v) return drawMissing(root);
+  document.title = `#${v.issue} · ${v.factory}`;
+  root.innerHTML = img(`<header class="topbar">
+  <a class="mark" href="#/"><img src="/favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="/tehas-logotype.svg" alt="tehas" width="92" height="26"><small>${esc(v.factory)}</small></a>
+  <nav class="links tk-links"><span class="who">${esc(W.login)}</span>${signout()}</nav>
+</header>
+<main id="ticket" class="tk" data-factory="${esc(v.factory)}" data-issue="${v.issue}" data-login="${esc(W.login)}" data-api="/api/${esc(v.factory)}/ticket/${v.issue}">
+  ${tkHead(v)}
+  ${tkProgress(v)}
+  <div class="tk-switch" role="tablist"><button type="button" role="tab" data-show="chat" aria-selected="true">Chat</button><button type="button" role="tab" data-show="logbook" aria-selected="false">Logbook (${v.logbook.length})</button></div>
+  <div class="tk-grid" data-show="chat">
+    ${tkChat(v)}
+    ${tkLogbook(v)}
+  </div>
+</main>`);
+  for (const t of root.querySelectorAll("[data-when]")) t.textContent = clock(Number(t.dataset.when));
+}
+
+// ---- Factory ----
+// pages::factory (factory.html): the factory's name, its Milestones link
+// when it is managed, its token panel and its achievements.
+function drawFactory(root, route) {
+  const name = route.factory;
+  if (!W.known.includes(name)) return drawMissing(root);
+  document.title = name + " tokens";
+  const milestones = W.milestones[name] ? `<p class="lede"><a href="#/factory/${esc(name)}/milestones">Milestones</a></p>` : "";
+  root.innerHTML = `<main class="landing">
+<h1 class="factory-name">${esc(name)}</h1>
+${milestones}${usageSection(FACTORY_USAGE_PANEL)}${achievementsPanel(name)}
+</main>`;
+}
+
+// ---- Milestones and Releases ----
+// pages::milestones and pages::releases (milestones.html, frame for
+// Releases) and milestones.js, which draws them from milestones.json, here
+// the sample's view. A press says what the server would and reads again.
+function drawMilestones(root, route, frame) {
+  const factory = route.factory;
+  const view0 = W.milestones[factory];
+  if (!view0) return drawMissing(root);
+  document.title = factory + (frame ? " releases" : " milestones");
+  const view = frame ? { ...view0, buttons: { patch: null, minor: null } } : view0;
+  const e = esc(factory);
+  root.innerHTML = `<main class="landing milestones" data-factory="${e}" data-origin="${e}"${frame ? " data-frame=\"1\"" : ""}>
+${frame ? `<h1 class="factory-name">${e} · Releases</h1>
+<p><a href="#/factory/${e}/milestones" target="_blank" rel="noopener">Open the full view to plan and move work</a></p>` : `<h1 class="factory-name"><a href="#/factory/${e}">${e}</a> · Milestones</h1>`}
+<p class="ms-note" id="ms-note" role="status" hidden></p>
+<p class="ms-target" id="ms-target" hidden></p>
+<div class="ms-pair">
+<section class="panel" id="ms-current" aria-labelledby="ms-current-h"><div class="panel-head"><h2 id="ms-current-h">Current</h2><span></span></div><div class="pad">Reading GitHub.</div></section>
+<section class="panel" id="ms-next" aria-labelledby="ms-next-h"><div class="panel-head"><h2 id="ms-next-h">Next</h2><span></span></div><div class="pad">Reading GitHub.</div></section>
+</div>
+<section class="panel" id="ms-later" aria-labelledby="ms-later-h"><div class="panel-head"><h2 id="ms-later-h">After next</h2></div><div class="pad"></div></section>
+<section class="panel" id="ms-epics" aria-labelledby="ms-epics-h"><div class="panel-head"><h2 id="ms-epics-h">Open epics in no release</h2></div><div class="pad"></div></section>
+</main>`;
+  const note = $("ms-note");
+  const link = (n, title) => {
+    const li = el("li");
+    const a = el("a", { text: "#" + n, href: ticketRoute(factory, n), rel: "noopener", target: frame ? "_blank" : null });
+    li.append(a, " ", title);
+    return li;
+  };
+  const say = (text, bad) => { note.hidden = !text; note.textContent = text || ""; note.classList.toggle("bad", !!bad); };
+  const press = (said) => say(said, false);
+  const progress = (m) => {
+    const all = m.open_issues + m.closed_issues;
+    const bar = el("progress");
+    bar.max = Math.max(all, 1);
+    bar.value = m.closed_issues;
+    return el("div", { class: "ms-progress" }, bar, el("span", { text: m.closed_issues + " of " + all + " closed" }));
+  };
+  const open = () => [view.current, view.next, ...view.later, view.backlog].filter(Boolean);
+  const mover = (epic, from, label) => {
+    const to = open().filter((m) => m.number !== from);
+    const wrap = el("span", { class: "btns" });
+    if (!to.length || frame || view.hand) return wrap;
+    const pick = el("select", { class: "ms-pick", "aria-label": label + " #" + epic + " to" });
+    for (const m of to) {
+      const o = el("option", { text: m.title, value: m.number });
+      o.selected = !!view.next && m.number === view.next.number;
+      pick.append(o);
+    }
+    const btn = el("button", { class: "btn", type: "button", text: label });
+    btn.addEventListener("click", () => press("#" + epic + " and its parts move to " + pick.selectedOptions[0].textContent + "."));
+    wrap.append(pick, btn);
+    return wrap;
+  };
+  const epicList = (m) => el("ul", { class: "ms-list" }, ...m.epics.map((x) => { const li = link(x.number, x.title); li.append(mover(x.number, m.number, "Move")); return li; }));
+  const milestone = (id, m, which) => {
+    const section = $(id), head = section.querySelector(".panel-head span"), body = section.querySelector(".pad");
+    body.replaceChildren();
+    if (!m) {
+      head.textContent = "";
+      body.append(el("p", { class: "quiet", text: which === "current" && !view.latest ? "No release yet. The first release is the next milestone." : view.hand ? "No open milestone here." : "Not made yet. Industry makes it on its next pass." }));
+      return;
+    }
+    head.textContent = m.title;
+    body.append(progress(m));
+    if (m.epics.length) body.append(el("h3", { text: "Epics" }), epicList(m));
+    const btns = el("div", { class: "btns" });
+    const b = view.buttons;
+    if (which === "current" && view.own_releases) body.append(el("p", { class: "quiet", text: "The project makes its own releases. The milestones follow its tags." }));
+    if (which === "current" && b.patch) {
+      body.append(el("h3", { text: "A patch would release" }));
+      body.append(view.patch_holds.length ? el("ul", { class: "ms-list" }, ...view.patch_holds.map((r) => link(r.number, r.title))) : el("p", { class: "quiet", text: "Nothing closed since the last release." }));
+      const btn = el("button", { class: "btn", type: "button", text: "Release a patch (" + b.patch + ")" });
+      btn.addEventListener("click", () => { if (confirm("Open a pull request that bumps the version to " + b.patch + "?")) press("A pull request bumps the version to " + b.patch + "."); });
+      btns.append(btn);
+    }
+    if (which === "next" && b.minor) {
+      const btn = el("button", { class: "btn", type: "button", text: "Release the minor (" + b.minor + ")" });
+      if (m.open_issues > 0) { btn.disabled = true; btn.title = m.open_issues + " issues are still open"; }
+      btn.addEventListener("click", () => { if (confirm("Open a pull request that bumps the version to " + b.minor + "?")) press("A pull request bumps the version to " + b.minor + "."); });
+      btns.append(btn);
+    }
+    if (btns.children.length) body.append(btns);
+  };
+  const target = $("ms-target");
+  target.hidden = false;
+  target.textContent = view.target
+    ? "The factory works toward " + view.target + " first, then each release after it in order. Other work fills any lane left free."
+    : "No release has open work: the factory takes work in the queue's order.";
+  milestone("ms-current", view.current, "current");
+  milestone("ms-next", view.next, "next");
+  const later = document.querySelector("#ms-later .pad");
+  if (view.hand) later.append(el("p", { class: "quiet", text: "A person keeps these milestones by hand, on GitHub." }));
+  if (!view.later.length && !view.backlog) later.append(el("p", { class: "quiet", text: "No other milestone is open." }));
+  for (const m of view.backlog ? [...view.later, view.backlog] : view.later) {
+    const backlog = m === view.backlog;
+    const box = el("div", { class: "ms-later" }, el("h3", { text: (backlog ? "Backlog: " : "") + m.title }), progress(m));
+    if (!backlog && !view.hand) box.append(el("p", { class: "quiet", text: "No slot: it sits between next and the backlog, and industry leaves it alone." }));
+    if (m.epics.length) box.append(epicList(m));
+    if (!backlog && !view.hand && !frame && m.open_issues + m.closed_issues === 0) {
+      const btn = el("button", { class: "btn", type: "button", text: "Drop it" });
+      btn.addEventListener("click", () => { if (confirm("Drop " + m.title + "? It is closed on GitHub.")) press(m.title + " is dropped."); });
+      box.append(el("div", { class: "btns" }, btn));
+    }
+    later.append(box);
+  }
+  const epics = document.querySelector("#ms-epics .pad");
+  if (!view.epics.length) epics.append(el("p", { class: "quiet", text: "Every open epic is in a milestone." }));
+  else epics.append(el("ul", { class: "ms-list" }, ...view.epics.map((x) => { const li = link(x.number, x.title); li.append(mover(x.number, 0, "Pull in")); return li; })));
+}
+
+// ---- Wizard ----
+// The ticket wizard's dock (wizard.html, industry-wizard.render.js and its
+// model): sign-in, the start, the talk, the review and filed. The wizard's
+// answers are canned here.
+const wiz = { factory: null, view: "start", blocks: [], draft: null, lines: [], modal: null, said: "", filed: null, next: 42 };
+const KIND_WORDS = { feature: "Something new or better", bug: "Something is broken" };
+const FIRST_QUESTION = { feature: "What would you like it to do?", bug: "What went wrong?" };
+const ASK_KIND = "Is this something new or better, or is something broken?";
+const PLACEHOLDER = { start: "Type a message…", talk: "Or type anything, like \"actually it's a bug\"…", review: "Tell me what to change…" };
+const drafts = (n) => (n === 1 ? "draft" : "drafts");
+function kindBlocks(greet) {
+  return [{ t: "bot", text: greet ? `Hi ${W.login}. ${ASK_KIND}` : ASK_KIND },
+    { t: "chips", presses: [{ label: "Something new or better", act: "start", arg: "feature" }, { label: "Something is broken", act: "start", arg: "bug" }] }];
+}
+function startBlocks() {
+  const me = W.wizard, out = [], n = me.drafts.length;
+  if (!me.can_file) out.push({ t: "bot", text: "You can't open issues on this project, so a ticket can't be filed from here." });
+  if (n > 0) {
+    const hi = `Hi ${W.login}. You have ${n} ${drafts(n)} here.`;
+    out.push({ t: "bot", text: me.can_file ? hi + " Carry on with one, or start a new ticket." : hi });
+    out.push({ t: "sub", text: "Your drafts" });
+    for (const d of me.drafts) {
+      const soon = d.expiry && d.expiry.state === "soon" ? `Untouched drafts go after 30 days. This one goes in ${d.expiry.days_left} ${d.expiry.days_left === 1 ? "day" : "days"}.` : "";
+      out.push({ t: "draft", id: d.id, title: d.title || "(not named yet)", meta: `${d.kind} · ${ago(NOW - d.touched)}`, soon });
+    }
+    const presses = [{ label: "Discard all", cls: "d", act: "askDiscardAll" }];
+    if (me.can_file) presses.push({ label: "Start a new ticket", cls: "p", act: "kindChoice" });
+    out.push({ t: "row", presses, spread: true });
+  } else if (me.can_file) out.push(...kindBlocks(true));
+  return out;
+}
+function talkBlocks() {
+  const d = wiz.draft;
+  const out = [{ t: "mine", text: KIND_WORDS[d.kind] }, { t: "bot", text: FIRST_QUESTION[d.kind] }];
+  for (const l of wiz.lines) out.push(l.who === "person" ? { t: "mine", text: l.text } : l.who === "card" ? { t: "cardline", text: l.text } : { t: "bot", text: l.text });
+  if (d.title) out.push({ t: "chips", presses: [{ label: "Review ticket", act: "review" }] });
+  return out;
+}
+function reviewBlocks() {
+  const d = wiz.draft;
+  return [{ t: "bot", text: "This is exactly what would be filed. Change anything by telling me." },
+    { t: "ticket", title: d.title || "(not named yet)", kind: d.kind === "bug" ? "Bug" : "Feature", shaped: "Shaped with the ticket wizard.", body: d.body || "" }];
+}
+function wizardBlocks() {
+  if (!W.login) return [{ t: "bot", text: "Sign in with GitHub to start a ticket." }, { t: "row", presses: [{ label: "Sign in", cls: "p", act: "signIn" }] }];
+  if (wiz.view === "talk") return talkBlocks();
+  if (wiz.view === "review") return reviewBlocks();
+  if (wiz.view === "filed") return [{ t: "bot", text: `Filed as #${wiz.filed}. Nothing is being worked on yet.` },
+    { t: "row", link: { href: `https://github.com/${W.repos[wiz.factory] || "acme/" + wiz.factory}/issues/${wiz.filed}`, text: `Open #${wiz.filed} on GitHub` }, presses: [{ label: "Start a new ticket", cls: "p", act: "openList" }] }];
+  return wiz.blocks.length ? wiz.blocks : startBlocks();
+}
+function wizardAct(act, arg) {
+  if (act === "signIn") { W.login = "snap-person"; }
+  else if (act === "kindChoice") { wiz.view = "start"; wiz.blocks = kindBlocks(false); }
+  else if (act === "start") { wiz.view = "talk"; wiz.draft = { kind: arg, title: "", body: "" }; wiz.lines = []; }
+  else if (act === "openDraft") {
+    const d = W.wizard.drafts.find((x) => x.id === arg);
+    wiz.view = "talk";
+    wiz.draft = { kind: d.kind, title: d.title, body: "The dashboard follows the system's dark mode." };
+    wiz.lines = [{ who: "person", text: "A dark mode for the dashboard." }, { who: "wizard", text: "Should it follow the system setting, or have its own switch?" }, { who: "person", text: "Follow the system." }, { who: "card", text: d.title }];
+  }
+  else if (act === "review") wiz.view = "review";
+  else if (act === "openList") { wiz.view = "start"; wiz.blocks = []; wiz.draft = null; }
+  else if (act === "askDiscardAll") { const n = W.wizard.drafts.length; wiz.modal = { title: `Discard all ${n} ${drafts(n)}?`, text: "They were never filed, so nothing changes on GitHub. This can't be undone.", presses: [{ label: "Keep them", act: "closeModal" }, { label: `Discard all ${n}`, cls: "d", act: "discardAll" }] }; }
+  else if (act === "discardAll" || act === "discard") { W.wizard.drafts = act === "discard" ? W.wizard.drafts.filter((d) => d.id !== arg) : []; wiz.modal = null; wiz.blocks = []; }
+  else if (act === "closeModal") wiz.modal = null;
+  else if (act === "throwAway" || act === "keep") { wiz.modal = null; wiz.view = "start"; wiz.blocks = []; wiz.draft = null; }
+  drawWizardDock();
+}
+function drawWizard(root, route) {
+  if (wiz.factory !== route.factory) Object.assign(wiz, { factory: route.factory, view: "start", blocks: [], draft: null, lines: [], modal: null, said: "", filed: null });
+  document.title = "New ticket";
+  root.innerHTML = `<div class="wizard-frame"><industry-wizard data-tehas-island="contents" factory="${esc(route.factory)}">
+<main id="wizard" class="dock">
+  <header class="top">
+    <h1 id="title">New ticket</h1>
+    <span id="pill" class="pill" hidden></span>
+    <button id="close" class="x" type="button">Close</button>
+  </header>
+  <section id="log" class="log" aria-live="polite"></section>
+  <section id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden></section>
+  <footer class="foot">
+    <p id="said" class="said" role="status" hidden></p>
+    <form id="box" class="box">
+      <label for="text" class="sr">Your message</label>
+      <textarea id="text" rows="2" placeholder="Type a message…"></textarea>
+      <button id="send" class="btn send" type="submit">Send</button>
+    </form>
+    <div id="filebar" class="file" hidden>
+      <button id="back" class="btn" type="button">Back to the talk</button>
+      <button id="file" class="btn file-it" type="button">File it on GitHub</button>
+    </div>
+  </footer>
+</main>
+</industry-wizard></div>`;
+  drawWizardDock();
+}
+function drawWizardDock() {
+  const log = $("log");
+  if (!log) return;
+  const btn = (p, base) => el("button", { class: base + (p.cls ? " " + p.cls : ""), type: "button", "data-act": p.act, "data-arg": p.arg ?? null, text: p.label });
+  const draw = (b) => {
+    if (b.t === "bot") return el("div", { class: "b bot", text: b.text });
+    if (b.t === "me") return el("div", { class: "b me", text: b.text });
+    if (b.t === "mine") return el("div", { class: "b me" }, el("span", { text: b.text }), el("button", { class: "chg", type: "button", text: "change" }));
+    if (b.t === "sub") return el("h2", { class: "sub", text: b.text });
+    if (b.t === "cardline") return el("div", { class: "card small" }, el("span", { class: "muted", text: "The ticket so far" }), el("b", { class: "card-title", text: b.text }));
+    if (b.t === "ticket") return el("div", { class: "card" }, el("b", { class: "card-title", text: b.title }), el("p", { class: "muted", text: b.kind }), el("p", { class: "muted", text: b.shaped }), el("p", { class: "card-body", text: b.body }));
+    if (b.t === "draft") return el("div", { class: "card" }, el("p", { class: "card-head" }, el("b", { text: b.title }), " ", el("span", { class: "muted", text: b.meta })),
+      b.soon ? el("p", { class: "muted", text: b.soon }) : null,
+      el("div", { class: "row" }, btn({ label: "Carry on", cls: "p", act: "openDraft", arg: b.id }, "btn"), btn({ label: "Discard", cls: "d", act: "discard", arg: b.id }, "btn")));
+    if (b.t === "row") return el("div", { class: b.spread ? "row spread" : "row" }, b.link ? el("a", { class: "btn", href: b.link.href, target: "_blank", rel: "noopener noreferrer", text: b.link.text }) : null, ...b.presses.map((p) => btn(p, "btn")));
+    if (b.t === "chips") return el("div", { class: "chips" }, ...b.presses.map((p) => btn(p, "chip")));
+    return null;
+  };
+  log.replaceChildren(...wizardBlocks().map(draw));
+  const head = wiz.view === "talk" ? { title: "New ticket", pill: "Draft saved" } : wiz.view === "review" ? { title: "New ticket", pill: "Not filed yet" } : { title: "New ticket", pill: "" };
+  $("title").textContent = head.title;
+  $("pill").textContent = head.pill;
+  $("pill").hidden = !head.pill;
+  const modal = $("modal");
+  modal.hidden = !wiz.modal;
+  log.hidden = !!wiz.modal;
+  modal.replaceChildren(...(wiz.modal ? [el("h2", { class: "modal-title", id: "modal-title", text: wiz.modal.title }), el("p", { class: "muted", text: wiz.modal.text }),
+    el("div", { class: "row" }, ...wiz.modal.presses.map((p) => btn(p, "btn"))), wiz.modal.foot ? el("p", { class: "muted", text: wiz.modal.foot }) : null] : []));
+  $("said").hidden = !wiz.said;
+  $("said").textContent = wiz.said;
+  $("text").placeholder = PLACEHOLDER[wiz.view === "filed" ? "start" : wiz.view] || PLACEHOLDER.start;
+  $("filebar").hidden = wiz.view !== "review";
+}
+// What the wizard answers a message with, canned: the second message names
+// the ticket, and the card shows it.
+function wizardSay(text) {
+  if (!W.login) { wiz.said = "Sign in to carry on. What you typed stays in the box."; return drawWizardDock(); }
+  if (wiz.view === "review") { wiz.draft.body += (wiz.draft.body ? "\n\n" : "") + text; wiz.said = ""; return drawWizardDock(); }
+  if (wiz.view !== "talk") { wizardAct("start", "feature"); }
+  const d = wiz.draft;
+  wiz.lines.push({ who: "person", text });
+  if (!d.title) {
+    d.title = text.length > 60 ? text.slice(0, 60).replace(/\s+\S*$/, "") : text;
+    d.body = text;
+    wiz.lines.push({ who: "wizard", text: "Who is it for, and what do they do with it?" }, { who: "card", text: d.title });
+  } else {
+    d.body += "\n\n" + text;
+    wiz.lines.push({ who: "wizard", text: "Thanks. Review the ticket when it reads right." });
+  }
+  drawWizardDock();
+}
+
+// ---- The room's stub ----
+// The room is Obeya's (one owner). Where an industry page leads into it,
+// this names the room and links to Obeya's prototype. No room here.
+function drawRoom(root) {
+  document.title = "Room · tehas industry";
+  root.innerHTML = `<main class="landing">
+<section class="panel room-stub"><div class="panel-head"><h2>Obeya's room</h2></div>
+<p class="lede pad">The room is kept in Obeya. It is not available here yet.</p>
+<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p></section>
+</main>`;
+}
+// What the server answers for an address it does not know.
+function drawMissing(root) {
+  document.title = "Not found";
+  root.innerHTML = "<main class=\"landing\"><p class=\"lede\">Not found.</p></main>";
+}
+
+// ---- Addresses ----
+// As in Obeya's prototype: the address always names the view on screen, so
+// a copied link, a reload or the back button lands on the same view. On the
+// real sites each view is a path (industry's /factory/<name>, the chat
+// site's /<factory>/ticket/<n>, the wizard's own site). This file is served
+// as it is, so it carries the route after its "#": index.html#/chat.
+// parseRoute and hrefRoute are pure and read and write that route.
+//
+// A route: view (landing, signin, chat, ticket, factory, milestones,
+// releases, wizard, room, missing), factory, n (a ticket) and seq (a line
+// of the chat). Dialogs and notes have no address.
+function parseRoute(text) {
+  const r = { view: "missing", factory: null, n: null, seq: null };
+  const path = String(text || "").split("?")[0].split("#")[0];
+  let m;
+  const name = (s) => { try { return decodeURIComponent(s); } catch (_) { return ""; } };
+  if (path === "" || path === "/") r.view = "landing";
+  else if (path === "/signin") r.view = "signin";
+  else if (path === "/room") r.view = "room";
+  else if ((m = path.match(/^\/chat(?:\/([^/]+)(?:\/([1-9]\d{0,8}))?)?\/?$/))) { r.view = "chat"; r.factory = m[1] ? name(m[1]) : null; r.seq = m[2] ? +m[2] : null; }
+  else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
+  else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
+  else if ((m = path.match(/^\/factory\/([^/]+)\/?$/))) { r.view = "factory"; r.factory = name(m[1]); }
+  else if ((m = path.match(/^\/wizard\/([^/]+)\/?$/))) { r.view = "wizard"; r.factory = name(m[1]); }
+  return r;
+}
+function hrefRoute(r) {
+  const f = encodeURIComponent(r.factory || "");
+  switch (r.view) {
+    case "landing": return "/";
+    case "signin": return "/signin";
+    case "room": return "/room";
+    case "chat": return "/chat" + (r.factory ? "/" + f + (r.seq ? "/" + r.seq : "") : "");
+    case "ticket": return "/f/" + f + "/t/" + r.n;
+    case "factory": return "/factory/" + f;
+    case "milestones": case "releases": return "/factory/" + f + "/" + r.view;
+    case "wizard": return "/wizard/" + f;
+    default: return null;
+  }
+}
+function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") ? location.hash.slice(1) : "/"); }
+// The views a person reaches from the shell's top bar, and the sheets each
+// view's template links (beside the theme, always on).
+const NAV = [
+  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"],
+  ["acme-web", "/factory/acme-web", "factory"], ["Milestones", "/factory/acme-web/milestones", "milestones"], ["Releases", "/factory/acme-web/releases", "releases"],
+  ["New ticket", "/wizard/acme-web", "wizard"], ["Room", "/room", "room"],
+];
+const SHEETS = {
+  landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
+  ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
+  releases: ["pages", "industry", "chat"], wizard: ["kit", "industry", "wizard"], room: ["pages", "industry", "chat"], missing: ["pages", "industry", "chat"],
+};
+const DRAW = { landing: drawLanding, signin: drawSignin, chat: drawChat, ticket: drawTicket, factory: drawFactory,
+  milestones: (root, r) => drawMilestones(root, r, false), releases: (root, r) => drawMilestones(root, r, true), wizard: drawWizard, room: drawRoom, missing: drawMissing };
+// A new view is a step in the history.
+function go(href) {
+  try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
+  applyRoute(routeFromLocation());
+}
+// The parts' views the bar draws from their kept lists: signed-in views,
+// not drawn signed out or on the sign-in's page; Sign in is offered only
+// to a person not signed in (#2098).
+const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
+function drawShell(r) {
+  // The Releases view is the dashboard's frame: a frame draws no bar.
+  document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
+  const nav = $("shell-nav");
+  // The factories are signed-in content: signed out, the bar names none.
+  const shown = NAV.filter(([label, , view]) =>
+    !(label === "Sign in" && W.login) && !(view === "factory" && !W.login) &&
+    !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
+  nav.replaceChildren(...shown.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  const user = $("shell-user");
+  user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
+  for (const s of document.querySelectorAll("style[id^=css-]")) {
+    const name = s.id.slice(4);
+    if (name === "shell" || name === "theme") continue;
+    s.media = SHEETS[r.view].includes(name) ? "all" : "not all";
+  }
+}
+// Shows what a route names: on load, and when back or forward is pressed.
+// Signed out, every view but the room's stub is the sign-in page, at the
+// address asked for, as the build serves it.
+function applyRoute(r) {
+  const root = $("view");
+  // The chat opens the tab it had open, else the first: its address names it.
+  if (r.view === "chat" && !r.factory && W.chat.length) r.factory = chatState.current || W.chat[0].name;
+  const shown = !W.login && r.view !== "room" && r.view !== "wizard" ? "signin" : r.view;
+  root.dataset.view = shown;
+  drawShell(r);
+  DRAW[shown](root, r);
+  root.scrollTop = 0;
+  // The address is written back as it now reads.
+  const href = hrefRoute(r);
+  if (href && location.hash !== "#" + href) try { history.replaceState(null, "", "#" + href); } catch (_) { /* no history here */ }
+}
+addEventListener("popstate", () => applyRoute(routeFromLocation()));
+
+// ---- Presses ----
+// One listener for the view: links to a route, the sections of a page, the
+// sign-in and sign-out stand-ins, and each view's buttons.
+document.addEventListener("click", (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t) return;
+  const a = t.closest("a[href]");
+  if (a) {
+    const href = a.getAttribute("href");
+    if (a.hasAttribute("data-signin")) {
+      e.preventDefault();
+      W.login = "snap-person";
+      const r = routeFromLocation();
+      return go(r.view === "signin" ? "/" : hrefRoute(r) || "/");
+    }
+    if (href.startsWith("#/")) { e.preventDefault(); return go(href.slice(1)); }
+    // A section of the page, as the landing page's tabs name them.
+    if (href.startsWith("#") && href.length > 1) {
+      e.preventDefault();
+      const to = document.getElementById(href.slice(1));
+      if (to) to.scrollIntoView({ block: "start" });
+      return;
+    }
+    return;
+  }
+  const b = t.closest("button");
+  if (!b) return;
+  const view = $("view").dataset.view;
+  if (view === "chat") {
+    if (b.matches(".tabs .tab")) return go("/chat/" + encodeURIComponent(b.dataset.factory));
+    if (b.matches(".wait .btn")) {
+      const name = chatState.current;
+      (chatState.sent[name] = chatState.sent[name] || []).push("#" + b.dataset.issue + ": " + b.dataset.choice);
+      W.waits[name] = W.waits[name].filter((r) => String(r.issue) !== b.dataset.issue);
+      return applyRoute(routeFromLocation());
+    }
+  }
+  if (view === "ticket") {
+    if (b.matches(".tk-switch [data-show]")) {
+      $("view").querySelector(".tk-grid").dataset.show = b.dataset.show;
+      for (const x of $("view").querySelectorAll(".tk-switch [data-show]")) x.setAttribute("aria-selected", String(x === b));
+      return;
+    }
+    if (b.matches(".tk-hide")) {
+      const d = $("tk-status");
+      d.hidden = !d.hidden;
+      b.setAttribute("aria-expanded", String(!d.hidden));
+      b.textContent = d.hidden ? "Show status" : "Hide status";
+      return;
+    }
+  }
+  if (view === "wizard") {
+    if (b.id === "close") {
+      wiz.modal = wiz.view === "talk" || wiz.view === "review"
+        ? { title: "Leave this ticket?", text: "Nothing has been filed. Nothing goes to GitHub.", presses: [{ label: "Throw it away", cls: "d", act: "throwAway" }, { label: "Keep it for later", act: "keep" }, { label: "Stay", cls: "p", act: "closeModal" }], foot: "Kept drafts show under \"Your drafts\" next time you open New ticket." }
+        : { title: "No ticket is open", text: "Nothing has been filed. Nothing goes to GitHub.", presses: [{ label: "Stay", cls: "p", act: "closeModal" }], foot: "The dock's own close hides the wizard." };
+      return drawWizardDock();
+    }
+    if (b.id === "back") { wiz.view = "talk"; return drawWizardDock(); }
+    if (b.id === "file") { wiz.filed = wiz.next++; wiz.view = "filed"; return drawWizardDock(); }
+    if (b.dataset.act) {
+      const arg = b.dataset.arg;
+      return wizardAct(b.dataset.act, arg != null && /^\d+$/.test(arg) ? +arg : arg);
+    }
+  }
+});
+document.addEventListener("submit", (e) => {
+  const f = e.target;
+  e.preventDefault();
+  // Sign out stands in for the server's: the sample's person leaves.
+  if (f.matches("form.signout")) { W.login = null; return go("/"); }
+  if (f.matches("form.compose")) {
+    const box = f.querySelector("textarea"), text = box.value.trim();
+    if (!text) return;
+    const name = chatState.current;
+    (chatState.sent[name] = chatState.sent[name] || []).push(text);
+    return applyRoute(routeFromLocation());
+  }
+  if (f.id === "box") {
+    const box = $("text"), text = box.value.trim();
+    if (!text) return;
+    box.value = "";
+    wizardSay(text);
+  }
+});
+
+applyRoute(routeFromLocation());
+</script>
+</body>
+</html>

@@ -286,6 +286,15 @@ impl Config {
                         p.name, s.url
                     ));
                 }
+                // hyper refuses such a URL when it builds the call, so
+                // every forwarded request would answer the 400 backstop
+                // in the proxy: refuse it here, where the why is said.
+                if url.parse::<hyper::Uri>().is_err() {
+                    return Err(format!(
+                        "pool {}: server {:?} is not a URL a request can be made with",
+                        p.name, s.url
+                    ));
+                }
                 // The token goes there: https, or plain http to a local
                 // address, which the connector checks again for a name.
                 if s.token_env.is_some()

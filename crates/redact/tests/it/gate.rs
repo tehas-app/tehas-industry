@@ -1,18 +1,13 @@
-//! `holds_secret`, the gate an exit that refuses asks: every sample of the
-//! corpus refused, a token's prefix inside a word refused as millwright's
-//! filing refused it, what that filing let through still let through, and a
-//! person's prose not refused though the mask would hide a word of it.
+//! `holds_secret`, the gate an exit that refuses asks: a token's prefix
+//! inside a word refused as millwright's filing refused it, what that
+//! filing let through still let through, what the gate refuses beside the
+//! shapes, and a person's prose not refused though the mask would hide a
+//! word of it. The corpus's per-sample and per-line checks live once in
+//! `shapes.rs`, which owns them; this file keeps only what the gate asks.
 
 use redact::{
-    GITHUB_PREFIXES, Shape, find, holds_secret, inside_words, plain_lines, secret_samples,
+    GITHUB_PREFIXES, HIDDEN, Shape, find, holds_secret, inside_words, mask, secret_samples,
 };
-
-#[test]
-fn every_sample_is_refused_with_its_shape() {
-    for s in secret_samples() {
-        assert_eq!(holds_secret(&s.text), Some(s.shape), "{:?}", s.text);
-    }
-}
 
 #[test]
 fn a_prefix_inside_a_word_with_twenty_after_it_is_refused() {
@@ -158,7 +153,73 @@ fn prose_is_not_refused() {
     }
     // The mask hides a word of each: the gate asks for more.
     assert!(prose.iter().take(6).all(|l| !find(l).is_empty()));
-    for line in plain_lines() {
-        assert_eq!(holds_secret(&line), None, "{line}");
+}
+
+/// A value with a digit and a letter is a credential from five; a
+/// digit-only value keeps the old six. `v2` and `4096` in prose stay out:
+/// the mixed reading asks for a letter too, and the old floor was six.
+#[test]
+fn a_mixed_value_of_five_and_a_digit_value_of_six_are_refused() {
+    for text in ["password: abc12", "password: 123456", "apiKey=ab12c"] {
+        assert_eq!(holds_secret(text), Some(Shape::NamedValue), "{text}");
+    }
+    for text in ["password: abcde", "password: 12345", "key: v2x"] {
+        assert_eq!(holds_secret(text), None, "{text}");
+    }
+}
+
+/// A dotted name hides nothing from the capitals test: the last word of the
+/// name decides, split on the characters a name holds. A `TODO: FIX` line
+/// never reaches the reading at all: the gate asks it of a name that names
+/// a secret only, and TODO names none.
+#[test]
+fn a_dotted_name_whose_last_word_is_capitals_is_code() {
+    assert_eq!(holds_secret("config.API_KEY=abc"), Some(Shape::NamedValue));
+    assert_eq!(holds_secret("TODO: FIX"), None);
+}
+
+/// A quoted value under a name that names a secret is code assigning it,
+/// whatever the value holds.
+#[test]
+fn a_quoted_value_under_a_secret_name_is_code_form() {
+    assert_eq!(
+        holds_secret(r#"api_key="AbCdEfGhIjKlMnOpQrStUv""#),
+        Some(Shape::NamedValue)
+    );
+}
+
+/// The ruled limits, each pinned: a lowercase unquoted name with a
+/// digit-less value (`token: hunter`, `apiKey=xyz`), a `Bearer` word with
+/// no digit, and an `Authorization` value with no scheme and no digit
+/// cannot be told from the prose the list above and the corpus guard, so
+/// the gate lets them through. `holds_secret` names them in its comment.
+#[test]
+fn the_ruled_limits_stay_through() {
+    for text in [
+        "token: hunter",
+        "apiKey=xyz",
+        "sent Bearer abcdefghijklmnopqrstuvwx",
+        "Authorization: abcdefghijklmnopqrst",
+    ] {
+        assert_eq!(holds_secret(text), None, "{text}");
+    }
+}
+
+/// The boundary of a GitHub token: sixteen after the prefix is one,
+/// fifteen is not, and the bare fifteen-long word is not a token for the
+/// gate either.
+#[test]
+fn each_github_prefix_needs_sixteen_after_it() {
+    for p in redact::GITHUB_PREFIXES {
+        let short = format!("made up {p}Ab1Ab1Ab1Ab1Ab1 here");
+        assert_eq!(find(&short), [], "{p}");
+        assert_eq!(mask(&short), short, "{p}");
+        assert_eq!(holds_secret(&format!("{p}Ab1Ab1Ab1Ab1Ab1")), None, "{p}");
+        let token = format!("{p}Ab1Ab1Ab1Ab1Ab12");
+        assert_eq!(
+            mask(&format!("made up {token} here")),
+            format!("made up {HIDDEN} here"),
+            "{p}"
+        );
     }
 }

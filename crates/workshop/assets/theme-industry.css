@@ -34,3 +34,20 @@ button[aria-busy="true"]::after {
   button[aria-busy="true"]::after { animation: none !important; border-right-color: currentColor; opacity: 0.6; }
   .dots i { animation: none !important; opacity: 0.6; }
 }
+
+/* The shell's bar (#2098): the brand, the menu of the shell's own views and
+   the parts' kept lists, and the person. The prototype's shell block, the
+   one design of record, kept whole for the built pages. */
+.shell-bar { display: flex; align-items: center; gap: 36px; min-height: 64px; padding: 0 28px; background: var(--bar); color: var(--bar-text); box-shadow: var(--stripe); position: relative; z-index: 6; }
+.shell-mark { display: flex; align-items: center; gap: 12px; white-space: nowrap; color: inherit; text-decoration: none; }
+.shell-mark .shell-logo { width: 44px; height: 44px; flex: none; }
+.shell-mark .shell-wordmark { width: auto; height: 26px; flex: none; }
+.shell-repo { padding-left: 12px; border-left: var(--edge) solid var(--rule); font-size: 15px; font-weight: 600; color: var(--text-quiet); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 24ch; align-self: center; }
+@media (max-width: 700px) { .shell-repo { display: none; } }
+.shell-nav { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.shell-nav-btn { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; border: 0; border-radius: 99px; background: none; font-size: 14px; font-weight: 500; color: var(--bar-quiet); text-decoration: none; white-space: nowrap; cursor: pointer; }
+.shell-nav-btn:hover, .shell-nav-btn[aria-current="page"] { background: var(--surface-quiet); color: var(--bar-text); }
+.shell-nav-btn[aria-current="page"] { background: var(--accent); color: var(--text-cool); font-weight: 600; }
+.shell-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--bar-text); white-space: nowrap; }
+.shell-user i { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--stage-proto-soft); color: var(--stage-proto); }
+@media (max-width: 900px) { .shell-bar { gap: 16px; padding: 0 16px; } .shell-mark .shell-logo { width: 32px; height: 32px; } .shell-mark .shell-wordmark { height: 20px; } }

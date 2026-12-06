@@ -469,6 +469,256 @@ async fn another_persons_draft_is_404() {
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
+/// A call without the frame's session header, as the frame sends it
+/// before signing in: the status, the headers and the body bytes as
+/// they come back.
+async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, Bytes) {
+    let res = Arc::clone(&w.app)
+        .handle(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+    let status = res.status().as_u16();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes)
+}
+
+/// The fallback carries what the catch-all arm carried, and with it
+/// the security line of the move (#2091): an api-shaped call no arm
+/// answers still meets the session check before anything else, with
+/// the refusal bytes the named arms give, and a path without the api
+/// shape is the page's 404 with its bytes. Pinned for GET and HEAD,
+/// the two methods the shape question decides the side of. A HEAD the
+/// table answers comes back with the body emptied and the content
+/// length standing, as hyper sent no HEAD body on the wire either; a
+/// page-side HEAD answers so too, the table's route future emptying
+/// the body (#2191).
+#[tokio::test]
+async fn the_fallback_keeps_the_session_check_and_the_page_404() {
+    let w = world(Vec::new());
+    let (s, gh, b) = ask_nosession(&w, "GET", "/api/acme/such-nothing").await;
+    assert_eq!(s, 401);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
+    let (hs, hh, hb) = ask_nosession(&w, "HEAD", "/api/acme/such-nothing").await;
+    assert_eq!(hs, 401);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hh.get("content-length").unwrap(),
+        gh.get("content-length").unwrap()
+    );
+    assert_eq!(
+        hh.get("content-type").unwrap(),
+        gh.get("content-type").unwrap()
+    );
+    let (s, pg, b) = ask_nosession(&w, "GET", "/no/such/page").await;
+    assert_eq!(s, 404);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    let (hs, hp, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
+    assert_eq!(hs, 404);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hp.get("content-length").unwrap(),
+        pg.get("content-length").unwrap()
+    );
+}
+
+/// The five named per-draft arms keep the session check in front of
+/// the row: without a session each answers the refusal bytes and asks
+/// nothing of workshop or the model, whatever the method and the body,
+/// and whatever the draft id (#2184 L2, #2091).
+#[tokio::test]
+async fn without_a_session_the_per_draft_arms_refuse_and_ask_nothing() {
+    let w = world(Vec::new());
+    for (method, path, body) in [
+        ("GET", "/api/acme/drafts/1", None),
+        ("POST", "/api/acme/drafts/1", Some("{}")),
+        ("DELETE", "/api/acme/drafts/1", None),
+        ("GET", "/api/acme/drafts/1/say", None),
+        ("GET", "/api/acme/drafts/1/change", None),
+        ("GET", "/api/acme/drafts/1/keep", None),
+        ("POST", "/api/acme/drafts/1/file", Some("{}")),
+    ] {
+        let builder = Request::builder().method(method).uri(path);
+        let req = match body {
+            Some(b) => builder
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(b.to_owned())))
+                .unwrap(),
+            None => builder.body(Full::new(Bytes::new())).unwrap(),
+        };
+        let res = Arc::clone(&w.app).handle(req).await;
+        assert_eq!(res.status(), 401, "{method} {path}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            bytes.as_ref(),
+            br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(w.workshop.asked("/wizard/who"), 0);
+    assert!(w.model.asked().is_empty());
+}
+
+/// The serve path over a real connection (#2091): the table is the
+/// server, so what answers on the wire is what the arms answer. The
+/// health call, the page 404 with its bytes, and a HEAD that comes back
+/// with the body emptied and the content length standing, as hyper sent
+/// no HEAD body on the wire either.
+#[tokio::test]
+async fn the_served_socket_answers_from_the_table() {
+    let w = world(Vec::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&w.app).serve(listener));
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build_http();
+    let get = |path: String, method: &'static str| {
+        let client = client.clone();
+        async move {
+            let res = client
+                .request(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("http://{addr}{path}"))
+                        .body(Full::new(Bytes::new()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let headers = res.headers().clone();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, headers, bytes)
+        }
+    };
+    let (s, hd, b) = get("/health".into(), "GET").await;
+    assert_eq!(s, 200);
+    assert_eq!(b.as_ref(), b"ok");
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "no-referrer"),
+        (
+            "content-security-policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        ),
+    ] {
+        assert_eq!(hd.get(name).unwrap().to_str().unwrap(), value, "{name}");
+    }
+    let (s, _, b) = get("/api/acme/drafts".into(), "GET").await;
+    assert_eq!(s, 401);
+    assert_eq!(
+        b.as_ref(),
+        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
+    );
+    let (s, gh, b) = get("/no/such/page".into(), "GET").await;
+    assert_eq!(s, 404);
+    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    let (s, hh, hb) = get("/no/such/page".into(), "HEAD").await;
+    assert_eq!(s, 404);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hh.get("content-length").unwrap(),
+        gh.get("content-length").unwrap()
+    );
+}
+
+/// The cached route table must not keep the App alive: the table's arms
+/// hold the App through their state, so a strong cache is a cycle and an
+/// App that never ends. A filled table with no other owner leaves the App
+/// droppable (#2144).
+#[tokio::test]
+async fn an_app_can_end_while_its_table_is_cached() {
+    let w = world(Vec::new());
+    let app = Arc::clone(&w.app);
+    let weak = Arc::downgrade(&app);
+    // One call through handle fills the table.
+    let res = Arc::clone(&app)
+        .handle(
+            Request::get("/health")
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), 200);
+    drop(res);
+    drop(w);
+    drop(app);
+    assert!(
+        weak.upgrade().is_none(),
+        "the cached table kept the App alive"
+    );
+}
+
+/// The call after an ended table answers as well: `handle` takes its
+/// service from `table`, and the first call's service ends with the
+/// call, so the second call builds a fresh table and answers 200 from
+/// it. The App still ends with the world afterwards: the rebuilt table
+/// keeps no App of its own (#2144).
+#[tokio::test]
+async fn a_second_call_answers_after_its_table_ended() {
+    let w = world(Vec::new());
+    let app = Arc::clone(&w.app);
+    let weak = Arc::downgrade(&app);
+    for call in 1..=2 {
+        let res = Arc::clone(&app)
+            .handle(
+                Request::get("/health")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(res.status(), 200, "call {call}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes.as_ref(), b"ok", "call {call}");
+    }
+    drop(w);
+    drop(app);
+    assert!(
+        weak.upgrade().is_none(),
+        "the rebuilt table kept the App alive"
+    );
+}
+
+/// The per-draft arms take any method and check it themselves, as the
+/// draft arm of the api did: the method they have is the draft's or
+/// the verb's, and every other method answers "There is no such
+/// call." after the preamble and the row, never a 405 (#2091).
+#[tokio::test]
+async fn a_wrong_method_on_a_per_draft_path_answers_no_such_call() {
+    let w = world(Vec::new());
+    let (id, _) = w.start("bug").await;
+    let base = format!("/api/acme/drafts/{id}");
+    for (method, path, body) in [
+        ("POST", base.clone(), Some(json!({}))),
+        ("GET", format!("{base}/say"), None),
+        ("GET", format!("{base}/change"), None),
+        ("GET", format!("{base}/keep"), None),
+        ("GET", format!("{base}/file"), None),
+        ("DELETE", format!("{base}/keep"), None),
+    ] {
+        let (s, a) = w.ask(method, &path, body).await;
+        assert_eq!(s, 404, "{method} {path}");
+        assert_eq!(a["error"], "There is no such call.", "{method} {path}");
+    }
+    // The preamble and the row run before the method: a verb on a
+    // draft that is not there is still no draft, and so is a DELETE on
+    // the collection's own word, which is not a draft either.
+    for path in ["/api/acme/drafts/999/say", "/api/acme/drafts/discard-all"] {
+        let (s, a) = w.ask("DELETE", path, None).await;
+        assert_eq!(s, 404, "{path}");
+        assert_eq!(a["error"], "There is no such draft.", "{path}");
+    }
+}
+
 #[tokio::test]
 async fn change_supersedes_later_lines() {
     let w = world(vec![
@@ -1444,4 +1694,33 @@ async fn a_filing_that_may_have_been_made_stays_counted() {
         assert_eq!(s, 429, "after {status}: {a}");
         assert_eq!(w.workshop.asked("/wizard/file"), 1, "after {status}");
     }
+}
+
+// The api shape without a factory is still an api answer, both methods.
+// The hand-written handle matched the api shape before its HEAD gate,
+// so GET and HEAD "/api/" answered the api's 404, "There is no wizard
+// here." The table's catch-all takes no empty rest, so the bare shape
+// is registered on the table as well. A HEAD answered by the table
+// keeps no body and carries the answer's length in content-length,
+// which is what the client sees on the wire either way: hyper never
+// writes a HEAD body. The two spellings of the pin are one answer.
+#[tokio::test]
+async fn an_api_path_without_a_factory_answers_the_no_wizard_404() {
+    let w = world(vec![]);
+    let want = json!({"error": "There is no wizard here."});
+    let (s, a) = w.ask("GET", "/api/", None).await;
+    assert_eq!(s, 404, "GET /api/: {a}");
+    assert_eq!(a, want, "GET /api/");
+    let (s, a, h) = w.ask_full("HEAD", "/api/", None).await;
+    assert_eq!(s, 404, "HEAD /api/: {a}");
+    let cl = h
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let size = want.to_string();
+    let size = size.len().to_string();
+    assert!(
+        a == want || (a == Value::Null && cl == size),
+        "HEAD /api/: body {a}, content-length {cl}"
+    );
 }

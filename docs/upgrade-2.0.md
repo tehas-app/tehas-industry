@@ -104,13 +104,17 @@ in the settings repository before the upgrade.
    6 and 7); the config check names it. An upgrade run by 2.0 or later
    says each line the new release's check refused for.
 
-   In the same settings change that takes the host to industry 2.0, move
-   `[obeya.release] tag` to an Obeya 1.0 release, and no sooner. Then
-   `industry obeya create`, which the host's upgrade runs, installs Obeya
-   1.0 in that deploy, and the room changes once. The floor is
-   `v1.0.0-alpha.1`: the new release's settings check refuses a lower tag
-   with 78, naming the fix. Obeya 0.6.x sends an answer press industry 2.0
-   does not read, and was never tested against its answer routes.
+   In the same settings change that takes the host to industry 2.0, set
+   `[obeya.release] tag` to the Obeya release this industry names, and no
+   sooner: it is `industry::COMPATIBLE_OBEYA`, the one const beside the
+   version code, and the deploy manual's Obeya section shows it as the
+   example tag (deploy/README.md). `industry obeya create`, which the host's
+   upgrade runs, installs that release in that deploy, and the room changes
+   once; any other tag stops it with 78, naming the release to set. The
+   floor is `v1.0.0-alpha.1`: the new release's settings check refuses a
+   lower tag with 78, naming the fix. Obeya 0.6.x sends an answer press
+   industry 2.0 does not read, and was never tested against its answer
+   routes.
 
 3. **Stop the workshop, inside its container.**
 

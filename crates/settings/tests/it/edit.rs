@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use settings::edit::{FactoryChange, Retag, add, pool_set, retag, set};
+use settings::{FactoryChange, Retag, add, pool_set, retag, set};
 
 const INDUSTRY: &str = r#"# The pools and the sizes.
 [github]
@@ -277,6 +277,12 @@ fn add_needs_tag_pool_and_size_and_a_new_name() {
             .unwrap_err()
             .contains("already")
     );
+    // The refused add leaves the factory that is there alone: its folder
+    // and every file of it are still there, as they were written.
+    assert!(r.repo().join("factories/acme-web").is_dir());
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+    assert_eq!(r.read("repo/factories/acme-web/instance.env"), WEB_ENV);
+    assert_eq!(r.read("repo/factories/acme-web/models.json"), "{}");
     assert!(add(&r.repo(), "Acme", &r.instance(), &full).is_err());
     assert!(!r.repo().join("factories/Acme").exists());
 }
@@ -352,6 +358,254 @@ fn retag_changes_the_top_level_tag_only() {
         retag(nested, "v0.9.0", "v1.0.0").unwrap(),
         "tag = \"v1.0.0\"\n[release]\ntag = \"other\"\n"
     );
+}
+
+// --- the settings' own: no link into the checkout -------------------------
+
+// An edit reads and writes the settings' own files: a link in the
+// checkout, a file another hand can write, or a file with a second name
+// stops the command with its path, before a byte is read or a file is
+// changed. These are the link cases at the interface of the four commands
+// that write: `factory set`, `factory add`, `pool set` and the tag bump.
+
+/// The file outside the checkout that a link could lead an edit to.
+fn outside(r: &Repo, name: &str, text: &str) -> PathBuf {
+    let at = r.root.join(name);
+    std::fs::write(&at, text).unwrap();
+    at
+}
+
+#[test]
+fn a_link_in_place_of_a_factory_file_is_refused_and_its_target_is_left() {
+    let r = Repo::new();
+    let outside = outside(&r, "outside.toml", "tag = \"v9.9.9\"\n");
+    let file = r.repo().join("factories/acme-web/factory.toml");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let e = set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "tag = \"v9.9.9\"\n",
+        "the file behind the link is not read into the edit, nor written"
+    );
+}
+
+#[test]
+fn a_link_in_place_of_a_factory_folder_is_refused_and_its_target_is_left() {
+    let r = Repo::new();
+    let dir = r.repo().join("factories/acme-web");
+    let outside = r.root.join("elsewhere");
+    std::fs::rename(&dir, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let e = set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("factory.toml")).unwrap(),
+        FACTORY,
+        "nothing was written through the link"
+    );
+}
+
+#[test]
+fn a_link_in_place_of_the_checkout_is_refused() {
+    let r = Repo::new();
+    let repo = r.repo();
+    let outside = r.root.join("elsewhere");
+    std::fs::rename(&repo, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &repo).unwrap();
+    let e = set(&repo, "acme-web", &change(Some("v0.9.0"), None, None, None)).unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("factories/acme-web/factory.toml")).unwrap(),
+        FACTORY,
+    );
+}
+
+#[test]
+fn a_link_in_place_of_industry_toml_is_refused_and_its_target_is_left() {
+    let r = Repo::new();
+    let outside = outside(&r, "outside.toml", INDUSTRY);
+    let file = r.repo().join("industry.toml");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let e = pool_set(&r.repo(), "main", Some(2), None, None).unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), INDUSTRY);
+}
+
+#[test]
+fn a_factory_file_anyone_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    let file = r.repo().join("factories/acme-web/factory.toml");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let e = set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap_err();
+    assert!(e.contains("can be written by anyone"), "{e}");
+    assert!(e.contains("factories/acme-web/factory.toml"), "{e}");
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+}
+
+#[test]
+fn a_factory_folder_anyone_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    std::fs::set_permissions(
+        r.repo().join("factories/acme-web"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    let e = set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap_err();
+    assert!(e.contains("can be written by anyone"), "{e}");
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+}
+
+#[test]
+fn a_file_with_a_second_name_is_refused() {
+    let r = Repo::new();
+    let file = r.repo().join("factories/acme-web/factory.toml");
+    std::fs::hard_link(&file, r.root.join("second-name")).unwrap();
+    let e = set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap_err();
+    assert!(e.contains("hard link"), "{e}");
+    assert_eq!(r.read("repo/factories/acme-web/factory.toml"), FACTORY);
+}
+
+#[test]
+fn an_add_through_a_linked_factories_folder_is_refused_and_writes_nothing_there() {
+    let r = Repo::new();
+    let factories = r.repo().join("factories");
+    let outside = r.root.join("elsewhere");
+    std::fs::rename(&factories, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &factories).unwrap();
+    let e = add(
+        &r.repo(),
+        "acme-api",
+        &r.instance(),
+        &change(Some("v0.8.0"), Some("main"), Some("small"), None),
+    )
+    .unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert!(
+        !outside.join("acme-api").exists(),
+        "nothing was written through the link"
+    );
+}
+
+#[test]
+fn an_add_into_a_folder_anyone_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    std::fs::set_permissions(
+        r.repo().join("factories"),
+        std::fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    let e = add(
+        &r.repo(),
+        "acme-api",
+        &r.instance(),
+        &change(Some("v0.8.0"), Some("main"), Some("small"), None),
+    )
+    .unwrap_err();
+    assert!(e.contains("can be written by anyone"), "{e}");
+    assert!(!r.repo().join("factories/acme-api").exists());
+}
+
+#[test]
+fn an_add_leaves_a_symlinked_instance_file_uncopied() {
+    let r = Repo::new();
+    let outside = outside(
+        &r,
+        "instance.env.secret",
+        &format!("{API_ENV}# not the settings'\n"),
+    );
+    let at = r.instance().join("instance.env");
+    std::fs::remove_file(&at).unwrap();
+    std::os::unix::fs::symlink(&outside, &at).unwrap();
+    let e = add(
+        &r.repo(),
+        "acme-api",
+        &r.instance(),
+        &change(Some("v0.8.0"), Some("main"), Some("small"), None),
+    )
+    .unwrap_err();
+    assert!(e.contains("instance.env"), "{e}");
+    assert!(
+        !r.repo().join("factories/acme-api").exists(),
+        "the add is taken back; nothing was copied through the link"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        format!("{API_ENV}# not the settings'\n")
+    );
+}
+
+/// What a set leaves at the path: its text, its mode kept.
+#[test]
+fn a_set_keeps_the_file_s_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    let file = r.repo().join("factories/acme-web/factory.toml");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    set(
+        &r.repo(),
+        "acme-web",
+        &change(Some("v0.9.0"), None, None, None),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "the change is written, not a new file of the writer's own"
+    );
+}
+
+/// A rename replaces a link, never follows one: a link put in the file's
+/// place after the read is taken away, and what it named is left alone.
+#[test]
+fn a_link_put_in_its_place_after_the_read_is_replaced_not_followed() {
+    let r = Repo::new();
+    let ok = Retag::read(&r.repo(), "acme-web", "v0.8.0", "v1.0.0").unwrap();
+    let file = r.repo().join("factories/acme-web/factory.toml");
+    let outside = outside(
+        &r,
+        "outside",
+        "what a link should never be asked to write\n",
+    );
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    ok.write().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "what a link should never be asked to write\n"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("v1.0.0"), "{text}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use testing::TestDir;
-use workshop_sessions::scratch::{self, Reading, TMP_WARN, Watch};
+use workshop_sessions::{Reading, TMP_WARN, Watch};
 
 fn dir() -> TestDir {
     TestDir::new("workshop-scratch")
@@ -11,7 +11,7 @@ fn dir() -> TestDir {
 fn a_sessions_scratch_is_under_the_state_directory() {
     let state = PathBuf::from("/var/lib/industry-workshop");
     assert_eq!(
-        scratch::dir(&state, "tehas"),
+        workshop_sessions::dir(&state, "tehas"),
         PathBuf::from("/var/lib/industry-workshop/tmp/tehas")
     );
 }
@@ -20,21 +20,21 @@ fn a_sessions_scratch_is_under_the_state_directory() {
 fn empty_removes_everything_keeps_the_directory_and_says_how_much() {
     let d = dir();
     let s = d.path().join("tmp/tehas");
-    scratch::make(&s).unwrap();
+    workshop_sessions::make(&s).unwrap();
     std::fs::create_dir_all(s.join("clone/.git")).unwrap();
     std::fs::write(s.join("clone/.git/pack"), vec![1u8; 100_000]).unwrap();
     std::fs::write(s.join("dump.json"), "{}").unwrap();
-    let held = scratch::empty(&s).unwrap();
+    let held = workshop_sessions::empty(&s).unwrap();
     assert!(held >= 100_000, "{held}");
     assert!(s.is_dir());
     assert_eq!(std::fs::read_dir(&s).unwrap().count(), 0);
-    assert_eq!(scratch::empty(&s).unwrap(), 0);
+    assert_eq!(workshop_sessions::empty(&s).unwrap(), 0);
 }
 
 #[test]
 fn empty_of_a_missing_directory_held_nothing() {
     let d = dir();
-    assert_eq!(scratch::empty(&d.path().join("none")).unwrap(), 0);
+    assert_eq!(workshop_sessions::empty(&d.path().join("none")).unwrap(), 0);
 }
 
 #[test]
@@ -44,9 +44,9 @@ fn empty_removes_a_link_and_not_what_it_names() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("kept"), "kept").unwrap();
     let s = d.path().join("tmp/tehas");
-    scratch::make(&s).unwrap();
+    workshop_sessions::make(&s).unwrap();
     std::os::unix::fs::symlink(&outside, s.join("link")).unwrap();
-    scratch::empty(&s).unwrap();
+    workshop_sessions::empty(&s).unwrap();
     assert!(!s.join("link").exists());
     assert!(outside.join("kept").is_file());
 }
@@ -56,11 +56,11 @@ fn clear_stale_removes_only_the_scratch_of_factories_not_running() {
     let d = dir();
     let root = d.path().join("tmp");
     for f in ["tehas", "gone"] {
-        scratch::make(&root.join(f)).unwrap();
+        workshop_sessions::make(&root.join(f)).unwrap();
         std::fs::write(root.join(f).join("file"), "x").unwrap();
     }
     std::fs::write(root.join("loose"), "x").unwrap();
-    let removed = scratch::clear_stale(&root, &["tehas".to_owned()]);
+    let removed = workshop_sessions::clear_stale(&root, &["tehas".to_owned()]);
     assert_eq!(removed.len(), 2, "{removed:?}");
     assert!(removed.iter().all(Result::is_ok), "{removed:?}");
     assert!(root.join("tehas/file").is_file());
@@ -71,7 +71,7 @@ fn clear_stale_removes_only_the_scratch_of_factories_not_running() {
 #[test]
 fn clear_stale_of_no_root_does_nothing() {
     let d = dir();
-    assert!(scratch::clear_stale(&d.path().join("none"), &[]).is_empty());
+    assert!(workshop_sessions::clear_stale(&d.path().join("none"), &[]).is_empty());
 }
 
 #[test]
@@ -79,8 +79,8 @@ fn size_counts_what_the_files_take() {
     let d = dir();
     std::fs::create_dir_all(d.path().join("a/b")).unwrap();
     std::fs::write(d.path().join("a/b/f"), vec![1u8; 50_000]).unwrap();
-    assert!(scratch::size(d.path()) >= 50_000);
-    assert_eq!(scratch::size(&d.path().join("none")), 0);
+    assert!(workshop_sessions::size(d.path()) >= 50_000);
+    assert_eq!(workshop_sessions::size(&d.path().join("none")), 0);
 }
 
 fn reading(tmp: u64) -> Reading {
@@ -106,8 +106,8 @@ fn the_watch_says_once_when_tmp_passes_the_line_and_once_when_it_is_back() {
 
 #[test]
 fn human_sizes() {
-    assert_eq!(scratch::human(0), "0 MB");
-    assert_eq!(scratch::human(1), "1 MB");
-    assert_eq!(scratch::human(320_000_000), "320 MB");
-    assert_eq!(scratch::human(2_549_000_000), "2.5 GB");
+    assert_eq!(workshop_sessions::human(0), "0 MB");
+    assert_eq!(workshop_sessions::human(1), "1 MB");
+    assert_eq!(workshop_sessions::human(320_000_000), "320 MB");
+    assert_eq!(workshop_sessions::human(2_549_000_000), "2.5 GB");
 }

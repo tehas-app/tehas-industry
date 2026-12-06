@@ -9,7 +9,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry_loop::{usage, usage_db};
+use industry_loop::{MAX_READ_BYTES, Store, spending, usage};
 use serde_json::Value;
 use testing::TestDir;
 
@@ -451,7 +451,7 @@ const T: i64 = 1_763_000_000;
 fn a_held_factory_shows_its_note_under_its_line() {
     let mut snap = snapshot();
     snap.set_holds(|name| {
-        (name == "beta").then(|| wire::hold::Hold {
+        (name == "beta").then(|| wire::Hold {
             since: "2026-11-01T10:00:00Z".to_owned(),
             by: "tehas".to_owned(),
             reason: Some("down for the move".to_owned()),
@@ -767,7 +767,7 @@ fn a_request_whose_usage_did_not_read_costs_a_budget() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, format!("{both}\n")).unwrap();
-    let spent = usage_db::spending(&records, now(), &mut Vec::new()).unwrap();
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.unknown("alpha", false, "2026-10-17"), 1);
     assert_eq!(spent.unknown("alpha", false, "2026-10-16"), 0);
 }
@@ -906,7 +906,7 @@ fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
     ] {
         gateway::records::reconcile(&records, at(from), tokens, "ann", now(), &[], None).unwrap();
     }
-    let spent = usage_db::spending(&records, now(), &mut Vec::new()).unwrap();
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 + 5_000);
     assert_eq!(spent.of("beta", false, "2026-10"), 5_000);
@@ -929,7 +929,7 @@ fn the_gaps_file_holds_the_budgets_with_no_live_json() {
     let spent = |text: &str| {
         std::fs::write(&gaps, text).unwrap();
         gateway::records::prepare_gaps(&records).unwrap();
-        usage_db::spending(&records, now(), &mut Vec::new())
+        spending(&records, now(), &mut Vec::new())
     };
 
     let closed = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
@@ -967,10 +967,8 @@ fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
     // The gateway ends every line; one that is not ended yet waits.
     let ended = if text.ends_with('\n') { "" } else { "\n" };
     std::fs::write(&records, format!("{text}{ended}")).unwrap();
-    let mut store = usage_db::Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&records, usage_db::MAX_READ_BYTES, now())
-        .unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
     store.spent_since("").unwrap().of(name, as_pool, at)
 }
 
@@ -980,7 +978,7 @@ fn a_line_that_does_not_parse_is_an_error_not_a_short_total() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, "{\"not\": \"a record\"}\n").unwrap();
-    let e = usage_db::spending(&records, now(), &mut Vec::new()).unwrap_err();
+    let e = spending(&records, now(), &mut Vec::new()).unwrap_err();
     assert!(e.starts_with("byte 0: "), "{e}");
 }
 
@@ -991,7 +989,7 @@ fn a_torn_last_line_is_an_append_in_flight() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, format!("{whole}\n{{\"time\": \"2026-10")).unwrap();
-    let spent = usage_db::spending(&records, now(), &mut Vec::new()).unwrap();
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7);
 }
 
@@ -1003,19 +1001,19 @@ fn the_spent_read_of_a_file_says_what_did_not_read() {
     let path = d.join("records.jsonl");
     std::fs::write(&path, readable_records()).unwrap();
     assert_eq!(
-        usage_db::spending(&path, now(), &mut Vec::new())
+        spending(&path, now(), &mut Vec::new())
             .unwrap()
             .of("alpha", false, "2026-10-17"),
         132 + usage::UNKNOWN_REQUEST_TOKENS
     );
 
     let missing = d.join("nope.jsonl");
-    let e = usage_db::spending(&missing, now(), &mut Vec::new()).unwrap_err();
+    let e = spending(&missing, now(), &mut Vec::new()).unwrap_err();
     assert!(e.contains("nope.jsonl"), "{e}");
 
     // A directory reads as nothing at all, which would be a budget that
     // never spends: it is said instead.
-    let e = usage_db::spending(d.path(), now(), &mut Vec::new()).unwrap_err();
+    let e = spending(d.path(), now(), &mut Vec::new()).unwrap_err();
     assert!(e.contains("not a file"), "{e}");
 }
 
@@ -1029,7 +1027,7 @@ fn a_records_file_past_64_mib_still_gives_the_budgets() {
     let lines = (70 * 1024 * 1024) / one.len() + 1;
     std::fs::write(&path, one.repeat(lines)).unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 64 * 1024 * 1024);
-    let spent = usage_db::spending(&path, now(), &mut Vec::new()).unwrap();
+    let spent = spending(&path, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 * lines as u64);
 }
 
@@ -1041,7 +1039,7 @@ fn the_spent_read_is_this_month_s() {
     let sept = counted("2026-09-30T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
     let oct = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 30, 40, None);
     std::fs::write(&path, format!("{sept}\n{oct}\n")).unwrap();
-    let spent = usage_db::spending(&path, now(), &mut Vec::new()).unwrap();
+    let spent = spending(&path, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 70);
     assert_eq!(spent.of("alpha", false, "2026-09"), 0);
 }
@@ -1158,7 +1156,7 @@ fn a_gaps_file_locked_past_the_bound_holds_the_budgets() {
         .unwrap();
     lock.lock().unwrap();
     let start = std::time::Instant::now();
-    let Err(e) = usage_db::spending(&records, now(), &mut Vec::new()) else {
+    let Err(e) = spending(&records, now(), &mut Vec::new()) else {
         panic!("a locked gaps file holds")
     };
     assert!(e.contains("lock"), "{e}");

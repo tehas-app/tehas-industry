@@ -1,6 +1,8 @@
+use http_body_util::BodyExt;
 use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use site::{bearer, bearer_value, error, escape, not_found, segments};
+use serde_json::Value;
+use site::{bearer, bearer_value, error, escape, not_found, problem, segments};
 
 #[test]
 fn bearer_takes_a_trimmed_key_and_refuses_an_empty_one() {
@@ -44,6 +46,27 @@ fn not_found_is_plain_text() {
         r.headers()[header::CONTENT_TYPE],
         "text/plain; charset=utf-8"
     );
+}
+
+#[tokio::test]
+async fn problem_is_the_one_error_shape() {
+    let r = problem(
+        StatusCode::NOT_FOUND,
+        "not-a-pool-path",
+        "not a pool's /v1 path",
+    );
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        r.headers()[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
+    let body: Value =
+        serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["type"], "urn:tehas:industry:not-a-pool-path");
+    assert_eq!(body["title"], "not a pool's /v1 path");
+    assert_eq!(body["status"], 404);
+    // The sentence stays under error while the readers move (#2093).
+    assert_eq!(body["error"], "not a pool's /v1 path");
 }
 
 #[test]

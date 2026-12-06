@@ -19,8 +19,8 @@ use workshop::web::{
     App, RELEASES_ITEM, RELEASES_LABEL, TICKET_LINK, WIZARD_ITEM, WIZARD_LABEL, bridge_answer,
 };
 use workshop_auth::{Auth, Sites};
-use workshop_sessions::session::Sink;
-use workshop_sync::store::Store;
+use workshop_sessions::Sink;
+use workshop_sync::Store;
 
 use crate::support::{FACTORY, Quiet, seconds};
 
@@ -360,7 +360,7 @@ async fn a_factory_site_serves_only_host_paths() {
     for path in [
         "/",
         "/health",
-        workshop::assets::THEME_BEESKNEES26_CSS,
+        workshop::THEME_BEESKNEES26_CSS,
         "/api/factories",
         "/auth/signin",
         "/auth/take?code=x",
@@ -565,7 +565,7 @@ async fn fake_obeya() -> (
                         async move {
                             let keyed = req
                                 .headers()
-                                .get("x-industry-obeya")
+                                .get("x-industry-annex-key")
                                 .is_some_and(|k| k == OBEYA_KEY)
                                 && req
                                     .headers()
@@ -625,6 +625,11 @@ async fn server_obeya_at(
         access = access.with_door(door);
     }
     app.obeya_with(access);
+    app.annex_keys_with(
+        workshop_sync::obeya::AnnexKeys::new()
+            .with_key("obeya".into(), key.to_owned())
+            .with_grants("obeya".into(), crate::support::person_grants()),
+    );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(Arc::clone(&app).serve(listener));
@@ -824,4 +829,93 @@ async fn an_obeya_note_link_goes_on_to_the_tickets_chat() {
             .0,
         303
     );
+}
+
+/// The example settings with `[workshop]` asking Obeya for `acme-web` and
+/// `[annex.obeya]` at [`OBEYA_ORIGIN`], loaded from a copy in `d`.
+fn settings_with_obeya(d: &TestDir) -> settings::Settings {
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let repo = d.join("repo");
+    copy_tree(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &repo,
+    );
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("\nservers = []\n"));
+    let text = text.replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    let text = format!(
+        "{text}\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"{FACTORY}\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+         annexes = [\"obeya\"]\n\
+         \n[annex.obeya]\nurl = \"{OBEYA_ORIGIN}\"\nlisten = \"127.0.0.1:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+    );
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(
+        repo.join(format!("factories/{FACTORY}/millwright.env")),
+        "MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL=http://127.0.0.1:9/mcp\n",
+    )
+    .unwrap();
+    settings::load(&repo).unwrap_or_else(|p| panic!("{:?}", p.0))
+}
+
+#[tokio::test]
+async fn the_workshops_asks_of_obeya_send_the_annex_key_when_the_2_0_key_is_there_too() {
+    // #2263 part 2: a host on its way from 2.0 holds both key files, each
+    // its own value, until the guide's last step removes the 2.0 one. The
+    // boot reads the annex's own file alone, so the access the workshop
+    // asks Obeya with carries that value: the fake Obeya counts an ask as
+    // keyed only when it carries OBEYA_KEY, the annex file's value.
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("workshop-bridge-obeya-boot");
+    let s = settings_with_obeya(&d);
+    let secrets = d.join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    for (name, value) in [
+        ("INDUSTRY_ANNEX_OBEYA_KEY", OBEYA_KEY),
+        ("INDUSTRY_OBEYA_KEY", "legacy-old-key"),
+    ] {
+        std::fs::write(secrets.join(name), value).unwrap();
+        std::fs::set_permissions(secrets.join(name), std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+    }
+    let mut problems = Vec::new();
+    let boot = workshop::obeya_boot(&s, &secrets, &mut problems);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(boot.key.as_deref(), Some(OBEYA_KEY));
+    let (door, _, asks) = fake_obeya().await;
+    // The boot's access, asked at the fake's door: Caddy's port on the
+    // bridge is not one a test can listen on.
+    let access = boot.access.expect("Obeya's access").with_door(door);
+    let store = Arc::new(Store::open(&d.join("chat.db")).unwrap());
+    let (notify, _) = broadcast::channel(64);
+    let sink: Arc<dyn Sink> = Arc::new(Quiet);
+    let app = App::new(store, notify, vec![(FACTORY.to_owned(), sink)]);
+    app.obeya_with(access);
+    app.annex_keys_with(boot.keys);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(Arc::clone(&app).serve(listener));
+    app.read_fragments().await;
+    assert_eq!(
+        *asks.lock().unwrap(),
+        (1, 0),
+        "the ask carried the annex file's value, not the 2.0 file's"
+    );
+    assert_eq!(menu_ids(&bridge_of(addr).await), vec!["obeya".to_owned()]);
 }

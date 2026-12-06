@@ -8,9 +8,7 @@ use minisign_verify::{PublicKey, Signature};
 
 /// Where industry's releases are downloaded from with no credential, and
 /// the reads of them (tehas-industry#1824).
-pub use crate::downloads::{
-    FILE_MAX, FILE_TIME, LATEST, ROOT, download, fetch, latest, read_latest, url,
-};
+pub use crate::downloads::{ROOT, download, latest, read_latest, url};
 use sha2::{Digest, Sha256};
 
 /// `uname -m` as a release's architecture.
@@ -34,7 +32,7 @@ pub fn files(tag: &str, arch: &str) -> [String; 3] {
 }
 
 /// Where Obeya's releases are.
-pub const OBEYA_REPO: &str = "tehas-app/tehas-obeya";
+pub const OBEYA_REPO: &str = "tehas-app/tehas-annex-obeya";
 
 /// Obeya's program, the one file its tarball must hold.
 pub const OBEYA_PROGRAM: &str = "tehas-obeya";

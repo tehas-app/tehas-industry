@@ -9,13 +9,13 @@ use std::process::{self, ExitCode};
 
 use industry::check_project;
 use industry::host::cli::{
-    factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
+    check_scratch, factory_ops, host_secrets_refused_on, is_root, upgrade_gated, want_project,
 };
-use industry_host::ops::Op;
-use provision::backend::Output;
+use industry_host::Op;
+use provision::Output;
 use provision::create::Runner;
+use provision::layout::Answers;
 use provision::layout::Layout;
-use provision::layout::answers::{self, Answers};
 use provision::{FakeMachines, Machines, Presence, Target};
 use testing::TestDir;
 use testing::fake_host::{self, Reply};
@@ -79,6 +79,40 @@ fn the_project_flag_parses_on_all_three_commands() {
     assert!(err.contains("sudo"), "{err}");
     let (code, err) = run(&["upgrade", "--project", "tehas-lab"]);
     assert_eq!(code, Some(77), "past the check, at root: {err}");
+}
+
+/// `industry upgrade --continue vX.Y.Z`, the entry a release hands an
+/// upgrade over with (#2337): it takes a version and `--project`, never
+/// `--version` or `--force`, and asks for root like the upgrade.
+#[test]
+fn the_hand_over_entry_takes_a_version_and_nothing_of_a_first_run() {
+    let run = |args: &[&str]| {
+        let out = process::Command::new(env!("CARGO_BIN_EXE_industry"))
+            .args(args)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for args in [
+        vec!["upgrade", "--continue"],
+        vec!["upgrade", "--continue", "v1.2.3", "--force"],
+        vec!["upgrade", "--continue", "v1.2.3", "--version", "v9.0.0"],
+        vec!["upgrade", "--version", "v9.0.0", "--continue", "v1.2.3"],
+    ] {
+        let (code, err) = run(&args);
+        assert_eq!(code, Some(64), "{args:?}: {err}");
+        assert!(err.contains("industry upgrade --continue vX.Y.Z"), "{err}");
+    }
+    let (code, err) = run(&["upgrade", "--continue", "v1.2.3", "--project", "-lab"]);
+    assert_eq!(code, Some(64), "{err}");
+    assert!(err.contains("not a name"), "{err}");
+    let (code, err) = run(&["upgrade", "--continue", "v1.2.3"]);
+    assert_eq!(code, Some(77), "past the parse, at root: {err}");
+    assert!(err.contains("sudo"), "{err}");
 }
 
 /// The run's project: the `--project` flag over `[backend] project`, which
@@ -183,6 +217,7 @@ fn out(reply: Reply) -> Output {
         } else {
             "failed".to_owned()
         },
+        stderr_bytes: 0,
     }
 }
 
@@ -219,6 +254,24 @@ fn the_upgrade_refuses_beside_the_concierge_before_it_runs() {
     assert!(!f.ran("uname"), "upgrade::run was reached");
 }
 
+/// A root-run `industry settings check` copies the settings into a folder
+/// of root's alone, the upgrade's own, made at mode 0700 when it is not
+/// there, never into the temporary folder others may write; another user's
+/// check copies them into the temporary folder, as before.
+#[test]
+fn a_root_settings_check_copies_into_a_folder_of_roots_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TestDir::new("industry-check-scratch");
+    let l = Layout::under(&d);
+    let scratch = check_scratch("Uid:\t0\t0\t0\t0\n", &l).unwrap();
+    assert_eq!(scratch.parent(), Some(l.upgrade().as_path()));
+    assert_ne!(scratch.parent(), Some(std::env::temp_dir().as_path()));
+    let mode = std::fs::metadata(l.upgrade()).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o700, "{mode:o}");
+    let other = check_scratch("Uid:\t1000\t1000\t1000\t1000\n", &l).unwrap();
+    assert_eq!(other.parent(), Some(std::env::temp_dir().as_path()));
+}
+
 #[test]
 fn a_concierge_question_not_answered_refuses_both_gates() {
     // A host whose machine tools do not answer is not a host without the
@@ -229,7 +282,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     assert!(!f.ran("uname"), "upgrade::run was reached");
     let d = TestDir::new("industry-concierge-unanswered");
     let l = Layout::under(&d);
-    answers::save(
+    provision::layout::save(
         &l,
         &Answers {
             settings_url: "git@github.com:acme/settings.git".into(),
@@ -253,7 +306,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
 fn the_root_settings_check_refuses_with_the_concierge_container() {
     let d = TestDir::new("industry-concierge-check");
     let l = Layout::under(&d);
-    answers::save(
+    provision::layout::save(
         &l,
         &Answers {
             settings_url: "git@github.com:acme/settings.git".into(),

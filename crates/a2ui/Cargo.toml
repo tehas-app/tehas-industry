@@ -1,0 +1,15 @@
+[package]
+name = "a2ui"
+version = "0.1.0"
+description = "The A2UI v1.0 reader: the agent's message stream parsed, applied and checked in pure Rust, no IO and no network. The core of the chat surfaces of the UI layer spec section 7.3 (tehas-industry#2099)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

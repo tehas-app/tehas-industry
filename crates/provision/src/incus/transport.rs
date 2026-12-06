@@ -45,6 +45,16 @@ impl How {
 pub trait Transport {
     fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output>;
 
+    /// Ask `line`, reading neither end further than one byte past `cap`:
+    /// an answer that keeps coming on either end is cut short and the
+    /// command is stopped, so it is never buffered whole. A transport
+    /// that reads everything keeps `call`; the reader of the answer
+    /// checks the cap either way.
+    fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+        let _ = cap;
+        self.call(line, None, How::Ask)
+    }
+
     /// Let `time` pass between two questions.
     fn pause(&self, time: Duration) {
         let _ = time;
@@ -75,6 +85,10 @@ impl<R: Runner + ?Sized> Transport for OverRunner<'_, R> {
         }
     }
 
+    fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+        self.0.ask_capped(line.program, &line.args, cap)
+    }
+
     fn pause(&self, time: Duration) {
         self.0.pause(time);
     }
@@ -87,6 +101,10 @@ pub struct Local;
 impl Transport for Local {
     fn call(&self, line: &Line, stdin: Option<&[u8]>, how: How) -> io::Result<Output> {
         OverRunner(&System).call(line, stdin, how)
+    }
+
+    fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+        OverRunner(&System).ask_capped(line, cap)
     }
 
     fn pause(&self, time: Duration) {
@@ -123,7 +141,8 @@ mod replay {
         #[serde(default)]
         pub stdout: String,
         /// The first line of standard error, or for a call that kept the
-        /// last one, that one.
+        /// last one, that one. For a capped ask, the stream the guest
+        /// wrote: the ask counts it and keeps its first line.
         #[serde(default)]
         pub stderr: String,
         #[serde(default)]
@@ -231,7 +250,19 @@ mod replay {
                 status: s.status,
                 stdout,
                 stderr,
+                stderr_bytes: 0,
             })
+        }
+
+        fn ask_capped(&self, line: &Line, cap: usize) -> io::Result<Output> {
+            // As the runner of today keeps a capped answer: standard out
+            // whole, standard error counted and then cut to its first
+            // line, at most one byte past the cap counted. The sample holds
+            // the stream the guest wrote, as a recording of one does.
+            let mut out = self.call(line, None, How::Ask)?;
+            out.stderr_bytes = out.stderr.len().min(cap + 1);
+            out.stderr = crate::incus::factory::first_line(out.stderr.as_bytes());
+            Ok(out)
         }
     }
 }
@@ -255,6 +286,33 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert_eq!(e.to_string(), "sleep: no answer in 200ms");
         assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
+    /// The cap reads as the answer arrives: a stub that prints past it and
+    /// then holds its pipe open stands for a guest whose file never ends.
+    /// The run stops it one byte past the cap, without reading the answer
+    /// into memory and without waiting out the bound on a question.
+    #[test]
+    fn local_stops_an_answer_that_keeps_coming_past_the_cap() {
+        let cap = 4096usize;
+        let line = Line {
+            program: "sh",
+            args: vec![
+                "-c".to_owned(),
+                format!("head -c {} /dev/zero; sleep 30", cap * 4),
+            ],
+        };
+        let began = std::time::Instant::now();
+        let out = Local.ask_capped(&line, cap).expect("the run answers");
+        assert_eq!(
+            out.stdout.len(),
+            cap + 1,
+            "the cap must keep exactly a byte past it, nothing more"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the run waited out the bound instead of stopping at the cap"
+        );
     }
 
     /// A run that keeps its last line is ended at its bound, and says what

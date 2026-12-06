@@ -13,14 +13,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use askama::Template;
+use axum::Router;
+use axum::extract::{Request as AxumRequest, State};
+use axum::routing::any;
 use bytes::Bytes;
 use factory_api::{ChatHost, PluginSkills};
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body, Frame};
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -29,6 +31,7 @@ use model_client::Model;
 use serde_json::{Value, json};
 use settings::WizardLimits;
 use tokio::sync::mpsc;
+use tower_service::Service;
 
 // The hashed paths the page tests ask for. Named one by one, so the set
 // grows only when someone decides it does.
@@ -45,7 +48,10 @@ use crate::workshop::{self, Workshop};
 use net::now;
 use site::param;
 
-pub type Out = BoxBody<Bytes, Infallible>;
+/// The body every arm answers with: axum's boxed body, which is what its
+/// route table answers with too, so an answer passes through the table
+/// unchanged. No arm can fail to answer.
+pub type Out = axum::body::Body;
 
 const BODY_MAX: usize = 64 << 10;
 const STREAM_POLL: Duration = Duration::from_millis(300);
@@ -97,12 +103,17 @@ pub struct App<M> {
     /// One lock per draft, held from reading it to marking it filed, so two
     /// presses on one draft file once.
     filing: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// The route table, page arms and the api arm, state applied and
+    /// ready to call, built on first use (#2091). Held weakly: the
+    /// table's arms hold the App through their state, so a strong
+    /// cache is a cycle and an App that never ends (#2144).
+    static_router: Mutex<Weak<Router<()>>>,
 }
 
 /// `r` with the wizard's headers: never kept, never sniffed, no referrer,
 /// and nothing loaded or framed. The reply's shape is site's.
 fn kit(r: Response<http_body_util::Full<Bytes>>) -> Response<Out> {
-    let mut r = r.map(BodyExt::boxed);
+    let mut r = r.map(axum::body::Body::new);
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
@@ -132,6 +143,77 @@ fn error(status: StatusCode, why: &str) -> Response<Out> {
     kit(site::error(status, why))
 }
 
+/// One accept of a serve listener: Ok carries the new connection.
+trait AcceptSource: Send + 'static {
+    type Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static;
+    type Addr: Send;
+    fn accept(&mut self) -> impl Future<Output = std::io::Result<(Self::Io, Self::Addr)>> + Send;
+    fn local_addr(&self) -> std::io::Result<Self::Addr>;
+}
+
+impl AcceptSource for tokio::net::TcpListener {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+    async fn accept(&mut self) -> std::io::Result<(Self::Io, Self::Addr)> {
+        tokio::net::TcpListener::accept(self).await
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        tokio::net::TcpListener::local_addr(self)
+    }
+}
+
+/// The accept loop of the serve, with the base's line: every accept
+/// error is said, and the loop goes on. The errors that end one
+/// connection pass straight to the next try; the ones that outlive it
+/// rest a second first, the backoff axum's own loop gives (it logs
+/// through tracing, which is off here, so without this they are
+/// silent).
+async fn accept_again<S: AcceptSource>(
+    source: &mut S,
+    mut report: impl FnMut(&str),
+) -> (S::Io, S::Addr) {
+    loop {
+        match source.accept().await {
+            Ok(pair) => return pair,
+            Err(e) => {
+                report(&format!("industry-wizard: accept: {e}"));
+                if is_connection_error(&e) {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+/// The kinds that end one connection, not the serving. Copied from
+/// axum 0.8.9's own filter, so the rest matches its loop.
+fn is_connection_error(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    )
+}
+
+/// The listener axum's serve accepts on: its own loop shape, with the
+/// errors said on stderr as the hand-written loop said them (#2185).
+struct LoudListener<S> {
+    source: S,
+}
+
+impl<S: AcceptSource> axum::serve::Listener for LoudListener<S> {
+    type Io = S::Io;
+    type Addr = S::Addr;
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        accept_again(&mut self.source, |line| eprintln!("{line}")).await
+    }
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.source.local_addr()
+    }
+}
+
 /// A draft that is not there, or not the asker's: the same answer for both.
 fn no_draft() -> Response<Out> {
     error(StatusCode::NOT_FOUND, NO_DRAFT)
@@ -157,18 +239,18 @@ struct Page<'a> {
     issue: &'a str,
 }
 /// Where the page links an open issue the wizard offers to go to instead,
-/// with `{n}` for its number: the ticket page on the factory's own site
-/// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
-/// link a ticket, or, when the landing site gives no factory site, the issue
-/// on GitHub. Empty when neither is a safe address, and the page then offers
-/// no link.
+/// with `{n}` for its number: the ticket's page in the shell,
+/// `<landing origin>/f/<factory>/t/<n>` (#2098, spec
+/// `docs/specs/2026-12-01-ui-layer.md`), as the workshop's pages link a
+/// ticket, and not the factory site's `/host/ticket/<n>`, which only
+/// redirects there; or, when the landing site is no origin or the factory's
+/// name no part of that address, the issue on GitHub. Empty when neither is a
+/// safe address, and the page then offers no link.
 pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
-    let site = settings::is_name(factory)
-        .then(|| settings::dashboard_origin(landing.trim_end_matches('/'), factory))
-        .flatten()
-        .filter(|o| settings::is_origin(o));
-    match site {
-        Some(origin) => format!("{origin}/host/ticket/{{n}}"),
+    let landing = landing.trim_end_matches('/');
+    let shell = settings::is_name(factory) && settings::is_origin(landing);
+    match shell.then_some(landing) {
+        Some(origin) => format!("{origin}/f/{factory}/t/{{n}}"),
         // A dot in a segment could walk the link off GitHub's repository.
         None if queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
             format!("https://github.com/{repo}/issues/{{n}}")
@@ -347,6 +429,379 @@ fn version_of(v: &Value) -> Option<u32> {
     v["version"].as_u64().and_then(|n| u32::try_from(n).ok())
 }
 
+/// The page side as a route table (#2091). Each arm keeps its answer in
+/// the function it had; the table says which path shape reaches which.
+/// The arms take `any` and check the method themselves: a method no arm
+/// has answers the page 404, as it always did, and never a 405.
+fn page_gone() -> Response<Out> {
+    error(StatusCode::NOT_FOUND, "There is no such page.")
+}
+
+async fn h_health(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
+}
+
+async fn h_page<M: Model>(State(app): State<Arc<App<M>>>, req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    match site::segments(req.uri().path()).as_slice() {
+        [_, factory] => match app.sites.get(*factory) {
+            Some(site) => page(factory, site, app.workshop.landing()),
+            None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
+        },
+        _ => page_gone(),
+    }
+}
+
+async fn h_assets(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    let path = req.uri().path();
+    // The plain names live under /assets/ too and are checked first, as
+    // they were before the table.
+    if let Some(r) = plain(path, req.headers()) {
+        return r;
+    }
+    asset(path, req.headers()).unwrap_or_else(page_gone)
+}
+
+async fn h_plain(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return page_gone();
+    }
+    plain(req.uri().path(), req.headers()).unwrap_or_else(page_gone)
+}
+
+/// One api request read as [`h_api`] reads it, kept whole so the
+/// per-draft arms and the catch-all read the same shape from one
+/// owner (#2091). The guards answer in `h_api`'s order: a path
+/// without a factory word is the page 404, and a factory the wizard
+/// does not serve answers before the body is read.
+struct ApiCall {
+    factory: String,
+    method: Method,
+    rest: Vec<String>,
+    query: String,
+    session: Option<String>,
+    body: Value,
+}
+
+impl ApiCall {
+    /// The call as [`App::api`] takes it, borrowed from this read.
+    fn call<'a>(&'a self, site: &'a Site) -> Call<'a> {
+        Call {
+            factory: &self.factory,
+            site,
+            method: &self.method,
+            rest: &self.rest,
+            query: &self.query,
+            session: self.session.as_deref(),
+            body: &self.body,
+        }
+    }
+
+    /// The draft the path names, when the id segment after `drafts`
+    /// is a number. The per-draft arms ask this first: a non-numeric
+    /// id is not a draft, and the call rides to [`App::api`] with the
+    /// rest, as it did before the arms, so the collection answers and
+    /// a made-up id keeps its 404.
+    fn draft_id(&self) -> Option<i64> {
+        self.rest.get(1).and_then(|s| s.parse::<i64>().ok())
+    }
+}
+
+/// Reads the request as [`h_api`] read it, and hands back the site the
+/// factory names along with the call. A failed guard answers, as there.
+async fn api_call<M>(
+    app: &Arc<App<M>>,
+    req: AxumRequest,
+) -> Result<(ApiCall, &Site), Box<Response<Out>>> {
+    let path = req.uri().path().to_owned();
+    let parts = site::segments(&path);
+    let Some(factory) = parts.get(1).copied() else {
+        return Err(Box::new(page_gone()));
+    };
+    let Some(site) = app.sites.get(factory) else {
+        return Err(Box::new(error(
+            StatusCode::NOT_FOUND,
+            "There is no wizard here.",
+        )));
+    };
+    let method = req.method().clone();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    let session = req
+        .headers()
+        .get(workshop::SESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let body = if method == Method::POST {
+        match read_body(req.into_body()).await {
+            Ok(v) => v,
+            Err(r) => return Err(r),
+        }
+    } else {
+        json!({})
+    };
+    let rest: Vec<String> = parts.iter().skip(2).map(|s| (*s).to_owned()).collect();
+    Ok((
+        ApiCall {
+            factory: factory.to_owned(),
+            method,
+            rest,
+            query,
+            session,
+            body,
+        },
+        site,
+    ))
+}
+
+/// One request on the api side: the site, the frame's session, the call.
+/// The table admits the api shape only; [`App::api`] stays the one owner
+/// of what a call is and answers, as `split` stayed the parse owner in
+/// the gateway's move. Methods are checked there, never by the table: a
+/// method no arm has answers what it always did, never a 405. The path
+/// is read with [`site::segments`], as it was in `handle`, so the
+/// spellings the matcher lets through answer what they always did.
+async fn h_api<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    api_answer(app, req).await
+}
+
+/// Whether the path has the api shape: the api word and a factory word
+/// after it. `handle` decides a `HEAD`'s side with it, and the fallback
+/// sends such paths to the api's answers (#2091).
+fn api_shape(parts: &[&str]) -> bool {
+    matches!(parts, ["api", _, ..])
+}
+
+/// The fallback of the table (#2091): a path with the api shape is a
+/// call no arm answers, and answers from `App::api` as the catch-all
+/// arm had it answer; every other path is the page's 404. Empty
+/// segments, a trailing slash included, reach here too and answer what
+/// they always did.
+async fn h_fallback<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    if !api_shape(&site::segments(req.uri().path())) {
+        return page_gone();
+    }
+    api_answer(app, req).await
+}
+
+/// Read the call and let `App::api` answer it, as the catch-all arm
+/// did: the api side's one route into the call dispatcher (#2091).
+async fn api_answer<M: Model + 'static>(app: Arc<App<M>>, req: AxumRequest) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    Arc::clone(&app).api(&ac.call(site)).await
+}
+
+/// The draft itself on the table (#2091): GET answers `show` with its
+/// stream, DELETE discards a draft that is not filed, and any other
+/// method has no answer, as it had none in `App::api`'s draft arm.
+/// The preamble and the row run first for every method, in that order,
+/// as they did there; the answers are the same functions' lines.
+async fn h_draft<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    match ac.method {
+        Method::GET => Arc::clone(&app).show(&call, &row),
+        Method::DELETE => {
+            if row.filed_number.is_some() {
+                return error(StatusCode::CONFLICT, FILED);
+            }
+            app.with_unheld(&[row.id], |free| {
+                if free.is_empty() {
+                    return error(StatusCode::CONFLICT, BUSY);
+                }
+                match app.store.discard(row.id) {
+                    Ok(()) => answer(StatusCode::OK, &json!({"discarded": true})),
+                    Err(e) => broken(&e),
+                }
+            })
+        }
+        _ => error(StatusCode::NOT_FOUND, "There is no such call."),
+    }
+}
+
+/// POST says something of the draft, as the draft arm's `say` line
+/// gave it. The other methods answer after the preamble and the row,
+/// as they did there; the rules of the arms are [`h_draft`]'s.
+async fn h_say<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    Arc::clone(&app).say(&call, &person, &row)
+}
+
+/// POST changes the draft's words, as the draft arm's `change` line
+/// gave it. The rules of the arms are [`h_draft`]'s.
+async fn h_change<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    app.change(&call, &row)
+}
+
+/// POST keeps the draft a while longer, as the draft arm's `keep`
+/// line gave it. The rules of the arms are [`h_draft`]'s.
+async fn h_keep<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, _) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    match app.store.keep(row.id, app.now()) {
+        Ok(()) => answer(StatusCode::OK, &json!({"kept": true})),
+        Err(e) => broken(&e),
+    }
+}
+
+/// POST files the draft, as the draft arm's `file` line gave it, on
+/// the workshop. The rules of the arms are [`h_draft`]'s.
+async fn h_file<M: Model + 'static>(
+    State(app): State<Arc<App<M>>>,
+    req: AxumRequest,
+) -> Response<Out> {
+    let (ac, site) = match api_call(&app, req).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(id) = ac.draft_id() else {
+        return Arc::clone(&app).api(&ac.call(site)).await;
+    };
+    let call = ac.call(site);
+    let (person, session) = match app.preamble(&call).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let row = match app.draft_row(id, &call, &person) {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    if ac.method != Method::POST {
+        return error(StatusCode::NOT_FOUND, "There is no such call.");
+    }
+    Arc::clone(&app).file(&call, &session, &person, &row).await
+}
+
+fn static_router<M: Model + 'static>() -> Router<Arc<App<M>>> {
+    Router::new()
+        .route("/health", any(h_health))
+        .route("/f/{factory}", any(h_page))
+        .route("/assets/{name}", any(h_assets))
+        // The plain names outside /assets/, all the ones
+        // [`crate::assets::PLAIN`] holds beyond the hashed ones.
+        .route("/crates/{*rest}", any(h_plain))
+        .route("/vendor/{*rest}", any(h_plain))
+        // The api side (#2091): the table says which paths are calls,
+        // `App::api` says what each one answers. The collection words
+        // keep one arm, and the draft and its four verbs have arms of
+        // their own, answering from the same functions the draft arm of
+        // `App::api` called. A non-numeric id is not a draft and rides
+        // to `App::api` in the handler, which keeps the made-up-id 404
+        // where it was. The api word alone keeps its own arm, as the
+        // matcher's catch-all took no empty rest: the hand-written
+        // branch read it as an empty factory and gave the api's 404,
+        // not the page's. Every other api shape, a deeper spelling of a
+        // draft path included, answers through [`h_fallback`] as the
+        // catch-all arm had it answer: the matcher lets no catch-all
+        // sit beside named routes, so the fallback carries the rest.
+        // The arms take `any` and check the method themselves, as here.
+        .route("/api/", any(h_api))
+        .route("/api/{factory}/drafts", any(h_api))
+        .route("/api/{factory}/drafts/discard-all", any(h_api))
+        .route("/api/{factory}/drafts/{id}", any(h_draft))
+        .route("/api/{factory}/drafts/{id}/say", any(h_say))
+        .route("/api/{factory}/drafts/{id}/change", any(h_change))
+        .route("/api/{factory}/drafts/{id}/keep", any(h_keep))
+        .route("/api/{factory}/drafts/{id}/file", any(h_file))
+        .fallback(h_fallback)
+}
+
 impl<M: Model + 'static> App<M> {
     pub fn new(model: M, store: Store, workshop: Workshop, limits: WizardLimits) -> App<M> {
         App {
@@ -358,6 +813,7 @@ impl<M: Model + 'static> App<M> {
             clock: Box::new(now),
             running: Mutex::new(HashSet::new()),
             filing: Mutex::new(HashMap::new()),
+            static_router: Mutex::new(Weak::new()),
         }
     }
 
@@ -438,108 +894,93 @@ impl<M: Model + 'static> App<M> {
         }
     }
 
-    /// Answers connections on `listener` for ever.
-    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) {
-        loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("industry-wizard: accept: {e}");
-                    continue;
-                }
-            };
-            let app = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| {
-                    let app = Arc::clone(&app);
-                    async move { Ok::<_, Infallible>(app.handle(req).await) }
-                });
-                // A page that went away is not the server's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
-                    .await;
-            });
+    /// The route table, built on first use and kept weakly: its arms
+    /// hold the App through their state, so a strong cache would be a
+    /// cycle and an App that never ends (#2144). A call whose table
+    /// has ended builds another; while a holder lives, calls share one
+    /// table.
+    fn table(self: &Arc<Self>) -> Arc<Router<()>> {
+        let mut slot = self.static_router.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(table) = slot.upgrade() {
+            return table;
         }
+        let table = Arc::new(static_router::<M>().with_state::<()>(Arc::clone(self)));
+        *slot = Arc::downgrade(&table);
+        table
     }
 
+    /// Answers connections on `listener` for ever. The route table is
+    /// the server now (#2091): as in the gateway (#2181), its own
+    /// accept loop and HTTP/1 serving answer with the arms' replies,
+    /// the workspace builds axum without the http2 feature so this is
+    /// HTTP/1 only, and no arm reads the peer. A connection the caller
+    /// dropped is not the wizard's error. An accept error is answered
+    /// inside the loop too: `LoudListener` says it on stderr, as the
+    /// hand-written loop did, and accepts again (#2185). axum's serve
+    /// does not return; the command names a serving that ever does and
+    /// exits failed, so the unit restarts.
+    ///
+    /// The serving keeps its `Arc` to the table alive, so calls through
+    /// `handle` share one table while it serves (#2144).
+    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+        let table = self.table();
+        axum::serve(
+            LoudListener { source: listener },
+            Router::clone(&table).into_make_service(),
+        )
+        .await
+    }
+
+    /// Answers one request through the route table: the entry the
+    /// tests call. The wire goes through [`App::serve`], which hands
+    /// its connections to the same table, so what the arms answer is
+    /// what the wire carries (#2091, #2191).
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
     where
-        B: Body<Data = Bytes>,
+        B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let query = req.uri().query().unwrap_or("").to_owned();
-        if method == Method::GET && path == "/health" {
-            return full(StatusCode::OK, "text/plain; charset=utf-8", "ok");
-        }
-        if method == Method::GET
-            && let Some(r) = plain(&path, req.headers())
-        {
-            return r;
-        }
-        let parts = site::segments(&path);
-        match parts.as_slice() {
-            ["f", factory] if method == Method::GET => match self.sites.get(*factory) {
-                Some(site) => page(factory, site, self.workshop.landing()),
-                None => error(StatusCode::NOT_FOUND, "There is no wizard here."),
-            },
-            ["assets", _] if method == Method::GET => asset(&path, req.headers())
-                .unwrap_or_else(|| error(StatusCode::NOT_FOUND, "There is no such page.")),
-            ["api", factory, rest @ ..] => {
-                let Some(site) = self.sites.get(*factory) else {
-                    return error(StatusCode::NOT_FOUND, "There is no wizard here.");
-                };
-                let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
-                let session = req
-                    .headers()
-                    .get(workshop::SESSION_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                let body = if method == Method::POST {
-                    match read_body(req.into_body()).await {
-                        Ok(v) => v,
-                        Err(r) => return *r,
-                    }
-                } else {
-                    json!({})
-                };
-                let call = Call {
-                    factory,
-                    site,
-                    method: &method,
-                    rest: &rest,
-                    query: &query,
-                    session: session.as_deref(),
-                    body: &body,
-                };
-                Arc::clone(&self).api(&call).await
-            }
-            _ => error(StatusCode::NOT_FOUND, "There is no such page."),
+        // Everything answers from the route table (#2091): the page
+        // arms, and every api path through one arm that hands the call
+        // to [`App::api`]. A HEAD on the page side rides with the rest:
+        // no arm takes it, the page 404 answers it, and the table's
+        // route future empties the HEAD body, as hyper never sent one
+        // on the wire (#2191).
+        let mut svc = Arc::unwrap_or_clone(self.table());
+        let (parts, body) = req.into_parts();
+        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
+        // The table is always ready, and its answer is the whole reply.
+        match svc.call(areq).await {
+            Ok(r) => r,
+            Err(e) => match e {},
         }
     }
 
-    async fn api(self: Arc<Self>, c: &Call<'_>) -> Response<Out> {
-        if c.method == Method::POST && c.rest == ["session"] {
-            return self.session(c.body).await;
-        }
+    /// What every api call but `session` pays before its answer: the
+    /// frame's session must stand, the workshop must vouch for the
+    /// person to this factory, and the first call since the start lets a
+    /// checkout that could not be made without a token be made now, not
+    /// at the next round. `App::api` runs it for every call and the
+    /// per-draft arms run it themselves, so these lines have one owner
+    /// (#2091).
+    async fn preamble(
+        self: &Arc<Self>,
+        c: &Call<'_>,
+    ) -> Result<(Person, String), Box<Response<Out>>> {
         let Some(session) = c.session else {
-            return answer(
+            return Err(Box::new(answer(
                 StatusCode::UNAUTHORIZED,
                 &json!({"error": SIGN_IN, "sign_in": true}),
-            );
+            )));
         };
-        let person = match self.who(session, c.factory).await {
-            Ok(p) => p,
-            Err(r) => return *r,
-        };
+        let person = self.who(session, c.factory).await?;
         // The workshop mints the factory's read token only for a session it
         // takes. The first one since the start lets a checkout that could not
         // be made without a token be made now, not at the next round.
         if let Some(site) = self.sites.get(c.factory)
             && site.tools.token.offer(session)
         {
-            let app = Arc::clone(&self);
+            let app = Arc::clone(self);
             let factory = c.factory.to_owned();
             tokio::spawn(async move {
                 if let Some(site) = app.sites.get(&factory)
@@ -550,6 +991,33 @@ impl<M: Model + 'static> App<M> {
                 }
             });
         }
+        Ok((person, session.to_owned()))
+    }
+
+    /// The row of the draft the path names: another person's draft is no
+    /// draft, and a store that will not answer is broken. The lines of
+    /// `App::api`'s draft arm, shared with the per-draft arms (#2091).
+    fn draft_row(
+        &self,
+        id: i64,
+        c: &Call<'_>,
+        person: &Person,
+    ) -> Result<DraftRow, Box<Response<Out>>> {
+        match self.store.owned(id, c.factory, &person.login).transpose() {
+            None => Err(Box::new(no_draft())),
+            Some(Err(e)) => Err(Box::new(broken(&e))),
+            Some(Ok(r)) => Ok(r),
+        }
+    }
+
+    async fn api(self: Arc<Self>, c: &Call<'_>) -> Response<Out> {
+        if c.method == Method::POST && c.rest == ["session"] {
+            return self.session(c.body).await;
+        }
+        let (person, session) = match self.preamble(c).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
         let rest: Vec<&str> = c.rest.iter().map(String::as_str).collect();
         let m = c.method;
         match rest.as_slice() {
@@ -557,16 +1025,12 @@ impl<M: Model + 'static> App<M> {
             ["drafts"] if m == Method::POST => self.start(c, &person),
             ["drafts", "discard-all"] if m == Method::POST => self.discard_all(c, &person),
             ["drafts", id, more @ ..] => {
-                let Some(row) = id
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| self.store.owned(id, c.factory, &person.login).transpose())
-                else {
+                let Some(id) = id.parse::<i64>().ok() else {
                     return no_draft();
                 };
-                let row = match row {
+                let row = match self.draft_row(id, c, &person) {
                     Ok(r) => r,
-                    Err(e) => return broken(&e),
+                    Err(r) => return *r,
                 };
                 match (m, more) {
                     (&Method::GET, []) => Arc::clone(&self).show(c, &row),
@@ -589,7 +1053,7 @@ impl<M: Model + 'static> App<M> {
                         Err(e) => broken(&e),
                     },
                     (&Method::POST, ["file"]) => {
-                        Arc::clone(&self).file(c, session, &person, &row).await
+                        Arc::clone(&self).file(c, &session, &person, &row).await
                     }
                     _ => error(StatusCode::NOT_FOUND, "There is no such call."),
                 }
@@ -839,7 +1303,7 @@ impl<M: Model + 'static> App<M> {
                 }
             }
         });
-        let mut r = Response::new(Lines(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Lines(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -1205,4 +1669,137 @@ struct Call<'a> {
     query: &'a str,
     session: Option<&'a str>,
     body: &'a Value,
+}
+
+#[cfg(test)]
+mod loud_accept {
+    use super::*;
+    use std::collections::VecDeque;
+
+    struct Flaky {
+        fails: VecDeque<std::io::Error>,
+    }
+
+    impl AcceptSource for Flaky {
+        type Io = tokio::io::DuplexStream;
+        type Addr = std::net::SocketAddr;
+        async fn accept(&mut self) -> std::io::Result<(Self::Io, Self::Addr)> {
+            match self.fails.pop_front() {
+                Some(e) => Err(e),
+                None => Ok((tokio::io::duplex(8).0, "127.0.0.1:9".parse().unwrap())),
+            }
+        }
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            Ok("127.0.0.1:9".parse().unwrap())
+        }
+    }
+
+    /// The serve's loop keeps the base's line for every accept error
+    /// and rests only on the errors that outlive the connection, the
+    /// backoff axum's own loop gives (#2185).
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_error_is_said_and_only_the_standing_ones_rest() {
+        let reset = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let mut said: Vec<String> = Vec::new();
+        let mut source = Flaky {
+            fails: VecDeque::from([std::io::Error::other("the socket is tired"), reset()]),
+        };
+        let start = tokio::time::Instant::now();
+        let (io, _addr) = accept_again(&mut source, |line| said.push(line.to_owned())).await;
+        drop(io);
+        assert_eq!(
+            said,
+            vec![
+                "industry-wizard: accept: the socket is tired".to_owned(),
+                format!("industry-wizard: accept: {}", reset()),
+            ]
+        );
+        // One second for the standing error, nothing for the one that
+        // ends a connection.
+        assert_eq!(tokio::time::Instant::now() - start, Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod table_cache {
+    use super::*;
+
+    /// A model that answers nothing: the table test never asks.
+    struct Silent;
+
+    impl Model for Silent {
+        async fn ask(
+            &self,
+            _messages: &[model_client::Message],
+            _tools: &[model_client::Tool],
+        ) -> Result<model_client::Answer, model_client::Failure> {
+            unreachable!("the table test asks nothing of the model")
+        }
+    }
+
+    /// Two calls while a holder lives share one table: the weak slot
+    /// keeps the table it built, not a fresh one per call (#2144).
+    /// The test comes with the change: table() is new, so no red
+    /// preceded it.
+    #[test]
+    fn two_calls_while_a_holder_lives_share_one_table() {
+        let dir = testing::TestDir::new("wizard-table");
+        let store = Store::open(&dir.path().join("wizard.db")).unwrap();
+        let workshop = Workshop::new(
+            "http://workshop.invalid",
+            "http://industry.example.org",
+            crate::Secret::new("k"),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(Silent, store, workshop, WizardLimits::default()));
+        let a = app.table();
+        let b = app.table();
+        assert!(Arc::ptr_eq(&a, &b), "the second call built another table");
+    }
+
+    /// A call whose table has ended builds another: the ended table
+    /// leaves the weak slot, and the next call fills it with a live
+    /// table that is not the ended one (#2144). The test comes with
+    /// the change; its red is shown against a weakened table(), not
+    /// against a missing feature.
+    #[test]
+    fn a_call_whose_table_ended_builds_another() {
+        let dir = testing::TestDir::new("wizard-table-rebuild");
+        let store = Store::open(&dir.path().join("wizard.db")).unwrap();
+        let workshop = Workshop::new(
+            "http://workshop.invalid",
+            "http://industry.example.org",
+            crate::Secret::new("k"),
+        )
+        .unwrap();
+        let app = Arc::new(App::new(Silent, store, workshop, WizardLimits::default()));
+        let a = app.table();
+        let weak_a = Arc::downgrade(&a);
+        assert!(
+            app.static_router
+                .lock()
+                .unwrap()
+                .upgrade()
+                .is_some_and(|t| Arc::ptr_eq(&t, &a)),
+            "the live table did not sit in the slot"
+        );
+        drop(a);
+        assert!(
+            app.static_router.lock().unwrap().upgrade().is_none(),
+            "the ended table stayed in the slot"
+        );
+        let b = app.table();
+        assert!(
+            app.static_router
+                .lock()
+                .unwrap()
+                .upgrade()
+                .is_some_and(|t| Arc::ptr_eq(&t, &b)),
+            "the rebuilt table did not fill the slot"
+        );
+        assert!(
+            weak_a.upgrade().is_none(),
+            "the ended table came back to life: the call reused it"
+        );
+    }
 }

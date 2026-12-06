@@ -1,20 +1,48 @@
 //! The industry's loop (spec, "The loop"): one turn (`tick`), what it keeps
 //! on disk between turns, the status it saves for `industry status`, the
 //! alerts, the liveness check, the line, the reviews read, the usage
-//! totals and the refused factories. Its `control` module holds the loop's
+//! totals and the refused factories, and a person's sandbox placed and
+//! swept (epic #1843). Its `control` module holds the loop's
 //! pure parts. What only the host has (the machine backend, the workshop's
 //! container, the disk guard's hold) comes in from the industry binary.
+//!
+//! Five modules stay public: the alerts ([`alerts`]), the loop's pure parts
+//! ([`control`]), the status it saves ([`status`]), one turn ([`tick`]) and
+//! the usage totals ([`usage`]). The others are crate-private, and every
+//! item a reader names from them has a name here at the root. Where two of
+//! them, or one of them and the root, declare the same name, the root spells
+//! it with its module's word (`line_gather` and `liveness_gather`,
+//! `liveness_load`, `LivenessReading` and `UsageDbReading`); each keeps its
+//! declared name in its own module.
 
 pub mod alerts;
 pub mod control;
-pub mod line;
-pub mod liveness;
-pub mod refused;
-pub mod reviews;
 pub mod status;
 pub mod tick;
 pub mod usage;
-pub mod usage_db;
+
+mod line;
+mod liveness;
+mod refused;
+mod reviews;
+mod sandbox;
+mod usage_db;
+
+pub use line::{Line, columns, gather as line_gather, read};
+pub use liveness::{
+    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, LIVENESS, Probe, RESTART_WINDOW, RESTARTS,
+    Reading as LivenessReading, Restarts, Service, State, Verdict, factory_alerts,
+    gather as liveness_gather, load as liveness_load, parts, read_show, step, verdicts,
+};
+pub use refused::{keep_last, lines};
+pub use reviews::{
+    Bridge, EVERY, FILES_MAX, PULLS_MAX, Read, Reader, STALE_AFTER, Wiring, count, due, fresh,
+    open_of, unreadable, waiting,
+};
+pub use sandbox::{Outcome, Person, Placed, Placement, Room, Swept, place, sweep};
+pub use usage_db::{
+    MAX_READ_BYTES, Reading as UsageDbReading, Store, UsageDb, answer_at, check_records, spending,
+};
 
 use std::io;
 use std::path::Path;

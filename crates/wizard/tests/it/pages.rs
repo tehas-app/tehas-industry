@@ -383,11 +383,12 @@ async fn a_chip_press_says_its_text() {
 #[tokio::test]
 async fn an_issue_to_go_to_is_a_link_not_words() {
     let (html, js, _) = site().all().await;
-    // The factory's ticket page, on its own site beside the landing site.
+    // The ticket's page in the shell, on the landing site (#2098).
     assert!(
-        html.contains("issue=\"http://acme.example.org/host/ticket/{n}\""),
+        html.contains("issue=\"http://industry.example.org/f/acme/t/{n}\""),
         "{html}"
     );
+    assert!(!html.contains("/host/ticket"), "{html}");
     let chips = function(&js, "choiceBlock");
     assert!(chips.contains("block.issue = { href, text: `Go to issue #${issue} instead` }"));
     assert!(js.contains(
@@ -400,21 +401,30 @@ async fn an_issue_to_go_to_is_a_link_not_words() {
 }
 
 #[test]
-fn an_issue_opens_on_the_factory_s_site_else_on_github() {
+fn an_issue_opens_in_the_shell_else_on_github() {
     use wizard::web::issue_link;
+    // The ticket's page in the shell, on the landing site, whatever the
+    // landing site is named, and not the factory site's old address, which
+    // only redirects there (#2098).
     assert_eq!(
         issue_link("acme", "acme/app", LANDING),
-        "http://acme.example.org/host/ticket/{n}"
+        "http://industry.example.org/f/acme/t/{n}"
     );
     assert_eq!(
         issue_link("acme", "acme/app", "https://industry.example.org:8443/"),
-        "https://acme.example.org:8443/host/ticket/{n}"
+        "https://industry.example.org:8443/f/acme/t/{n}"
     );
-    // A landing site that names no factory site: GitHub.
-    for landing in ["", "http://landing.example.org"] {
+    assert_eq!(
+        issue_link("acme", "acme/app", "http://landing.example.org"),
+        "http://landing.example.org/f/acme/t/{n}"
+    );
+    // No landing origin, or a factory name that is no path segment of
+    // the shell's: GitHub.
+    for (factory, landing) in [("acme", ""), ("acme", "not an origin"), ("Acme/x", LANDING)] {
         assert_eq!(
-            issue_link("acme", "acme/app", landing),
-            "https://github.com/acme/app/issues/{n}"
+            issue_link(factory, "acme/app", landing),
+            "https://github.com/acme/app/issues/{n}",
+            "{factory} {landing}"
         );
     }
     // Nowhere safe: no link at all.

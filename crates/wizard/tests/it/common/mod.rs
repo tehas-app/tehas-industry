@@ -179,15 +179,33 @@ pub fn write_script(path: &Path, body: &str) {
     assert!(child.wait().unwrap().success(), "{}", path.display());
 }
 
-/// A stand-in for vipune that writes each call to `log` and finds one
-/// memory.
+/// The vipune version the factory pins, read from the vendored
+/// versions.env as the wizard reads it.
+pub fn vipune_pin() -> String {
+    settings::envfile::value_of(
+        include_str!("../../../../../vendor/tehas/host/versions.env"),
+        "VIPUNE_VERSION",
+    )
+    .expect("the vendored versions.env names VIPUNE_VERSION")
+}
+
+/// What `vipune version --json` answers, for a stand-in at `version`.
+pub fn vipune_version(version: &str) -> String {
+    format!(
+        "if [ \"$1\" = version ]; then echo '{{\"name\": \"vipune\", \"version\": \"{version}\"}}'; exit 0; fi"
+    )
+}
+
+/// A stand-in for vipune at the pinned version that writes each search
+/// to `log` and finds one memory.
 pub fn vipune(dir: &Path) -> (String, PathBuf) {
     let log = dir.join("vipune.log");
     let bin = dir.join("vipune");
     write_script(
         &bin,
         &format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"never show a 0-token row\", \"similarity\": 0.8}}]}}\nEOF\n",
+            "#!/bin/sh\n{}\necho \"$@\" >> '{}'\ncat <<'EOF'\n{{\"results\": [{{\"content\": \"never show a 0-token row\", \"similarity\": 0.8}}]}}\nEOF\n",
+            vipune_version(&vipune_pin()),
             log.display()
         ),
     );

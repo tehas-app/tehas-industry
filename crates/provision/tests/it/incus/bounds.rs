@@ -10,7 +10,7 @@ use std::io;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::{
     BridgeProbe, Fault, GuestFile, GuestPath, HostPath, How, IncusMachines, Kind, Line,
     MachineName, MachineSpec, Machines, Nic, Op, ProgramName, Reach, Sent, Size, Target, Transport,
@@ -51,6 +51,7 @@ impl Transport for Wedged {
             status: Some(status),
             stdout: Vec::new(),
             stderr: String::new(),
+            stderr_bytes: 0,
         })
     }
 }

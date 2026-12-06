@@ -1,7 +1,7 @@
 //! The tickets the ticket pages keep: a slow read never puts back what a
 //! later read or a press replaced.
 
-use workshop::issues_kept::IssuesKept;
+use workshop::IssuesKept;
 
 /// A ticket as the board reads it, told apart by its title alone.
 fn item(title: &str) -> tehas_ports::WorkItem {

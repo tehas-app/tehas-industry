@@ -9,7 +9,7 @@ use std::io;
 use std::ops::Deref;
 use std::time::Duration;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use testing::fake_host::{self, Reply};
 
@@ -20,7 +20,7 @@ pub fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 
@@ -45,6 +45,7 @@ fn out(reply: Reply) -> io::Result<Output> {
             "failed".to_owned()
         },
         stdout: reply.stdout,
+        stderr_bytes: 0,
     })
 }
 

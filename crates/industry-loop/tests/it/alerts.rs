@@ -465,6 +465,7 @@ impl Backend for FakeFactory {
                 status: Some(0),
                 stdout: stdout.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             })
         };
         let mut all = self.messages.lock().unwrap();
@@ -478,6 +479,7 @@ impl Backend for FakeFactory {
                         stderr:
                             "tehas host-message: state/host-messages.json holds no list of messages"
                                 .to_owned(),
+                        stderr_bytes: 0,
                     });
                 }
                 let list: Vec<Value> = messages
@@ -513,6 +515,7 @@ impl Backend for FakeFactory {
                         status: Some(64),
                         stdout: Vec::new(),
                         stderr: "tehas host-message: at most 20 messages".to_owned(),
+                        stderr_bytes: 0,
                     });
                 } else {
                     messages.push(m);

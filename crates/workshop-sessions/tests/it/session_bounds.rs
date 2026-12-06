@@ -9,11 +9,7 @@ use std::time::Duration;
 use redact::Known;
 use testing::{TestDir, write_exe};
 use tokio::sync::broadcast;
-use workshop_sessions::line::Kind;
-use workshop_sessions::pacer::{Input, Schedule};
-use workshop_sessions::session::{KeptEnv, Session, Spec, pi_args};
-use workshop_sessions::shell::PiShell;
-use workshop_sessions::shift;
+use workshop_sessions::{Input, KeptEnv, Kind, PiShell, Schedule, Session, Spec, pi_args};
 
 use super::support::Kept;
 
@@ -118,7 +114,7 @@ fn start(d: TestDir, shell: Option<PiShell>, pass_max_age: Option<u32>) -> Runni
         KeptEnv::read(|k| std::env::var(k).ok()),
         store.clone(),
         Schedule::default(),
-        shift::millwright(8, 56000),
+        workshop_sessions::millwright(8, 56000),
         notify,
     );
     Running {

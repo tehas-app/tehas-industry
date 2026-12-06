@@ -3,7 +3,7 @@
 What industry hands tehas-obeya, as the tests make it:
 
 - Each `*.json` named after a route is `{"status", "body"}` of one answer of
-  `/obeya/*` on the landing site, from
+  `/annex/obeya/*` on the landing site, from
   `crates/workshop/tests/it/obeya_routes.rs`
   (`the_samples_are_what_the_routes_answer`; the release presses,
   `prepare*.json`, `release*.json` and `releases.prepared.json`, from
@@ -37,7 +37,7 @@ What industry hands tehas-obeya, as the tests make it:
   200, or 503 when the factory's skills cannot be read.
 - `samples::ALL` names every file here. A sample no test writes any more
   fails `samples::the_directory_holds_every_sample_and_no_other`.
-- `events.sse` is the stream of `/obeya/f/<factory>/events`, event by
+- `events.sse` is the stream of `/annex/obeya/f/<factory>/events`, event by
   event as it was written.
 - `events.envelopes.sse` is the same stream with the events industry
   raises: each one `id: <source> <name> <key>`, `event: <name>` and the
@@ -47,7 +47,7 @@ What industry hands tehas-obeya, as the tests make it:
   holds it to tehas's events spec.
 - `fragment.json` is a bridge fragment the workshop takes whole
   (`crates/workshop/tests/it/fragment.rs`).
-- `config.json` and `install.json` are what `industry obeya create` writes
+- `config.json` and `install.json` are what `industry annex apply obeya` writes
   and where it puts the secrets, the key and the program
   (`crates/service-containers/tests/it/obeya.rs`). `industry_version` is steadied to
   `0.0.0`.
@@ -58,7 +58,7 @@ parse each one through Obeya's own client:
 
 ```
 UPDATE_OBEYA_SAMPLES=1 cargo test -p workshop --test it -- obeya_routes::the_samples obeya_routes::the_release_samples obeya_routes::the_rolling_sample obeya_routes::release_is_refused obeya_routes::a_tickets_debug_output obeya_routes::a_debug_output_is_filed obeya_routes::a_person_without_access_cannot_file obeya_routes::obeya_s_sentences obeya_routes::the_stream_relays fragment::the_sample
-UPDATE_OBEYA_SAMPLES=1 cargo test -p industry --test it -- obeya::the_samples
+UPDATE_OBEYA_SAMPLES=1 cargo test -p service-containers --test it -- obeya::the_samples
 ```
 
 The gateway's answers are kept beside the gateway's tests, in

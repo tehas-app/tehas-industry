@@ -1,5 +1,8 @@
-//! `cargo xtask surface` writes `api/surface-2.0.txt`: every public name of
-//! industry 2.x, one per line with its kind first, sorted. It reads them
+//! `cargo xtask surface` writes `api/surface-2.1.txt`: every public name of
+//! industry 2.1, one per line with its kind first, sorted. The list of 2.0,
+//! `api/surface-2.0.txt`, is what industry 2.0 released, kept and never
+//! written again; `api/surface-2.1-departures.txt` names, by hand, each of
+//! its names 2.1 removes (#2263). It reads them
 //! from the code: the two usage texts, the settings crate's file structs,
 //! the routes of the servers' handlers, the consts that name labels,
 //! markers, secrets and feature words, the milestone name lists and the
@@ -17,27 +20,36 @@ use std::path::Path;
 use syn::visit::Visit;
 use syn::{Expr, Lit};
 
-pub mod code;
-pub mod factory_api;
-pub mod routes;
+mod code;
+mod factory_api;
+mod routes;
 mod settings;
-pub mod usage;
+mod usage;
 
-use code::{Code, VisitNode, fill, literals, matched_literals};
+// The reading modules are private; what the tests name from them is named
+// here. `commands` is spelled with its module's word: this module has its own
+// `commands`, the step that reads the usage texts.
+pub use code::{Code, Function, fill};
+pub use factory_api::{MODULES, lines};
+pub use routes::routes;
+pub use usage::commands as usage_commands;
 
-/// The surface list, from the repository's root.
-pub const FILE: &str = "api/surface-2.0.txt";
+use code::{VisitNode, literals, matched_literals};
+
+/// The surface list the generator writes, from the repository's root.
+pub const FILE: &str = "api/surface-2.1.txt";
 
 /// The sentences tehas-obeya matches, each a string const.
 const OBEYA_SAYS: &str = "crates/workshop-sync/src/obeya/says.rs";
 
 /// What the file says first, before its names.
 const HEADER: &str = "\
-# The public surface of industry 2.x: one name per line, its kind first.
+# The public surface of industry 2.1: one name per line, its kind first.
 # Written by `cargo xtask surface` from the code; do not edit it by hand.
 # docs/contract.md says what each kind means, what is internal and what is
-# building. crates/xtask/tests/it/surface.rs fails when a name here is gone
-# from the code, and when this file is not what the generator writes.
+# building. crates/xtask/tests/it/surface.rs fails when this file is not
+# what the generator writes, and when a name of api/surface-2.0.txt is gone
+# from the code without its line in api/surface-2.1-departures.txt.
 #
 # A placeholder is written <like-this>. ANY is a route that takes any method.
 ";
@@ -54,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 38] = [
+pub const NOT_PUBLIC: [(&str, Why); 47] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -117,6 +129,28 @@ pub const NOT_PUBLIC: [(&str, Why); 38] = [
     ("value industry.toml [backend] *", Why::Building),
     ("section factory.toml [machine]", Why::Building),
     ("setting factory.toml [machine] *", Why::Building),
+    // The sandbox, a person's own session on a factory's line (epic
+    // #1843): its settings come first, and nothing reads them until the
+    // front door ships (docs/contract.md, "What is building").
+    ("section industry.toml [sandbox]", Why::Building),
+    ("setting industry.toml [sandbox] *", Why::Building),
+    ("section factory.toml [sandbox]", Why::Building),
+    ("setting factory.toml [sandbox] *", Why::Building),
+    // The key a person's kept refresh tokens are sealed with (#1846),
+    // which init makes with `[sandbox]`: the front door reads it.
+    ("secret INDUSTRY_SANDBOX_TOKENS_KEY", Why::Building),
+    // Its sessions on a factory, `tehas session` (tehas-factory #3427 and
+    // #3428), building on tehas's side too: placed and swept by the
+    // industry (#1848, #1849), called by nothing until the front door
+    // ships.
+    ("factory-api * session::*", Why::Building),
+    ("factory-api field Status::sessions", Why::Building),
+    (
+        "factory-api method factory::Factory::session_*",
+        Why::Building,
+    ),
+    // The fake factory the sandbox's tests use, behind its feature.
+    ("factory-api * fake::*", Why::Internal),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
@@ -129,7 +163,7 @@ pub struct RouteSource {
     pub public: Option<&'static [&'static str]>,
 }
 
-pub const ROUTES: [RouteSource; 7] = [
+pub const ROUTES: [RouteSource; 10] = [
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
@@ -148,14 +182,14 @@ pub const ROUTES: [RouteSource; 7] = [
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "obeya_route",
-        prefix: "/obeya/",
+        prefix: "/annex/obeya/",
         public: None,
     },
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web/obeya.rs",
         func: "obeya_factory",
-        prefix: "/obeya/f/<factory>/",
+        prefix: "/annex/obeya/f/<factory>/",
         public: None,
     },
     RouteSource {
@@ -165,24 +199,59 @@ pub const ROUTES: [RouteSource; 7] = [
         prefix: "/host/",
         public: None,
     },
-    // The landing site's `/auth/frame`: the one-use code its page posts to
-    // one named origin alone is public. The rest of the `/auth/` routes are
-    // the workshop's own.
+    // The sign-in's table: the landing site's `/auth/frame`, the one-use
+    // code its page posts to one named origin alone, is public. The rest
+    // of the `/auth/` routes are the workshop's own.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
-        func: "gate",
+        func: "auth_router",
         prefix: "/",
         public: Some(&["GET /auth/frame"]),
     },
-    // The workshop's own pages and their scripts' routes are internal; the
-    // health check and the senders' messages are another program's.
+    // The site's health check rides the route table now, and the surface
+    // lists it as one route of that table (#2090). The files the pages
+    // load answer in the fallback and stay internal.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
-        func: "handle",
+        func: "site_router",
         prefix: "/",
-        public: Some(&["GET /health", "* /api/<factory>/messages*"]),
+        public: Some(&["GET /health"]),
+    },
+    // The landing shapes have one owner in `web.rs`: the consts the
+    // consult, this table and the arms share. None of their routes was
+    // ever on the surface, so this source lists nothing; it reads them
+    // so the old arms cannot come back unread (#2163).
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "landing_router",
+        prefix: "/",
+        public: Some(&[]),
+    },
+    // The workshop's own dispatcher is internal: what remains of it after
+    // the contraction is the press and the two roads that never rode the
+    // table (#2163). The door asks it as its fallback; the gate's layer
+    // and the sign-in's table ride the door (#2090). The senders'
+    // messages answer in `chat_data`, so only the source below lists them.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "dispatch",
+        prefix: "/",
+        public: Some(&[]),
+    },
+    // The chat family's answers moved to the one method that owns them
+    // (#2090); the reader follows the answers to where they are, as it
+    // follows the gateway's `h_forward`. Only the senders' message routes
+    // are public, as they were when the match sat in `handle`.
+    RouteSource {
+        kind: "route",
+        file: "crates/workshop/src/web.rs",
+        func: "chat_data",
+        prefix: "/",
+        public: Some(&["* /api/<factory>/messages*"]),
     },
 ];
 
@@ -195,6 +264,13 @@ const GATEWAY_CONFIG: &str = "crates/gateway/src/config.rs";
 /// The gateway's proxy, read for its routes, headers, statuses and
 /// pass-through. Public for the surface tests.
 pub const PROXY: &str = "crates/gateway/src/proxy.rs";
+/// The relay loop, moved out of the proxy file. Its refusals are the
+/// gateway's answers too, so the statuses are read from here as well.
+/// Public for the surface tests.
+pub const PROXY_RELAY: &str = "crates/gateway/src/proxy/relay.rs";
+/// The body limit, the route's own layer. Its 413 is the gateway's
+/// answer too, so the statuses are read from here as well.
+const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// The gateway's recorded answers, including the ones a model server made.
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
@@ -298,6 +374,8 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         WORKSHOP_RS,
         GATEWAY_CONFIG,
         PROXY,
+        PROXY_RELAY,
+        PROXY_LIMIT,
         WEB,
         FRAGMENT,
         OBEYA,
@@ -312,6 +390,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         settings::SOURCE,
         settings::OBEYA_VIEW,
         settings::ARCHIVE_VIEW,
+        settings::ANNEX,
     ];
     files.extend(ROUTES.iter().map(|r| r.file));
     files.extend(factory_api::MODULES.iter().map(|(f, _)| *f));
@@ -600,7 +679,9 @@ fn values(
         ),
     ];
     found.push((
-        vec!["industry.toml [obeya] memory"],
+        // Obeya's plant table holds the one setting of an annex with
+        // fixed values (#2263), spelled as the surface file has it.
+        vec!["industry.toml [annex.<name>.plant] memory"],
         lowercase_variants(code, settings::OBEYA_VIEW, "Memory")?,
     ));
     found.push((
@@ -738,11 +819,19 @@ mod tests {
 }
 
 /// The secrets' names: each string const that names an `INDUSTRY_`
-/// variable, each `*_key_env` of the settings crate as it names one, and
-/// the gateway keys of the parts that are callers by a fixed name.
+/// variable, each `*_key_env` of the settings crate as it names one, the
+/// annex names as the annex module holds them (#2259), and the gateway keys
+/// of the parts that are callers by a fixed name.
 fn secrets(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     let src = settings::SOURCE;
-    for rel in [src, settings::ARCHIVE_VIEW, ANALYTICS, WORKSHOP_RS, CREDS] {
+    for rel in [
+        src,
+        settings::ARCHIVE_VIEW,
+        settings::ANNEX,
+        ANALYTICS,
+        WORKSHOP_RS,
+        CREDS,
+    ] {
         for (_, v) in code.str_consts(rel)? {
             let name = v.starts_with("INDUSTRY_")
                 && !v.ends_with('_')
@@ -855,6 +944,19 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
             all.insert(format!("header {lit}"));
         }
     }
+    // The door reads an annex's key in the annex module's const (#2260,
+    // #2263), so the header lives at its path, not in a web.rs literal:
+    // the reader follows the module the way it follows the bridge menu
+    // items.
+    all.insert(format!(
+        "header {}",
+        code.str_const(settings::ANNEX, "ANNEX_KEY_HEADER")?
+    ));
+    // The door's name header (#2261) is the annex module's const too.
+    all.insert(format!(
+        "header {}",
+        code.str_const(settings::ANNEX, "ANNEX_HEADER")?
+    ));
     Ok(())
 }
 
@@ -984,7 +1086,9 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
         .ok_or_else(|| format!("{PROXY}: split takes no v1/ path"))?;
     let prefix = format!("/<pool>/{v1}");
     all.insert(format!("gateway-route ANY {prefix}<path>"));
-    for r in routes::routes(code, PROXY, "handle", &prefix)? {
+    // The route table's arm handler answers what `handle` did before the
+    // move (#2091); the reader follows the answers to where they are.
+    for r in routes::routes(code, PROXY, "h_forward", &prefix)? {
         all.insert(format!("gateway-route {r}"));
     }
     for (name, value) in code.str_consts(PROXY)? {
@@ -992,8 +1096,37 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
             all.insert(format!("gateway-header {value}"));
         }
     }
-    let handle = code.function(PROXY, "handle")?;
-    if calls(handle.block, "bearer") {
+    // The header line stands on the caller-key check itself: one match
+    // that reads the key with `site::bearer` and hangs the
+    // `config.caller` lookup off the read's own `and_then`, yields the
+    // caller only to an arm guarded by the caller's pool matching the
+    // request's, and refuses the forward with the check's own 401
+    // answer. The check sits in `route_of`, the gate's read that the
+    // table's layer and the handler ask alike (#2091): the reader
+    // follows it there. Names mentioned in a function prove nothing:
+    // the pool's server-key call shares `bearer`, a lookup not tied to
+    // the read never asks about the read key, an unguarded accepting arm
+    // accepts another pool's key, a lookup whose result goes nowhere
+    // guards nothing, and a refusal that is not the check's answer
+    // answers nothing. The guard compares against `pool`, so the name
+    // must hold one meaning: where the gate binds `pool` at all it
+    // binds it once, its initializer the pools lookup; a shadowed or
+    // foreign `pool` leaves the comparison about a value the source
+    // cannot name. Where the gate never binds the name, only the types
+    // can say what the guard compares, and this reader says so instead
+    // of seeing more than a source read can see.
+    // The line stands on the table too: the check is
+    // the call's gate only while `static_router` wires both #2091
+    // layers over the arm, the gate's `h_gate` and the bound's
+    // `limit::layer`, so a removed layer shows here and not only in
+    // the gateway's own suite (#2208).
+    let gate = code.function(PROXY, "route_of")?;
+    let table = code.function(PROXY, "static_router")?;
+    if caller_check(gate.block)
+        && pool_bound_once(gate.sig, gate.block)
+        && layer_wired(table.block, &["h_gate"])
+        && layer_wired(table.block, &["limit", "layer"])
+    {
         all.insert("gateway-header authorization".to_owned());
     }
     #[derive(Default)]
@@ -1020,12 +1153,33 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     }
     let mut v = V::default();
     v.visit_file(code.file(PROXY)?);
+    v.visit_file(code.file(PROXY_RELAY)?);
+    // The 413 answers from the limit module, the route's own layer
+    // (#2091): its refusal is the gateway's answer too.
+    v.visit_file(code.file(PROXY_LIMIT)?);
     for name in v.0 {
-        let n = status_number(&name)
-            .ok_or_else(|| format!("{PROXY}: StatusCode::{name} has no number here; add it"))?;
+        let n = status_number(&name).ok_or_else(|| {
+            format!(
+                "{PROXY}, {PROXY_RELAY} and {PROXY_LIMIT}: StatusCode::{name} has no number here; add it"
+            )
+        })?;
         if n >= 400 {
             all.insert(format!("gateway-status {n}"));
         }
+    }
+    // The two answer shapes of #2093 are pinned where they are built:
+    // the answers under a pool's `/v1` keep the shape model clients and
+    // SDKs read, and the one answer outside it, the route table's
+    // fallback, is the problem shape.
+    let refuse = code.function(PROXY, "refuse")?;
+    if literals(refuse.block)
+        .into_iter()
+        .any(|l| l == "application/json")
+    {
+        all.insert("gateway-content-type application/json".to_owned());
+    }
+    if calls_path_in(table.block, &["refuse_problem"]) {
+        all.insert("gateway-content-type application/problem+json".to_owned());
     }
     // The pass-through rule: a model server's status and body reach the
     // caller unchanged, the exceptions docs/contract.md names aside. The
@@ -1056,21 +1210,458 @@ pub fn gateway(code: &Code, root: &Path, all: &mut BTreeSet<String>) -> Result<(
     Ok(())
 }
 
-fn calls(block: &syn::Block, name: &str) -> bool {
-    struct V<'n>(&'n str, bool);
-    impl<'a> Visit<'a> for V<'_> {
-        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
-            if let Expr::Path(f) = &*c.func
-                && f.path.segments.last().is_some_and(|s| s.ident == self.0)
+/// The caller check the header line stands on: one `match` whose
+/// scrutinee is an `.and_then` on the `site::bearer` read of the key
+/// whose closure hands the read key to `.caller` on a receiver ending
+/// in `config`; at least one arm yielding the caller, and every such
+/// arm guarded against another pool's key, comparing the bound caller
+/// at `.pool` with the request pool at `.name`; and an arm returning the
+/// check's refusal, a `refuse` of `StatusCode::UNAUTHORIZED` with the
+/// pinned answer. The proxy's caller-key check has this shape: Obeya
+/// copies these files, so the shape and the answer words stay fixed.
+fn caller_check(block: &syn::Block) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_match(&mut self, m: &'a syn::ExprMatch) {
+            if !self.0
+                && tied_caller_lookup(&m.expr)
+                && m.arms.iter().any(|a| !returns_refusal(&a.body))
+                && m.arms
+                    .iter()
+                    .all(|a| returns_refusal(&a.body) || guards_bound_pool(a))
+                && m.arms.iter().any(|a| returns_refusal(&a.body))
             {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_match(self, m);
+        }
+    }
+    let mut v = V(false);
+    block.visit_with(&mut v);
+    v.0
+}
+
+/// The caller check's 401 answer in [`PROXY`], pinned: the header line
+/// stands on this refusal, the check's own answer to a key with no caller.
+const CALLER_REFUSAL: &str = "no valid key for this pool";
+
+/// Whether `e` is a path ending in `words`, like `site::bearer` or
+/// `StatusCode::UNAUTHORIZED`.
+fn path_ends_with(e: &Expr, words: &[&str]) -> bool {
+    let Expr::Path(p) = e else {
+        return false;
+    };
+    let n = words.len();
+    p.path.segments.len() >= n
+        && p.path
+            .segments
+            .iter()
+            .skip(p.path.segments.len() - n)
+            .zip(words)
+            .all(|(s, w)| s.ident == *w)
+}
+
+/// Whether the subtree of `e` holds a call to a path ending in `words`.
+fn calls_path(e: &Expr, words: &'static [&'static str]) -> bool {
+    struct V(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if path_ends_with(&c.func, self.0) {
                 self.1 = true;
             }
             syn::visit::visit_expr_call(self, c);
         }
     }
-    let mut v = V(name, false);
-    block.visit_with(&mut v);
+    let mut v = V(words, false);
+    v.visit_expr(e);
     v.1
+}
+
+/// The key read tied to the lookup: the scrutinee is a call to
+/// `.and_then` on the `site::bearer` result whose closure hands the read
+/// key to `.caller` on the config. A lookup `.and`-ed on as an eager
+/// argument, one whose key is not the read's, or one whose closure drops
+/// the key it was handed never asks about the read key: that is another
+/// check, not the pool's.
+fn tied_caller_lookup(e: &Expr) -> bool {
+    struct V(bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if !self.0
+                && c.method == "and_then"
+                && calls_path(&c.receiver, &["site", "bearer"])
+                && c.args
+                    .iter()
+                    .any(|a| matches!(a, Expr::Closure(cl) if closure_passes_the_key(cl)))
+            {
+                self.0 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(false);
+    v.visit_expr(e);
+    v.0
+}
+
+/// Whether the closure takes one parameter and its body calls `.caller`
+/// on a receiver ending in `config` passing that parameter as the key:
+/// the pool's own lookup of the read key, not a lookup of a constant or
+/// a call that only shares the name.
+fn closure_passes_the_key(cl: &syn::ExprClosure) -> bool {
+    let Some(syn::Pat::Ident(pid)) = cl.inputs.first() else {
+        return false;
+    };
+    let key = pid.ident.to_string();
+    struct V(String, bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            let on_config = match &*c.receiver {
+                Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if n == "config"),
+                other => path_ends_with(other, &["config"]),
+            };
+            if c.method == "caller"
+                && on_config
+                && c.args.iter().any(|a| {
+                    matches!(a, Expr::Path(p)
+                        if p.path.segments.len() == 1 && p.path.segments[0].ident == self.0)
+                })
+            {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = V(key, false);
+    v.visit_expr(&cl.body);
+    v.1
+}
+
+/// [`calls_path`] of everything a block holds, closures included.
+fn calls_path_in(block: &syn::Block, words: &'static [&'static str]) -> bool {
+    struct V(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for V {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if path_ends_with(&c.func, self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut v = V(words, false);
+    syn::visit::visit_block(&mut v, block);
+    v.1
+}
+
+/// Whether the block wires the named layer over the route: a
+/// `route_layer` method call whose arguments hold the path `words`, as
+/// the table builder hands `h_gate` and `limit::layer` to it (#2208).
+/// A layer named only in a handler is not on the route, and neither is
+/// one met on the call's receiver chain: what an earlier link of the
+/// chain did to another router says nothing about this layer (#2219).
+fn layer_wired(block: &syn::Block, words: &'static [&'static str]) -> bool {
+    struct OnPath(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for OnPath {
+        fn visit_expr_path(&mut self, p: &'a syn::ExprPath) {
+            let e = syn::Expr::Path(p.clone());
+            if path_ends_with(&e, self.0) {
+                self.1 = true;
+            }
+            syn::visit::visit_expr_path(self, p);
+        }
+    }
+    struct OnRoute(&'static [&'static str], bool);
+    impl<'a> Visit<'a> for OnRoute {
+        fn visit_expr_method_call(&mut self, c: &'a syn::ExprMethodCall) {
+            if c.method == "route_layer" {
+                let mut p = OnPath(self.0, false);
+                for a in &c.args {
+                    p.visit_expr(a);
+                }
+                if p.1 {
+                    self.1 = true;
+                }
+            }
+            syn::visit::visit_expr_method_call(self, c);
+        }
+    }
+    let mut v = OnRoute(words, false);
+    syn::visit::visit_block(&mut v, block);
+    v.1
+}
+
+/// Whether `body` is the arm that returns the caller check's refusal: a
+/// `return` of a `refuse` call carrying `StatusCode::UNAUTHORIZED` and
+/// the pinned answer, standing at the arm body's top level - its
+/// statement sequence or its tail. A refusal a nested `if`, loop or
+/// `match` returns answers its own branch, not the arm: the arm that
+/// yields the caller on the path that skips it is an accepting arm and
+/// keeps the guard rule. A body that carries a value-bearing `break` is
+/// not the arm's own refusal either: that break hands a caller to the
+/// arm's value on a path the return does not answer (#2221).
+fn returns_refusal(body: &Expr) -> bool {
+    struct ValueBreak(usize);
+    impl<'a> Visit<'a> for ValueBreak {
+        fn visit_expr_break(&mut self, b: &'a syn::ExprBreak) {
+            if b.expr.is_some() {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_break(self, b);
+        }
+    }
+    let mut vb = ValueBreak(0);
+    vb.visit_expr(body);
+    if vb.0 > 0 {
+        return false;
+    }
+    match body {
+        Expr::Return(r) => refusal_return(r),
+        Expr::Block(b) => b.block.stmts.iter().any(|s| match s {
+            syn::Stmt::Expr(e, _) => {
+                matches!(e, Expr::Return(r) if refusal_return(r))
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `r` is a `return` of the caller check's refusal: a `refuse`
+/// call carrying `StatusCode::UNAUTHORIZED` and the pinned answer. The
+/// answer may travel carried by `Err` and boxed for the return
+/// (#2091): peel those single-argument carriers to the refusal itself,
+/// which still must be the check's own.
+fn refusal_return(r: &syn::ExprReturn) -> bool {
+    let mut e = r.expr.as_deref();
+    while let Some(Expr::Call(c)) = e {
+        if c.args.len() == 1
+            && (path_ends_with(&c.func, &["Err"]) || path_ends_with(&c.func, &["Box", "new"]))
+        {
+            e = Some(&c.args[0]);
+            continue;
+        }
+        return path_ends_with(&c.func, &["refuse"])
+            && c.args
+                .iter()
+                .any(|a| path_ends_with(a, &["StatusCode", "UNAUTHORIZED"]))
+            && c.args.iter().any(|a| {
+                matches!(a, Expr::Lit(syn::ExprLit {
+                    lit: Lit::Str(s), ..
+                }) if s.value() == CALLER_REFUSAL)
+            });
+    }
+    false
+}
+
+/// Whether an accepting arm is guarded against another pool's key: a
+/// guard comparing the caller bound by the arm, `c` in `Some(c)`, at
+/// `.pool` with the request pool, `pool`, at `.name`. Every accepting
+/// arm must satisfy this; an arm list that only refuses has no
+/// accepting arm to guard, and the caller check asks for one separately.
+/// What `pool.name` really is stands outside this source read:
+/// [`pool_bound_once`] pins the name to the pools lookup where the
+/// gate binds it, and where it does not, only the types can tell.
+fn guards_bound_pool(a: &syn::Arm) -> bool {
+    let Some((_, guard)) = &a.guard else {
+        return false;
+    };
+    let Expr::Binary(b) = &**guard else {
+        return false;
+    };
+    if !matches!(b.op, syn::BinOp::Eq(_)) {
+        return false;
+    }
+    let Some(bound) = bound_name(&a.pat) else {
+        return false;
+    };
+    (field_on_named(&b.left, "pool", &bound) && field_on_named(&b.right, "name", "pool"))
+        || (field_on_named(&b.right, "pool", &bound) && field_on_named(&b.left, "name", "pool"))
+}
+
+/// The single meaning of the name the guards compare against. Where the
+/// gate binds `pool` at all - the signature or the body - it binds it
+/// exactly once, never assigns it again, and that binding's initializer
+/// is the pools lookup ([`pools_lookup`]). A second binding shadows the
+/// lookup's value, a reassignment replaces it, and a lookup of another
+/// map or of another key reads a value the request never named, each
+/// leaving the guard's request-pool side comparing fields the source
+/// cannot name. Where the gate never binds the name, only the types can
+/// say what the guard compares, as [`guards_bound_pool`]'s doc says
+/// (#2221).
+///
+/// The writes this reads are a plain assignment to the name (a
+/// parenthesized place included) and the `mem::replace` and `mem::swap`
+/// calls on a mutable borrow of it. The writes this does not see are the
+/// named limit, each able to leave the guard on a stale binding: passing
+/// `&mut pool` to another function, which needs dataflow to follow;
+/// `std::mem::take(&mut pool)`, and a `replace` or `swap` called bare
+/// after an import, the matcher asking for the `mem::` segment; a write
+/// through an implicit mutable receiver, `pool.clone_from(&x)`; a write
+/// through a cast like `&mut pool as &mut _`, or inside a macro. The
+/// pools lookup takes any single-name key; whether that key is the name
+/// the request gave stands outside this source read (#2228, #2236).
+fn pool_bound_once(sig: &syn::Signature, block: &syn::Block) -> bool {
+    struct Counter(usize);
+    impl<'a> Visit<'a> for Counter {
+        fn visit_pat_ident(&mut self, i: &'a syn::PatIdent) {
+            if i.ident == "pool" {
+                self.0 += 1;
+            }
+            syn::visit::visit_pat_ident(self, i);
+        }
+    }
+    let mut c = Counter(0);
+    for arg in &sig.inputs {
+        c.visit_fn_arg(arg);
+    }
+    block.visit_with(&mut c);
+    if c.0 == 0 {
+        return true;
+    }
+    if c.0 != 1 {
+        return false;
+    }
+    // A reassignment replaces what the one binding looked up, and a
+    // plain assignment is not a binding the count would see (#2221).
+    struct Assigned(usize);
+    impl<'a> Visit<'a> for Assigned {
+        fn visit_expr_assign(&mut self, a: &'a syn::ExprAssign) {
+            // Only plain assignment comes here: syn parses `pool += x`
+            // as a binary expression, so augmented forms are not seen.
+            if assigns_name(&a.left, "pool") {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_assign(self, a);
+        }
+    }
+    let mut v = Assigned(0);
+    block.visit_with(&mut v);
+    if v.0 > 0 {
+        return false;
+    }
+    // A call that writes through a mutable borrow replaces the binding
+    // too (#2228).
+    struct Calls(usize);
+    impl<'a> Visit<'a> for Calls {
+        fn visit_expr_call(&mut self, c: &'a syn::ExprCall) {
+            if call_writes_pool(c) {
+                self.0 += 1;
+            }
+            syn::visit::visit_expr_call(self, c);
+        }
+    }
+    let mut calls = Calls(0);
+    block.visit_with(&mut calls);
+    if calls.0 > 0 {
+        return false;
+    }
+    // The one binding must be a local whose initializer is the lookup.
+    #[derive(Default)]
+    struct Locals<'a>(Vec<&'a syn::Local>);
+    impl<'a> Visit<'a> for Locals<'a> {
+        fn visit_local(&mut self, l: &'a syn::Local) {
+            let mut b = Counter(0);
+            b.visit_pat(&l.pat);
+            if b.0 > 0 {
+                self.0.push(l);
+            }
+            syn::visit::visit_local(self, l);
+        }
+    }
+    let mut locals = Locals::default();
+    block.visit_with(&mut locals);
+    let [one] = locals.0.as_slice() else {
+        return false;
+    };
+    one.init.as_ref().is_some_and(|i| pools_lookup(&i.expr))
+}
+
+/// Whether `e` is the pools lookup: a `.get` of one single-name key on
+/// the gate's own map, `.pools` on a `.config` receiver, like
+/// `gw.config.pools.get(pool_name)`. Any other receiver ending in
+/// `pools` is another map, and a key that is not a single name is not
+/// the name the request gave (#2221).
+fn pools_lookup(e: &Expr) -> bool {
+    let Expr::MethodCall(m) = e else {
+        return false;
+    };
+    if m.method != "get" || m.args.len() != 1 {
+        return false;
+    }
+    let Expr::Field(f) = &*m.receiver else {
+        return false;
+    };
+    if !matches!(&f.member, syn::Member::Named(n) if n == "pools") {
+        return false;
+    }
+    if !matches!(&*f.base, Expr::Field(b)
+        if matches!(&b.member, syn::Member::Named(n) if n == "config"))
+    {
+        return false;
+    }
+    matches!(&m.args[0], Expr::Path(p) if p.path.segments.len() == 1)
+}
+
+/// The single name a pattern binds, the `c` of `Some(c)`: the guard may
+/// compare that caller, and nothing else.
+fn bound_name(pat: &syn::Pat) -> Option<String> {
+    struct V(Vec<String>);
+    impl<'a> Visit<'a> for V {
+        fn visit_pat_ident(&mut self, i: &'a syn::PatIdent) {
+            self.0.push(i.ident.to_string());
+        }
+    }
+    let mut v = V(Vec::new());
+    v.visit_pat(pat);
+    if v.0.len() == 1 {
+        v.0.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// Whether `e` is the plain single-name place `name`, the left side of
+/// an assignment to that name rather than to one of its fields. A place
+/// wrapped in parentheses is the same place (#2228).
+fn assigns_name(e: &Expr, name: &str) -> bool {
+    let mut e = e;
+    while let Expr::Paren(p) = e {
+        e = &p.expr;
+    }
+    let Expr::Path(p) = e else {
+        return false;
+    };
+    p.path.segments.len() == 1 && p.path.segments[0].ident == name
+}
+
+/// Whether the call writes to `pool` through a mutable borrow of the
+/// name: `mem::replace(&mut pool, x)` writes its first place, `mem::swap`
+/// either one. Any other callee taking `&mut pool` is the named limit of
+/// [`pool_bound_once`] (#2228).
+fn call_writes_pool(c: &syn::ExprCall) -> bool {
+    let borrow_pool = |a: &Expr| {
+        matches!(a, Expr::Reference(r)
+            if r.mutability.is_some() && assigns_name(&r.expr, "pool"))
+    };
+    if path_ends_with(&c.func, &["mem", "replace"]) {
+        return c.args.first().is_some_and(borrow_pool);
+    }
+    path_ends_with(&c.func, &["mem", "swap"]) && c.args.iter().any(borrow_pool)
+}
+
+/// Whether `e` is a field access `.field` on a plain single-name base
+/// equal to `base`, like `c.pool` with bound `c` or `pool.name`.
+fn field_on_named(e: &Expr, field: &str, base: &str) -> bool {
+    let Expr::Field(f) = e else {
+        return false;
+    };
+    if !matches!(&f.member, syn::Member::Named(n) if n == field) {
+        return false;
+    }
+    match &*f.base {
+        Expr::Path(p) => p.path.segments.len() == 1 && p.path.segments[0].ident == base,
+        _ => false,
+    }
 }
 
 fn status_number(name: &str) -> Option<u16> {

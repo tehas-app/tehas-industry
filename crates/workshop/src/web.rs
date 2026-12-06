@@ -21,19 +21,25 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::{Path as AxumPath, Request as AxumRequest, State};
+use axum::http::request::Parts;
+use axum::middleware::{self, Next};
+use axum::routing::{any, get, post};
 use bytes::Bytes;
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper::{HeaderMap, Method, Request, Response, StatusCode};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::{TokioExecutor, TokioIo};
 use queue::{Move, View};
 use redact::Secret;
 use serde_json::{Value, json};
 use tehas_ports::WorkItem;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, broadcast, mpsc};
+use tower_service::Service;
 
 use crate::achievements_panel;
 use crate::fragment;
@@ -45,28 +51,34 @@ use crate::wizard_api;
 use net::now;
 use site::markdown::{Refs, render};
 use site::param;
-use wire::status::View as Status;
+use wire::View as Status;
 use workshop_auth::presence::Act;
 use workshop_auth::{self as auth, Auth, Seat};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::{Keep, Sink};
-use workshop_sync::achievements;
-use workshop_sync::activity;
-use workshop_sync::assistant::{self, Ask, Runs};
-use workshop_sync::board::{Board, Book, Change, Known, Lines, Tab, Usage};
-use workshop_sync::milestones::{self, Press, Refused, Setup};
-use workshop_sync::ports::{Floor, Reads};
-use workshop_sync::progress;
-use workshop_sync::store::{ChatKind, Store};
-use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
+use workshop_sessions::{Input, Keep, Kind, Line, Sink};
 
+use workshop_sync::assistant::{self, Ask, Runs};
+use workshop_sync::milestones::{self, Press, Refused, Setup};
+use workshop_sync::obeya::Admit;
+use workshop_sync::{Board, BoardChange as Change, BoardLines as Lines, Book, Known, Tab, Usage};
+use workshop_sync::{Floor, Reads};
+
+use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
+use workshop_sync::{ChatKind, Store};
+
+mod ask;
 mod debug_output;
 mod fragments;
 mod obeya;
+// The 409 a held comment key answers, said by the tests through its owner
+// rather than a copy of the words.
+pub use obeya::KEY_ON_WAY;
+/// What a press of a cut another press has taken is answered with: one
+/// press is ended by one press, and nothing is posted twice.
+pub const CUT_TAKEN: &str = "That press is being finished by another one. Nothing is posted twice.";
 // The ticket pages' reads and presses through tehas's ports (I4 slice 17).
 pub(crate) mod ticket_port;
 use ticket_port::Pressed;
+mod view_lists;
 /// What the ticket pages ask of the board, the key a person's token is
 /// held under, and what a page says of an outcome: the tests build their
 /// fake sites and their expectations by them.
@@ -93,7 +105,10 @@ pub const TAIL_MAX: u32 = 10_000;
 /// How often an open stream checks who has control and keeps itself open.
 const STREAM_TICK: Duration = Duration::from_secs(15);
 
-type Out = BoxBody<Bytes, Infallible>;
+/// The body every arm answers with: axum's boxed body, which is what the
+/// route table answers with too, so an answer passes through it unchanged
+/// (#2090). No arm can fail to answer.
+type Out = axum::body::Body;
 
 /// Line `seq` as the chat page takes it. What millwright, the
 /// administrator or a sender wrote is Markdown, so it comes as `html` too,
@@ -114,6 +129,34 @@ pub fn shown(seq: i64, line: &Line) -> serde_json::Value {
 /// between statements.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The client the two Obeya polls ask with ([`ask::Asker`]): one builder,
+/// built once per poll loop.
+fn asker() -> ask::Asker {
+    Client::builder(TokioExecutor::new()).build(net::https())
+}
+
+/// The annexes the view-list poll asks, read from the registry once at
+/// boot (#2262): what [`App::view_list_annexes`] takes.
+pub struct ViewListAnnexes(Vec<view_lists::Annex>);
+
+impl ViewListAnnexes {
+    /// The annexes `s` registers, each at its `[annex.<name>] url`.
+    pub fn of(s: &settings::Settings) -> ViewListAnnexes {
+        ViewListAnnexes(view_lists::annexes(s))
+    }
+
+    /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
+    /// a registry holding only its `[annex.<name>] url` gives: for the
+    /// oracle's fixture, which stands the annex in with no settings
+    /// repository.
+    pub fn one_at(origin: String) -> ViewListAnnexes {
+        ViewListAnnexes(vec![view_lists::Annex {
+            name: settings::view::annex::NAME.to_owned(),
+            origin: Some(origin),
+        }])
+    }
 }
 
 /// The allowance `industry status --json` gives `factory`, when it has one.
@@ -288,6 +331,23 @@ pub struct App {
     /// What the App keeps between requests, and the channels its streams
     /// hear on.
     board: Board,
+    /// The route tables the sites answer from (#2090), built once on the
+    /// first ask. The chat and landing sites ask theirs for health and the
+    /// files the pages load, a host site asks its own for the ticket page's
+    /// files, a factory site asks its own for its three answers, the
+    /// landing site asks its own for the page and the factory's pages, and
+    /// the chat site asks its own for the whole chat family. The door's own
+    /// table, the sign-in's routes in front of the dispatcher with the
+    /// gate's layer over both, is `door` (#2090).
+    site_router: OnceLock<Router<Arc<App>>>,
+    host_router: OnceLock<Router<Arc<App>>>,
+    factory_router: OnceLock<Router<Arc<App>>>,
+    landing_router: OnceLock<Router<Arc<App>>>,
+    chat_router: OnceLock<Router<Arc<App>>>,
+    /// The door's table: `auth_router` merged in front of the dispatcher's
+    /// fallback, with the gate's layer over the whole (#2090), built once
+    /// on the first connection.
+    door: OnceLock<Router<Arc<App>>>,
     /// The sign-in, once `serve` sets it. Without it the pages answer as
     /// before, which only a test's server does: `serve` refuses to start
     /// without the App's client secret.
@@ -298,8 +358,11 @@ pub struct App {
     /// What the wizard's calls keep between requests.
     wizard_kept: wizard_api::Kept,
     /// Obeya's access, once `serve` sets it. Without it Obeya's origin gets
-    /// no frame page and every `/obeya/` route is 401.
+    /// no frame page and every `/annex/obeya/` route is 401.
     obeya: OnceLock<workshop_sync::obeya::ObeyaAccess>,
+    /// The door's key table, once `serve` sets it (#2261). Without it
+    /// every annex route is refused like a wrong key.
+    annex_keys: OnceLock<workshop_sync::obeya::AnnexKeys>,
     /// Who may write to each repository, as GitHub said and when, by
     /// (repository, login in lower case): whose comment answers the
     /// millwright's ask.
@@ -319,6 +382,9 @@ pub struct App {
     /// Each factory's last failed ask of Obeya, by its kind, so a poll that
     /// keeps failing the same way is logged once.
     fragment_faults: Mutex<BTreeMap<String, String>>,
+    /// Each part's last good view list, which the list poll keeps until
+    /// the shell (#2098) draws views from it.
+    view_lists: view_lists::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -553,7 +619,7 @@ fn frame_policy(dashboard: &str, wizard: &str) -> String {
 /// `r` with the workshop's headers: checked before each use, never sniffed.
 /// The reply's shape is site's.
 fn kit(r: Response<Full<Bytes>>) -> Response<Out> {
-    let mut r = r.map(BodyExt::boxed);
+    let mut r = r.map(axum::body::Body::new);
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     r.headers_mut().insert(
@@ -654,7 +720,7 @@ fn unless_held(if_none_match: Option<&HeaderValue>, r: Response<Out>) -> Respons
     let (mut parts, _) = r.into_parts();
     parts.status = StatusCode::NOT_MODIFIED;
     parts.headers.remove(header::CONTENT_TYPE);
-    Response::from_parts(parts, Full::new(Bytes::new()).boxed())
+    Response::from_parts(parts, axum::body::Body::empty())
 }
 
 /// `s` as a JavaScript string, with nothing that could end the script.
@@ -666,9 +732,13 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
-/// `POST /wizard/take` and `POST /obeya/take`: `seat`'s program trades a
+/// `POST /wizard/take` and `POST /annex/obeya/take`: `seat`'s program trades a
 /// frame's code and its verifier for a frame session.
-async fn take(auth: &Auth, seat: Seat, req: Request<Incoming>) -> Response<Out> {
+async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let body = match read_body(req).await {
         Ok(b) => b,
         Err(r) => return *r,
@@ -826,9 +896,9 @@ fn event(name: &str, id: Option<&str>, data: &dyn std::fmt::Display) -> Bytes {
     Bytes::from(format!("{id}event: {name}\ndata: {data}\n\n"))
 }
 
-/// The App as the passes reach it ([`workshop_sync::watch::Hub`]): each call is the
+/// The App as the passes reach it ([`workshop_sync::Hub`]): each call is the
 /// App's own.
-impl workshop_sync::watch::Hub for App {
+impl workshop_sync::Hub for App {
     fn board(&self) -> &Board {
         App::board(self)
     }
@@ -847,7 +917,7 @@ impl workshop_sync::watch::Hub for App {
     fn set_status(&self, status: Status) {
         App::set_status(self, status);
     }
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         App::set_usage(self, answer, at)
     }
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>> {
@@ -865,6 +935,783 @@ impl workshop_sync::watch::Hub for App {
     fn tickets_changed(&self, f: &str, issues: &[u64]) {
         App::tickets_changed(self, f, issues);
     }
+}
+
+/// The factory a factory site's door named, put on the request for the
+/// route table. Never read from the wire (#2090).
+#[derive(Clone)]
+struct FactorySite(String);
+
+/// The peer address of the connection a request came in on, put on the
+/// request by the accept loop, before the gate's layer and every table.
+/// The gate's millwright exemption and the queue arm's millwright rule
+/// read it. The door's own, set at the accept, never read from the wire
+/// (#2090, as `FactorySite`).
+#[derive(Clone, Copy)]
+struct Peer(SocketAddr);
+
+/// Whether `n` is a ticket number: digits, and at least one.
+fn digits(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether the chat and landing tables answer `path`: health or a file the
+/// pages load. The door asks only for these, and the old arms below stay
+/// for the rest. It lives outside `handle` because the reader of the public
+/// list reads `handle`'s comparisons as routes: only the arms may name one
+/// (#2090).
+fn asked_of_table(path: &str) -> bool {
+    path == "/health" || pages::asset(path).is_some()
+}
+
+/// Whether the factory table answers `path`: the bridge file, or one of
+/// the two ticket links with a plain digits number, as the raw path
+/// came. A spelling the old dispatcher did not answer as one of these,
+/// percent-encoded or doubled, never reaches the table: it keeps the
+/// old answer, and the table never decodes one (#2090, read 1 of #2146).
+/// It lives outside `handle` for the same reader as `asked_of_table`.
+fn factory_asked_of_table(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/host/") else {
+        return false;
+    };
+    if rest == "bridge.json" {
+        return true;
+    }
+    match rest
+        .strip_prefix("obeya/ticket/")
+        .or_else(|| rest.strip_prefix("ticket/"))
+    {
+        Some(n) => digits(n),
+        None => false,
+    }
+}
+
+/// The landing table's shapes, each written once (#2163): the consult
+/// admits exactly these, the table registers exactly these, and each arm
+/// matches the raw path against the shape it answers. `{name}` stands for
+/// one non-empty segment as the door sent it.
+const P_LANDING: &str = "/";
+const P_USAGE_JSON: &str = "/usage.json";
+const P_LIVE: &str = "/live";
+const P_FACTORY_PAGE: &str = "/factory/{name}";
+const P_MILESTONES: &str = "/factory/{name}/milestones";
+const P_MILESTONES_JSON: &str = "/factory/{name}/milestones.json";
+const P_RELEASES: &str = "/factory/{name}/releases";
+const P_RELEASES_JSON: &str = "/factory/{name}/releases.json";
+const P_SIGNIN: &str = "/signin";
+const P_ROOM: &str = "/room";
+const P_CHAT: &str = "/chat";
+const P_CHAT_TAIL: &str = "/chat/{name}";
+/// A factory's ticket page inside the shell (#2098, spec 5's table): the
+/// factory's name, then the issue's number.
+const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
+
+/// The `{name}` that `path` binds where it has the shape `pattern`, and
+/// `None` where it has another: the raw segments as `site::segments`
+/// splits them, equal except that `{x}` stands for one non-empty
+/// segment. A shape with no `{x}` binds nothing and answers `Some("")`.
+/// The consult asks this for every shape and the arms for their own, so
+/// the consts above are the one owner of the landing shapes (#2163).
+/// Nothing decodes: the answers go on the raw segments, as `handle` had
+/// them (#2090, read 1 of #2146).
+fn landing_shape<'a>(path: &'a str, pattern: &str) -> Option<&'a str> {
+    landing_binds(path, pattern).map(|b| b.last().copied().unwrap_or(""))
+}
+
+/// Every `{x}` that `path` binds where it has the shape `pattern`, in
+/// order, as [`landing_shape`] reads them: the raw segments, each one
+/// non-empty, nothing decoded. A shape with two names, the shell's
+/// ticket page (`P_SHELL_TICKET`), reads both here.
+fn landing_binds<'a>(path: &'a str, pattern: &str) -> Option<Vec<&'a str>> {
+    let got = site::segments(path);
+    let want = site::segments(pattern);
+    if got.len() != want.len() {
+        return None;
+    }
+    let mut binds = Vec::new();
+    for (seg, want) in got.iter().zip(&want) {
+        match want.strip_prefix('{').and_then(|w| w.strip_suffix('}')) {
+            Some(_) if !seg.is_empty() => binds.push(*seg),
+            None if want == seg => {}
+            _ => return None,
+        }
+    }
+    Some(binds)
+}
+
+/// The shell's address of ticket `n` of factory `f` on the landing site
+/// (#2098, spec 5's table), written from its shape, `P_SHELL_TICKET`,
+/// the one owner of the spelling. An empty `n` is the address without
+/// its number, which the queue's links end with.
+pub(crate) fn shell_ticket_path(f: &str, n: &str) -> String {
+    P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
+}
+
+/// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
+/// order it is drawn: Industry, Sign in while no one is signed in, Chat,
+/// each factory once someone is signed in, the kept list's menu views in their order and title, and
+/// the room's entry where spec 7.2's list names it, plain and not
+/// available until #2103. `path` is the page's own path on its site, and
+/// an entry is marked current where its path is that one (Chat for every
+/// tab under it). `prefix` is empty on the landing site and the landing's
+/// origin on the chat's and a factory's host, where the menu's pages live
+/// on the landing site; every entry carries it.
+///
+/// A kept view is drawn only where a person is signed in and the page is
+/// not the sign-in's: every audience a list names (`for`) is a signed-in
+/// one, and the source checks again (spec 7.2 rule 5). It is a link only
+/// when it is a surface of the landing site: a same-site path
+/// ([`same_site_path`]). A plugin's view, or a path that would lead off
+/// the site, is left out.
+fn shell_entries<'a>(
+    path: &str,
+    login: Option<&str>,
+    prefix: &str,
+    factories: impl IntoIterator<Item = &'a str>,
+    kept: &[wire::view_list::View],
+) -> Vec<pages::MenuEntry> {
+    let mut entries: Vec<pages::MenuEntry> = Vec::new();
+    let mut push = |label: &str, at: &str| {
+        let href = format!("{prefix}{at}");
+        if entries.iter().any(|e| e.label == label && e.href == href) {
+            return;
+        }
+        let current = path == at || (at == P_CHAT && path.starts_with("/chat/"));
+        entries.push(pages::MenuEntry {
+            label: label.to_owned(),
+            href,
+            current,
+        });
+    };
+    push("Industry", P_LANDING);
+    if login.is_none() {
+        push("Sign in", P_SIGNIN);
+    }
+    push("Chat", P_CHAT);
+    let factories: Vec<&str> = factories.into_iter().collect();
+    // The factories are signed-in content: a signed-out page, the gate's
+    // sign-in among them, names none of them.
+    if login.is_some() {
+        for f in &factories {
+            push(f, &format!("/factory/{f}"));
+        }
+    }
+    if login.is_some() && path != P_SIGNIN {
+        let mut views: Vec<&wire::view_list::View> = kept
+            .iter()
+            .filter(|v| v.place.kind == wire::view_list::PlaceKind::Menu)
+            .filter(|v| v.source.kind == wire::view_list::SourceKind::Surface)
+            .collect();
+        views.sort_by_key(|v| (v.place.order, v.title.clone()));
+        for v in views {
+            let at = match (v.source.path.contains("{factory}"), factories.first()) {
+                (false, _) => v.source.path.clone(),
+                (true, Some(f)) => v.source.path.replace("{factory}", f),
+                (true, None) => continue,
+            };
+            if same_site_path(&at) {
+                push(&v.title, &at);
+            }
+        }
+    }
+    push("Room", P_ROOM);
+    entries
+}
+
+/// Whether `p` is an absolute path of the site it is drawn on and nothing
+/// more: it starts with one `/`, so it names no scheme and no other host
+/// (`//host`), and holds no backslash, which a browser reads as a slash,
+/// and no control character, which a browser strips from a link (so
+/// `/\t/host` would become `//host`).
+fn same_site_path(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.starts_with("//")
+        && !p.contains('\\')
+        && !p.chars().any(char::is_control)
+}
+
+/// Whether the landing table answers `method` and `path`: the page, the
+/// usage file, the stream, and the factory's page and its four tails. It
+/// is asked only in these shapes and with the method each one takes, as
+/// the raw path came: a doubled or trailing slash, an empty name, or a
+/// method the old match did not answer with, keeps the old path, and the
+/// table never decodes one (#2090, as `factory_asked_of_table`). It lives
+/// outside `handle` for the same reader as `asked_of_table`.
+fn landing_asked_of_table(method: &Method, path: &str) -> bool {
+    *method == Method::GET
+        && [
+            P_LANDING,
+            P_USAGE_JSON,
+            P_LIVE,
+            P_FACTORY_PAGE,
+            P_MILESTONES,
+            P_MILESTONES_JSON,
+            P_RELEASES,
+            P_RELEASES_JSON,
+            P_SIGNIN,
+            P_ROOM,
+            P_CHAT,
+            P_CHAT_TAIL,
+            P_SHELL_TICKET,
+        ]
+        .iter()
+        .any(|shape| landing_shape(path, shape).is_some())
+}
+
+/// Whether the chat table answers `method` and `path`: every shape of the
+/// chat family, as the raw path came. Where the old match took a method,
+/// the consult takes it too; where it took any, every method is admitted,
+/// because both roads ask `chat_data` and it holds the answers either way
+/// (#2090, as the two readers above). An empty segment keeps the old
+/// answer, and percent and dot spellings are refused before the ask. It
+/// decides only which road asks `App::chat_data`: the table's one arm
+/// handler, or the old path directly.
+fn chat_asked_of_table(method: &Method, path: &str) -> bool {
+    let parts = site::segments(path);
+    let get = *method == Method::GET;
+    match parts.as_slice() {
+        [""] => get,
+        ["api", "factories"] => get,
+        [f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
+        ["api", f, "ticket", n] => get && !f.is_empty() && !n.is_empty(),
+        ["api", f, "ticket", n, rest] => !f.is_empty() && !n.is_empty() && !rest.is_empty(),
+        ["api", f, "messages"] => *method == Method::POST && !f.is_empty(),
+        ["api", f, "messages", id] => get && !f.is_empty() && !id.is_empty(),
+        ["api", f, rest] => !f.is_empty() && !rest.is_empty(),
+        _ => false,
+    }
+}
+
+/// The chat and landing sites' table: health and the files the pages load
+/// (#2090, steps 1-2). Everything else stays on the dispatcher until its
+/// own step. The door asks it only for these paths and only with `GET`,
+/// as the health route says; its arms check the method again, as every
+/// arm does.
+fn site_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/health", get(h_health))
+        .fallback(h_asset)
+}
+
+/// A host site's table: the ticket page's files, which need no session
+/// (#2090). The door asks it only for a file `pages::ticket_asset` knows,
+/// and the fallback reads it there again.
+fn host_router() -> Router<Arc<App>> {
+    Router::new().fallback(h_ticket_asset)
+}
+
+/// A factory site's table: its three answers, none of which reads or sets
+/// a session (#816, #2090). Which factory the site is rides the request's
+/// extensions, set at the door.
+fn factory_router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/host/bridge.json", any(h_bridge))
+        .route("/host/obeya/ticket/{n}", any(h_obeya_link))
+        .route("/host/ticket/{n}", any(h_host_link))
+        .fallback(|| async { not_found() })
+}
+
+/// The landing site's table: the page, the usage file, the stream, and
+/// the factory's page with its four static tails (#2090, step 3). The
+/// patterns are the consts above, the one owner of the shapes (#2163).
+/// No shape overlaps another, which is why this site can use exact
+/// patterns where the chat cannot. The door asks it only in the shapes
+/// and with the method `landing_asked_of_table` admits, and the fallback
+/// answers nothing the old path would not have.
+fn landing_router() -> Router<Arc<App>> {
+    Router::new()
+        .route(P_LANDING, get(h_landing))
+        .route(P_SIGNIN, get(h_shell_signin))
+        .route(P_ROOM, get(h_room))
+        .route(P_CHAT, get(h_chat_redirect))
+        .route(P_CHAT_TAIL, get(h_chat_redirect))
+        .route(P_USAGE_JSON, get(h_usage_json))
+        .route(P_LIVE, get(h_landing_live))
+        .route(P_FACTORY_PAGE, get(h_factory_page))
+        .route(P_MILESTONES, get(h_milestones_page))
+        .route(P_MILESTONES_JSON, get(h_milestones_json))
+        .route(P_RELEASES, get(h_releases_page))
+        .route(P_RELEASES_JSON, get(h_releases_json))
+        .route(P_SHELL_TICKET, get(h_shell_ticket))
+        .fallback(|| async { not_found() })
+}
+
+/// The chat's table: one fallback, no patterns. The chat family cannot be
+/// written as matchit patterns, because the old match answers first and
+/// matchit cannot keep that order: three segments `/{f}/ticket/{n}`
+/// overlap `/api/{f}/{rest}` when a factory is named `api`, and `POST
+/// /api/{f}/messages` is one `/api/{f}/{rest}` too. So the table
+/// resolves nothing and its one arm handler asks `App::chat_data`, the
+/// method that owns the family, its order and its answers, as
+/// `host_router` is fallback-only for its files (#2090).
+fn chat_router() -> Router<Arc<App>> {
+    Router::new().fallback(h_chat_data)
+}
+
+/// The sign-in's table, the gate's other half (#2090): each of the six
+/// routes once, with the method it ever answered, and every other
+/// `/auth` spelling and method to the tail: a registered path asked with
+/// another method reaches `h_auth_other` and the tail, not a 405, as the
+/// old `gate`'s match and its fall-through answered them (read 1 of
+/// #2146, the signed-out pins). Only `/auth/frame` is public, as the old
+/// gate's source said.
+fn auth_router() -> Router<Arc<App>> {
+    Router::new()
+        .route(
+            "/auth/take",
+            get(h_take).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route("/auth/signout", post(h_signout).fallback(h_auth_other))
+        .route(
+            "/auth/frame",
+            get(h_frame).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/pass",
+            get(h_pass).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/signin",
+            get(h_signin).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route(
+            "/auth/callback",
+            get(h_callback).head(h_auth_other).fallback(h_auth_other),
+        )
+        .route("/auth", any(h_auth_other))
+        .route("/auth/{*rest}", any(h_auth_other))
+}
+
+/// The door's layer: the gate's own table (`gate_check`), asked before
+/// the sign-in's arms and the dispatcher. It answers headers alone; the
+/// sign-in's arms, the ones that wait on GitHub, live in `auth_router`
+/// and the dispatcher below it (#2090).
+async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -> Response<Out> {
+    match app.gate_check(&req) {
+        Some(r) => r,
+        None => next.run(req).await,
+    }
+}
+
+/// The door's fallback: the dispatcher, asked only after the gate's
+/// layer, the sign-in's arms and their fallbacks have had their turn.
+async fn h_dispatch(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    app.dispatch(req).await
+}
+
+/// What the sign-in's arms and the tail read of a request, once each
+/// handler asks: the site the `Host` names, the raw path and query as
+/// they came, and the sign-in. `gate_ctx` answers None where there is
+/// nothing to gate, which the dispatcher alone answers.
+struct GateCtx {
+    auth: Arc<Auth>,
+    site: Site,
+    path: String,
+    query: String,
+}
+
+/// `/auth/take`: GitHub's code traded for the site's session, on the
+/// chat site and on a host site, each with its own cookie, as the old
+/// gate's two arms answered it. Another site falls to the tail.
+async fn h_take(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if !matches!(ctx.site, Site::Chat | Site::Host(_)) {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let here = match app.tail_here(&ctx.auth, &ctx.site) {
+        Some(h) => h,
+        None => return app.gate_after_arms(&ctx, req).await,
+    };
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|c| c.to_str().ok());
+    let code = param(&ctx.query, "code").unwrap_or("");
+    if matches!(ctx.site, Site::Host(_)) {
+        return match ctx.auth.take(&here, code, cookie, now()) {
+            Ok((id, back)) => redirect(
+                &format!("{here}{back}"),
+                &[
+                    auth::host_site_cookie(&here, &id),
+                    auth::clear_host_site_nonce(&here),
+                ],
+            ),
+            Err(e) => error(StatusCode::BAD_REQUEST, &e),
+        };
+    }
+    match ctx.auth.take(&here, code, cookie, now()) {
+        Ok((id, back)) => redirect(
+            &format!("{here}{back}"),
+            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+        ),
+        Err(e) => error(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+/// `/auth/signout`: the site's session ends and its cookie is cleared,
+/// from the site itself alone; a host site ends at the factory's own
+/// front page, as the old gate's two arms answered it. A factory site
+/// falls to the tail, which has none of this.
+async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if matches!(ctx.site, Site::Factory(_)) {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let here = match app.tail_here(&ctx.auth, &ctx.site) {
+        Some(h) => h,
+        None => return app.gate_after_arms(&ctx, req).await,
+    };
+    let from = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok());
+    if !auth::same_origin(from, &here) {
+        return error(StatusCode::FORBIDDEN, "sign out from the site itself");
+    }
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|c| c.to_str().ok());
+    if let Site::Host(f) = &ctx.site {
+        ctx.auth.sign_out_at(&here, cookie);
+        // The factory's own front page, which is not ours: the host
+        // site has no front page.
+        let to = ctx.auth.factory_site(f).unwrap_or_else(|| here.clone());
+        return redirect(&format!("{to}/"), &[auth::clear_host_site_cookie(&here)]);
+    }
+    ctx.auth.sign_out(cookie);
+    redirect(&format!("{here}/"), &[auth::clear_cookie(&here)])
+}
+
+/// `/auth/frame`: the landing site's one-use code for the wizard's frame
+/// or Obeya's page, on the landing site alone; the tail answers another
+/// site, as the old gate did.
+async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if ctx.site != Site::Industry {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|c| c.to_str().ok());
+    app.frame(&ctx.auth, &ctx.query, cookie)
+}
+
+/// `/auth/pass`: the frame's code traded on the landing site alone, as
+/// the old gate's arm answered it.
+async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if ctx.site != Site::Industry {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|c| c.to_str().ok());
+    let state = param(&ctx.query, "state").unwrap_or("");
+    match ctx.auth.pass(state, cookie, now()) {
+        Ok(Some(to)) => redirect(&to, &[]),
+        Ok(None) => {
+            let back = format!("/auth/pass?state={}", auth::form(state));
+            page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ))
+        }
+        Err(e) => error(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+/// `/auth/signin`: the GitHub sign-in starts, on the landing site and the
+/// chat site, each signing in through its own site; a host site signs in
+/// by the hand-off alone, so the tail answers it, as the old gate did.
+/// This arm waits on GitHub.
+async fn h_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if !matches!(ctx.site, Site::Industry | Site::Chat) {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let here = match app.tail_here(&ctx.auth, &ctx.site) {
+        Some(h) => h,
+        None => return app.gate_after_arms(&ctx, req).await,
+    };
+    let back_path = param(&ctx.query, "back").and_then(auth::unform);
+    let back = auth::back_of(back_path.as_deref());
+    match app.start_sign_in(&ctx.auth, &here, &back).await {
+        Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
+        Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
+    }
+}
+
+/// `/auth/callback`: GitHub's answer, the person's session opened, on the
+/// two sites that sign in through GitHub, as the old gate's arm answered
+/// it. This arm waits on GitHub.
+async fn h_callback(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(ctx) = app.gate_ctx(&req) else {
+        return app.dispatch(req).await;
+    };
+    if !matches!(ctx.site, Site::Industry | Site::Chat) {
+        return app.gate_after_arms(&ctx, req).await;
+    }
+    let here = match app.tail_here(&ctx.auth, &ctx.site) {
+        Some(h) => h,
+        None => return app.gate_after_arms(&ctx, req).await,
+    };
+    let cookie = req
+        .headers()
+        .get(header::COOKIE)
+        .and_then(|c| c.to_str().ok());
+    let code = param(&ctx.query, "code").unwrap_or("");
+    let state = param(&ctx.query, "state").unwrap_or("");
+    match app
+        .finish_sign_in(&ctx.auth, &here, code, state, cookie)
+        .await
+    {
+        Ok((id, back)) => redirect(
+            &format!("{here}{back}"),
+            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
+        ),
+        Err(e) => {
+            eprintln!("industry-workshop: sign-in: {e}");
+            error(StatusCode::BAD_REQUEST, &e)
+        }
+    }
+}
+
+/// The tail's own handler: every `/auth` spelling a registered path is
+/// not, and every method another path's arm refuses. The gate's tail
+/// answers, as the old `gate` fell through to it; a signed-in person
+/// goes on to the dispatcher, whose answer for a raw `/auth` spelling is
+/// the not-found it always was.
+async fn h_auth_other(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    match app.gate_ctx(&req) {
+        Some(ctx) => app.gate_after_arms(&ctx, req).await,
+        None => app.dispatch(req).await,
+    }
+}
+
+async fn h_health(req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    full(StatusCode::OK, "text/plain; charset=utf-8", "ok")
+}
+
+/// A site's asset lookup: the table that turns a path into a kind and
+/// bytes.
+type AssetLookup = fn(&str) -> Option<(&'static str, &'static [u8])>;
+
+/// The two asset arms' three steps: check GET, look the path up with the
+/// site's lookup, answer with [`asset_reply`] or not-found (#2151).
+fn asset_arm(req: &AxumRequest, lookup: AssetLookup) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    let path = req.uri().path();
+    match lookup(path) {
+        Some((kind, bytes)) => asset_reply(path, kind, Bytes::from_static(bytes), req.headers()),
+        None => not_found(),
+    }
+}
+
+async fn h_asset(req: AxumRequest) -> Response<Out> {
+    asset_arm(&req, pages::asset)
+}
+
+async fn h_ticket_asset(req: AxumRequest) -> Response<Out> {
+    asset_arm(&req, pages::ticket_asset)
+}
+
+async fn h_bridge(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    if req.method() != Method::GET {
+        return not_found();
+    }
+    match req.extensions().get::<FactorySite>() {
+        Some(FactorySite(f)) => app.bridge_json(f),
+        None => not_found(),
+    }
+}
+
+/// The two link arms' three steps: check GET, read the factory from the
+/// door's extension, answer with the pair's method (#2151).
+fn link_arm(
+    app: &App,
+    n: &str,
+    parts: &Parts,
+    answer: fn(&App, &str, &str) -> Response<Out>,
+) -> Response<Out> {
+    if parts.method != Method::GET {
+        return not_found();
+    }
+    match parts.extensions.get::<FactorySite>() {
+        Some(FactorySite(f)) => answer(app, f, n),
+        None => not_found(),
+    }
+}
+
+async fn h_obeya_link(
+    State(app): State<Arc<App>>,
+    AxumPath(n): AxumPath<String>,
+    parts: Parts,
+) -> Response<Out> {
+    link_arm(&app, &n, &parts, App::obeya_ticket_link)
+}
+
+async fn h_host_link(
+    State(app): State<Arc<App>>,
+    AxumPath(n): AxumPath<String>,
+    parts: Parts,
+) -> Response<Out> {
+    link_arm(&app, &n, &parts, App::host_ticket_link)
+}
+
+/// The landing page, from the table (#2090). The domain rides the `Host`
+/// header the same way `handle` read it.
+async fn h_landing(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    app.landing(domain_of(host).as_deref(), app.login(&req))
+}
+
+/// A factory's ticket page inside the shell (#2098, spec 5's table), as
+/// the factory's host site serves it at `/ticket/<n>`: the gate's layer
+/// asked for a live session first, and the page answers 404 for a name
+/// that is no factory with ticket pages and 400 for a number that is no
+/// issue's (`App::ticket_of`). The handler reads the raw path again, as
+/// the factory's page does. The shell has no frame form: that is the
+/// chat site's alone.
+async fn h_shell_ticket(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    if framed(req.uri().query().unwrap_or("")) {
+        return not_found();
+    }
+    match landing_binds(req.uri().path(), P_SHELL_TICKET).as_deref() {
+        Some([f, n]) => app.shell_ticket_page(f, n, app.login(&req)),
+        _ => not_found(),
+    }
+}
+
+/// The usage file of every factory, from the table (#2090).
+async fn h_usage_json(State(app): State<Arc<App>>) -> Response<Out> {
+    json_answer(StatusCode::OK, &app.usage_json())
+}
+
+/// The landing site's stream, from the table: it rides axum as a plain
+/// response, as every arm answers one (#2090).
+async fn h_landing_live(State(app): State<Arc<App>>) -> Response<Out> {
+    Arc::clone(&app).live_stream(None)
+}
+
+/// A factory's page. The handler reads the raw path again, not the
+/// table's decoded parameter: the consult admitted only a plain
+/// spelling, and the answers go on the raw segments, as `handle` had
+/// them (#2090, read 1 of #2146).
+async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    match landing_shape(req.uri().path(), P_FACTORY_PAGE) {
+        Some(name) => app.factory_page(name, app.login(&req)),
+        None => not_found(),
+    }
+}
+
+/// The shell's sign-in page, at an address of its own (#2098): the card,
+/// whether or not a person is signed in; the shell's menu leads to it.
+async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let shell = app.shell_bar(P_SIGNIN, app.login(&req).as_deref(), "");
+    page(pages::signin("/auth/signin", Some(&shell)))
+}
+
+/// The room's stub (#2098): the answer spec 7.2's list names plain and not
+/// available until #2103's view replaces it.
+async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let shell = app.shell_bar(P_ROOM, app.login(&req).as_deref(), "");
+    page(pages::room(Some(&shell)))
+}
+
+/// `/chat` on the landing site leads to the chat's own site (#2285's
+/// trail: the shell's menu names the chat, the site answers at its host).
+/// The chat's origin has one owner, the sign-in's sites
+/// (`Sites::site(true)`, by `settings::dashboard_origin`), so the port and
+/// scheme are the settings' and never guessed from the request. With no
+/// sign-in set up, or a landing origin that names no chat site of its
+/// own, there is nowhere to lead: not found.
+async fn h_chat_redirect(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(chat) = app.chat_site() else {
+        return not_found();
+    };
+    let at = req
+        .uri()
+        .path_and_query()
+        .map(|q| q.as_str())
+        .unwrap_or(P_CHAT);
+    redirect(&format!("{chat}{at}"), &[])
+}
+
+/// A factory's milestones page, asked only while its setup is there, as
+/// the old arm answered it (#2090).
+async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES) else {
+        return not_found();
+    };
+    match app.milestone_setup(name) {
+        Some(_) => {
+            let login = app.login(&req);
+            let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
+            page(pages::milestones(
+                name,
+                app.shell_ticket_base(name).as_deref(),
+                Some(&shell),
+            ))
+        }
+        None => not_found(),
+    }
+}
+
+/// A factory's milestone rows as JSON (#2090).
+async fn h_milestones_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(name) = landing_shape(req.uri().path(), P_MILESTONES_JSON) else {
+        return not_found();
+    };
+    app.milestones_json(name)
+}
+
+/// A factory's releases page, which stands outside the sign-in, as the
+/// gate says (#2090).
+async fn h_releases_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(name) = landing_shape(req.uri().path(), P_RELEASES) else {
+        return not_found();
+    };
+    app.releases_page(name)
+}
+
+/// A factory's releases as JSON, exempt as its page is (#2090).
+async fn h_releases_json(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(name) = landing_shape(req.uri().path(), P_RELEASES_JSON) else {
+        return not_found();
+    };
+    app.releases_json(name)
+}
+
+/// The chat's one arm handler: the whole family, from the one method that
+/// owns its shapes, order and answers (#2090). The queue arm reads the
+/// door's accept address off the request's extensions itself.
+async fn h_chat_data(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    let query = req.uri().query().unwrap_or("").to_owned();
+    app.chat_data(&method, &path, &query, req).await
 }
 
 impl App {
@@ -890,16 +1737,24 @@ impl App {
         Arc::new(App {
             store,
             board: Board::new(notify, tabs, book),
+            site_router: OnceLock::new(),
+            host_router: OnceLock::new(),
+            factory_router: OnceLock::new(),
+            landing_router: OnceLock::new(),
+            chat_router: OnceLock::new(),
+            door: OnceLock::new(),
             auth: OnceLock::new(),
             wizard: OnceLock::new(),
             wizard_kept: wizard_api::Kept::default(),
             obeya: OnceLock::new(),
+            annex_keys: OnceLock::new(),
             obeya_kept: wizard_api::Kept::default(),
             writers: Mutex::new(BTreeMap::new()),
             reporters: Mutex::new(BTreeMap::new()),
             report_site: OnceLock::new(),
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
+            view_lists: view_lists::Kept::default(),
             tickets: OnceLock::new(),
             sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -1095,11 +1950,11 @@ impl App {
     }
 
     /// Where `n` stands in `f`'s line, as the last sync saw the queue.
-    fn place_of(&self, f: &str, n: u64) -> Option<progress::Place> {
+    fn place_of(&self, f: &str, n: u64) -> Option<workshop_sync::Place> {
         let tab = self.board.tabs.get(f)?;
         let stored = self.store.order(f).ok()?;
         let s = lock(&tab.synced);
-        progress::place_of(&stored, s.view.as_ref()?, n)
+        workshop_sync::place_of(&stored, s.view.as_ref()?, n)
     }
 
     /// The progress line of ticket `n` of `f` (spec
@@ -1140,17 +1995,17 @@ impl App {
             _ => None,
         };
         let pr = ticket_chat::pull_request(issue)
-            .map(progress::Change::Read)
+            .map(workshop_sync::ProgressChange::Read)
             .or_else(|| {
                 history
                     .as_ref()?
                     .iter()
                     .rev()
-                    .find_map(|c| c.pr.as_deref().and_then(progress::pr_of_url))
+                    .find_map(|c| c.pr.as_deref().and_then(workshop_sync::pr_of_url))
             });
         let closed_by = ticket_chat::closed_by(issue);
         let milestone = ticket_chat::milestone(issue);
-        let facts = progress::Facts {
+        let facts = workshop_sync::Facts {
             now: now_is,
             shipped: ticket_chat::shipped(issue, ticket_chat::pull_request(issue)),
             closed_by: closed_by.as_deref(),
@@ -1166,7 +2021,7 @@ impl App {
             milestone: milestone.as_deref(),
             tokens: self.tokens_of(f, n).map(|(i, o)| i.saturating_add(o)),
         };
-        serde_json::to_value(progress::line(&facts)).unwrap_or(Value::Null)
+        serde_json::to_value(workshop_sync::line(&facts)).unwrap_or(Value::Null)
     }
 
     /// The managed factories whose Milestones view this serves, and the
@@ -1294,9 +2149,11 @@ impl App {
                 "the page's policy is not a header",
             );
         }
+        // The view is always framed by the dashboard, which has no sign-in
+        // and its own dock: a frame passes no shell and draws no bar.
         page_under(
             &policy,
-            pages::releases(name, self.factory_origin(name).as_deref()),
+            pages::releases(name, self.shell_ticket_base(name).as_deref(), None),
         )
     }
 
@@ -1347,9 +2204,43 @@ impl App {
     }
 
     /// From now on Obeya may sign people in through the landing site, and
-    /// call the `/obeya/` routes.
+    /// call the `/annex/obeya/` routes.
     pub fn obeya_with(&self, obeya: workshop_sync::obeya::ObeyaAccess) {
         let _ = self.obeya.set(obeya);
+    }
+
+    /// From now on the annex whose name the module holds may call its
+    /// routes with the key read for it at boot (#2261).
+    pub fn annex_keys_with(&self, keys: workshop_sync::obeya::AnnexKeys) {
+        let _ = self.annex_keys.set(keys);
+    }
+
+    /// The list poll's file goes under `dir`, the workshop's own state:
+    /// the poll's entries reach the status view through it, read on the
+    /// host read-only through the machine port as the file
+    /// `service_containers::workshop::STATE` and `wire::view_list::FILE`
+    /// name together. The container is given nothing new for it.
+    pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
+        self.view_lists.set_dir(dir);
+    }
+
+    /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
+    /// [`shell_entries`] makes of the shell's own views, the factories and
+    /// the kept list of the part the bar reads.
+    fn shell_bar(&self, path: &str, login: Option<&str>, prefix: &str) -> pages::Shell {
+        let kept = self.view_lists.get(view_lists::PART, now());
+        let views = kept
+            .as_ref()
+            .map(|r| r.list.views.as_slice())
+            .unwrap_or(&[]);
+        let factories = self.board.tabs.keys().map(String::as_str);
+        pages::Shell::bar(login, shell_entries(path, login, prefix, factories, views))
+    }
+
+    /// The annexes the list poll asks, as the registry named them at
+    /// boot (#2262): each at its own `[annex.<name>] url`.
+    pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        self.view_lists.set_annexes(annexes.0);
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -1470,10 +2361,10 @@ impl App {
                 "/auth/frame?origin={}&challenge={challenge}",
                 auth::form(origin)
             );
-            return page(pages::signin(&format!(
-                "/auth/signin?back={}",
-                auth::form(&back)
-            )));
+            return page(pages::signin(
+                &format!("/auth/signin?back={}", auth::form(&back)),
+                None,
+            ));
         };
         match auth.frame_code(seat, &person, challenge, at) {
             Ok(code) => frame_page(origin, &code),
@@ -1483,12 +2374,11 @@ impl App {
 
     /// The routes the wizard's service calls. The key comes first: without
     /// it nothing else of the request is read.
-    async fn wizard_route(
-        &self,
-        method: &Method,
-        path: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn wizard_route<B>(&self, method: &Method, path: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let unknown = || {
             error(
                 StatusCode::UNAUTHORIZED,
@@ -1578,60 +2468,91 @@ impl App {
     }
 
     /// The routes Obeya calls (tehas-obeya's spec `2026-11-18-obeya.md`,
-    /// "What Obeya asks industry"). As on the wizard's, the key comes first:
-    /// without it nothing else of the request is read.
-    async fn obeya_route(
+    /// "What Obeya asks industry"), served under its annex door
+    /// `/annex/obeya/` and nowhere else (#2263). As on the wizard's, the key
+    /// comes first: without it nothing else of the request is read.
+    async fn obeya_route<B>(
         self: Arc<Self>,
         method: &Method,
         path: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
-        let unknown = || {
-            error(
-                StatusCode::UNAUTHORIZED,
-                workshop_sync::obeya::says::KEY_REFUSED,
-            )
-        };
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let unknown = || error(StatusCode::UNAUTHORIZED, workshop_sync::obeya::KEY_REFUSED);
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return unknown();
         };
+        // The annex names itself at the door and its key opens only its
+        // own routes (epic #2155 item 4, #2261): these are the routes of
+        // the annex the module names. A name that is not its own, a name
+        // missing, a key header missing and a wrong key all answer the
+        // one refusal alike, so the door says nothing of what it holds.
+        let name = req
+            .headers()
+            .get(settings::view::annex::ANNEX_HEADER)
+            .and_then(|v| v.to_str().ok());
         let key = req
             .headers()
-            .get("x-industry-obeya")
+            .get(ask::OBEYA_KEY_HEADER)
             .and_then(|v| v.to_str().ok());
-        if !o.admits(key) {
+        let Some(keys) = self.annex_keys.get().filter(|k| k.admits(name, key)) else {
             return unknown();
-        }
-        if method == Method::POST && path == "/obeya/take" {
-            return take(auth, Seat::Obeya, req).await;
-        }
-        if method == Method::GET && path == "/obeya/serves" {
-            let factories: Vec<&str> = o.served().collect();
-            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
-        }
-        let Some(session) = req
+        };
+        let Some(name) = name.filter(|n| *n == settings::view::annex::NAME) else {
+            return unknown();
+        };
+        let session = req
             .headers()
             .get("x-industry-session")
             .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-        else {
+            .map(str::to_owned);
+        // The route asks the annex's grants next (epic #2155 item 5,
+        // #2271), before anything else of the request is read: one
+        // refusal for every annex.
+        let rest = path
+            .strip_prefix("/annex/")
+            .and_then(|p| p.strip_prefix(name))
+            .and_then(|p| p.strip_prefix('/'))
+            .unwrap_or("");
+        let asked = workshop_sync::obeya::asks(method.as_str(), rest);
+        match asked.map(|a| keys.admit(name, a, session.is_some())) {
+            Some(Admit::Refused) => {
+                return error(StatusCode::FORBIDDEN, workshop_sync::obeya::GRANT_REFUSED);
+            }
+            Some(Admit::AsItself) => {
+                let rest = rest.strip_prefix("f/").unwrap_or(rest).to_owned();
+                return self.obeya_as_annex(method, &rest, req).await;
+            }
+            Some(Admit::AsBefore) | None => {}
+        }
+        if method == Method::POST && path == "/annex/obeya/take" {
+            return take(auth, Seat::Obeya, req).await;
+        }
+        if method == Method::GET && path == "/annex/obeya/serves" {
+            let factories: Vec<&str> = o.served().collect();
+            return json_answer(StatusCode::OK, &json!({ "factories": factories }));
+        }
+        let Some(session) = session else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
         let Some(person) = auth.frame_person(Seat::Obeya, &session, now()) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
         };
-        if let Some(rest) = path.strip_prefix("/obeya/f/") {
+        if let Some(rest) = path.strip_prefix("/annex/obeya/f/") {
             let rest = rest.to_owned();
             return Arc::clone(&self)
                 .obeya_factory(method, &rest, req, person, session)
                 .await;
         }
         match (method, path) {
-            (&Method::POST, "/obeya/signout") => {
+            (&Method::POST, "/annex/obeya/signout") => {
                 auth.frame_end(Seat::Obeya, &session);
                 json_answer(StatusCode::OK, &json!({ "signed_out": true }))
             }
-            (&Method::GET, "/obeya/who") => {
+            (&Method::GET, "/annex/obeya/who") => {
                 let query = req.uri().query().unwrap_or("").to_owned();
                 let repos = lock(&self.board.known).repos.clone();
                 let env = wizard_api::Env {
@@ -1675,38 +2596,72 @@ impl App {
         let _ = self.senders.set(senders);
     }
 
-    /// The sign-in's routes, and the gate before every other route: the
-    /// response when the request is the sign-in's or has no live session.
-    async fn gate(
-        &self,
-        site: &Site,
-        method: &Method,
-        path: &str,
-        query: &str,
-        req: &Request<Incoming>,
-        peer: SocketAddr,
-    ) -> Option<Response<Out>> {
+    /// The gate as the door's layer: the response when the request has no
+    /// live session and nothing exempts it, None when it may reach the
+    /// tables. The sign-in's own arms ride `auth_router`, whose fallback
+    /// asks the tail below; the GitHub waits live there, so the layer
+    /// itself reads only headers. The unknown host's 404 and the raw
+    /// path's 400 are the dispatcher's, and both pass through here to it
+    /// as they did before the old gate ran (#2090).
+    fn gate_check(&self, req: &AxumRequest) -> Option<Response<Out>> {
         let auth = self.auth.get()?;
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let site = self.site_of(host)?;
+        let path = req.uri().path();
+        let method = req.method();
+        // Caddy's door matches the cleaned path, and this routes on the
+        // raw one: answer nothing until it is plain, so the 400 keeps its
+        // place before every exemption.
+        if !plain_path(path) {
+            return None;
+        }
+        // A factory site holds no session: none of it ever passed the
+        // gate (#816).
+        if matches!(site, Site::Factory(_)) {
+            return None;
+        }
+        let parts = site::segments(path);
+        // The wizard's and Obeya's services hold their own gate.
+        if site == Site::Industry && (path.starts_with("/wizard/") || obeya_door(path)) {
+            return None;
+        }
+        // Health and the files both sites load, and a host site's ticket
+        // page files, need no session: the tables answer them before the
+        // gate, as they did in the old dispatcher.
+        if method == Method::GET {
+            if matches!(site, Site::Chat | Site::Industry) && asked_of_table(path) {
+                return None;
+            }
+            if matches!(site, Site::Host(_)) && pages::ticket_asset(path).is_some() {
+                return None;
+            }
+        }
         // millwright on this machine moves the queue through
         // `industry-workshop queue`, with no window and no sign-in, as
-        // `mover_of` takes it; windows never come from the loopback.
-        let parts = site::segments(path);
-        if *site == Site::Chat
-            && matches!(parts.as_slice(), ["api", _, "queue"])
-            && matches!(
-                mover_of(req.headers().get("x-viewer"), peer.ip()),
-                Ok(Who::Millwright)
-            )
-        {
-            return None;
+        // `mover_of` takes it; windows never come from the loopback. The
+        // accept loop puts the door's own address on the request.
+        if site == Site::Chat && matches!(parts.as_slice(), ["api", _, "queue"]) {
+            let peer = req.extensions().get::<Peer>().copied();
+            if peer.is_some_and(|Peer(peer)| {
+                matches!(
+                    mover_of(req.headers().get("x-viewer"), peer.ip()),
+                    Ok(Who::Millwright)
+                )
+            }) {
+                return None;
+            }
         }
         // A sender is a program with a key and no GitHub sign-in. The route
         // checks that key itself (`post_message`), so it stands outside the
         // sign-in on purpose, and it reaches nothing else.
-        if *site == Site::Chat
+        if site == Site::Chat
             && match parts.as_slice() {
-                ["api", _, "messages"] => method == Method::POST,
-                ["api", _, "messages", _] => method == Method::GET,
+                ["api", _, "messages"] => *method == Method::POST,
+                ["api", _, "messages", _] => *method == Method::GET,
                 _ => false,
             }
         {
@@ -1716,7 +2671,7 @@ impl App {
         // factory's dashboard, which has no sign-in: release names, counts
         // and issue titles, and no press or login (owner's call, spec
         // 2026-11-12-release-target.md).
-        if *site == Site::Industry
+        if site == Site::Industry
             && *method == Method::GET
             && matches!(
                 parts.as_slice(),
@@ -1728,135 +2683,37 @@ impl App {
         // The ticket page in the wizard's frame is signed in by the frame's
         // session header, never by a cookie, and its routes check that
         // header themselves (`asker`). The page itself holds no data.
-        if *site == Site::Chat && is_frame_form(&parts, query) {
+        if site == Site::Chat && is_frame_form(&parts, req.uri().query().unwrap_or("")) {
             return None;
         }
-        let cookie = req
-            .headers()
-            .get(header::COOKIE)
-            .and_then(|c| c.to_str().ok());
-        // Each site holds a cookie of its own; the chat's and each host
-        // site's come from the landing site's session (auth.rs).
-        let here = match site {
-            // A factory site holds no session: what of it needs none was
-            // answered before the gate.
-            Site::Factory(_) => return Some(not_found()),
-            Site::Host(f) => match auth.host_site(f) {
-                Some(h) => h,
-                None => return Some(not_found()),
-            },
-            _ => auth.sites.site(*site == Site::Chat),
+        // The sign-in's routes: `auth_router` answers the registered arms,
+        // and every other `/auth` spelling and method reaches its fallback
+        // and the tail below. The bare `/auth/` matches no arm (matchit's
+        // `{*rest}` does not take an empty rest), so it goes through the
+        // gate, as it did before the move (read 2 of #2179).
+        if path == "/auth" || (path.starts_with("/auth/") && path.len() > "/auth/".len()) {
+            return None;
+        }
+        self.gate_tail(auth, &site, path, req.headers())
+    }
+
+    /// The gate's tail: whether the person reaching `path` on `site` has a
+    /// live session, and the sign-in's answer when they have none. `None`
+    /// continues to the dispatcher. The sign-in's arms in `auth_router`
+    /// answered theirs before the tail, as the old gate's match did.
+    fn gate_tail(
+        &self,
+        auth: &Auth,
+        site: &Site,
+        path: &str,
+        headers: &HeaderMap,
+    ) -> Option<Response<Out>> {
+        let cookie = headers.get(header::COOKIE).and_then(|c| c.to_str().ok());
+        let here = match self.tail_here(auth, site) {
+            Some(h) => h,
+            None => return Some(not_found()),
         };
         let host = matches!(site, Site::Host(_));
-        match (method, path) {
-            (&Method::GET, "/auth/take") if host => {
-                let code = param(query, "code").unwrap_or("");
-                return Some(match auth.take(&here, code, cookie, now()) {
-                    Ok((id, back)) => redirect(
-                        &format!("{here}{back}"),
-                        &[
-                            auth::host_site_cookie(&here, &id),
-                            auth::clear_host_site_nonce(&here),
-                        ],
-                    ),
-                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
-                });
-            }
-            (&Method::POST, "/auth/signout") if host => {
-                let from = req
-                    .headers()
-                    .get(header::ORIGIN)
-                    .and_then(|o| o.to_str().ok());
-                if !auth::same_origin(from, &here) {
-                    return Some(error(
-                        StatusCode::FORBIDDEN,
-                        "sign out from the site itself",
-                    ));
-                }
-                auth.sign_out_at(&here, cookie);
-                // The factory's own front page, which is not ours: the host
-                // site has no front page.
-                let to = match site {
-                    Site::Host(f) => auth.factory_site(f).unwrap_or_else(|| here.clone()),
-                    _ => here.clone(),
-                };
-                return Some(redirect(
-                    &format!("{to}/"),
-                    &[auth::clear_host_site_cookie(&here)],
-                ));
-            }
-            // A host site signs in by the hand-off alone.
-            _ if host => {}
-            (&Method::GET, "/auth/frame") if *site == Site::Industry => {
-                return Some(self.frame(auth, query, cookie));
-            }
-            (&Method::GET, "/auth/pass") if *site == Site::Industry => {
-                let state = param(query, "state").unwrap_or("");
-                return Some(match auth.pass(state, cookie, now()) {
-                    Ok(Some(to)) => redirect(&to, &[]),
-                    Ok(None) => {
-                        let back = format!("/auth/pass?state={}", auth::form(state));
-                        page(pages::signin(&format!(
-                            "/auth/signin?back={}",
-                            auth::form(&back)
-                        )))
-                    }
-                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
-                });
-            }
-            (&Method::GET, "/auth/take") if *site == Site::Chat => {
-                let code = param(query, "code").unwrap_or("");
-                return Some(match auth.take(&here, code, cookie, now()) {
-                    Ok((id, back)) => redirect(
-                        &format!("{here}{back}"),
-                        &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-                    ),
-                    Err(e) => error(StatusCode::BAD_REQUEST, &e),
-                });
-            }
-            (&Method::GET, "/auth/signin") => {
-                let path = param(query, "back").and_then(auth::unform);
-                let back = auth::back_of(path.as_deref());
-                return Some(match self.start_sign_in(&auth.auth, &here, &back).await {
-                    Ok(s) => redirect(&s.url, &[auth::nonce_cookie(&here, &s.nonce)]),
-                    Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e),
-                });
-            }
-            (&Method::GET, "/auth/callback") => {
-                let code = param(query, "code").unwrap_or("");
-                let state = param(query, "state").unwrap_or("");
-                return Some(
-                    match self
-                        .finish_sign_in(&auth.auth, &here, code, state, cookie)
-                        .await
-                    {
-                        Ok((id, back)) => redirect(
-                            &format!("{here}{back}"),
-                            &[auth::set_cookie(&here, &id), auth::clear_nonce(&here)],
-                        ),
-                        Err(e) => {
-                            eprintln!("industry-workshop: sign-in: {e}");
-                            error(StatusCode::BAD_REQUEST, &e)
-                        }
-                    },
-                );
-            }
-            (&Method::POST, "/auth/signout") => {
-                let from = req
-                    .headers()
-                    .get(header::ORIGIN)
-                    .and_then(|o| o.to_str().ok());
-                if !auth::same_origin(from, &here) {
-                    return Some(error(
-                        StatusCode::FORBIDDEN,
-                        "sign out from the site itself",
-                    ));
-                }
-                auth.sign_out(cookie);
-                return Some(redirect(&format!("{here}/"), &[auth::clear_cookie(&here)]));
-            }
-            _ => {}
-        }
         if auth.person_at(&here, cookie, now()).is_some() {
             return None;
         }
@@ -1872,7 +2729,53 @@ impl App {
             });
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
-        Some(page(pages::signin(&href)))
+        let shell = self.shell_bar(path, None, "");
+        Some(page(pages::signin(&href, Some(&shell))))
+    }
+
+    /// The site's own origin, `here`, that holds its cookie: the tail's
+    /// read and the sign-in's arms' together, one owner. `None` where the
+    /// site has none to answer with, which both answer as not found.
+    fn tail_here(&self, auth: &Auth, site: &Site) -> Option<String> {
+        // Each site holds a cookie of its own; the chat's and each host
+        // site's come from the landing site's session (auth.rs).
+        match site {
+            // A factory site holds no session: what of it needs none was
+            // answered before the gate.
+            Site::Factory(_) => None,
+            Site::Host(f) => auth.host_site(f),
+            _ => Some(auth.sites.site(*site == Site::Chat)),
+        }
+    }
+
+    /// What the sign-in's arms and the tail need of `req`, read once: the
+    /// site, the raw path and query, and the sign-in. `None` where there
+    /// is nothing to gate, which the dispatcher alone answers, as the old
+    /// gate's first line and the dispatcher's first two did.
+    fn gate_ctx(&self, req: &AxumRequest) -> Option<GateCtx> {
+        let auth = self.auth.get()?;
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let site = self.site_of(host)?;
+        Some(GateCtx {
+            auth: Arc::clone(&auth.auth),
+            site,
+            path: req.uri().path().to_owned(),
+            query: req.uri().query().unwrap_or("").to_owned(),
+        })
+    }
+
+    /// A refused sign-in arm: the tail's answer, or the dispatcher's when
+    /// the person is signed in, as the old gate's fall-through into its
+    /// tail and the dispatcher's answer were one road.
+    async fn gate_after_arms(self: Arc<Self>, ctx: &GateCtx, req: AxumRequest) -> Response<Out> {
+        match self.gate_tail(&ctx.auth, &ctx.site, &ctx.path, req.headers()) {
+            Some(r) => r,
+            None => self.dispatch(req).await,
+        }
     }
 
     /// Answers connections on `listener` for ever.
@@ -1891,7 +2794,13 @@ impl App {
                     let app = Arc::clone(&app);
                     let asked = req.headers().get(header::IF_NONE_MATCH).cloned();
                     async move {
-                        let r = app.handle(req, peer).await?;
+                        // The door's own accept address rides the request
+                        // from here, before the gate's layer and every
+                        // table, and is never read from the wire (#2090).
+                        let (mut parts, body) = req.into_parts();
+                        parts.extensions.insert(Peer(peer));
+                        let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));
+                        let r = app.ask_door(areq).await;
                         Ok::<_, Infallible>(unless_held(asked.as_ref(), r))
                     }
                 });
@@ -1926,7 +2835,7 @@ impl App {
     /// What the sync last read of `factory`'s features: every one industry
     /// needs, `answer` and `question` among them, or the first it lacks;
     /// None before the first read.
-    fn answer_of(&self, factory: &str) -> Option<workshop_sync::watch::Features> {
+    fn answer_of(&self, factory: &str) -> Option<workshop_sync::Features> {
         self.board
             .tabs
             .get(factory)
@@ -2008,7 +2917,7 @@ impl App {
 
     /// What the gate's `usage --json` printed, read at `at`. An answer that
     /// does not read changes nothing and is the caller's failed read.
-    pub fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String> {
+    pub fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String> {
         let read = Usage::read(answer)?;
         let mut k = lock(&self.board.usage);
         let before = k.book.clone();
@@ -2090,7 +2999,7 @@ impl App {
         if let Some((answer, _)) = &lock(&self.board.usage).last {
             for factory in &factories {
                 if let Some(rows) = answer.by_issue.get(factory) {
-                    tokens.insert(factory.clone(), achievements::read_tokens(rows));
+                    tokens.insert(factory.clone(), workshop_sync::read_tokens(rows));
                 }
             }
         }
@@ -2098,7 +3007,7 @@ impl App {
         if !factories.iter().any(|f| kept.known(f)) {
             return then(&achievements_panel::Panel::Unread);
         }
-        let lines: BTreeMap<String, achievements::History> = factories
+        let lines: BTreeMap<String, workshop_sync::History> = factories
             .iter()
             .filter_map(|f| {
                 kept.factories
@@ -2114,7 +3023,7 @@ impl App {
                     .map(|k| (f.clone(), k.closed_issues().to_vec()))
             })
             .collect();
-        let cards = achievements::cards(&issues, &lines, &tokens, at);
+        let cards = workshop_sync::cards(&issues, &lines, &tokens, at);
         let landing = self.landing_site();
         then(&achievements_panel::Panel::Read {
             cards: &cards,
@@ -2214,115 +3123,224 @@ impl App {
         Some(true)
     }
 
-    async fn handle(
-        self: Arc<Self>,
-        req: Request<Incoming>,
-        peer: SocketAddr,
-    ) -> Result<Response<Out>, Infallible> {
+    /// The factory site's GETs, answered from the route table (#2090).
+    /// `f` rides the request's extensions, set here and never from the
+    /// wire.
+    async fn ask_factory(self: Arc<Self>, req: AxumRequest, f: &str) -> Response<Out> {
+        let (mut parts, body) = req.into_parts();
+        parts.extensions.insert(FactorySite(f.to_owned()));
+        self.ask(
+            &self.factory_router,
+            factory_router,
+            AxumRequest::from_parts(parts, body),
+        )
+        .await
+    }
+
+    /// A host site's ticket page files, from the route table (#2090).
+    async fn ask_host(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        self.ask(&self.host_router, host_router, req).await
+    }
+
+    /// The landing site's GETs the arms moved to the table, asked only in
+    /// their shapes and with their method (#2090).
+    async fn ask_landing(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        self.ask(&self.landing_router, landing_router, req).await
+    }
+
+    /// Health and the page files of the chat and landing sites, from the
+    /// route table (#2090).
+    async fn ask_site(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        self.ask(&self.site_router, site_router, req).await
+    }
+
+    /// One ask of one table, built once on the first ask: the table's
+    /// answer is the whole reply, and no table can fail to answer
+    /// (#2090, as the wizard and the gateway do it).
+    async fn ask(
+        self: &Arc<Self>,
+        cell: &OnceLock<Router<Arc<App>>>,
+        build: fn() -> Router<Arc<App>>,
+        req: AxumRequest,
+    ) -> Response<Out> {
+        let mut svc = cell.get_or_init(build).clone().with_state(Arc::clone(self));
+        match svc.call(req).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        }
+    }
+
+    /// One ask of the door: the sign-in's table in front of the
+    /// dispatcher's fallback, the gate's layer over both, built once on
+    /// the first connection (#2090, as `ask`). The layer runs before
+    /// either table is matched, so the gate keeps answering ahead of the
+    /// sign-in's arms and the dispatcher, as the old gate did inside the
+    /// dispatcher.
+    async fn ask_door(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        let app = Arc::clone(&self);
+        let mut svc = self
+            .door
+            .get_or_init(|| {
+                Router::new()
+                    .merge(auth_router())
+                    .fallback(h_dispatch)
+                    .layer(middleware::from_fn_with_state(app, gate_layer))
+            })
+            .clone()
+            .with_state(self);
+        match svc.call(req).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        }
+    }
+
+    /// The dispatcher: what the gate's layer, the sign-in's arms and the
+    /// tables do not answer. The door (`ask_door`) asks it as its fallback
+    /// (#2090); the sign-in's table merged in front of it holds the
+    /// `/auth/` routes, and the gate's layer ran over both. The site's
+    /// and the path's two first checks keep their place here, answering
+    /// before every table and every exemption, as they answered before
+    /// the old gate.
+    async fn dispatch(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
         let host = req
             .headers()
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("");
         let Some(site) = self.site_of(host) else {
-            return Ok(not_found());
+            return not_found();
         };
         let path = req.uri().path().to_owned();
         // Caddy's door matches the cleaned path, and this routes on the raw
         // one: a path that climbs, or hides a slash, a dot or a percent, could
         // pass the door as one route and reach another here.
         if !plain_path(&path) {
-            return Ok(error(
-                StatusCode::BAD_REQUEST,
-                "the path is not a plain one",
-            ));
+            return error(StatusCode::BAD_REQUEST, "the path is not a plain one");
         }
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
         if let Site::Factory(f) = &site {
-            return Ok(self.factory_site(f, &method, &path));
+            // The route table answers the site's three answers, asked only
+            // in the shapes they have: every other method and every other
+            // spelling keeps the old path (#2090, read 1 of #2146).
+            if method == Method::GET && factory_asked_of_table(&path) {
+                return self.ask_factory(req, f).await;
+            }
+            return self.factory_site(f, &method, &path);
         }
         if let Site::Host(f) = &site {
-            return Ok(self
-                .host_site(&site, f, &method, &path, &query, req, peer)
-                .await);
+            // The ticket page's files need no session: the route table
+            // answers them; the rest goes to the old path (#2090).
+            if method == Method::GET && pages::ticket_asset(&path).is_some() {
+                return self.ask_host(req).await;
+            }
+            return self.host_site(f, &method, &path, &query, req).await;
         }
-        if method == Method::GET && path == "/health" {
-            return Ok(full(StatusCode::OK, "text/plain; charset=utf-8", "ok"));
-        }
-        // Both sites load the same theme and fonts.
-        if method == Method::GET
-            && let Some((kind, bytes)) = pages::asset(&path)
-        {
-            return Ok(asset_reply(
-                &path,
-                kind,
-                Bytes::from_static(bytes),
-                req.headers(),
-            ));
+        // Health and the files both sites load ride the route table
+        // (#2090, steps 1-2); the old GET arms that mirrored it are gone.
+        if method == Method::GET && asked_of_table(&path) {
+            return self.ask_site(req).await;
         }
         // The wizard's service has no cookie: its routes hold their own gate.
         if site == Site::Industry && path.starts_with("/wizard/") {
-            return Ok(self.wizard_route(&method, &path, req).await);
+            return self.wizard_route(&method, &path, req).await;
         }
-        // Obeya's routes hold their own gate too.
-        if site == Site::Industry && path.starts_with("/obeya/") {
-            return Ok(self.obeya_route(&method, &path, req).await);
-        }
-        if let Some(answer) = self.gate(&site, &method, &path, &query, &req, peer).await {
-            return Ok(answer);
+        // Obeya's routes hold their own gate too, at its annex door alone.
+        if site == Site::Industry && obeya_door(&path) {
+            return self.obeya_route(&method, &path, req).await;
         }
         if site == Site::Industry {
-            let domain = domain_of(host);
-            return Ok(match (&method, path.as_str()) {
-                (&Method::GET, "/") => self.landing(domain.as_deref(), self.login(&req)),
-                (&Method::GET, "/usage.json") => json_answer(StatusCode::OK, &self.usage_json()),
-                (&Method::GET, "/live") => Arc::clone(&self).live_stream(None),
-                (&Method::POST, p) => match site::segments(p).as_slice() {
-                    ["factory", name, "milestones"] => {
-                        let name = (*name).to_owned();
-                        self.press_milestone(&name, req).await
+            // The landing table's arms answer the page and the factory's
+            // pages, asked only in the shapes they have and with the
+            // method each one takes; every other spelling and method
+            // keeps the old path (#2090). The arms below answer the
+            // press and the two roads that never rode the table: a
+            // factory's usage file and its stream (#2163).
+            if landing_asked_of_table(&method, &path) {
+                return self.ask_landing(req).await;
+            }
+            let get = method == Method::GET;
+            let post = method == Method::POST;
+            return match site::segments(path.as_str()).as_slice() {
+                ["factory", name, "milestones"] if post => {
+                    let name = (*name).to_owned();
+                    self.press_milestone(&name, req).await
+                }
+                ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                // The shell's ticket page reads and presses through the
+                // same answers as the chat site's, under the same path
+                // (#2098); the frame form stays the chat's.
+                ["api", f, "ticket", n] if get && !framed(&query) => {
+                    self.ticket_json(f, n, req).await
+                }
+                ["api", f, "ticket", n, rest] if !framed(&query) => {
+                    let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), (*rest).to_owned());
+                    self.ticket_route(&f, &n, &rest, &method, req).await
+                }
+                ["factory", name, "live"] if get => {
+                    if !lock(&self.board.known).factories.contains(*name) {
+                        return not_found();
                     }
-                    _ => not_found(),
-                },
-                (&Method::GET, p) => match site::segments(p).as_slice() {
-                    ["factory", name] => self.factory_page(name),
-                    ["factory", name, "milestones"] => match self.milestone_setup(name) {
-                        Some(_) => page(pages::milestones(
-                            name,
-                            self.factory_origin(name).as_deref(),
-                        )),
-                        None => not_found(),
-                    },
-                    ["factory", name, "milestones.json"] => self.milestones_json(name),
-                    ["factory", name, "releases"] => self.releases_page(name),
-                    ["factory", name, "releases.json"] => self.releases_json(name),
-                    ["factory", name, "usage.json"] => self.factory_usage(name),
-                    ["factory", name, "live"] => {
-                        if !lock(&self.board.known).factories.contains(*name) {
-                            return Ok(not_found());
-                        }
-                        Arc::clone(&self).live_stream(Some((*name).to_owned()))
-                    }
-                    _ => not_found(),
-                },
+                    Arc::clone(&self).live_stream(Some((*name).to_owned()))
+                }
                 _ => not_found(),
-            });
+            };
         }
-        let parts = site::segments(&path);
-        Ok(match (&method, parts.as_slice()) {
-            (&Method::GET, [""]) => self.chat_page(self.login(&req)),
+        // The chat's shapes have one owner: `chat_data` below, which
+        // holds the whole family, its first-match order and its answers.
+        // The table's one arm handler asks it for what the consult
+        // admits, and the old path asks it directly for the rest, so
+        // both roads answer as the old match did (#2090).
+        if chat_asked_of_table(&method, &path) {
+            return self.ask(&self.chat_router, chat_router, req).await;
+        }
+        self.chat_data(&method, &path, &query, req).await
+    }
+
+    /// The chat site's whole family: every shape, its first-match order
+    /// and its answers, moved out of `handle` so they have one owner
+    /// (#2090). The shapes cannot be the table's patterns, because the
+    /// order is first-match and matchit cannot keep it: three segments
+    /// `/{f}/ticket/{n}` overlap `/api/{f}/{rest}` when a factory is
+    /// named `api`, and `POST /api/{f}/messages` is one `/api/{f}/{rest}`
+    /// too. So the table resolves nothing: its one fallback handler asks
+    /// this, as the old path does for what the consult refuses. The queue
+    /// arm reads the door's own accept address, `Peer`, off the request's
+    /// extensions, where the accept loop put it and never from the wire,
+    /// for the millwright rule. The arms take both request types, the
+    /// door's and the table's, as the wizard's landed arms do.
+    async fn chat_data<B>(
+        self: Arc<Self>,
+        method: &Method,
+        path: &str,
+        query: &str,
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let parts = site::segments(path);
+        match (method, parts.as_slice()) {
+            (&Method::GET, [""]) => self.chat_page(self.login(&req), "/"),
+            // The shell's address for a chat tab (#2098, spec 5's table):
+            // the bar's open() writes the path back as a person moves tabs,
+            // and a reload of it opens that tab again.
+            (&Method::GET, ["chat"]) => self.chat_page(self.login(&req), "/chat"),
+            (&Method::GET, ["chat", f]) if self.board.tabs.contains_key(*f) => {
+                self.chat_page(self.login(&req), path)
+            }
             (&Method::GET, ["api", "factories"]) => self.factories(),
-            (&Method::GET, [f, "ticket", n]) if framed(&query) => self.ticket_frame_page(f, n),
+            (&Method::GET, [f, "ticket", n]) if framed(query) => self.ticket_frame_page(f, n),
             (&Method::GET, [f, "ticket", n]) => self.ticket_page(f, n, self.login(&req)),
             (&Method::GET, ["api", f, "ticket", n]) => {
                 let (f, n) = ((*f).to_owned(), (*n).to_owned());
-                self.ticket_json(&f, &n, &req).await
+                self.ticket_json(&f, &n, req).await
             }
             (_, ["api", f, "ticket", n, rest]) => {
                 let (f, n, rest) = ((*f).to_owned(), (*n).to_owned(), *rest);
                 Arc::clone(&self)
-                    .ticket_route(&f, &n, rest, &method, req)
+                    .ticket_route(&f, &n, rest, method, req)
                     .await
             }
             (&Method::POST, ["api", f, "messages"]) => {
@@ -2332,12 +3350,12 @@ impl App {
             (&Method::GET, ["api", f, "messages", id]) => self.message_answer(f, id, &req),
             (_, ["api", f, rest]) => {
                 let Some(tab) = self.board.tabs.get(*f) else {
-                    return Ok(not_found());
+                    return not_found();
                 };
                 let f = (*f).to_owned();
-                match (&method, *rest) {
-                    (&Method::GET, "lines") => self.lines(&f, &query),
-                    (&Method::GET, "events") => Arc::clone(&self).events(&f, &query, &req),
+                match (method, *rest) {
+                    (&Method::GET, "lines") => self.lines(&f, query),
+                    (&Method::GET, "events") => Arc::clone(&self).events(&f, query, &req),
                     (&Method::GET, "queue") => match self.queue_json(&f) {
                         Ok(v) => json_answer(StatusCode::OK, &v),
                         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -2349,89 +3367,119 @@ impl App {
                     },
                     (&Method::POST, "say") => self.say(&f, tab, req).await,
                     (&Method::POST, "waits") => self.press_wait(&f, tab, req).await,
-                    (&Method::POST, "queue") => self.move_queue(&f, tab, req, peer).await,
+                    (&Method::POST, "queue") => {
+                        // The millwright rule's address rides the request
+                        // from the accept loop, never from the wire.
+                        let Some(&Peer(peer)) = req.extensions().get::<Peer>() else {
+                            return not_found();
+                        };
+                        self.move_queue(&f, tab, req, peer).await
+                    }
                     (&Method::POST, "control") => self.control(&f, tab, &req),
                     _ => not_found(),
                 }
             }
             _ => not_found(),
-        })
+        }
     }
 
     /// A factory site of the factory `f`: only `/host/` is the workshop's
     /// there, and none of it reads or sets a session (#816). The bridge's
-    /// answer and the dashboard's ticket link on to the host site.
+    /// answer and the dashboard's ticket link on to the host site. Each
+    /// answer is its own method, so the route table shares one owner with
+    /// this dispatcher (#2090).
     fn factory_site(&self, f: &str, method: &Method, path: &str) -> Response<Out> {
         let Some(rest) = path.strip_prefix("/host/") else {
             return not_found();
         };
         if *method == Method::GET && rest == "bridge.json" {
-            let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
-            let wizard = self
-                .wizard
-                .get()
-                .filter(|w| w.serves(f))
-                .map(|w| format!("{}/f/{f}", w.origin));
-            let at = now();
-            let answer = bridge_answer(
-                tickets,
-                wizard.as_deref(),
-                self.releases_url(f).as_deref(),
-                at,
-            );
-            let answer = match self.obeya.get().filter(|o| o.serves(f)) {
-                Some(o) => {
-                    let kept = lock(&self.fragments).get(f).cloned();
-                    fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
-                }
-                None => answer,
-            };
-            let mut r = json_answer(StatusCode::OK, &answer);
-            r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return r;
+            return self.bridge_json(f);
         }
-        let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-        // An Obeya note's link: tehas takes a note link only as a path under
-        // /host/ or an https:// address, and Obeya may be on http://.
-        if let (&Method::GET, ["obeya", "ticket", n]) = (method, site::segments(rest).as_slice()) {
-            return match self.obeya.get().filter(|o| o.serves(f)) {
-                Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
-                _ => not_found(),
-            };
-        }
-        // The dashboard's ticket link (tehas's contract takes a path under
-        // /host/ alone) goes on to the host site.
-        let to = self.auth.get().and_then(|a| a.host_site(f));
-        match (method, site::segments(rest).as_slice(), to) {
-            (&Method::GET, ["ticket", n], Some(to)) if digits(n) => {
-                redirect(&format!("{to}/ticket/{n}"), &[])
-            }
+        match (method, site::segments(rest).as_slice()) {
+            (&Method::GET, ["obeya", "ticket", n]) => self.obeya_ticket_link(f, n),
+            (&Method::GET, ["ticket", n]) => self.host_ticket_link(f, n),
             _ => not_found(),
         }
     }
 
-    /// `f`'s host site, `site`: the ticket page, its files and its API at
-    /// the root, and the hand-off of its session. The page's files need no
-    /// session; the rest passes the gate. No frame form.
-    #[allow(clippy::too_many_arguments)]
+    /// `f`'s bridge file, what tehas reads to draw the factory.
+    fn bridge_json(&self, f: &str) -> Response<Out> {
+        let tickets = self.tickets.get().is_some_and(|t| t.setups.contains_key(f));
+        let wizard = self
+            .wizard
+            .get()
+            .filter(|w| w.serves(f))
+            .map(|w| format!("{}/f/{f}", w.origin));
+        let at = now();
+        let answer = bridge_answer(
+            tickets,
+            wizard.as_deref(),
+            self.releases_url(f).as_deref(),
+            at,
+        );
+        let answer = match self.obeya.get().filter(|o| o.serves(f)) {
+            Some(o) => {
+                let kept = lock(&self.fragments).get(f).cloned();
+                fragment::merge(answer, kept.as_ref(), &o.origin, f, at)
+            }
+            None => answer,
+        };
+        let mut r = json_answer(StatusCode::OK, &answer);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    }
+
+    /// An Obeya note's link for ticket `n`: tehas takes a note link only as
+    /// a path under /host/ or an https:// address, and Obeya may be on
+    /// http://.
+    fn obeya_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
+        match self.obeya.get().filter(|o| o.serves(f)) {
+            Some(o) if digits(n) => redirect(&format!("{}/f/{f}/t/{n}", o.origin), &[]),
+            _ => not_found(),
+        }
+    }
+
+    /// The dashboard's ticket link for `n` (tehas's contract takes a path
+    /// under /host/ alone) goes on to the ticket's page in the shell
+    /// (#2098, spec 5: the link keeps redirecting, its target moved into
+    /// the shell). The target is built from the settings alone: the
+    /// landing origin, the factory the door named and a number of digits,
+    /// so no part of it comes from the request but those checked parts.
+    fn host_ticket_link(&self, f: &str, n: &str) -> Response<Out> {
+        match (self.shell_ticket_base(f), ticket_chat::issue_number(n)) {
+            (Some(base), Some(n)) => redirect(&format!("{base}{n}"), &[]),
+            _ => not_found(),
+        }
+    }
+
+    /// Where `f`'s tickets open in the shell, without the number: the
+    /// landing origin and `/f/<f>/t/`, once the sign-in is set up and
+    /// while `f` is a factory of `[workshop]` with ticket pages. None
+    /// otherwise, and then nothing links there.
+    fn shell_ticket_base(&self, f: &str) -> Option<String> {
+        let landing = self.landing_site()?;
+        let t = self.tickets.get()?;
+        (t.setups.contains_key(f) && self.board.tabs.contains_key(f))
+            .then(|| format!("{landing}{}", shell_ticket_path(f, "")))
+    }
+
+    /// `f`'s host site: the ticket page, its files and its API at the
+    /// root. The page's files need no session; the rest passed the gate's
+    /// layer at the door, whose tail holds the hand-off of its session
+    /// (#2090). No frame form.
     async fn host_site(
         self: Arc<Self>,
-        site: &Site,
         f: &str,
         method: &Method,
         path: &str,
         query: &str,
-        req: Request<Incoming>,
-        peer: SocketAddr,
+        req: AxumRequest,
     ) -> Response<Out> {
         if *method == Method::GET
             && let Some((kind, bytes)) = pages::ticket_asset(path)
         {
             return asset_reply(path, kind, Bytes::from_static(bytes), req.headers());
-        }
-        if let Some(answer) = self.gate(site, method, path, query, &req, peer).await {
-            return answer;
         }
         if framed(query) {
             return not_found();
@@ -2441,7 +3489,7 @@ impl App {
                 let login = self.login(&req);
                 self.host_ticket_page(f, n, login)
             }
-            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, &req).await,
+            (&Method::GET, ["api", "ticket", n]) => self.ticket_json(f, n, req).await,
             (_, ["api", "ticket", n, rest]) => {
                 let (n, rest) = ((*n).to_owned(), *rest);
                 self.ticket_route(f, &n, rest, method, req).await
@@ -2468,14 +3516,18 @@ impl App {
 
     /// A ticket's events and presses, `/api/<f>/ticket/<n>/<rest>` on the
     /// chat site and `/api/ticket/<n>/<rest>` on `f`'s host site.
-    async fn ticket_route(
+    async fn ticket_route<B>(
         self: Arc<Self>,
         f: &str,
         n: &str,
         rest: &str,
         method: &Method,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         match (method, rest) {
             (&Method::GET, "events") => self.ticket_events(f, n, &req),
             (&Method::POST, "say") => self.ticket_say(f, n, req).await,
@@ -2494,13 +3546,13 @@ impl App {
 
     /// The GitHub login of who signed in with `req`'s cookie, when the site
     /// has a sign-in.
-    fn login(&self, req: &Request<Incoming>) -> Option<String> {
+    fn login<B>(&self, req: &Request<B>) -> Option<String> {
         self.person(req).map(|p| p.login)
     }
 
     /// Who signed in with `req`'s cookie, when the site has a sign-in. A
     /// host site reads its own cookie; a factory site has none.
-    fn person(&self, req: &Request<Incoming>) -> Option<auth::Person> {
+    fn person<B>(&self, req: &Request<B>) -> Option<auth::Person> {
         let cookie = req.headers().get(header::COOKIE)?.to_str().ok();
         let auth = self.auth.get()?;
         let host = req
@@ -2516,10 +3568,11 @@ impl App {
     }
 
     /// Refuses a write to a ticket that does not come from the site it was
-    /// sent to, the chat site or a host site, itself. The session cookie
+    /// sent to, the chat site, the landing site (the shell's ticket page)
+    /// or a host site, itself. The session cookie
     /// is SameSite=Lax, so a form on a sibling site would carry it: only the
     /// Origin header tells the two apart.
-    fn check_origin(&self, req: &Request<Incoming>) -> Result<(), Box<Response<Out>>> {
+    fn check_origin<B>(&self, req: &Request<B>) -> Result<(), Box<Response<Out>>> {
         let from = req
             .headers()
             .get(header::ORIGIN)
@@ -2531,8 +3584,9 @@ impl App {
             .unwrap_or("");
         let site = self.auth.get().and_then(|a| match self.site_of(host)? {
             Site::Chat => Some(a.sites.site(true)),
+            Site::Industry => Some(a.sites.site(false)),
             Site::Host(f) => a.host_site(&f),
-            Site::Factory(_) | Site::Industry => None,
+            Site::Factory(_) => None,
         });
         if site.is_some_and(|s| auth::same_origin(from, &s)) {
             Ok(())
@@ -2545,6 +3599,15 @@ impl App {
     /// where its ticket pages are, once the sign-in is set up.
     fn landing_site(&self) -> Option<String> {
         self.auth.get().map(|a| a.sites.site(false))
+    }
+
+    /// The chat's own site, once the sign-in is set up and while the
+    /// landing origin names one apart from itself (`Sites::site(true)`
+    /// answers the landing origin when it does not).
+    fn chat_site(&self) -> Option<String> {
+        let sites = &self.auth.get()?.sites;
+        let chat = sites.site(true);
+        (chat != sites.site(false)).then_some(chat)
     }
 
     /// `f`'s own site, where its ticket pages are, once the sign-in is set
@@ -2762,7 +3825,7 @@ impl App {
         use queue::ticket::Ticket;
         setup.managed()
             && matches!(now_is, Ticket::Question | Ticket::NeedsPerson)
-            && self.answer_of(&setup.factory) == Some(workshop_sync::watch::Features::Manageable)
+            && self.answer_of(&setup.factory) == Some(workshop_sync::Features::Manageable)
     }
 
     /// What `f`'s `tehas question` says of ticket `n`, read afresh within
@@ -2885,7 +3948,39 @@ impl App {
 
     fn ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket(&setup.factory, n, login.as_deref())),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/{}/ticket/{n}", setup.factory);
+                page(pages::ticket(
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
+            Err(r) => *r,
+        }
+    }
+
+    /// The ticket page of `f` inside the shell, on the landing site
+    /// (#2098). The gate asked for a live session; a workshop with no
+    /// sign-in has no shell ticket page, as it has no host site. The page
+    /// reads and presses through `/api/<f>/ticket/<n>` on the same site.
+    fn shell_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
+        if self.auth.get().is_none() {
+            return not_found();
+        }
+        match self.ticket_of(f, n) {
+            Ok((_, setup, n)) => {
+                let path = shell_ticket_path(&setup.factory, &n.to_string());
+                page(pages::ticket_at(
+                    pages::TicketHome::Chat,
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), "")),
+                ))
+            }
             Err(r) => *r,
         }
     }
@@ -2893,22 +3988,31 @@ impl App {
     /// The ticket page of `f` on its host site.
     fn host_ticket_page(&self, f: &str, n: &str, login: Option<String>) -> Response<Out> {
         match self.ticket_of(f, n) {
-            Ok((_, setup, n)) => page(pages::ticket_at(
-                pages::TicketHome::Host,
-                &setup.factory,
-                n,
-                login.as_deref(),
-            )),
+            Ok((_, setup, n)) => {
+                let prefix = self.landing_site().unwrap_or_default();
+                let path = format!("/ticket/{n}");
+                page(pages::ticket_at(
+                    pages::TicketHome::Host,
+                    &setup.factory,
+                    n,
+                    login.as_deref(),
+                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
+                ))
+            }
             Err(r) => *r,
         }
     }
 
-    async fn ticket_json(&self, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+    async fn ticket_json<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let (t, setup, n) = match self.ticket_of(f, n) {
             Ok(x) => x,
             Err(r) => return *r,
         };
-        let a = match self.asker(f, req) {
+        let a = match self.asker(f, &req) {
             Ok(a) => a,
             Err(r) => return *r,
         };
@@ -2933,7 +4037,7 @@ impl App {
     /// Who asks about a ticket of `f`. The frame form takes the frame's
     /// session header alone, and a cookie is nothing there; the page as
     /// people open it takes its cookie alone.
-    fn asker(&self, f: &str, req: &Request<Incoming>) -> Result<Asker, Box<Response<Out>>> {
+    fn asker<B>(&self, f: &str, req: &Request<B>) -> Result<Asker, Box<Response<Out>>> {
         let unknown = || refuse(StatusCode::UNAUTHORIZED, "sign in first");
         if !framed(req.uri().query().unwrap_or("")) {
             let person = self.person(req).ok_or_else(unknown)?;
@@ -3027,13 +4131,17 @@ impl App {
     /// names a change the assistant proposed in the person's own chat, and
     /// the title and text saved are that row's, never ones the page sends.
     /// The answer is the page's view, read afresh.
-    async fn ticket_walk(
+    async fn ticket_walk<B>(
         self: Arc<Self>,
         f: &str,
         n: &str,
         what: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+        req: Request<B>,
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -3170,12 +4278,11 @@ impl App {
 
     /// A message in the person's own chat about the ticket. It stays there
     /// until they press "Add to logbook" on it.
-    async fn ticket_say(
-        self: Arc<Self>,
-        f: &str,
-        n: &str,
-        req: Request<Incoming>,
-    ) -> Response<Out> {
+    async fn ticket_say<B>(self: Arc<Self>, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -3467,7 +4574,11 @@ impl App {
     /// pressed, once the server has read the ticket afresh and found the
     /// press may be made. A ticket that is worked on, waits, or changed since
     /// the page was drawn is refused with the page's own words.
-    async fn ticket_act(&self, f: &str, n: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn ticket_act<B>(&self, f: &str, n: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.ticket_of(f, n) {
             return *r;
         }
@@ -3579,7 +4690,8 @@ impl App {
                 Ok(a) => a,
             }
         };
-        self.press_on(t, setup, n, person, &action, logs, |_| Ok(()))
+        // The page's press reads the cut itself, as the ticket page does.
+        self.press_on(t, setup, n, person, &action, logs, None, |_| Ok(()))
             .await?;
         self.view_for(t, setup, n, a).await
     }
@@ -3589,7 +4701,10 @@ impl App {
     /// so the millwright and every page see an ordinary person's press,
     /// whoever sent it. `logs` is the chat row a logbook press posts.
     /// `check` sees the issue as just read, before anything is decided from
-    /// it. The answer is the address of the comment posted.
+    /// it. `gate_cut` is the cut this press was let through on where a
+    /// route read it already: Some says that read binds this press, and the
+    /// press acts on that cut or is turned away; None lets the press read
+    /// the cut itself. The answer is the address of the comment posted.
     #[allow(clippy::too_many_arguments)]
     async fn press_on(
         &self,
@@ -3599,6 +4714,7 @@ impl App {
         person: &auth::Person,
         action: &queue::ticket::Action,
         logs: Option<i64>,
+        gate_cut: Option<Option<ticket_chat::Cut>>,
         check: impl FnOnce(&WorkItem) -> Result<(), Box<Response<Out>>>,
     ) -> Result<String, Box<Response<Out>>> {
         // A close needs what the queue read, which the state alone does not
@@ -3611,6 +4727,50 @@ impl App {
         }
         let f = setup.factory.as_str();
         let login = person.login.as_str();
+        self.press_local_refusal(f, setup, n, person, action)?;
+        let issue = match self.read_issue(t, setup, n, Age::Now).await {
+            Ok(Some(i)) => i,
+            Ok(None) => return Err(Box::new(not_found())),
+            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
+        };
+        check(&issue)?;
+        // A press of the same action GitHub took part of is finished first,
+        // and by one press only: the cut is taken once, so a waiting
+        // repeat that finds it taken is turned away rather than becoming a
+        // fresh press of the same comment.
+        let cut = match gate_cut {
+            Some(cut) => cut,
+            None => self.cut_of(f, n, login, action)?,
+        };
+        if let Some(cut) = cut {
+            self.take_cut(f, n, login, &cut)?;
+            return self
+                .finish_cut(t, setup, n, person, &cut, &issue, logs)
+                .await;
+        }
+        let step = self.state_refusal(f, n, setup, &issue, action, login)?;
+        if let queue::ticket::Action::Top = action
+            && let Err(r) = self.to_top(f, n).await
+        {
+            return Err(r);
+        }
+        self.write_press(t, setup, n, person, action, &step, None, logs)
+            .await
+    }
+
+    /// The walls a press meets that the ticket state says nothing of: the
+    /// labels-only wall of an unmanaged factory, the person's own sign-in,
+    /// and a press of the same action still waiting. The keyed comment
+    /// asks them before it claims its key, so a refusal there leaves no
+    /// claim behind.
+    fn press_local_refusal(
+        &self,
+        f: &str,
+        setup: &TicketSetup,
+        n: u64,
+        person: &auth::Person,
+        action: &queue::ticket::Action,
+    ) -> Result<(), Box<Response<Out>>> {
         if !setup.managed() && !matches!(action, queue::ticket::Action::Log { .. }) {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::LABELS_ONLY));
         }
@@ -3629,34 +4789,30 @@ impl App {
         {
             return Err(refuse(StatusCode::CONFLICT, ticket_chat::SENT));
         }
-        let issue = match self.read_issue(t, setup, n, Age::Now).await {
-            Ok(Some(i)) => i,
-            Ok(None) => return Err(Box::new(not_found())),
-            Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
-        };
-        check(&issue)?;
-        // A press of the same action GitHub took part of is finished first.
-        if let Some(cut) = self.cut_of(f, n, login, action)? {
-            return self
-                .finish_cut(t, setup, n, person, &cut, &issue, logs)
-                .await;
-        }
+        Ok(())
+    }
+
+    /// What the state of `issue` says of `action` as `login`: the waits,
+    /// the state itself, and what the rule makes of the press. A refusal
+    /// answers 409 with the why; the Ok answer is the step a press would
+    /// write. A press with a finishable cut never comes here: its end was
+    /// decided when it was first pressed, and the half-applied state it
+    /// left must not refuse its end.
+    fn state_refusal(
+        &self,
+        f: &str,
+        n: u64,
+        setup: &TicketSetup,
+        issue: &WorkItem,
+        action: &queue::ticket::Action,
+        login: &str,
+    ) -> Result<queue::ticket::Step, Box<Response<Out>>> {
         let (waits, unnamed, _) = self.waits_of(f, n);
-        let now_is = ticket_chat::item_state(&issue, setup.managed(), &waits, unnamed);
+        let now_is = ticket_chat::item_state(issue, setup.managed(), &waits, unnamed);
         if let Some(why) = ticket_chat::refused(&now_is, action, login, setup.takes_from(login)) {
             return Err(refuse(StatusCode::CONFLICT, &why));
         }
-        let step = match queue::ticket::act(&now_is, action, login) {
-            Ok(s) => s,
-            Err(why) => return Err(refuse(StatusCode::CONFLICT, &why)),
-        };
-        if let queue::ticket::Action::Top = action
-            && let Err(r) = self.to_top(f, n).await
-        {
-            return Err(r);
-        }
-        self.write_press(t, setup, n, person, action, &step, None, logs)
-            .await
+        queue::ticket::act(&now_is, action, login).map_err(|why| refuse(StatusCode::CONFLICT, &why))
     }
 
     /// An answer press on ticket `n` as `person`, decided by
@@ -3747,14 +4903,14 @@ impl App {
             Ok(AnswerOutcome::BadArgument | AnswerOutcome::StoreFailed) => {
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
-            Err(workshop_sync::ports::AnswerFault::Unknown) => {
+            Err(workshop_sync::AnswerFault::Unknown) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: no answer in time");
                 return Err(refuse(
                     StatusCode::GATEWAY_TIMEOUT,
                     ticket_chat::ANSWER_UNKNOWN,
                 ));
             }
-            Err(workshop_sync::ports::AnswerFault::Failed(e)) => {
+            Err(workshop_sync::AnswerFault::Failed(e)) => {
                 eprintln!("industry-workshop: {f}: #{n}: tehas answer: {e}");
                 return Err(refuse(StatusCode::BAD_GATEWAY, ticket_chat::NOT_KEPT));
             }
@@ -3787,8 +4943,10 @@ impl App {
             Ok(None) => return Err(Box::new(not_found())),
             Err(e) => return Err(refuse(StatusCode::BAD_GATEWAY, &e)),
         };
-        // A close GitHub took part of is finished first, as any press.
+        // A close GitHub took part of is finished first, as any press, and
+        // by the one press that takes its cut.
         if let Some(cut) = self.cut_of(f, n, &person.login, action)? {
+            self.take_cut(f, n, &person.login, &cut)?;
             let url = self
                 .finish_cut(t, setup, n, person, &cut, &issue, None)
                 .await?;
@@ -3909,6 +5067,27 @@ impl App {
             }
             Some(c) if c.action == *action => Ok(Some(c)),
             _ => Ok(None),
+        }
+    }
+
+    /// A finished cut is the end of one press: this press takes it, and one
+    /// take has one winner. A press that finds the cut already taken posts
+    /// nothing and is answered 409.
+    fn take_cut(
+        &self,
+        f: &str,
+        n: u64,
+        login: &str,
+        cut: &ticket_chat::Cut,
+    ) -> Result<(), Box<Response<Out>>> {
+        let taken = self
+            .store
+            .take_cut(f, n, login, cut.at)
+            .map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, &e))?;
+        if taken {
+            Ok(())
+        } else {
+            Err(refuse(StatusCode::CONFLICT, CUT_TAKEN))
         }
     }
 
@@ -4149,7 +5328,7 @@ impl App {
     /// that moves the progress line re-sends that part alone. The first view is the page's only read
     /// of it, so while none was sent a failed read is sent as `failed`, with
     /// the status and the error the JSON route would answer.
-    fn ticket_events(self: Arc<Self>, f: &str, n: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn ticket_events<B>(self: Arc<Self>, f: &str, n: &str, req: &Request<B>) -> Response<Out> {
         let n = match self.ticket_of(f, n) {
             Ok((_, _, n)) => n,
             Err(r) => return *r,
@@ -4267,7 +5446,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -4320,18 +5499,19 @@ impl App {
                 at,
                 achievements_panel::section,
             ),
-            login,
+            login: login.clone(),
             obeya: self.obeya.get().map(|o| pages::ObeyaLinks {
                 origin: o.origin.clone(),
                 factories: o.served().map(str::to_owned).collect(),
             }),
+            shell: Some(self.shell_bar("/", login.as_deref(), "")),
         };
         page(pages::landing(status.as_ref(), &known, &chat, &opts))
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
     /// only in the usage rows gets no page.
-    fn factory_page(&self, name: &str) -> Response<Out> {
+    fn factory_page(&self, name: &str, login: Option<String>) -> Response<Out> {
         if !lock(&self.board.known).factories.contains(name) {
             return not_found();
         }
@@ -4347,11 +5527,13 @@ impl App {
             at,
             achievements_panel::section,
         );
+        let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
         page(pages::factory(
             name,
             &self.factory_view(name, usage::section),
             &panel,
             self.milestone_setup(name).is_some(),
+            Some(&shell),
         ))
     }
 
@@ -4376,7 +5558,11 @@ impl App {
 
     /// A press on `name`'s Milestones view, written to GitHub as the person
     /// who signed in. The server decides what may be pressed, not the page.
-    async fn press_milestone(&self, name: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn press_milestone<B>(&self, name: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let Some(m) = self.milestones.get() else {
             return not_found();
         };
@@ -4506,7 +5692,7 @@ impl App {
                 }
             }
         });
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -4516,8 +5702,16 @@ impl App {
         r
     }
 
-    fn chat_page(&self, login: Option<String>) -> Response<Out> {
-        page(pages::chat(login.as_deref()))
+    fn chat_page(&self, login: Option<String>, path: &str) -> Response<Out> {
+        // The menu leads to pages of the landing site from here, so its
+        // entries carry that site's origin.
+        let prefix = self.landing_site().unwrap_or_default();
+        // The chat site's root is the chat, so the bar marks Chat there.
+        let at = if path == "/" { P_CHAT } else { path };
+        page(pages::chat(
+            login.as_deref(),
+            Some(&self.shell_bar(at, login.as_deref(), &prefix)),
+        ))
     }
 
     fn factories(&self) -> Response<Out> {
@@ -4528,9 +5722,12 @@ impl App {
                 Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
             let repo = lock(&self.board.known).repos.get(f).cloned();
-            // Where its tickets link: its own site, null without a sign-in.
+            // Its own site, null without a sign-in.
             let origin = self.factory_origin(f);
-            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin}));
+            // Where its tickets link: the shell's ticket page without the
+            // number, null without a sign-in or ticket pages (#2098).
+            let tickets = self.shell_ticket_base(f);
+            out.push(json!({"name": f, "waiting": waiting, "repo": repo, "origin": origin, "tickets": tickets}));
         }
         json_answer(StatusCode::OK, &Value::Array(out))
     }
@@ -4612,7 +5809,7 @@ impl App {
                 .last
                 .as_ref()
                 .and_then(|(answer, _)| answer.by_issue.get(f))
-                .map(achievements::read_tokens)
+                .map(workshop_sync::read_tokens)
         };
         let issues: serde_json::Map<String, Value> = working
             .into_iter()
@@ -4638,11 +5835,11 @@ impl App {
     }
 
     /// The window asking, from its `X-Viewer` header.
-    fn viewer(req: &Request<Incoming>) -> Result<String, Box<Response<Out>>> {
+    fn viewer<B>(req: &Request<B>) -> Result<String, Box<Response<Out>>> {
         viewer_of(req.headers().get("x-viewer")).map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
 
-    fn mover(req: &Request<Incoming>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
+    fn mover<B>(req: &Request<B>, peer: SocketAddr) -> Result<Who, Box<Response<Out>>> {
         mover_of(req.headers().get("x-viewer"), peer.ip())
             .map_err(|why| refuse(StatusCode::BAD_REQUEST, why))
     }
@@ -4680,11 +5877,7 @@ impl App {
     /// window's `X-Viewer` names a window, never a person. Gives the login,
     /// or none when this server has no sign-in at all: then the gate lets
     /// everything through, as it does every route, and only a test runs so.
-    fn operator(
-        &self,
-        f: &str,
-        req: &Request<Incoming>,
-    ) -> Result<Option<String>, Box<Response<Out>>> {
+    fn operator<B>(&self, f: &str, req: &Request<B>) -> Result<Option<String>, Box<Response<Out>>> {
         if self.auth.get().is_none() {
             return Ok(None);
         }
@@ -4697,7 +5890,11 @@ impl App {
         Ok(Some(person.login))
     }
 
-    async fn say(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+    async fn say<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let login = match self.operator(f, &req) {
             Ok(l) => l,
             Err(r) => return *r,
@@ -4738,7 +5935,11 @@ impl App {
     /// The key comes first, so a caller without one learns nothing of the
     /// factories. No `X-Viewer`: presence and control do not apply, and
     /// whoever holds control keeps it.
-    async fn post_message(&self, f: &str, req: Request<Incoming>) -> Response<Out> {
+    async fn post_message<B>(&self, f: &str, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let Some(sender) = self.sender_of(&req) else {
             return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
         };
@@ -4800,7 +6001,7 @@ impl App {
     /// `2026-11-01-chat-messages.md`, "The answer"). Another sender's id, or
     /// any line that is not a sender's message, is 404, as an id that is not
     /// there: a sender learns nothing of what others sent.
-    fn message_answer(&self, f: &str, id: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn message_answer<B>(&self, f: &str, id: &str, req: &Request<B>) -> Response<Out> {
         let Some(sender) = self.sender_of(req) else {
             return error(StatusCode::UNAUTHORIZED, "a sender's key is needed");
         };
@@ -4844,7 +6045,7 @@ impl App {
 
     /// The sender whose key `req` carries. Every key is compared, in
     /// constant time, so the time taken says nothing of which one is near.
-    fn sender_of(&self, req: &Request<Incoming>) -> Option<&Sender> {
+    fn sender_of<B>(&self, req: &Request<B>) -> Option<&Sender> {
         let key = site::bearer(req.headers())?;
         let mut found = None;
         for s in self.senders.get()? {
@@ -4875,7 +6076,11 @@ impl App {
     /// millwright's own `ask answer` is what settles the ask. The row returns
     /// with the next report that names the wait, so a press that was never
     /// acted on is not lost, only shown again.
-    async fn press_wait(&self, f: &str, tab: &Tab, req: Request<Incoming>) -> Response<Out> {
+    async fn press_wait<B>(&self, f: &str, tab: &Tab, req: Request<B>) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         if let Err(r) = self.operator(f, &req) {
             return *r;
         }
@@ -4905,13 +6110,17 @@ impl App {
         }
     }
 
-    async fn move_queue(
+    async fn move_queue<B>(
         &self,
         f: &str,
         tab: &Tab,
-        req: Request<Incoming>,
+        req: Request<B>,
         peer: SocketAddr,
-    ) -> Response<Out> {
+    ) -> Response<Out>
+    where
+        B: Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
         let who = match Self::mover(&req, peer) {
             Ok(w) => w,
             Err(r) => return *r,
@@ -4974,7 +6183,7 @@ impl App {
         }
     }
 
-    fn control(&self, f: &str, tab: &Tab, req: &Request<Incoming>) -> Response<Out> {
+    fn control<B>(&self, f: &str, tab: &Tab, req: &Request<B>) -> Response<Out> {
         if let Err(r) = self.operator(f, req) {
             return *r;
         }
@@ -4994,7 +6203,7 @@ impl App {
         json_answer(StatusCode::OK, &json!({"holder": name}))
     }
 
-    fn events(self: Arc<Self>, f: &str, query: &str, req: &Request<Incoming>) -> Response<Out> {
+    fn events<B>(self: Arc<Self>, f: &str, query: &str, req: &Request<B>) -> Response<Out> {
         let Some(viewer) = param(query, "viewer").filter(|v| is_viewer(v)) else {
             return error(
                 StatusCode::BAD_REQUEST,
@@ -5048,7 +6257,7 @@ impl App {
             tx,
         };
         tokio::spawn(stream.run(lines, changes));
-        let mut r = Response::new(Sse(rx).boxed());
+        let mut r = Response::new(axum::body::Body::new(Sse(rx)));
         let h = r.headers_mut();
         h.insert(
             header::CONTENT_TYPE,
@@ -5059,8 +6268,14 @@ impl App {
     }
 }
 
-/// The body, or the answer when it is too big or cannot be read.
-async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> {
+/// The body, or the answer when it is too big or cannot be read. The
+/// arms take both request types, the door's and the table's, so the body
+/// is generic as the wizard's landed arms have it (#2090).
+async fn read_body<B>(req: Request<B>) -> Result<Bytes, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     read_body_up_to(req, BODY_MAX).await
 }
 
@@ -5068,7 +6283,11 @@ async fn read_body(req: Request<Incoming>) -> Result<Bytes, Box<Response<Out>>> 
 /// bytes and a third more, and room for the text.
 const SAY_BODY_MAX: usize = crate::attach::FILES_TOTAL / 3 * 4 + BODY_MAX;
 
-async fn read_body_up_to(req: Request<Incoming>, max: usize) -> Result<Bytes, Box<Response<Out>>> {
+async fn read_body_up_to<B>(req: Request<B>, max: usize) -> Result<Bytes, Box<Response<Out>>>
+where
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let too_big = || refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too big");
     let declared = req
         .headers()
@@ -5240,6 +6459,15 @@ impl Stream {
     }
 }
 
+/// Whether `path` is under the door of the annex the module names,
+/// `/annex/<name>/` (#2263): Obeya's routes are served there and nowhere
+/// else, with no alias for 2.0's `/obeya/`.
+fn obeya_door(path: &str) -> bool {
+    path.strip_prefix("/annex/")
+        .and_then(|rest| rest.strip_prefix(settings::view::annex::NAME))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Whether `path`, as it came, has no `.` or `..` segment and no encoded
 /// `/`, `.` or `%`, in either case.
 pub fn plain_path(path: &str) -> bool {
@@ -5346,6 +6574,230 @@ mod tests {
             unless_held(Some(&old), missing).status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// A kept list's menu view, as a part's list names it.
+    fn menu_view(
+        id: &str,
+        title: &str,
+        order: u64,
+        kind: &str,
+        path: &str,
+    ) -> wire::view_list::View {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "place": {"kind": "menu", "order": order},
+            "source": {"kind": kind, "path": path},
+            "for": "signed-in",
+        }))
+        .unwrap()
+    }
+
+    /// The bar's entries as `(label, href, current)`, for one comparison.
+    fn drawn(entries: &[pages::MenuEntry]) -> Vec<(&str, &str, bool)> {
+        entries
+            .iter()
+            .map(|e| (e.label.as_str(), e.href.as_str(), e.current))
+            .collect()
+    }
+
+    /// The shell's own entries in their order, signed in on the landing
+    /// site (#2098, spec 7.2): no Sign in once someone is, the factories
+    /// in the order given, the room last, and the page's own marked.
+    #[test]
+    fn the_shell_bar_draws_its_own_views_in_order_and_marks_the_page() {
+        let got = shell_entries(
+            "/factory/acme-web",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &[],
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", true),
+                ("Room", "/room", false),
+            ]
+        );
+        // Signed out, Sign in stands after Industry, on its page it is
+        // the one marked, and no factory is named.
+        let got = shell_entries("/signin", None, "", ["acme-web"], &[]);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Sign in", "/signin", true),
+                ("Chat", "/chat", false),
+                ("Room", "/room", false),
+            ]
+        );
+    }
+
+    /// On the chat's and a host's site every entry carries the landing's
+    /// origin, Chat too, and Chat is marked on every tab's address.
+    #[test]
+    fn the_shell_bar_off_the_landing_site_leads_back_to_it() {
+        const AT: &str = "http://industry.example.org";
+        for path in ["/chat", "/chat/acme-web"] {
+            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &[]);
+            assert_eq!(
+                drawn(&got),
+                [
+                    ("Industry", "http://industry.example.org/", false),
+                    ("Chat", "http://industry.example.org/chat", true),
+                    (
+                        "acme-web",
+                        "http://industry.example.org/factory/acme-web",
+                        false
+                    ),
+                    ("Room", "http://industry.example.org/room", false),
+                ],
+                "{path}"
+            );
+        }
+        let got = shell_entries("/acme-web/ticket/1", Some("jules"), AT, ["acme-web"], &[]);
+        assert!(got.iter().all(|e| !e.current), "{got:?}");
+    }
+
+    /// The kept list's menu views join the shell's before the room, by
+    /// their order and then title, `{factory}` as the first factory; a
+    /// view of another place, or one the shell already draws, is left
+    /// out, and the page a view names is marked.
+    #[test]
+    fn the_shell_bar_merges_the_kept_list() {
+        let kept = [
+            menu_view(
+                "rel",
+                "Releases",
+                20,
+                "surface",
+                "/factory/{factory}/releases",
+            ),
+            menu_view(
+                "ms",
+                "Milestones",
+                10,
+                "surface",
+                "/factory/acme-web/milestones",
+            ),
+            menu_view("b", "Board", 10, "surface", "/factory/acme-web/board"),
+            menu_view("again", "acme-web", 5, "surface", "/factory/acme-web"),
+            serde_json::from_value(serde_json::json!({
+                "id": "tab",
+                "title": "A tab",
+                "place": {"kind": "factory-tab", "order": 1},
+                "source": {"kind": "surface", "path": "/tab"},
+                "for": "signed-in",
+            }))
+            .unwrap(),
+        ];
+        let got = shell_entries(
+            "/factory/acme-web/milestones",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &kept,
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Board", "/factory/acme-web/board", false),
+                ("Milestones", "/factory/acme-web/milestones", true),
+                ("Releases", "/factory/acme-web/releases", false),
+                ("Room", "/room", false),
+            ]
+        );
+        // With no factory, a view that names one has nothing to name.
+        let got = shell_entries("/", Some("jules"), "", [], &kept[..1]);
+        assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
+    }
+
+    /// The kept list's views are signed-in views: a signed-out page, and
+    /// the sign-in's page, draw none of them.
+    #[test]
+    fn the_shell_bar_draws_no_kept_view_signed_out_or_on_the_sign_in() {
+        let kept = [menu_view(
+            "ms",
+            "Milestones",
+            10,
+            "surface",
+            "/factory/acme-web/milestones",
+        )];
+        for (path, login) in [
+            ("/", None),
+            ("/factory/acme-web", None),
+            ("/signin", Some("jules")),
+        ] {
+            let got = shell_entries(path, login, "", ["acme-web"], &kept);
+            assert!(
+                !got.iter().any(|e| e.label == "Milestones"),
+                "{path} {got:?}"
+            );
+        }
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &kept);
+        assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
+    }
+
+    /// A kept view's path is a link only when it is a same-site absolute
+    /// path of a surface: a scheme, another host, a backslash, a relative
+    /// path or a plugin's files are left out, on every site's prefix.
+    #[test]
+    fn the_shell_bar_drops_a_kept_view_that_leads_off_the_site() {
+        let bad = [
+            "javascript:alert(1)",
+            "https://elsewhere.example/x",
+            "//elsewhere.example/x",
+            "/\\elsewhere.example/x",
+            "/x\\y",
+            "@elsewhere.example/x",
+            "x/y",
+            "",
+            "/\t/elsewhere.example/x",
+            "/\r/elsewhere.example/x",
+            "/\n/elsewhere.example/x",
+            "/x\ty",
+        ];
+        for path in bad {
+            assert!(!same_site_path(path), "{path}");
+            let kept = [menu_view("v", "Away", 1, "surface", path)];
+            for prefix in ["", "http://industry.example.org"] {
+                let got = shell_entries("/", Some("jules"), prefix, ["acme-web"], &kept);
+                assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
+            }
+        }
+        let plugin = [menu_view("p", "Plugin", 1, "plugin", "/plugin/files")];
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &plugin);
+        assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
+        assert!(same_site_path("/factory/acme-web/milestones"));
+        let kept = [menu_view("v", "Here", 1, "surface", "/here")];
+        let got = shell_entries("/", Some("jules"), "http://industry.example.org", [], &kept);
+        assert!(
+            got.iter()
+                .any(|e| e.label == "Here" && e.href == "http://industry.example.org/here"),
+            "{got:?}"
+        );
+    }
+
+    /// The landing table admits the chat's two shapes as its router has
+    /// them: `/chat` and one tab under it, nothing deeper or empty.
+    #[test]
+    fn the_landing_table_admits_the_chat_paths_its_router_serves() {
+        let get = Method::GET;
+        for path in ["/signin", "/room", "/chat", "/chat/acme-web"] {
+            assert!(landing_asked_of_table(&get, path), "{path}");
+        }
+        for path in ["/chat/", "/chat/a/b", "/chat//a", "/room/x"] {
+            assert!(!landing_asked_of_table(&get, path), "{path}");
+        }
+        assert!(!landing_asked_of_table(&Method::POST, "/chat"));
     }
 
     const AFAR: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7));

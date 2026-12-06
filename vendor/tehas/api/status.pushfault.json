@@ -34,9 +34,14 @@
       "behind": null
     },
     "rukas": {
+      "image": null,
       "version": null,
       "latest": null,
       "behind": null
+    },
+    "manager": {
+      "name": null,
+      "version": null
     }
   }
 }

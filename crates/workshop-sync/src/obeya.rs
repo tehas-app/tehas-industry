@@ -13,11 +13,11 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use factory_api::Preview;
-use github_client::ports::text;
+use github_client::ports::mark_of;
 use queue::milestone::{self as ms, Version};
 use queue::release::{self, Board, CAP, Facts, Slot, Slots, Stage};
 use queue::ticket::Ticket;
-use queue::ticket::label::{PLAN, PLANNING, READY, REFINE, RUNNING};
+use queue::ticket::{PLAN, PLANNING, READY, REFINE, RUNNING};
 use queue::{Order, Pin, State, View};
 use redact::Secret;
 use serde::Serialize;
@@ -30,11 +30,15 @@ use crate::milestones;
 use crate::ticket_chat;
 use workshop_auth::Served;
 
+/// What an annex's grants must hold for each route under its door.
+mod grants;
 /// The same readers of one ticket as the board reads it for its page.
 mod item;
-/// The sentences tehas-obeya matches in an answer's `"error"`.
-pub mod says;
+/// The sentences tehas-obeya matches in an answer's `"error"`, named here.
+mod says;
+pub use grants::{Admit, Asks, Grant, Grants, asks};
 pub use item::{item_ask_candidates, item_millwright_acts, item_open_ask, item_open_pulls};
+pub use says::{GRANT_REFUSED, KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
 
 /// The kind of a ticket's state, the variant of `queue::ticket::Ticket` in
 /// snake case, so Obeya need not read the sentence that says it.
@@ -156,7 +160,7 @@ pub fn shown_labels(labels: &BTreeSet<String>) -> Vec<String> {
         .iter()
         .filter(|l| {
             let tehas = !matches!(
-                text::mark_of(l),
+                mark_of(l),
                 tehas_ports::Mark::Project(_) | tehas_ports::Mark::Unknown
             );
             let known = l.starts_with("tehas:") && tehas;
@@ -843,19 +847,20 @@ pub fn text_frozen(view: &View, n: u64) -> Option<String> {
     ))
 }
 
-/// What lets Obeya call the workshop's `/obeya/` routes, and the one origin
-/// besides the wizard's that a frame's code may be posted to. It is here,
-/// beside Obeya's sentences, and not with the wizard's access in `auth`:
-/// the sentence that says Obeya is not on is one of [`says`]. Its `Debug`
-/// shows the key as `Secret(..)`.
+/// What lets Obeya call the workshop's `/annex/obeya/` routes, and the one
+/// origin besides the wizard's that a frame's code may be posted to. It is
+/// here, beside Obeya's sentences, and not with the wizard's access in
+/// `auth`: the sentence that says Obeya is not on is one of [`says`]. The
+/// door checks the key in [`AnnexKeys`]; this keeps it for the workshop's
+/// own asks of Obeya. Its `Debug` shows the key as `Secret(..)`.
 pub struct ObeyaAccess {
-    /// `[obeya] url`.
+    /// `[annex.obeya] url`.
     pub origin: String,
     key: Secret,
     /// The factories Obeya is on for. None given, none served.
     on: BTreeSet<String>,
     /// Where the workshop asks Obeya itself: its fixed address on the
-    /// bridge and `[obeya] listen`'s port. None given, nothing is asked.
+    /// bridge and `[annex.obeya] listen`'s port. None given, nothing is asked.
     door: Option<SocketAddr>,
 }
 
@@ -880,7 +885,7 @@ impl ObeyaAccess {
         self.door
     }
 
-    /// The `Host` an ask of Obeya at its door names: `[obeya] url`'s
+    /// The `Host` an ask of Obeya at its door names: `[annex.obeya] url`'s
     /// authority, the name Obeya is served under.
     pub fn authority(&self) -> &str {
         let rest = self
@@ -907,12 +912,6 @@ impl ObeyaAccess {
         self.on.contains(factory)
     }
 
-    /// Whether an `X-Industry-Obeya` header holds Obeya's key.
-    pub fn admits(&self, header: Option<&str>) -> bool {
-        let key = self.key.expose();
-        !key.is_empty() && header.is_some_and(|h| same(h.as_bytes(), key.as_bytes()))
-    }
-
     /// The key, for the workshop's own asks of Obeya: its bridge fragment.
     pub fn key(&self) -> &str {
         self.key.expose()
@@ -935,5 +934,62 @@ impl fmt::Debug for ObeyaAccess {
             .field("origin", &self.origin)
             .field("key", &self.key)
             .finish_non_exhaustive()
+    }
+}
+
+/// The door's key table (epic #2155 item 4, #2261): each annex the boot
+/// served, with the key read for it at boot and the grants its entry
+/// holds (#2271). One key opens one annex's routes: a name with no entry
+/// and a wrong key answer alike, so nothing here says which names the
+/// table holds. Its `Debug` shows no key.
+#[derive(Debug, Default)]
+pub struct AnnexKeys {
+    keys: BTreeMap<String, Secret>,
+    grants: BTreeMap<String, Grants>,
+}
+
+impl AnnexKeys {
+    pub fn new() -> AnnexKeys {
+        AnnexKeys {
+            keys: BTreeMap::new(),
+            grants: BTreeMap::new(),
+        }
+    }
+
+    /// The same table with annex `name`'s key read.
+    pub fn with_key(mut self, name: String, key: String) -> AnnexKeys {
+        self.keys.insert(name, Secret::new(key));
+        self
+    }
+
+    /// The same table with annex `name` holding `grants`, its entry's
+    /// `grants`. An annex given none holds none: every route but the
+    /// key's own is refused to it.
+    pub fn with_grants(mut self, name: String, grants: Grants) -> AnnexKeys {
+        self.grants.insert(name, grants);
+        self
+    }
+
+    /// What the door does with `asks` for annex `name`, asked with a
+    /// person's session or without one. Asked only once [`Self::admits`]
+    /// took the key; a name with no grants holds none.
+    pub fn admit(&self, name: &str, asks: Asks, person: bool) -> Admit {
+        match self.grants.get(name) {
+            Some(g) => g.admit(asks, person),
+            None => Grants::default().admit(asks, person),
+        }
+    }
+
+    /// Whether `header` holds the key of annex `name`, in a time that
+    /// says neither where the keys differ nor how long either is
+    /// ([`same`]). A name with no entry, an empty key, a missing header
+    /// and a wrong key all answer false alike.
+    pub fn admits(&self, name: Option<&str>, header: Option<&str>) -> bool {
+        let (Some(name), Some(header)) = (name, header) else {
+            return false;
+        };
+        self.keys.get(name).is_some_and(|k| {
+            !k.expose().is_empty() && same(header.as_bytes(), k.expose().as_bytes())
+        })
     }
 }

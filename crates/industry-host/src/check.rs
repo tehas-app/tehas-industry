@@ -12,7 +12,7 @@ use settings::Settings;
 
 use provision::create::{self, Runner};
 use provision::layout::Layout;
-use provision::layout::units::{ENABLE, units};
+use provision::layout::{ENABLE, units};
 use provision::{
     BridgeProbe, GuestPath, MachineName, MachineState, Machines, Reach, Service, Status, Target,
 };
@@ -384,7 +384,7 @@ fn check<R: HostRunner>(
     if !ok(r, "sh", &v(&["-c", &status])) {
         failed.push("the loop has written no status (industry status)".to_owned());
     }
-    let names = provision::layout::answers::load(l)
+    let names = provision::layout::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names);

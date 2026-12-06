@@ -42,9 +42,35 @@ pub fn write_atomic_counted(
     mode: u32,
     count: &AtomicU64,
 ) -> io::Result<()> {
+    write_staged(path, contents, mode, count, None)
+}
+
+/// [`write_atomic`], the staged file given `owner`, a user and a group by
+/// their numbers, before it is renamed over `path`: the file a root process
+/// writes in a folder of another user's stays that user's, as it was.
+pub fn write_atomic_owned(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    owner: (u32, u32),
+) -> io::Result<()> {
+    write_staged(path, contents, mode, &STAGED, Some(owner))
+}
+
+fn write_staged(
+    path: &Path,
+    contents: &[u8],
+    mode: u32,
+    count: &AtomicU64,
+    owner: Option<(u32, u32)>,
+) -> io::Result<()> {
     let (mut file, tmp) = stage(path, mode, count)?;
-    let written = file
-        .write_all(contents)
+    let owned = match owner {
+        Some((uid, gid)) => std::os::unix::fs::fchown(&file, Some(uid), Some(gid)),
+        None => Ok(()),
+    };
+    let written = owned
+        .and_then(|()| file.write_all(contents))
         .and_then(|()| file.sync_all())
         .and_then(|()| {
             drop(file);

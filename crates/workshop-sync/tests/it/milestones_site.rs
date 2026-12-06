@@ -342,8 +342,13 @@ impl Tickets for Writes {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.inner.parts(key)
     }
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<tehas_ports::ClosedTicket>> {
-        self.inner.closed_since(since, bound)
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<tehas_ports::ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
     }
     fn search(
         &mut self,
@@ -660,9 +665,7 @@ impl Repo {
         }
         let key = |n: u64| TicketKey::Number(NonZeroU64::new(n).unwrap());
         self.ticket_with(n, title, m, None, |mut t| {
-            t = t.mark(github_client::ports::text::mark_of(
-                queue::ticket::label::EPIC,
-            ));
+            t = t.mark(github_client::ports::mark_of(queue::ticket::EPIC));
             for p in parts {
                 t = t.part(key(*p));
             }

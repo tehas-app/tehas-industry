@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use super::parity::{Asked, BOOM, Rec, by};
 use provision::disk::{self, Finding, Outcome};
 use settings::Settings;
-use settings::view::disk::Section as Disk;
+use settings::view::DiskSection as Disk;
 
 const T: i64 = 1_763_000_000;
 const GIB: u64 = 1024 * 1024 * 1024;

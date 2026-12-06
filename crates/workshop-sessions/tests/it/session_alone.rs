@@ -8,11 +8,9 @@ use std::time::Duration;
 use redact::Known;
 use testing::TestDir;
 use tokio::sync::broadcast;
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::{Input, Schedule};
-use workshop_sessions::session::{
-    Keep, KeptEnv, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Session, Spec, pi_args, pi_env,
-    resume,
+use workshop_sessions::{
+    Input, Keep, KeptEnv, Kind, Line, RESUME_CUT, RESUME_LINE_MAX, RESUME_MAX, Reach, Schedule,
+    Session, Spec, pi_args, pi_env, resume,
 };
 
 use super::support::{FACTORY, Kept, Mode, REPLY, dir, fake_pi, line, long_shift};
@@ -194,8 +192,8 @@ async fn a_waits_row_that_cannot_be_read_is_left_as_it_is() {
     let kept = Arc::new(Kept::default());
     // The administrator's open ask, held before anything goes wrong. The
     // fixture report names other issues, so a lost row shows in the deck.
-    let mut held = workshop_sessions::ask::Waits::default();
-    held.record(vec![workshop_sessions::ask::WaitRow {
+    let mut held = workshop_sessions::Waits::default();
+    held.record(vec![workshop_sessions::WaitRow {
         issue: 999,
         question: "Name the branch.".to_owned(),
         options: vec![],
@@ -324,7 +322,7 @@ fn the_factorys_login_is_the_apps() {
     assert_eq!(login(pi_env(FACTORY, &reach)), None);
     // Serve adds the app's login for both, once GitHub has said it.
     let mut env = pi_env(FACTORY, &reach);
-    env.extend(workshop_sessions::session::app_logins(
+    env.extend(workshop_sessions::app_logins(
         "acme-industry[bot]",
         "acme-industry[bot]",
     ));
@@ -336,7 +334,7 @@ fn the_factorys_login_is_the_apps() {
     // A factory with an app of its own opens its pull requests as that app;
     // the millwright is still industry's.
     let mut env = pi_env(FACTORY, &reach);
-    env.extend(workshop_sessions::session::app_logins(
+    env.extend(workshop_sessions::app_logins(
         "acme-industry[bot]",
         "acme-web-app[bot]",
     ));

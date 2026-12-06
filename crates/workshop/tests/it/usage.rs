@@ -2,9 +2,9 @@
 //! every state of the design's table, what is never shown, and colours.
 
 use serde_json::{Value, json};
-use wire::usage::LiveLine;
-use workshop::usage::{self, Panel};
-use workshop_sync::board::{Book, Usage};
+use wire::LiveLine;
+use workshop::UsagePanel;
+use workshop_sync::{Book, Usage};
 
 fn fixture() -> Value {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
@@ -29,14 +29,14 @@ fn narrow(v: &Value, factory: &str) -> Value {
 
 /// `v`, a line of `live --json`, as the workshop reads it.
 fn live_read(v: &Value) -> Result<LiveLine, String> {
-    workshop_sync::board::read_live(&v.to_string())
+    workshop_sync::read_live(&v.to_string())
 }
 
 fn draw(v: &Value, age: i64, failed: bool) -> String {
     let u = read(v);
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &u);
-    usage::section(&Panel::Read {
+    workshop::keep_colours(&mut book, &u);
+    workshop::usage_section(&UsagePanel::Read {
         usage: &u,
         book: &book,
         age,
@@ -120,14 +120,14 @@ fn legend_class(html: &str, span: &str, model: &str) -> String {
 
 #[test]
 fn no_answer_yet_says_so() {
-    let html = usage::section(&Panel::Unread);
+    let html = workshop::usage_section(&UsagePanel::Unread);
     assert!(html.contains("Token use has not been read yet."), "{html}");
     assert!(!html.contains("<svg"));
 }
 
 #[test]
 fn a_gate_that_cannot_answer_says_not_available() {
-    let html = usage::section(&Panel::Unavailable);
+    let html = workshop::usage_section(&UsagePanel::Unavailable);
     assert!(html.contains("Token use is not available."), "{html}");
     assert!(!html.contains("<svg"));
 }
@@ -235,25 +235,24 @@ fn being_behind_marks_the_numbers_incomplete() {
 }
 
 #[test]
-fn lines_that_did_not_read_show_count_and_first_error_escaped() {
+fn lines_that_did_not_read_show_the_count_and_not_the_error_text() {
     let mut v = fixture();
     v["unreadable"] = json!(3);
     v["first_error"] = json!("line 7: <img src=x onerror=alert(1)>");
     let html = draw(&v, 3, false);
     assert!(html.contains("3 lines did not read"), "{html}");
-    assert!(
-        html.contains("line 7: &lt;img src=x onerror=alert(1)&gt;"),
-        "{html}"
-    );
+    // The text can come from any line of the records, so the panel keeps it
+    // out of the page (#1133); the count stays.
+    assert!(!html.contains("onerror"), "{html}");
     assert!(!html.contains("<img"), "{html}");
 }
 
 #[test]
-fn a_first_error_with_no_count_still_shows() {
+fn a_first_error_with_no_count_shows_no_note() {
     let mut v = fixture();
     v["first_error"] = json!("the records file is shorter than the offset");
     let html = draw(&v, 3, false);
-    assert!(html.contains("shorter than the offset"), "{html}");
+    assert!(!html.contains("shorter than the offset"), "{html}");
 }
 
 #[test]
@@ -446,11 +445,11 @@ fn a_model_keeps_its_colour_when_the_ranks_swap() {
     v["last_5m"] = json!([]);
     v["in_flight"] = json!([]);
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &read(&v));
+    workshop::keep_colours(&mut book, &read(&v));
     let draw_now = |v: &Value, book: &mut Book| {
         let u = read(v);
-        usage::keep_colours(book, &u);
-        usage::section(&Panel::Read {
+        workshop::keep_colours(book, &u);
+        workshop::usage_section(&UsagePanel::Read {
             usage: &u,
             book,
             age: 3,
@@ -483,17 +482,20 @@ fn a_model_keeps_its_colour_when_the_ranks_swap() {
 fn a_new_model_repaints_nobody() {
     let mut v = fixture();
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &read(&v));
+    workshop::keep_colours(&mut book, &read(&v));
     let kept = book.clone();
     v["hours"]
         .as_array_mut()
         .unwrap()
         .push(row("2026-11-01T11", "new", 999_999));
-    usage::keep_colours(&mut book, &read(&v));
+    workshop::keep_colours(&mut book, &read(&v));
     for model in ["m", "large"] {
-        assert_eq!(usage::slot_of(&book, model), usage::slot_of(&kept, model));
+        assert_eq!(
+            workshop::slot_of(&book, model),
+            workshop::slot_of(&kept, model)
+        );
     }
-    assert!(usage::slot_of(&book, "new").is_some());
+    assert!(workshop::slot_of(&book, "new").is_some());
 }
 
 #[test]
@@ -546,19 +548,19 @@ fn a_full_book_gives_up_a_slot_only_when_its_model_is_gone() {
     v["last_5m"] = json!([]);
     v["in_flight"] = json!([]);
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &read(&v));
+    workshop::keep_colours(&mut book, &read(&v));
 
     let rows: Vec<Value> = (2..=6)
         .map(|n| row("2026-11-01T11", &format!("old-{n}"), n * 100))
         .chain([row("2026-11-01T11", "fresh", 50)])
         .collect();
     v["hours"] = json!(rows);
-    let kept = usage::slot_of(&book, "old-4");
-    let freed = usage::slot_of(&book, "old-1");
-    usage::keep_colours(&mut book, &read(&v));
-    assert_eq!(usage::slot_of(&book, "old-4"), kept);
-    assert_eq!(usage::slot_of(&book, "fresh"), freed);
-    assert_eq!(usage::slot_of(&book, "old-1"), None);
+    let kept = workshop::slot_of(&book, "old-4");
+    let freed = workshop::slot_of(&book, "old-1");
+    workshop::keep_colours(&mut book, &read(&v));
+    assert_eq!(workshop::slot_of(&book, "old-4"), kept);
+    assert_eq!(workshop::slot_of(&book, "fresh"), freed);
+    assert_eq!(workshop::slot_of(&book, "old-1"), None);
 }
 
 #[test]
@@ -655,11 +657,11 @@ fn nonsense_counts_do_not_panic() {
 
 #[test]
 fn tokens_read_short() {
-    assert_eq!(usage::compact(0), "0");
-    assert_eq!(usage::compact(9_999), "9,999");
-    assert_eq!(usage::compact(10_000), "10K");
-    assert_eq!(usage::compact(2_500_000), "2.5M");
-    assert_eq!(usage::compact(3_000_000_000), "3B");
+    assert_eq!(workshop::compact(0), "0");
+    assert_eq!(workshop::compact(9_999), "9,999");
+    assert_eq!(workshop::compact(10_000), "10K");
+    assert_eq!(workshop::compact(2_500_000), "2.5M");
+    assert_eq!(workshop::compact(3_000_000_000), "3B");
 }
 
 #[test]
@@ -753,15 +755,15 @@ fn a_narrowed_model_keeps_its_landing_colour_and_never_goes_to_other() {
     v["last_5m"] = json!([]);
     v["in_flight"] = json!([]);
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &read(&v));
-    assert!(usage::slot_of(&book, "a").is_none(), "{book:?}");
+    workshop::keep_colours(&mut book, &read(&v));
+    assert!(workshop::slot_of(&book, "a").is_none(), "{book:?}");
 
     let n = read(&narrow(&v, "small"));
     let mut copy = book.clone();
-    usage::keep_colours(&mut copy, &n);
-    assert!(usage::slot_of(&copy, "a").is_some(), "{copy:?}");
-    assert_eq!(usage::slot_of(&copy, "h"), usage::slot_of(&book, "h"));
-    let html = usage::section(&Panel::Read {
+    workshop::keep_colours(&mut copy, &n);
+    assert!(workshop::slot_of(&copy, "a").is_some(), "{copy:?}");
+    assert_eq!(workshop::slot_of(&copy, "h"), workshop::slot_of(&book, "h"));
+    let html = workshop::usage_section(&UsagePanel::Read {
         usage: &n,
         book: &copy,
         age: 5,
@@ -873,7 +875,7 @@ fn live(rows: &[(&str, &str, u64)]) -> Value {
         .iter()
         .map(|(factory, model, n)| {
             json!({"factory": factory, "person": "-", "pool": "main", "model": model,
-                   "tokens": vec![*n; wire::usage::LIVE_SECONDS]})
+                   "tokens": vec![*n; wire::LIVE_SECONDS]})
         })
         .collect();
     json!({"at": "2026-11-01T12:00:07Z", "live_at": "2026-11-01T12:00:07Z",
@@ -883,9 +885,9 @@ fn live(rows: &[(&str, &str, u64)]) -> Value {
 fn draw_live(v: &Value, line: &Value) -> String {
     let u = read(v);
     let mut book = Book::default();
-    usage::keep_colours(&mut book, &u);
+    workshop::keep_colours(&mut book, &u);
     let live = live_read(line).unwrap();
-    usage::section(&Panel::Read {
+    workshop::usage_section(&UsagePanel::Read {
         usage: &u,
         book: &book,
         age: 3,
@@ -944,7 +946,7 @@ fn the_graph_has_the_line_and_the_mean_with_their_unit() {
     let points = attr(line, "points");
     assert_eq!(
         points.split(' ').count(),
-        wire::usage::LIVE_SECONDS,
+        wire::LIVE_SECONDS,
         "a point a second"
     );
     assert!(block.contains("<span>peak 42</span>"), "{block}");
@@ -1047,7 +1049,9 @@ fn a_factory_sees_only_its_own_live_line() {
         {"factory": "mine", "pool": "main", "model": "m", "requests": 1},
         {"factory": "theirs", "pool": "main", "model": "m", "requests": 2}
     ]);
-    let only = live_read(&v).map(|l| usage::live_of(&l, "mine")).unwrap();
+    let only = live_read(&v)
+        .map(|l| workshop::live_of(&l, "mine"))
+        .unwrap();
     let rows = only.seconds.unwrap().rows;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].factory, "mine");
@@ -1061,7 +1065,7 @@ fn the_live_stream_sends_in_flight_and_the_graph() {
     let u = read(&fixture());
     let book = Book::default();
     let line = live_read(&live(&[("f", "m", 7)])).unwrap();
-    let (flight, graph) = usage::live_parts(&Panel::Read {
+    let (flight, graph) = workshop::live_parts(&UsagePanel::Read {
         usage: &u,
         book: &book,
         age: 3,
@@ -1078,7 +1082,7 @@ fn the_live_stream_sends_in_flight_and_the_graph() {
         "{graph}"
     );
     assert!(!graph.contains("last 60 minutes"), "{graph}");
-    assert_eq!(usage::live_parts(&Panel::Unread), None);
+    assert_eq!(workshop::live_parts(&UsagePanel::Unread), None);
 }
 
 #[test]

@@ -10,28 +10,29 @@
 //! list of each server that answers, cut to the models it takes, so a
 //! factory that checks its models are offered sees every one of them.
 
-use std::convert::Infallible;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::{Extension, Request as AxumRequest, State};
+use axum::middleware::{self, Next};
+use axum::routing::any;
 use bytes::Bytes;
-use http_body::{Body, Frame};
-use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::config::{Caller, Config, Server};
-use crate::live::{InFlight, Open};
-use crate::records::{Record, Tokens, Unread};
-use crate::usage::{self, Events, Usage};
+use crate::config::{Caller, Config, Pool, Server};
+use crate::limit;
+use crate::live::InFlight;
+use crate::records::{Record, Tokens};
+use crate::usage;
+
+mod relay;
 
 /// The largest request body forwarded.
 pub const BODY_MAX: usize = 64 << 20;
@@ -56,7 +57,10 @@ pub const CONNECT: Duration = Duration::from_secs(5);
 /// bounded: a long stream is not the gateway's problem.
 pub const HEAD: Duration = Duration::from_secs(30);
 
-type Out = BoxBody<Bytes, hyper::Error>;
+/// The answer's body. axum's own: the route table below answers with
+/// it, and what the gateway wraps for the caller passes through it
+/// unchanged.
+type Out = axum::body::Body;
 
 pub struct Gateway {
     config: Config,
@@ -103,240 +107,205 @@ impl Gateway {
         }
     }
 
-    /// Answer connections on `listener` for ever.
-    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
-        loop {
-            let (stream, _) = match listener.accept().await {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("accept: {e}");
-                    continue;
-                }
-            };
-            let gw = Arc::clone(&self);
-            tokio::spawn(async move {
-                let service = hyper::service::service_fn(move |req| Arc::clone(&gw).handle(req));
-                // A connection the caller dropped is not the gateway's error.
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .await;
-            });
-        }
+    /// Answer connections on `listener` for ever. The route table is the
+    /// server now (#2091): its own accept loop and HTTP/1 serving, and the
+    /// arms' answers are the whole replies. A connection the caller dropped
+    /// is not the gateway's error, and an accept error is not its death:
+    /// the serving's own loop sleeps and accepts again inside itself, as
+    /// the hand-written loop did. `axum::serve` is handed no shutdown and
+    /// its run answers never: the serving does not return to be handed a
+    /// fresh socket. What ends the serving is the socket never reaching
+    /// that loop: each step that hands it over names itself in the error
+    /// and the command says it and exits failed. The command keeps the
+    /// never-happening return as a guard: a serving that ever does return
+    /// is said like a stopped one and exits failed too (#2182, #2191).
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<(), String> {
+        let socket = listener
+            .into_std()
+            .map_err(|e| format!("socket hand-off: {e}"))?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|e| format!("nonblocking mode: {e}"))?;
+        let table = static_router(Arc::clone(&self));
+        let next = TcpListener::from_std(socket).map_err(|e| format!("socket take-back: {e}"))?;
+        axum::serve(next, table.into_make_service())
+            .await
+            .map_err(|e| format!("serving stopped: {e}"))
     }
+}
 
-    async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Out>, Infallible> {
-        let path = req.uri().path().to_owned();
-        let Some((pool_name, rest)) = split(&path) else {
-            return Ok(refuse(StatusCode::NOT_FOUND, "not a pool's /v1 path"));
+/// The route table (#2091). A shape, not a parse: the handler keeps
+/// [`split`] as the one owner of what a pool path is and of the refusal
+/// words. A method no arm has answers the same refusal, never a 405:
+/// the arms take any method, as `handle` always did. The serving takes
+/// the connection's upgrade road, but no arm answers an upgrade ask, and
+/// hyper hands a connection to an upgrade only when an answer is a `101`,
+/// which no arm sends: the ask gets the refusal its request gets anyway
+/// (#2182, pinned in `tests/it/proxy.rs`).
+fn static_router(gw: Arc<Gateway>) -> Router {
+    Router::new()
+        .route("/{pool}/v1/{*rest}", any(h_forward))
+        // The gate is added last, so it reads the request first: shape,
+        // pool and key are refused before the bound reads a body (#2091).
+        .route_layer(middleware::from_fn(limit::layer))
+        .route_layer(middleware::from_fn_with_state(Arc::clone(&gw), h_gate))
+        .fallback(|| async {
+            refuse_problem(
+                StatusCode::NOT_FOUND,
+                "not-a-pool-path",
+                "not a pool's /v1 path",
+            )
+        })
+        .with_state(gw)
+}
+
+/// The gate's layer on the route (#2091): a call is refused for its shape,
+/// its pool or its key before the body limit reads a byte, so an
+/// oversized call gets the refusal its request gets anyway. The handler
+/// reads the same facts through the same [`Gateway::route_of`]: a read of
+/// the request, not a state the layer holds.
+async fn h_gate(State(gw): State<Arc<Gateway>>, req: AxumRequest, next: Next) -> Response<Out> {
+    let path = req.uri().path().to_owned();
+    if let Err(rsp) = gw.route_of(&path, req.headers()) {
+        return *rsp;
+    }
+    next.run(req).await
+}
+
+/// The request read against the pools, as [`Gateway::route_of`] makes it:
+/// the pool, the caller that may use it, the rest of the pool path and
+/// the issue of a factory's call.
+struct Routed<'a> {
+    pool: &'a Pool,
+    caller: &'a Caller,
+    rest: &'a str,
+    issue: Option<u64>,
+}
+
+/// One request on a pool's `/v1` path: the body has been read by the
+/// `limit` layer, the gate has refused what it refuses, and the handler
+/// reads both for its own use, asks the model servers through the
+/// `relay` module's own call shape, and answers (#2091).
+async fn h_forward(
+    State(gw): State<Arc<Gateway>>,
+    Extension(limit::Bounded(body)): Extension<limit::Bounded>,
+    req: AxumRequest,
+) -> Response<Out> {
+    // The table admits the shape; `split` says whether it is one, so the
+    // one case the matcher lets through that `split` does not, an empty
+    // rest, answers the same refusal it always did. The gate has run its
+    // own reading of these facts past the bound already: the answer of
+    // this one only answers what the gate did not.
+    let path = req.uri().path().to_owned();
+    let routed = match gw.route_of(&path, req.headers()) {
+        Ok(r) => r,
+        Err(rsp) => return *rsp,
+    };
+    let rest = routed.rest;
+    let (parts, _) = req.into_parts();
+
+    let prepared = usage::prepare(&body);
+    if routed.pool.servers.is_empty() {
+        gw.record(routed.caller, &prepared, routed.issue, 503, Tokens::None);
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the pool has no model server configured",
+        );
+    }
+    let servers: Vec<&crate::config::Server> = routed
+        .pool
+        .servers
+        .iter()
+        .filter(|s| s.serves(prepared.model.as_deref()))
+        .collect();
+    if servers.is_empty() {
+        gw.record(routed.caller, &prepared, routed.issue, 404, Tokens::None);
+        return refuse(
+            StatusCode::NOT_FOUND,
+            "no model server of the pool takes this model",
+        );
+    }
+    if rest == "models" && parts.method == Method::GET && routed.pool.routes_by_model() {
+        let resp = gw
+            .models_of(&routed.caller.pool, &servers, &parts.headers)
+            .await;
+        gw.record(
+            routed.caller,
+            &prepared,
+            routed.issue,
+            resp.status().as_u16(),
+            Tokens::None,
+        );
+        return resp;
+    }
+    let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
+    let query = parts
+        .uri
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    // The one place that reads a request into the call shape the relay
+    // runs on: the table's own call shape (#2091).
+    let call = relay::Call {
+        servers: &servers,
+        caller: routed.caller,
+        prepared: &prepared,
+        issue: routed.issue,
+        method: parts.method,
+        rest,
+        query,
+        headers: parts.headers,
+        body,
+    };
+    relay::run(&gw, &call).await
+}
+
+impl Gateway {
+    /// What a request says about itself, or the refusal it gets before a
+    /// body is read: the shape of a pool path, the pool it names and a
+    /// caller of that pool, with the issue of a factory's call. The one
+    /// owner of these checks: the gate's layer asks it to refuse, the
+    /// handler asks it again for the values, so the two readings cannot
+    /// disagree (#2091).
+    fn route_of<'a>(
+        &'a self,
+        path: &'a str,
+        headers: &HeaderMap,
+    ) -> Result<Routed<'a>, Box<Response<Out>>> {
+        // The pool path is `split`'s alone: an empty rest, the one shape
+        // the matcher lets through, answers as it always did.
+        let Some((pool_name, rest)) = split(path) else {
+            return Err(Box::new(refuse(
+                StatusCode::NOT_FOUND,
+                "not a pool's /v1 path",
+            )));
         };
         let Some(pool) = self.config.pools.get(pool_name) else {
-            return Ok(refuse(StatusCode::NOT_FOUND, "no such pool"));
+            return Err(Box::new(refuse(StatusCode::NOT_FOUND, "no such pool")));
         };
-        let caller = match site::bearer(req.headers()).and_then(|k| self.config.caller(k)) {
-            Some(c) if c.pool == pool.name => c.clone(),
+        let caller = match site::bearer(headers).and_then(|k| self.config.caller(k)) {
+            Some(c) if c.pool == pool.name => c,
             _ => {
-                return Ok(refuse(
+                return Err(Box::new(refuse(
                     StatusCode::UNAUTHORIZED,
                     "no valid key for this pool",
-                ));
+                )));
             }
         };
-
-        // The issue of a factory's request, never of a person's: their tokens
-        // are counted toward their project, so a header on their key names no
-        // ticket of theirs.
+        // The issue of a factory's request, never of a person's: their
+        // tokens are counted toward their project, so a header on their
+        // key names no ticket of theirs.
         let issue = caller
             .project
             .is_none()
-            .then(|| issue_of(req.headers()))
+            .then(|| issue_of(headers))
             .flatten();
-
-        let (parts, body) = req.into_parts();
-        let body = match Limited::new(body, BODY_MAX).collect().await {
-            Ok(b) => b.to_bytes(),
-            Err(_) => {
-                return Ok(refuse(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "request too large or cut off",
-                ));
-            }
-        };
-        let prepared = usage::prepare(&body);
-        if pool.servers.is_empty() {
-            self.record(&caller, &prepared, issue, 503, Tokens::None);
-            return Ok(refuse(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "the pool has no model server configured",
-            ));
-        }
-        let servers: Vec<&crate::config::Server> = pool
-            .servers
-            .iter()
-            .filter(|s| s.serves(prepared.model.as_deref()))
-            .collect();
-        if servers.is_empty() {
-            self.record(&caller, &prepared, issue, 404, Tokens::None);
-            return Ok(refuse(
-                StatusCode::NOT_FOUND,
-                "no model server of the pool takes this model",
-            ));
-        }
-        if rest == "models" && parts.method == Method::GET && pool.routes_by_model() {
-            let resp = self.models_of(&caller.pool, &servers, &parts.headers).await;
-            self.record(
-                &caller,
-                &prepared,
-                issue,
-                resp.status().as_u16(),
-                Tokens::None,
-            );
-            return Ok(resp);
-        }
-        let body = prepared.body.clone().map(Bytes::from).unwrap_or(body);
-        // From here, once the model is known. A body that never arrives is
-        // not recorded either: it reached no model.
-        let open = self.live.open(
-            &caller.name,
-            caller.project.as_deref(),
-            &caller.pool,
-            prepared.model.as_deref(),
-        );
-
-        let query = parts
-            .uri
-            .query()
-            .map(|q| format!("?{q}"))
-            .unwrap_or_default();
-        let mut answer = None;
-        let last = servers.len() - 1;
-        for (i, server) in servers.iter().enumerate() {
-            // Nothing has reached a model yet, and nothing goes on without
-            // the server's key.
-            let Ok(bearer) = bearer(server) else {
-                unsendable(&caller.pool, server);
-                self.record(&caller, &prepared, issue, 502, Tokens::None);
-                return Ok(refuse(
-                    StatusCode::BAD_GATEWAY,
-                    "the model server's token cannot be sent",
-                ));
-            };
-            let uri = format!("{}/{rest}{query}", server.url);
-            let mut out = Request::builder().method(parts.method.clone()).uri(&uri);
-            let headers = out.headers_mut().expect("a new request");
-            copy_headers(&parts.headers, headers);
-            // The usage is read from the answer, so it must not be packed.
-            headers.remove(header::ACCEPT_ENCODING);
-            headers.remove(header::AUTHORIZATION);
-            // The record's, not the model's.
-            headers.remove(ISSUE_HEADER);
-            // The body may have been rewritten; hyper sets the length.
-            headers.remove(header::CONTENT_LENGTH);
-            if let Some(v) = bearer {
-                headers.insert(header::AUTHORIZATION, v);
-            }
-            let out = match out.body(Full::new(body.clone())) {
-                Ok(r) => r,
-                Err(_) => {
-                    return Ok(refuse(
-                        StatusCode::BAD_REQUEST,
-                        "cannot forward this request",
-                    ));
-                }
-            };
-            let waiting = Waiting {
-                gateway: &self,
-                caller: &caller,
-                prepared: &prepared,
-                issue,
-            };
-            let result = match tokio::time::timeout(HEAD, self.client_of(server).request(out)).await
-            {
-                Ok(result) => {
-                    waiting.answered();
-                    result
-                }
-                // No head within `HEAD`: a 502, and the request's one record.
-                // No next server is tried: the request may have been served,
-                // so trying again would run it twice, as for `Err(_)` below.
-                // Only the head is bounded; once it has come the body streams
-                // as long as it likes.
-                Err(_) => {
-                    waiting.answered();
-                    self.record(&caller, &prepared, issue, 502, Tokens::None);
-                    return Ok(refuse(
-                        StatusCode::BAD_GATEWAY,
-                        "the model server did not answer in time",
-                    ));
-                }
-            };
-            match result {
-                // A proxy in front of a server that is down: the request
-                // never reached a model, so the next server may serve it.
-                // Busy answers (429, 503) and a timeout (504), which may
-                // have run, are passed through as they are.
-                Ok(resp) if resp.status() == StatusCode::BAD_GATEWAY && i < last => continue,
-                Ok(resp) => {
-                    answer = Some(resp);
-                    break;
-                }
-                // Not reached within `CONNECT`: the request never left, so the
-                // next server may serve it.
-                Err(e) if e.is_connect() => continue,
-                // It may have been served. Trying again would run it twice.
-                Err(_) => {
-                    self.record(&caller, &prepared, issue, 502, Tokens::None);
-                    return Ok(refuse(
-                        StatusCode::BAD_GATEWAY,
-                        "the model server's answer broke off",
-                    ));
-                }
-            }
-        }
-        let Some(resp) = answer else {
-            self.record(&caller, &prepared, issue, 502, Tokens::None);
-            return Ok(refuse(
-                StatusCode::BAD_GATEWAY,
-                "no model server of the pool could be reached",
-            ));
-        };
-
-        let (rparts, rbody) = resp.into_parts();
-        let mut builder = Response::builder().status(rparts.status);
-        copy_headers(
-            &rparts.headers,
-            builder.headers_mut().expect("a new response"),
-        );
-        let events = rparts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|t| t.starts_with("text/event-stream"));
-        let body: Out = Metered {
-            inner: rbody,
-            events: events.then(Events::default),
-            strip_usage: prepared.strip_usage,
-            answer: Vec::new(),
-            too_big: false,
-            broke: false,
-            usage: None,
-            finished: false,
-            record: Some(Record {
-                time: chrono::Utc::now(),
-                caller: caller.name.clone(),
-                project: caller.project.clone(),
-                issue,
-                pool: caller.pool.clone(),
-                model: prepared.model.clone(),
-                status: rparts.status.as_u16(),
-                stream: prepared.stream,
-                tokens: Tokens::None,
-                ended: None,
-            }),
-            records: self.records.clone(),
-            open,
-        }
-        .boxed();
-        Ok(builder.body(body).expect("parts from a response"))
+        Ok(Routed {
+            pool,
+            caller,
+            rest,
+            issue,
+        })
     }
 
     /// `GET models` of a pool whose servers name their models: each
@@ -361,15 +330,12 @@ impl Gateway {
             let mut out = Request::builder()
                 .method(Method::GET)
                 .uri(format!("{}/models", server.url));
-            let h = out.headers_mut().expect("a new request");
-            copy_headers(headers, h);
-            h.remove(header::ACCEPT_ENCODING);
-            h.remove(header::AUTHORIZATION);
-            h.remove(ISSUE_HEADER);
-            h.remove(header::CONTENT_LENGTH);
-            if let Some(v) = bearer {
-                h.insert(header::AUTHORIZATION, v);
-            }
+            // A URL the builder refuses asks nothing, as a server that
+            // does not answer: the next server's list is the answer.
+            let Some(h) = out.headers_mut() else {
+                continue;
+            };
+            upstream_headers(headers, h, bearer);
             let Ok(out) = out.body(Full::new(Bytes::new())) else {
                 continue;
             };
@@ -419,11 +385,7 @@ impl Gateway {
         Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(
-                Full::new(Bytes::from(body))
-                    .map_err(|never| match never {})
-                    .boxed(),
-            )
+            .body(axum::body::Body::new(Full::new(Bytes::from(body))))
             .expect("a valid response")
     }
 
@@ -447,36 +409,6 @@ impl Gateway {
             tokens,
             ended: None,
         });
-    }
-}
-
-/// A wait for a server's answer. hyper drops the wait when the caller hangs up,
-/// and nothing after it runs, so the record is sent from here. The request may
-/// have reached a model, so its usage is unknown, not absent.
-struct Waiting<'a> {
-    gateway: &'a Gateway,
-    caller: &'a Caller,
-    prepared: &'a usage::Prepared,
-    issue: Option<u64>,
-}
-
-impl Waiting<'_> {
-    /// The wait ended with the caller still there, and its record is sent
-    /// elsewhere. It holds only references, so nothing is leaked.
-    fn answered(self) {
-        std::mem::forget(self);
-    }
-}
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.gateway.record(
-            self.caller,
-            self.prepared,
-            self.issue,
-            CALLER_GONE,
-            Tokens::unknown(Unread::Gone),
-        );
     }
 }
 
@@ -519,6 +451,24 @@ fn copy_headers(from: &HeaderMap, to: &mut HeaderMap) {
     }
 }
 
+/// The headers a model server is sent: the caller's copy, minus what the
+/// gateway answers for itself, plus the server's own bearer when it has
+/// one. Every call to a model server goes through here.
+pub(crate) fn upstream_headers(from: &HeaderMap, to: &mut HeaderMap, bearer: Option<HeaderValue>) {
+    copy_headers(from, to);
+    // The usage is read from the answer, so it must not be packed.
+    to.remove(header::ACCEPT_ENCODING);
+    // The caller's key never reaches a model server.
+    to.remove(header::AUTHORIZATION);
+    // The record's, not the model's.
+    to.remove(ISSUE_HEADER);
+    // The body may have been rewritten; hyper sets the length.
+    to.remove(header::CONTENT_LENGTH);
+    if let Some(v) = bearer {
+        to.insert(header::AUTHORIZATION, v);
+    }
+}
+
 /// The `Authorization` that carries `server`'s token, marked sensitive so a
 /// printed request or header map does not show it and HTTP/2 does not
 /// index it. `Err` when the token cannot be a header value: the call is
@@ -541,203 +491,23 @@ fn unsendable(pool: &str, server: &Server) {
     );
 }
 
-/// The gateway's own answers, in the shape model servers use.
-fn refuse(status: StatusCode, message: &str) -> Response<Out> {
+/// The gateway's own answers under a pool's `/v1` path, in the shape
+/// model servers use: model clients and SDKs read it (#2093). The
+/// `limit` layer says the 413 through it, as every refusal here does.
+pub(crate) fn refuse(status: StatusCode, message: &str) -> Response<Out> {
     let body = serde_json::json!({"error": {"message": message, "type": "gateway"}}).to_string();
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(
-            Full::new(Bytes::from(body))
-                .map_err(|never| match never {})
-                .boxed(),
-        )
+        .body(axum::body::Body::new(Full::new(Bytes::from(body))))
         .expect("a valid response")
 }
 
-/// The answer's body on its way to the caller, read on the side for its
-/// usage. Bytes pass unchanged and as they come, except the usage chunk the
-/// gateway itself asked for. The record is sent when the body ends or is
-/// dropped.
-struct Metered {
-    inner: Incoming,
-    /// Some for a stream of events.
-    events: Option<Events>,
-    strip_usage: bool,
-    /// A JSON answer, kept up to `USAGE_READ_MAX`.
-    answer: Vec<u8>,
-    /// The answer passed its read bound, `USAGE_READ_MAX` for a JSON one
-    /// or `EVENT_READ_MAX` for a stream: it was not all kept, so it is
-    /// never read for usage, and the record says `Unread::TooBig`.
-    too_big: bool,
-    /// The server's body ended with an error.
-    broke: bool,
-    usage: Option<Usage>,
-    finished: bool,
-    record: Option<Record>,
-    records: mpsc::UnboundedSender<Record>,
-    /// Let go with the body, when the record is sent.
-    open: Open,
-}
-
-impl Metered {
-    fn pass(&mut self, data: Bytes) -> Bytes {
-        let Some(events) = &mut self.events else {
-            if self.too_big {
-                return data;
-            }
-            if self.answer.len() + data.len() <= USAGE_READ_MAX {
-                self.answer.extend_from_slice(&data);
-            } else {
-                self.too_big = true;
-                self.answer = Vec::new();
-            }
-            return data;
-        };
-        if events.too_big() {
-            // Past the event bound: the answer goes to the caller untouched
-            // and its usage is not read, as a JSON answer past
-            // `USAGE_READ_MAX` is not. A usage read before the bound is a
-            // part of an answer not all read: not trusted.
-            self.too_big = true;
-            self.usage = None;
-            return data;
-        }
-        let mut out = Vec::with_capacity(data.len());
-        for piece in events.push_pieces(&data) {
-            match piece {
-                usage::Piece::Whole(event) => {
-                    let json = usage::event_json(&event);
-                    if let Some(u) = json.as_ref().and_then(usage::usage_of) {
-                        self.usage = Some(u);
-                    }
-                    if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
-                        continue;
-                    }
-                    out.extend_from_slice(&event);
-                }
-                usage::Piece::Flushed(bytes) => {
-                    // The flush of the unfinished event: bytes, not an
-                    // event, out as they are. Only it escapes the reading
-                    // and the strip: a stream that ends at the bound
-                    // leaves no later call to say so. A usage read before
-                    // the bound is a part of an answer not all read: not
-                    // trusted.
-                    self.too_big = true;
-                    self.usage = None;
-                    out.extend_from_slice(&bytes);
-                }
-            }
-        }
-        Bytes::from(out)
-    }
-
-    fn end(&mut self) -> Bytes {
-        self.finished = true;
-        match &mut self.events {
-            Some(events) => Bytes::from(events.rest()),
-            None => Bytes::new(),
-        }
-    }
-
-    /// The usage of a JSON answer. Read when the body is dropped, because
-    /// hyper stops asking for more once it has an answer's full length.
-    fn read_answer(&mut self) {
-        if self.events.is_none()
-            && self.usage.is_none()
-            && !self.too_big
-            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&self.answer)
-        {
-            self.usage = usage::usage_of(&v);
-        }
-    }
-
-    /// Why no usage was read, for an answer that should have had it.
-    fn unread(&self) -> Unread {
-        if self.too_big {
-            Unread::TooBig
-        } else if self.broke {
-            Unread::Broken
-        } else if self.finished || self.inner.is_end_stream() {
-            // hyper stops asking once it has a JSON answer's full length, so
-            // a whole answer may never have been polled to its end.
-            Unread::NoUsage
-        } else {
-            Unread::Gone
-        }
-    }
-}
-
-impl Body for Metered {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        loop {
-            match Pin::new(&mut self.inner).poll_frame(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(frame))) => match frame.into_data() {
-                    Ok(data) => {
-                        let out = self.pass(data);
-                        // An event not yet whole, or the stripped chunk.
-                        if out.is_empty() {
-                            continue;
-                        }
-                        return Poll::Ready(Some(Ok(Frame::data(out))));
-                    }
-                    Err(frame) => return Poll::Ready(Some(Ok(frame))),
-                },
-                Poll::Ready(Some(Err(e))) => {
-                    self.broke = true;
-                    return Poll::Ready(Some(Err(e)));
-                }
-                Poll::Ready(None) => {
-                    if self.finished {
-                        return Poll::Ready(None);
-                    }
-                    let rest = self.end();
-                    if rest.is_empty() {
-                        return Poll::Ready(None);
-                    }
-                    return Poll::Ready(Some(Ok(Frame::data(rest))));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for Metered {
-    fn drop(&mut self) {
-        self.read_answer();
-        let Some(mut record) = self.record.take() else {
-            return;
-        };
-        let ended = chrono::Utc::now();
-        record.ended = Some(ended);
-        // Output only: the input is mostly the same context sent again and
-        // read from the cache, which would bury what the model made.
-        if let Some(u) = self.usage {
-            self.open.spent(record.time, ended, u.output);
-        }
-        let ok = (200..300).contains(&record.status);
-        record.tokens = match self.usage {
-            Some(u) => Tokens::Counted(u),
-            None if ok => Tokens::unknown(self.unread()),
-            None => Tokens::None,
-        };
-        eprintln!(
-            "{} {} {} {} {:?}",
-            record.caller,
-            record.pool,
-            record.model.as_deref().unwrap_or("-"),
-            record.status,
-            record.tokens
-        );
-        let _ = self.records.send(record);
-    }
+/// The one answer that is not part of a pool's model API: the path no
+/// route takes is a call to a program, so it answers the one error
+/// shape (#2093).
+fn refuse_problem(status: StatusCode, kind: &str, title: &str) -> Response<Out> {
+    site::problem(status, kind, title).map(axum::body::Body::new)
 }
 
 #[cfg(test)]
@@ -764,233 +534,5 @@ mod tests {
         assert_eq!(bearer(&server(None)), Ok(None));
         assert!(bearer(&server(Some("a\nb"))).is_err());
         assert!(bearer(&server(Some("a\u{7f}b"))).is_err());
-    }
-
-    /// The bytes of a chunk that carries only usage.
-    fn usage_event(id: &str) -> Vec<u8> {
-        format!(
-            "data: {{\"id\":\"{id}\",\"choices\":[],\"usage\":\
-             {{\"prompt_tokens\":7,\"completion_tokens\":3}}}}\n\n"
-        )
-        .into_bytes()
-    }
-
-    /// `Incoming` for a body that is never polled: hyper's client takes a
-    /// bare answer head over a pipe, and the test feeds `pass` directly.
-    fn open_incoming() -> Incoming {
-        let (client_io, server_io) = tokio::io::duplex(4096);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("a runtime");
-        rt.block_on(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut server = server_io;
-            // The answer is written only once the request has arrived: a
-            // response read before its request is an UnexpectedMessage.
-            tokio::spawn(async move {
-                let mut seen = Vec::new();
-                loop {
-                    let mut buf = [0u8; 512];
-                    let n = server.read(&mut buf).await.unwrap_or(0);
-                    if n == 0 {
-                        return;
-                    }
-                    seen.extend_from_slice(&buf[..n]);
-                    if seen.windows(4).any(|w| w == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let _ = server
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                          transfer-encoding: chunked\r\n\r\n",
-                    )
-                    .await;
-            });
-            let (mut conn, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(client_io))
-                    .await
-                    .expect("the handshake");
-            // The connection task drives the reads that answer the request.
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
-            let req = Request::builder()
-                .method(Method::POST)
-                .uri("/v1/chat/completions")
-                .body(Full::new(Bytes::new()))
-                .expect("a request");
-            conn.send_request(req)
-                .await
-                .expect("the answer head")
-                .into_body()
-        })
-    }
-
-    /// A stream body that records on drop, as the proxy makes it.
-    fn metered(strip_usage: bool) -> (Metered, mpsc::UnboundedReceiver<Record>) {
-        let (records, received) = mpsc::unbounded_channel();
-        let m = Metered {
-            inner: open_incoming(),
-            events: Some(Events::default()),
-            strip_usage,
-            answer: Vec::new(),
-            too_big: false,
-            broke: false,
-            usage: None,
-            finished: false,
-            record: Some(Record {
-                time: chrono::Utc::now(),
-                caller: "tester".into(),
-                project: None,
-                issue: None,
-                pool: "pool".into(),
-                model: None,
-                status: 200,
-                stream: true,
-                tokens: Tokens::None,
-                ended: None,
-            }),
-            records,
-            open: InFlight::default().open("tester", None, "pool", None),
-        };
-        (m, received)
-    }
-
-    /// The usage chunk the gateway asked for must not reach the caller even
-    /// when its whole event shares the read call whose bytes cross
-    /// `EVENT_READ_MAX` (issue #2206): the flush is the unfinished bytes,
-    /// and only the flush escapes the strip.
-    #[test]
-    fn the_usage_chunk_strips_when_the_call_crosses_the_event_bound() {
-        let (mut m, mut received) = metered(true);
-        let mut v = usage_event("cross");
-        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
-        v.extend_from_slice(&flush);
-        let out = m.pass(Bytes::from(v));
-        assert_eq!(
-            &out[..],
-            &flush[..],
-            "the whole events of a crossing call strip and read as usual, \
-             and only the flush of the unfinished event passes as it is"
-        );
-        drop(m);
-        let rec = received.try_recv().expect("the record on drop");
-        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
-    }
-
-    /// The bytes of a call after the one that crossed the bound pass
-    /// through untouched, and the answer stays unmetered even when such a
-    /// call holds a usage event.
-    #[test]
-    fn the_call_after_the_bound_passes_through_unmetered() {
-        let (mut m, mut received) = metered(true);
-        let raw = vec![b'y'; usage::EVENT_READ_MAX + 1];
-        let out = m.pass(Bytes::from(raw.clone()));
-        assert_eq!(&out[..], &raw[..]);
-        let later = usage_event("later");
-        let out = m.pass(Bytes::from(later.clone()));
-        assert_eq!(&out[..], &later[..], "the call after the bound");
-        drop(m);
-        let rec = received.try_recv().expect("the record on drop");
-        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
-    }
-
-    /// The bound is strict: an unfinished event of exactly
-    /// `EVENT_READ_MAX` bytes is buffered, not flushed, and the same event
-    /// completed in the next call strips and meters as any whole one.
-    /// A `>` to `>=` edit in `push_pieces` would flush these bytes to the
-    /// caller here and say too big, and both asserts below would fail.
-    #[test]
-    fn the_unfinished_event_of_exactly_the_bound_waits_and_strips_when_whole() {
-        let (mut m, mut received) = metered(true);
-        let head = b"data: {\"id\":\"";
-        let tail = b"\",\"choices\":[],\"usage\":\
-                     {\"prompt_tokens\":5,\"completion_tokens\":6}}\n\n";
-        let mut full = head.to_vec();
-        full.extend_from_slice(&vec![b'a'; usage::EVENT_READ_MAX + 64]);
-        full.extend_from_slice(tail);
-        let cut = usage::EVENT_READ_MAX;
-        let out = m.pass(Bytes::from(full[..cut].to_vec()));
-        assert!(
-            out.is_empty(),
-            "the unfinished event of exactly EVENT_READ_MAX bytes stays \
-             buffered: no flush escapes it and its usage is not yet lost"
-        );
-        let out = m.pass(Bytes::from(full[cut..].to_vec()));
-        assert!(
-            out.is_empty(),
-            "the same event, whole in the next call, strips and is read \
-             as any other usage event"
-        );
-        drop(m);
-        let rec = received.try_recv().expect("the record on drop");
-        assert_eq!(
-            rec.tokens,
-            Tokens::Counted(Usage {
-                input: 5,
-                output: 6,
-                cached: None
-            }),
-            "the waited event meters as the server said"
-        );
-    }
-
-    /// Two usage chunks share one stream: the caller receives neither, and
-    /// the meter keeps the last usage the server reported.
-    #[test]
-    fn two_usage_chunks_strip_and_the_last_one_meters() {
-        let (mut m, mut received) = metered(true);
-        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
-                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
-        let second = b"data: {\"id\":\"second\",\"choices\":[],\"usage\":\
-                       {\"prompt_tokens\":3,\"completion_tokens\":4}}\n\n";
-        let mut v = first.to_vec();
-        v.extend_from_slice(second);
-        let out = m.pass(Bytes::from(v));
-        assert!(
-            out.is_empty(),
-            "the caller receives neither usage chunk of the stream"
-        );
-        drop(m);
-        let rec = received.try_recv().expect("the record on drop");
-        assert_eq!(
-            rec.tokens,
-            Tokens::Counted(Usage {
-                input: 3,
-                output: 4,
-                cached: None
-            }),
-            "the meter keeps the last usage the server reported"
-        );
-    }
-
-    /// A usage chunk in a crossing call beside another one: both whole
-    /// events strip, only the flush passes, and the flush keeps its
-    /// `too_big` semantics whatever was read whole before it.
-    #[test]
-    fn usage_chunks_strip_inside_a_crossing_call_and_the_flush_keeps_too_big() {
-        let (mut m, mut received) = metered(true);
-        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
-                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
-        let second = usage_event("second");
-        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
-        let mut v = first.to_vec();
-        v.extend_from_slice(&second);
-        v.extend_from_slice(&flush);
-        let out = m.pass(Bytes::from(v));
-        assert_eq!(
-            &out[..],
-            &flush[..],
-            "both whole events of the crossing call strip, and only the \
-             flush of the unfinished event passes as it is"
-        );
-        drop(m);
-        let rec = received.try_recv().expect("the record on drop");
-        assert_eq!(
-            rec.tokens,
-            Tokens::unknown(Unread::TooBig),
-            "the flush says too big whatever whole events were read first"
-        );
     }
 }

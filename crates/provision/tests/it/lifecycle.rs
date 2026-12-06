@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use provision::backend::{Backend, Output, RUN_TIMEOUT};
+use provision::Hold;
 use provision::create::{Runner, SLICE_MEMORY_MAX};
-use provision::hold::{self, Hold};
 use provision::lifecycle::{
     DRAIN_FOR, DRAIN_WAIT, Machine, STILL_EVERY, Stop, Upgrade, destroy, drain, drain_held,
     machine, start, stop, undrain, undrain_held, upgrade,
 };
+use provision::{Backend, Output, RUN_TIMEOUT};
 use provision::{
     Call, Ended, FakeMachines, Fault, Force, GuestCommand, GuestPath, Ids, LostAs, MachineName,
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
@@ -32,6 +32,7 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -98,7 +99,7 @@ impl Fake {
     }
 
     fn held(&self, machine: &str) -> Option<Hold> {
-        hold::read(self, machine).unwrap()
+        provision::hold_read(self, machine).unwrap()
     }
 
     fn keep(&self, line: String) {
@@ -471,7 +472,7 @@ async fn an_odd_state_changes_nothing() {
 fn a_name_incus_refuses_has_no_machine() {
     let f = Fake::default();
     assert_eq!(machine(&f, "1a"), Ok(Machine::Missing));
-    assert_eq!(hold::read(&f, "1a"), Ok(None));
+    assert_eq!(provision::hold_read(&f, "1a"), Ok(None));
     assert!(f.calls().is_empty(), "{:?}", f.calls());
 }
 
@@ -825,7 +826,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
     .unwrap();
     let held = f.held("a").expect("a note");
     assert_eq!(
-        hold::shown(Some(&held)),
+        provision::shown(Some(&held)),
         "held drained since 2026-11-01T10:00:00Z by tehas: the owner keeps it down for the move"
     );
     assert!(said.iter().all(|l| !l.contains("hold note")), "{said:?}");
@@ -836,7 +837,7 @@ async fn a_drain_with_a_reason_is_held_until_undrain() {
         .await
         .unwrap();
     assert_eq!(f.held("a"), None, "undrain clears the note");
-    assert_eq!(hold::shown(None), "not held");
+    assert_eq!(provision::shown(None), "not held");
     assert_eq!(said.last().unwrap(), "the hold note is cleared");
 }
 
@@ -982,35 +983,39 @@ async fn a_stop_with_a_reason_replaces_the_drains() {
 fn a_note_that_does_not_read_is_an_error() {
     let f = Fake::default();
     f.port().set_note(&name(), Note::Hold, "{not json").unwrap();
-    let e = hold::read(&f, "a").unwrap_err();
+    let e = provision::hold_read(&f, "a").unwrap_err();
     assert!(e.starts_with("the hold note on a does not read: "), "{e}");
     f.port().fail(
         Op::Note,
         Times::Once,
         Fault::Unreachable(Said::new("permission denied")),
     );
-    assert!(hold::read(&f, "a").is_err());
+    assert!(provision::hold_read(&f, "a").is_err());
     f.at(Presence::Missing);
-    assert_eq!(hold::read(&f, "a"), Ok(None), "no machine holds no note");
+    assert_eq!(
+        provision::hold_read(&f, "a"),
+        Ok(None),
+        "no machine holds no note"
+    );
 }
 
 #[test]
 fn a_reason_stays_one_line_of_a_report() {
-    assert!(hold::check_reason("down for the move").is_ok());
-    assert!(hold::check_reason("  ").is_err());
-    assert!(hold::check_reason("one\ntwo").is_err());
-    assert!(hold::check_reason("one\ttwo").is_err());
-    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX + 1)).is_err());
-    assert!(hold::check_reason(&"x".repeat(hold::REASON_MAX)).is_ok());
+    assert!(provision::check_reason("down for the move").is_ok());
+    assert!(provision::check_reason("  ").is_err());
+    assert!(provision::check_reason("one\ntwo").is_err());
+    assert!(provision::check_reason("one\ttwo").is_err());
+    assert!(provision::check_reason(&"x".repeat(provision::HOLD_REASON_MAX + 1)).is_err());
+    assert!(provision::check_reason(&"x".repeat(provision::HOLD_REASON_MAX)).is_ok());
 }
 
 #[test]
 fn a_note_names_a_login_or_unknown() {
-    assert_eq!(hold::who(Some("tehas")), "tehas");
-    assert_eq!(hold::who(Some("")), "unknown");
-    assert_eq!(hold::who(Some("a b")), "unknown");
-    assert_eq!(hold::who(Some("x\n")), "unknown");
-    assert_eq!(hold::who(None), "unknown");
+    assert_eq!(provision::who(Some("tehas")), "tehas");
+    assert_eq!(provision::who(Some("")), "unknown");
+    assert_eq!(provision::who(Some("a b")), "unknown");
+    assert_eq!(provision::who(Some("x\n")), "unknown");
+    assert_eq!(provision::who(None), "unknown");
 }
 
 // --- Start ------------------------------------------------------------------
@@ -1284,6 +1289,7 @@ impl Dirs {
         settings.factories = BTreeMap::from([(
             "a".to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: "a".to_owned(),
                 dir,
@@ -1303,7 +1309,6 @@ impl Dirs {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -1311,6 +1316,7 @@ impl Dirs {
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
+                sandbox: None,
                 app: None,
             },
         )]);
@@ -1423,6 +1429,7 @@ async fn run_clocked(
         f,
         &d.settings,
         Upgrade {
+            host: &provision::layout::Layout::under(&d.root),
             repo: &d.repo,
             secrets: &d.secrets,
             name: "a",
@@ -2623,6 +2630,7 @@ fn newer_orders_release_tags() {
 /// Factory `a` in `[workshop]`, so an upgrade writes its MCP key.
 fn with_workshop(d: &mut Dirs) {
     d.settings.workshop = Some(settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: vec!["a".to_owned()],
         pass_minutes: 10,
@@ -2634,7 +2642,6 @@ fn with_workshop(d: &mut Dirs) {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
 }
@@ -2738,7 +2745,7 @@ fn export_answer(next: &str) -> String {
 fn archived(d: &mut Dirs, f: &Fake) -> PathBuf {
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
-    d.settings.archive = Some(settings::view::archive::Section { dir: dir.clone() });
+    d.settings.archive = Some(settings::view::ArchiveSection { dir: dir.clone() });
     user_says(f, "mktemp -d", 0, "/tmp/industry-archive.up\n", "");
     f.port().guest(|_, run, _, files| {
         let line = run.cmd.args().join(" ");
@@ -2780,7 +2787,7 @@ async fn an_upgrade_archives_after_the_drain_and_before_the_move() {
         ],
     );
     assert_eq!(
-        std::fs::read_to_string(provision::archive::cursor_path(&dir, "a")).unwrap(),
+        std::fs::read_to_string(provision::cursor_path(&dir, "a")).unwrap(),
         "5-1-1\n"
     );
     assert!(
@@ -2851,13 +2858,13 @@ async fn the_clock_s_time_names_the_analytics_copy_and_is_kept_as_its_fetch() {
     assert_eq!(wrote.load(Ordering::SeqCst), 1, "one run writes the copy");
     assert_eq!(reads.len(), 1, "{reads:#?}");
     let at = u64::try_from(NOW).unwrap();
-    let copies: Vec<u64> = provision::analytics::pending(&dir, "a")
+    let copies: Vec<u64> = provision::pending(&dir, "a")
         .unwrap()
         .into_iter()
         .map(|(at, _)| at)
         .collect();
     assert_eq!(copies, [at], "the copy is named by the clock's time");
-    let state = provision::analytics::read_state(&dir, "a").unwrap();
+    let state = provision::read_state(&dir, "a").unwrap();
     assert_eq!(state.fetched, Some(at), "the fetch is kept at it");
 }
 
@@ -2941,7 +2948,7 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     let dir = archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::archive::Warehouse {
+    d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let env = d.secrets.join("industry.env");
@@ -2949,9 +2956,9 @@ async fn a_warehouse_that_does_not_take_the_copy_does_not_stop_the_upgrade() {
     std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o600)).unwrap();
     // A copy an earlier run left: this fake gives no standard input, so its
     // post does not reach the warehouse.
-    let pending = provision::analytics::pending_dir(&dir);
+    let pending = provision::pending_dir(&dir);
     std::fs::create_dir_all(&pending).unwrap();
-    let copy = pending.join(provision::analytics::pending_name("a", 1_792_000_000));
+    let copy = pending.join(provision::pending_name("a", 1_792_000_000));
     std::fs::write(&copy, b"SQLite format 3\0").unwrap();
     let (r, said) = run_upgrade(&f, &d).await;
     r.unwrap();
@@ -2965,7 +2972,7 @@ async fn a_warehouse_with_no_key_stops_the_upgrade_before_anything() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     archived(&mut d, &f);
-    d.settings.warehouse = Some(settings::view::archive::Warehouse {
+    d.settings.warehouse = Some(settings::view::Warehouse {
         url: "http://192.0.2.1:7480".to_owned(),
     });
     let (r, _) = run_tag(&f, &d, "v2.31.1").await;
@@ -2994,7 +3001,7 @@ async fn an_archive_another_run_holds_stops_the_upgrade_before_the_drain() {
     let mut d = Dirs::release("v2.31.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     let dir = archived(&mut d, &f);
-    let _held = provision::archive::lock(&dir, "a").unwrap();
+    let _held = provision::archive_lock(&dir, "a").unwrap();
     let (r, _) = run_upgrade(&f, &d).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 1, "{e}");
@@ -3048,8 +3055,35 @@ fn the_archive_lock_makes_the_history_directory() {
     let d = Dirs::release("v2.31.0");
     let dir = d.root.join("archive");
     std::fs::create_dir_all(&dir).unwrap();
-    let _lock = provision::archive::lock(&dir, "a").unwrap();
-    let history = provision::archive::history_dir(&dir, "a");
+    let _lock = provision::archive_lock(&dir, "a").unwrap();
+    let history = provision::history_dir(&dir, "a");
     let mode = std::fs::metadata(&history).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, provision::archive::HISTORY_DIR_MODE);
+    assert_eq!(mode, provision::HISTORY_DIR_MODE);
+}
+
+/// Run as root, `factory upgrade --tag` loads the settings again after the
+/// bump as root loads them, from a copy of its own: a link in the checkout
+/// is refused with its path before the machine is asked anything. The host
+/// is in a folder of the test's, whose owner stands in for root.
+#[tokio::test]
+async fn upgrade_with_a_tag_loads_the_settings_again_as_root() {
+    let d = Dirs::release("v2.30.0");
+    let env = d.repo.join("factories/a/instance.env");
+    let outside = d.root.join("elsewhere.env");
+    std::fs::rename(&env, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &env).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains("factories/a/instance.env is a symbolic link"),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
 }

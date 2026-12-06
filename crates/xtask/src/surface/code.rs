@@ -135,6 +135,31 @@ impl Code {
                 let name = p.path.segments.last()?.ident.to_string();
                 self.str_const(rel, &name).ok()
             }
+            // `settings::view::annex::NAME` names the annex module's const
+            // (#2259): the module is the one owner of the annex names, so
+            // every crate reads its name there and the surface follows.
+            // A qualified path reaching into `settings` is read from that
+            // file: the last segment is the const, the ones before it name
+            // the file under the settings crate, a module per segment.
+            // The guard is written without `?`: `segments` is never empty,
+            // and a `?` here would leave no way to say what went wrong.
+            Expr::Path(p)
+                if p.path.segments.len() > 1
+                    && p.path.segments.iter().next()?.ident == "settings" =>
+            {
+                // The first segment names the crate, not a file: the
+                // path under the settings crate is the segments between
+                // it and the const, a module per segment.
+                let mut segs = p.path.segments.iter().skip(1).map(|s| s.ident.to_string());
+                let name = segs.next_back()?;
+                let mut rel = String::from("crates/settings/src");
+                for s in segs {
+                    rel.push('/');
+                    rel.push_str(&s);
+                }
+                rel.push_str(".rs");
+                self.str_const(&rel, &name).ok()
+            }
             Expr::Macro(m) if m.mac.path.is_ident("include_str") => {
                 let file: syn::LitStr = m.mac.parse_body().ok()?;
                 let dir = self.root.join(rel);

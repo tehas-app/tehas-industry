@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": "mesh",
+    "retry-after": null
+  },
+  "body": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 1,
+    "model": "chat",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "ok"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  }
+}

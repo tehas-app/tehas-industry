@@ -1,0 +1,410 @@
+//! The ask of Obeya the polls share. The bridge-fragment poll
+//! ([`super::fragments`]) and the view-list poll ([`super::view_lists`])
+//! ask the same door the same way, so the door guard, the `Host` header,
+//! the body cap, the timeout and the by-kind fault log have one owner
+//! here. Each poll keeps its own answer and its own reading of the body:
+//! this only asks, says how the ask itself went, and logs a fault by its
+//! kind once.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::header;
+use hyper::{Request, StatusCode};
+use hyper_util::client::legacy::Client;
+use workshop_sync::obeya::ObeyaAccess;
+
+use super::lock;
+
+/// The client both polls ask with: plain HTTP to the door, which speaks
+/// it, while the `Host` names the site Caddy serves the key for.
+pub(crate) type Asker = Client<net::Https, Full<Bytes>>;
+
+/// The one name of the key header, so the polls and the door read of
+/// [`crate::web`] share it ([`ObeyaAccess::key`]): the door read took it
+/// with #2260, and the name itself is the annex module's, named for no
+/// annex (#2263).
+pub(crate) const OBEYA_KEY_HEADER: &str = settings::view::annex::ANNEX_KEY_HEADER;
+
+/// How an ask itself went, before any poll reads the body. Every way the
+/// ask fails carries its kind here; what a body means is the poll's.
+#[derive(Debug)]
+pub(crate) enum Raw {
+    /// The door answered 200 with a body the cap held.
+    Ok(Bytes),
+    /// The door answered 404: it serves nothing at this path.
+    NotFound,
+    /// Any other status, as the poll words its kind.
+    Status(u16),
+    /// Told no door: nothing was asked, so no key went where it was not
+    /// meant to.
+    NoDoor,
+    /// The request itself could not be made.
+    CannotAsk,
+    /// The ask did not answer within the timeout.
+    Timeout,
+    /// The transport refused the ask.
+    Refused,
+    /// The body went over the cap: no reader could hold it.
+    TooLarge,
+    /// The body broke mid-read.
+    BrokenBody,
+}
+
+/// Asks Obeya's door for `path` on behalf of a poll: the guard, the
+/// `Host`, the body cap and the timeout are here, the body and its
+/// meaning go back to the poll. With `key` it sends Obeya's key header,
+/// which the bridge asks with and the view list does not.
+pub(crate) async fn ask_obeya(
+    client: &Asker,
+    o: &ObeyaAccess,
+    path: &str,
+    key: bool,
+    body_max: usize,
+    timeout: Duration,
+) -> Raw {
+    let key = key.then(|| o.key());
+    ask_door(
+        client,
+        o.door(),
+        o.authority(),
+        key,
+        path,
+        body_max,
+        timeout,
+    )
+    .await
+}
+
+/// Asks the bridge's `door` for `path` under the `Host` `authority`, the
+/// site Caddy serves there: the one ask every part shares, Obeya's polls
+/// through [`ask_obeya`] and the view-list poll for each registered
+/// annex (#2262). The door is always the bridge's own, whichever annex is
+/// named: an annex's registered url gives only the `Host`. A `key` goes
+/// in the key header; the view list sends none.
+pub(crate) async fn ask_door(
+    client: &Asker,
+    door: Option<std::net::SocketAddr>,
+    authority: &str,
+    key: Option<&str>,
+    path: &str,
+    body_max: usize,
+    timeout: Duration,
+) -> Raw {
+    // Told no door, nothing is asked: no key goes where it was not meant to.
+    let Some(door) = door else {
+        return Raw::NoDoor;
+    };
+    let mut builder = Request::get(format!("http://{door}{path}")).header(header::HOST, authority);
+    if let Some(key) = key {
+        builder = builder.header(OBEYA_KEY_HEADER, key);
+    }
+    let Ok(req) = builder.body(Full::new(Bytes::new())) else {
+        return Raw::CannotAsk;
+    };
+    let answer = async {
+        let Ok(resp) = client.request(req).await else {
+            return Err(Raw::Refused);
+        };
+        let status = resp.status();
+        match Limited::new(resp.into_body(), body_max).collect().await {
+            Ok(body) => Ok((status, body.to_bytes())),
+            Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(Raw::TooLarge),
+            Err(_) => Err(Raw::BrokenBody),
+        }
+    };
+    match tokio::time::timeout(timeout, answer).await {
+        Err(_) => Raw::Timeout,
+        Ok(Err(raw)) => raw,
+        Ok(Ok((StatusCode::OK, body))) => Raw::Ok(body),
+        Ok(Ok((StatusCode::NOT_FOUND, _))) => Raw::NotFound,
+        Ok(Ok((status, _))) => Raw::Status(status.as_u16()),
+    }
+}
+
+/// Logs a failed ask by its kind only, and only when the kind changes, so
+/// a poll that stays broken says so once and not every round; the ending
+/// of a fault is said once too. `said` words the line for a subject and a
+/// kind, `recovered` the line that the subject reads again. The maps of
+/// both polls share this shape, so each subject owns one kept kind.
+pub(crate) fn fault_said(
+    faults: &Mutex<BTreeMap<String, String>>,
+    subject: &str,
+    fault: Option<String>,
+    said: impl Fn(&str, &str) -> String,
+    recovered: impl Fn(&str) -> String,
+) {
+    let mut faults = lock(faults);
+    match fault {
+        Some(kind) if faults.get(subject) != Some(&kind) => {
+            eprintln!("{}", said(subject, &kind));
+            faults.insert(subject.to_owned(), kind);
+        }
+        Some(_) => {}
+        None => {
+            if faults.remove(subject).is_some() {
+                eprintln!("{}", recovered(subject));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::asker;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// What the fake door answers, and what the last ask brought it.
+    #[derive(Clone)]
+    struct Says {
+        status: u16,
+        body: Vec<u8>,
+        delay: Duration,
+        /// Answer with a body that breaks mid-read: the head promises
+        /// more than is written, then the connection closes.
+        broken: bool,
+        asked: Arc<Mutex<String>>,
+    }
+
+    impl Says {
+        fn to(status: u16, body: &str) -> Self {
+            Says {
+                status,
+                body: body.as_bytes().to_vec(),
+                delay: Duration::ZERO,
+                broken: false,
+                asked: Arc::new(Mutex::new(String::new())),
+            }
+        }
+    }
+
+    /// A door at the returned address, answering every ask with what
+    /// `says` holds and keeping the request head of the last one.
+    async fn fake_door(says: Says) -> std::net::SocketAddr {
+        let says = Arc::new(Mutex::new(says));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let says = Arc::clone(&says);
+                tokio::spawn(async move {
+                    let says = says.lock().unwrap().clone();
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if stream.read(&mut byte).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        head.push(byte[0]);
+                    }
+                    *says.asked.lock().unwrap() = String::from_utf8_lossy(&head).to_string();
+                    tokio::time::sleep(says.delay).await;
+                    let promised = says.body.len() + if says.broken { 50 } else { 0 };
+                    let answer = format!(
+                        "HTTP/1.1 {} X\r\nContent-Length: {promised}\r\nConnection: close\r\n\r\n",
+                        says.status,
+                    );
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    let _ = stream.write_all(&says.body).await;
+                });
+            }
+        });
+        door
+    }
+
+    fn access(door: std::net::SocketAddr) -> ObeyaAccess {
+        ObeyaAccess::new(
+            "https://obeya.example.org".to_owned(),
+            "test-key".to_owned(),
+        )
+        .with_door(door)
+    }
+
+    async fn ask(says: Says, path: &str, key: bool) -> (Raw, String) {
+        let asked = Arc::clone(&says.asked);
+        let door = fake_door(says).await;
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            path,
+            key,
+            4096,
+            Duration::from_secs(2),
+        )
+        .await;
+        let head = asked.lock().unwrap().clone();
+        (raw, head)
+    }
+
+    #[tokio::test]
+    async fn told_no_door_nothing_is_asked() {
+        let o = ObeyaAccess::new(
+            "https://obeya.example.org".to_owned(),
+            "test-key".to_owned(),
+        );
+        assert!(matches!(
+            ask_obeya(
+                &asker(),
+                &o,
+                "/bridge/x.json",
+                true,
+                4096,
+                Duration::from_secs(1)
+            )
+            .await,
+            Raw::NoDoor
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_read_answer_comes_whole_with_the_key_when_asked_for() {
+        let (raw, head) = ask(Says::to(200, "hello"), "/bridge/one.json", true).await;
+        match raw {
+            Raw::Ok(body) => assert_eq!(body, Bytes::from_static(b"hello")),
+            other => panic!("a good answer reads, not {other:?}"),
+        }
+        let head = head.to_lowercase();
+        assert!(head.starts_with("get /bridge/one.json"), "{head}");
+        assert!(head.contains("host: obeya.example.org"), "{head}");
+        assert!(
+            head.contains(&format!("{OBEYA_KEY_HEADER}: test-key")),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_public_ask_keeps_the_key_home() {
+        let (raw, head) = ask(Says::to(200, "list"), "/view-list", false).await;
+        assert!(matches!(raw, Raw::Ok(_)));
+        let head = head.to_lowercase();
+        assert!(head.contains("host: obeya.example.org"), "{head}");
+        assert!(!head.contains(OBEYA_KEY_HEADER), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_answer_is_not_served() {
+        let (raw, _) = ask(Says::to(404, ""), "/view-list", false).await;
+        assert!(matches!(raw, Raw::NotFound));
+    }
+
+    #[tokio::test]
+    async fn another_status_carries_its_number() {
+        let (raw, _) = ask(Says::to(503, "later"), "/view-list", false).await;
+        assert!(matches!(raw, Raw::Status(503)));
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_too_large() {
+        let door = fake_door(Says::to(200, &"x".repeat(100))).await;
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            "/view-list",
+            false,
+            10,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(raw, Raw::TooLarge));
+    }
+
+    #[tokio::test]
+    async fn a_body_broken_mid_read_is_broken() {
+        let says = Says {
+            broken: true,
+            ..Says::to(200, "only some of it")
+        };
+        let (raw, _) = ask(says, "/view-list", false).await;
+        assert!(matches!(raw, Raw::BrokenBody));
+    }
+
+    #[tokio::test]
+    async fn a_door_that_is_not_there_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        drop(listener);
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            "/view-list",
+            false,
+            4096,
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(raw, Raw::Refused));
+    }
+
+    #[tokio::test]
+    async fn a_slow_door_times_out() {
+        let says = Says {
+            delay: Duration::from_millis(500),
+            ..Says::to(200, "late")
+        };
+        let door = fake_door(says).await;
+        let raw = ask_obeya(
+            &asker(),
+            &access(door),
+            "/view-list",
+            false,
+            4096,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(matches!(raw, Raw::Timeout));
+    }
+
+    #[test]
+    fn a_kind_is_said_once_and_its_ending_once() {
+        let faults: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+        let said = |s: &str, k: &str| format!("{s}: {k}");
+        let back = |s: &str| format!("{s} is read again");
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("timeout".to_owned()),
+            said,
+            back,
+        );
+        assert_eq!(
+            lock(&faults)
+                .get(settings::view::annex::NAME)
+                .map(String::as_str),
+            Some("timeout")
+        );
+        // The same kind again changes nothing; a new kind replaces it.
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("timeout".to_owned()),
+            said,
+            back,
+        );
+        assert_eq!(lock(&faults).len(), 1);
+        fault_said(
+            &faults,
+            settings::view::annex::NAME,
+            Some("refused".to_owned()),
+            said,
+            back,
+        );
+        assert_eq!(
+            lock(&faults)
+                .get(settings::view::annex::NAME)
+                .map(String::as_str),
+            Some("refused")
+        );
+        // The ending empties it, and an ending with nothing to end does
+        // not keep an entry.
+        fault_said(&faults, settings::view::annex::NAME, None, said, back);
+        assert!(lock(&faults).is_empty());
+        fault_said(&faults, settings::view::annex::NAME, None, said, back);
+        assert!(lock(&faults).is_empty());
+    }
+}

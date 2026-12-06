@@ -10,8 +10,8 @@
 
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
+use workshop::Sent;
 use workshop::pages;
-use workshop::ticket_parts::{self, Sent};
 
 /// The test page's clock.
 const NOW: i64 = 1_762_310_000;
@@ -172,7 +172,7 @@ fn hostile() -> Value {
 }
 
 fn progress_of(p: Value) -> String {
-    ticket_parts::progress(&with(json!({ "progress": p })))
+    workshop::progress(&with(json!({ "progress": p })))
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn what_is_left_out_is_not_drawn() {
         with(json!({"progress": {"stages": []}})),
     ] {
         assert_eq!(
-            ticket_parts::progress(&v),
+            workshop::progress(&v),
             "<div data-part=\"progress\" hidden></div>"
         );
     }
@@ -335,7 +335,7 @@ fn what_is_left_out_is_not_drawn() {
 #[test]
 fn a_first_view_holds_the_place_of_the_line_and_marks_its_parts() {
     let first = with(json!({"partial": true, "progress": null}));
-    let [head, progress, chat, logbook] = ticket_parts::parts(&first);
+    let [head, progress, chat, logbook] = workshop::parts(&first);
     assert!(
         chat.1
             .starts_with("<section class=\"tk-pane tk-chat\" data-part=\"chat\" data-partial "),
@@ -363,7 +363,7 @@ fn a_first_view_holds_the_place_of_the_line_and_marks_its_parts() {
 
 #[test]
 fn the_head_is_text_and_links_only_to_github() {
-    let html = ticket_parts::head(&with(json!({"title": "<img src=x onerror=boom> & co"})));
+    let html = workshop::head(&with(json!({"title": "<img src=x onerror=boom> & co"})));
     assert!(html.contains("<h1><a href=\"https://github.com/acme/acme-web/issues/398\" rel=\"noreferrer\">#398</a> &lt;img src=x onerror=boom&gt; &amp; co</h1>"), "{html}");
     assert!(
         html.contains("<span class=\"tk-state\" data-tone=\"go\">Assigned to be worked on</span>"),
@@ -377,7 +377,7 @@ fn the_head_is_text_and_links_only_to_github() {
         "https://github.com/a/b/c/issues/1",
         "https://github.com/a\"/b/issues/1",
     ] {
-        let html = ticket_parts::head(&with(json!({ "url": url })));
+        let html = workshop::head(&with(json!({ "url": url })));
         assert!(!html.contains("<a"), "{url} made a link: {html}");
         assert!(html.contains("<h1>#398 "), "{html}");
     }
@@ -390,7 +390,7 @@ fn github_urls_are_issues_pulls_and_their_comments() {
         "https://github.com/acme/acme.web_2/pull/1",
         "https://github.com/acme/acme-web/issues/398#issuecomment-12",
     ] {
-        assert!(ticket_parts::github_url(ok), "{ok}");
+        assert!(workshop::github_url(ok), "{ok}");
     }
     for bad in [
         "http://github.com/acme/acme-web/issues/398",
@@ -401,13 +401,13 @@ fn github_urls_are_issues_pulls_and_their_comments() {
         "https://github.com/acme/acme-web/issues/1#a b",
         "https://github.com/acme/acme-web/issues/1?x=1",
     ] {
-        assert!(!ticket_parts::github_url(bad), "{bad}");
+        assert!(!workshop::github_url(bad), "{bad}");
     }
 }
 
 #[test]
 fn the_logbook_is_a_list_with_no_controls_and_its_markdown_as_rendered() {
-    let html = ticket_parts::logbook(&view());
+    let html = workshop::logbook(&view());
     assert!(html.contains("data-count=\"3\""), "{html}");
     assert_eq!(html.matches("<li>").count(), 3);
     for control in ["<button", "<textarea", "<input", "<form", "<select", "<img"] {
@@ -429,7 +429,7 @@ fn the_logbook_is_a_list_with_no_controls_and_its_markdown_as_rendered() {
     );
     // An entry with no text has no body, and one that links nowhere on
     // GitHub says its time without a link.
-    let html = ticket_parts::logbook(&with(json!({"logbook": [
+    let html = workshop::logbook(&with(json!({"logbook": [
         {"at": 1, "who": "<b>x</b>", "kind": "<i>", "text": "", "url": "javascript:x"},
     ]})));
     assert!(!html.contains("tk-md") && !html.contains("<a "), "{html}");
@@ -534,7 +534,7 @@ fn attached() -> Value {
 
 #[test]
 fn a_sent_file_is_a_chip_without_its_text() {
-    let html = ticket_parts::chat(&attached());
+    let html = workshop::chat(&attached());
     assert!(
         html.contains("<b>shot.png</b> <span>image · 48 KB · text read by OCR</span>"),
         "{html}"
@@ -559,7 +559,7 @@ fn a_sent_file_is_a_chip_without_its_text() {
 
 #[test]
 fn the_box_takes_files_only_when_the_assistant_answers() {
-    let on = ticket_parts::chat(&attached());
+    let on = workshop::chat(&attached());
     assert!(
         on.contains("class=\"tk-file-input\" multiple hidden accept=\".txt,"),
         "{on}"
@@ -570,7 +570,7 @@ fn the_box_takes_files_only_when_the_assistant_answers() {
         "{on}"
     );
     assert!(on.contains("never go to the logbook"), "{on}");
-    let off = ticket_parts::chat(&view());
+    let off = workshop::chat(&view());
     assert!(
         !off.contains("tk-file-input") && !off.contains("data-attach"),
         "{off}"
@@ -590,7 +590,7 @@ fn edit(id: i64, saved: bool) -> Value {
 }
 
 fn chat_of(v: &Value) -> String {
-    ticket_parts::chat(v)
+    workshop::chat(v)
 }
 
 #[test]
@@ -936,7 +936,7 @@ fn page_views() -> Vec<(&'static str, Value)> {
 
 /// The inside of the page's `<main>`, as the server's template writes it.
 fn skeleton() -> String {
-    let page = pages::ticket("acme-web", 398, Some("jules"));
+    let page = pages::ticket("acme-web", 398, Some("jules"), None);
     let main = page.split("<main ").nth(1).unwrap();
     let inside = main.split_once('>').unwrap().1;
     inside.split("</main>").next().unwrap().trim().to_owned()
@@ -946,7 +946,7 @@ fn page_fixtures() -> String {
     let parts: serde_json::Map<String, Value> = page_views()
         .into_iter()
         .map(|(name, v)| {
-            let p: serde_json::Map<String, Value> = ticket_parts::parts(&v)
+            let p: serde_json::Map<String, Value> = workshop::parts(&v)
                 .into_iter()
                 .map(|(k, html)| (k.to_owned(), Value::String(html)))
                 .collect();
@@ -967,7 +967,7 @@ fn page_fixtures() -> String {
 #[test]
 fn the_skeleton_holds_every_part_s_place() {
     let s = skeleton();
-    for part in ticket_parts::PARTS {
+    for part in workshop::PARTS {
         assert_eq!(
             s.matches(&format!("data-part=\"{part}\" data-partial"))
                 .count(),
@@ -979,7 +979,7 @@ fn the_skeleton_holds_every_part_s_place() {
         s.contains("<h1>#398</h1>") && s.contains("<h2>Your chat about #398</h2>"),
         "{s}"
     );
-    let page = pages::ticket("acme-web", 398, Some("jules"));
+    let page = pages::ticket("acme-web", 398, Some("jules"), None);
     assert!(
         page.contains("class=\"tk\"") && page.contains("aria-busy=\"true\""),
         "{page}"
@@ -1012,7 +1012,7 @@ fn a_chat_item_of_an_unknown_kind_is_drawn_by_its_text() {
         "blocks": [{"type": "bars", "values": [3, 5, 2]}],
     });
     let v = with(json!({"chat": [item.clone()]}));
-    let chat = ticket_parts::parts(&v)
+    let chat = workshop::parts(&v)
         .into_iter()
         .find(|(name, _)| *name == "chat")
         .unwrap()

@@ -1,0 +1,460 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/chat-catalog.schema.json",
+  "protocolVersion": "1.0",
+  "title": "tehas chat catalog",
+  "description": "The vocabulary a chat answer is drawn from, as the industry shell checks it (the UI layer spec section 7.3, issue #2099). The kinds are the helper spec's (tehas-obeya docs/specs/2026-11-22-helper-assistant.md section 3): an act, a reply, an open, a ticket draft and a release plan, on an answer card. The names are set here, as a2ui.md says they are to be set in the spec; the words of the labels come from the helper spec's table and are never model-written. The copied A2UI v1.0 schemas sit beside this file in api/a2ui/, and their common types are referenced by their upstream identifiers; nothing is fetched at runtime.",
+  "catalogId": "https://github.com/tehas-app/tehas-industry/api/chat-catalog.schema.json",
+  "instructions": "Rules of this catalog for the part that sends a stream. A label is never written by a model: every act and open carries its table word exactly, and an answer act binds its label to the data model, where the factory's own option words stand. An act carries only what its row carries, in the event context, and shows its line beside it through note. A reply set holds three chips at most; where the chips may not cover the case the last is the fixed Something else, and declining a proposal is a quiet Not now: both dismiss and send nothing. An open changes nothing and is counted like an act. Text is plain, never markup. Only formatting functions and openUrl may be called, and openUrl only behind a person's gesture. A surface belongs to its answer: a newer answer deletes the older surface, and the reader makes its acts and opens inert.",
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {"$ref": "#/components/Card"},
+        {"$ref": "#/components/Act"},
+        {"$ref": "#/components/Reply"},
+        {"$ref": "#/components/Open"},
+        {"$ref": "#/components/TicketDraft"},
+        {"$ref": "#/components/ReleasePlan"}
+      ],
+      "discriminator": {"propertyName": "component"}
+    },
+    "anyFunction": {
+      "oneOf": [
+        {"$ref": "#/functions/formatDate"},
+        {"$ref": "#/functions/formatNumber"},
+        {"$ref": "#/functions/formatRelativeTime"},
+        {"$ref": "#/functions/openUrl"}
+      ]
+    }
+  },
+  "components": {
+    "Card": {
+      "type": "object",
+      "description": "The answer itself: its plain words and the parts laid under it. The root of every surface is one Card.",
+      "allowedParents": ["Surface", "Card"],
+      "allowedChildren": ["Card", "Act", "Reply", "Open", "TicketDraft", "ReleasePlan"],
+      "properties": {
+        "component": {"const": "Card"},
+        "text": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The answer's own words, plain."
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "description": "The parts under the words, in their order."
+        }
+      },
+      "required": ["component"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
+    },
+    "Act": {
+      "type": "object",
+      "description": "A filled button that changes the ticket when pressed. The label is the table's fixed word for the act, and the act is checked on the press against the state as read then, on the same route as a press on the page.",
+      "allowedParents": ["Card"],
+      "properties": {
+        "component": {"const": "Act"},
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The table's word for the act. Each act's branch below fixes it; an answer act binds it to the factory's option instead."
+        },
+        "note": {
+          "description": "The line shown beside the button: the reason, the question, the words, the point, the change. One branch each, so a bound line answers once.",
+          "oneOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"type": "string"}},
+            {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"},
+            {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"}
+          ]
+        },
+        "action": {
+          "type": "object",
+          "description": "One event: the act, with only the keys its row carries. The press travels the propose route as the person.",
+          "properties": {
+            "event": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "enum": [
+                    "start", "hold", "release", "top", "retry", "plan", "refine",
+                    "move", "answer", "reply", "ask_again", "take_proposals",
+                    "add", "change"
+                  ]
+                },
+                "context": {"type": "object"}
+              },
+              "required": ["name"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["event"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["component", "label", "action"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"},
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "start"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Approve"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "hold"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Hold"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"reason": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"}},
+                "required": ["reason"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "release"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Lift the hold"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "top"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Move to the front"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "retry"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Try again"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "plan"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Ask for a blueprint"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "refine"}}}}}}},
+          "then": {
+            "properties": {"label": {"const": "Refine"}, "action": {"properties": {"event": {"not": {"required": ["context"]}}}}},
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "move"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"pattern": "^Move to .+$"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"release": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"}},
+                "required": ["release"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "not": {"required": ["note"]}
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "answer"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {
+                "type": "object",
+                "description": "The question's option as the factory gave it: a path into the data model, never words written here.",
+                "properties": {"@path": {"type": "string"}},
+                "required": ["@path"],
+                "additionalProperties": false
+              },
+              "note": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+                "description": "The question, shown beside it."
+              },
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"choice": {"type": "string", "minLength": 1, "description": "The word the factory's question takes, as tehas answer takes it."}},
+                "required": ["choice"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "reply"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Send to the planner"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"words": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue", "description": "The person's own words."}},
+                "required": ["words"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "ask_again"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Ask the planner again"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"words": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue", "description": "Fixed words, shown before the press."}},
+                "required": ["words"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "take_proposals"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Take the planner's proposals"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"words": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue", "description": "Fixed words through the reply route, shown before the press."}},
+                "required": ["words"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "add"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Add to the ticket"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"point": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"}},
+                "required": ["point"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        },
+        {
+          "if": {"properties": {"action": {"properties": {"event": {"properties": {"name": {"const": "change"}}}}}}},
+          "then": {
+            "properties": {
+              "label": {"const": "Change the ticket"},
+              "action": {"properties": {"event": {"required": ["name", "context"], "properties": {"context": {
+                "type": "object",
+                "properties": {"text": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue", "description": "The text, shown line by line before the press."}},
+                "required": ["text"],
+                "additionalProperties": false
+              }}}}}
+            },
+            "required": ["note"]
+          }
+        }
+      ]
+    },
+    "Reply": {
+      "type": "object",
+      "description": "A quiet chip with the person's words: pressing one sends the label as their words and nothing else. Three at most an answer; the last may be the fixed Something else and a declined proposal a quiet Not now, which dismiss and send nothing.",
+      "allowedParents": ["Card"],
+      "properties": {
+        "component": {"const": "Reply"},
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The words the person would say, bound to the data model, or one of the two fixed ways out."
+        }
+      },
+      "required": ["component", "label"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
+    },
+    "Open": {
+      "type": "object",
+      "description": "A link with an arrow that opens a view and changes nothing, counted like an act. Its press travels the same route as a press on the page.",
+      "allowedParents": ["Card"],
+      "properties": {
+        "component": {"const": "Open"},
+        "target": {
+          "enum": ["pullRequest", "preview", "closeDialog", "wizardSplit", "chat"],
+          "description": "The view it opens: the pull request, the preview, the close dialog, the wizard to split a ticket, or another ticket's chat."
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The table's fixed word for the target. A chat names its number."
+        },
+        "issue": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The ticket whose chat, only for the chat target."
+        }
+      },
+      "required": ["component", "target", "label"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"},
+        {
+          "if": {"properties": {"target": {"const": "pullRequest"}}},
+          "then": {"properties": {"label": {"const": "Open the pull request"}}, "not": {"required": ["issue"]}}
+        },
+        {
+          "if": {"properties": {"target": {"const": "preview"}}},
+          "then": {"properties": {"label": {"const": "Open the preview"}}, "not": {"required": ["issue"]}}
+        },
+        {
+          "if": {"properties": {"target": {"const": "closeDialog"}}},
+          "then": {"properties": {"label": {"const": "Close the ticket..."}}, "not": {"required": ["issue"]}}
+        },
+        {
+          "if": {"properties": {"target": {"const": "wizardSplit"}}},
+          "then": {"properties": {"label": {"const": "Split it in the wizard"}}, "not": {"required": ["issue"]}}
+        },
+        {
+          "if": {"properties": {"target": {"const": "chat"}}},
+          "then": {
+            "properties": {"label": {"pattern": "^Open #\\d+$"}},
+            "required": ["issue"]
+          }
+        }
+      ]
+    },
+    "TicketDraft": {
+      "type": "object",
+      "description": "A proposed ticket shown before it is written: what the add and change acts would put on the ticket.",
+      "allowedParents": ["Card"],
+      "properties": {
+        "component": {"const": "TicketDraft"},
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The ticket's title, as the draft gives it."
+        },
+        "body": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The draft's text, plain."
+        }
+      },
+      "required": ["component", "title", "body"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
+    },
+    "ReleasePlan": {
+      "type": "object",
+      "description": "A release plan card: the release and the entries the plan would move, as the planner drew them.",
+      "allowedParents": ["Card"],
+      "properties": {
+        "component": {"const": "ReleasePlan"},
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "The release's name, as the plan gives it."
+        },
+        "entries": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList",
+          "description": "The plan's entries, in their order."
+        }
+      },
+      "required": ["component", "title", "entries"],
+      "unevaluatedProperties": false,
+      "allOf": [
+        {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon"}
+      ]
+    }
+  },
+  "functions": {
+    "formatDate": {
+      "type": "object",
+      "description": "A moment as the person's date words. Formatting only, and it returns a string.",
+      "returnType": "string",
+      "allowedCallers": "rendererOnly",
+      "properties": {
+        "@call": {"const": "formatDate"},
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"},
+            "style": {"enum": ["date", "dateTime", "time"]}
+          },
+          "required": ["value"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["@call", "args"]
+    },
+    "formatNumber": {
+      "type": "object",
+      "description": "A number as the person's number words: the count, the tokens, the duration. Formatting only.",
+      "returnType": "string",
+      "allowedCallers": "rendererOnly",
+      "properties": {
+        "@call": {"const": "formatNumber"},
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"},
+            "digits": {"type": "integer", "minimum": 0}
+          },
+          "required": ["value"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["@call", "args"]
+    },
+    "formatRelativeTime": {
+      "type": "object",
+      "description": "A moment against now, as a room shows it: three minutes ago. Formatting only.",
+      "returnType": "string",
+      "allowedCallers": "rendererOnly",
+      "properties": {
+        "@call": {"const": "formatRelativeTime"},
+        "args": {
+          "type": "object",
+          "properties": {
+            "value": {"$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"}
+          },
+          "required": ["value"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["@call", "args"]
+    },
+    "openUrl": {
+      "type": "object",
+      "description": "Opens one address in the person's handler. The one function behind a gesture (a2ui rule 5): it is refused without a press.",
+      "returnType": "void",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true,
+      "properties": {
+        "@call": {"const": "openUrl"},
+        "args": {
+          "type": "object",
+          "properties": {
+            "url": {"type": "string", "pattern": "^https?://"}
+          },
+          "required": ["url"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["@call", "args"]
+    }
+  }
+}

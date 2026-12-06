@@ -21,21 +21,19 @@
 //! script as a shim. `industry` is the industry sweep of `scripts/industry`,
 //! and `pseudonym` is `scripts/pseudonym`.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::ExitCode;
 
-use millwright::approvals;
-use millwright::factory;
-use millwright::file_issue;
-use millwright::hold;
+use github_client::ports::GhLogin;
 use millwright::mem;
-use millwright::overlap;
-use millwright::pseudonym;
-use millwright::pulls;
-use millwright::release;
-use millwright::reserved;
-use millwright::stale;
-use millwright::sweep;
+use millwright::{
+    BAD_USAGE, Env, FileIssueSettings, GH_FAILED, IN_AUDIT, Io, Line, Memory, Next,
+    PseudonymPlaces, SETTINGS, Stop, Tracker, Waiting, api_of, approvals_read, asks, exit,
+    factory_run, factorys, file_issue_run, hold_line, hours, is_login, keep, overlap, overlap_line,
+    pseudonym_run, refused_in_audit, release_run, reserved_run, stale, stale_read, stuck_of,
+    sweep_run, verb,
+};
 use net::now;
 
 const USAGE: &str = queue::fill!("usage: industry-millwright factory <verb> [args]
@@ -368,62 +366,68 @@ fn number(n: &str) -> Result<u64, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The whole environment through the one reader before any verb runs: a
+    // millwright setting that is not UTF-8 stops every verb here with 78,
+    // naming it and never printing its value, before a parse or a read
+    // (IND-G10 A7, #2013). The pairs it keeps are the verbs' settings map,
+    // the factory's among them: a getter reads the map, never the
+    // environment again, so the scan runs once per process (#2131).
+    let env: HashMap<String, String> = match millwright::process_vars() {
+        Ok(vars) => vars.into_iter().collect(),
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(78);
+        }
+    };
     if args.first().is_some_and(|a| a == "factory") {
-        let env = match factory::Env::from_process() {
-            Ok(env) => env,
-            Err(why) => {
-                eprintln!("{why}");
-                return ExitCode::from(78);
-            }
-        };
-        return match factory::run(&args[1..], &env) {
-            factory::Next::Exit(code) => ExitCode::from(code),
-            factory::Next::Verb { args, stdin } => dispatch(&args, stdin),
+        return match factory_run(&args[1..], &Env::of(env.clone())) {
+            Next::Exit(code) => ExitCode::from(code),
+            Next::Verb { args, stdin } => dispatch(&args, stdin, env),
         };
     }
-    dispatch(&args, None)
+    dispatch(&args, None, env)
 }
 
 /// One of the verbs, with `stdin` as the input of one that reads it, where
-/// given, and standard input otherwise.
-fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
+/// given, and standard input otherwise, over the settings map `main` read.
+fn dispatch(args: &[String], stdin: Option<String>, env: HashMap<String, String>) -> ExitCode {
+    // The one getter of the scan's pairs: every read of a setting, the
+    // operator's API root among them, goes through it.
+    let get = |k: &str| env.get(k).cloned();
+    // The hold `held` prints, for `reserved` and the sweep: read as the
+    // operator, on the API root the map names when set.
+    let held_line = |repo: &str, issue: u64| {
+        let found = millwright::read_hold(get(millwright::API_SETTING), repo, issue)?;
+        Ok(found.map(|h| hold_line(issue, &h)))
+    };
     // Their own usage and exit codes, the scripts': their settings come from
     // the environment `mw-env.sh` left, not from flags.
     match args.split_first().map(|(v, r)| (v.as_str(), r)) {
-        Some(("mem", rest)) => return mem_verb(rest),
+        Some(("mem", rest)) => return mem_verb(rest, &get),
         Some(("reserved", rest)) => {
-            return ExitCode::from(reserved::run(rest, &|k| std::env::var(k).ok(), &held_line));
+            return ExitCode::from(reserved_run(rest, &get, &held_line));
         }
-        Some(("file-issue", rest)) => return file_issue_verb(rest),
+        Some(("file-issue", rest)) => return file_issue_verb(rest, &get),
         Some(("industry", rest)) => {
-            let env = match millwright::process_vars() {
-                Ok(env) => env.into_iter().collect(),
-                Err(why) => {
-                    eprintln!("{why}");
-                    return ExitCode::from(78);
-                }
-            };
-            return ExitCode::from(sweep::run(rest, &env, &held_line));
+            return ExitCode::from(sweep_run(rest, &env, &held_line));
         }
         Some(("audit-agent", rest)) => {
-            return ExitCode::from(millwright::audit_agent::run(rest, |k| {
-                std::env::var(k).ok()
-            }));
+            return ExitCode::from(millwright::audit_agent_run(rest, get));
         }
         Some(("pseudonym", rest)) => {
-            let places = pseudonym::Places::read(|k| std::env::var(k).ok());
-            return ExitCode::from(pseudonym::run(rest, &places));
+            let places = PseudonymPlaces::read(get);
+            return ExitCode::from(pseudonym_run(rest, &places));
         }
         _ => {}
     }
     match parse(args) {
-        Ok(Verb::Overlap(o)) => overlap_verb(&o),
-        Ok(Verb::Held(o)) => held_verb(&o),
-        Ok(Verb::Stuck(f)) => stuck_verb(&f),
-        Ok(Verb::Titles(f)) => titles_verb(&f, stdin),
-        Ok(Verb::Stale(s)) => stale_verb(&s, stdin),
-        Ok(Verb::Approvals(a)) => approvals_verb(&a),
-        Ok(Verb::Release(r)) => release_verb(&r),
+        Ok(Verb::Overlap(o)) => overlap_verb(&o, &get),
+        Ok(Verb::Held(o)) => held_verb(&o, &get),
+        Ok(Verb::Stuck(f)) => stuck_verb(&f, &get),
+        Ok(Verb::Titles(f)) => titles_verb(&f, stdin, &get),
+        Ok(Verb::Stale(s)) => stale_verb(&s, stdin, &get),
+        Ok(Verb::Approvals(a)) => approvals_verb(&a, &get),
+        Ok(Verb::Release(r)) => release_verb(&r, &get),
         Err(why) => {
             eprintln!("industry-millwright: {why}");
             ExitCode::from(64)
@@ -431,15 +435,21 @@ fn dispatch(args: &[String], stdin: Option<String>) -> ExitCode {
     }
 }
 
+/// The operator's sites, on the API root the scan's pairs name when set:
+/// the read is the map's, never the environment's again.
+fn operator(get: &impl Fn(&str) -> Option<String>) -> millwright::Operator {
+    millwright::Operator::new(GhLogin::new(), get(millwright::API_SETTING))
+}
+
 /// Settings first, so a missing or malformed one stops the verb before the
 /// memory is opened (rule 2); then the verb, whose arguments are all checked
 /// before it writes.
-fn mem_verb(args: &[String]) -> ExitCode {
-    let operator = millwright::Operator::default();
-    let subjects = mem::subject::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
+fn mem_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let operator = operator(get);
+    let subjects = mem::SiteSubjects::new(tehas_ports::Actor::Operator, move |repo| {
         operator.site(repo)
     });
-    let done = mem::Settings::read(|k| std::env::var(k).ok())
+    let done = mem::Settings::read(get)
         .and_then(|s| mem::run(args, &s, &subjects, &mut std::io::stderr()));
     match done {
         Ok(out) => {
@@ -458,21 +468,21 @@ fn mem_verb(args: &[String]) -> ExitCode {
 
 /// The settings come first, so a missing one stops even a malformed call
 /// before anything is read (rule 2), as the script did.
-fn file_issue_verb(args: &[String]) -> ExitCode {
-    let settings = match file_issue::Settings::read(|k| std::env::var(k).ok()) {
+fn file_issue_verb(args: &[String], get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let settings = match FileIssueSettings::read(get) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("millwright: {why}");
-            return ExitCode::from(file_issue::SETTINGS);
+            return ExitCode::from(SETTINGS);
         }
     };
-    let Some(verb) = file_issue::parse(args) else {
-        eprintln!("{}", file_issue::USAGE);
-        return ExitCode::from(file_issue::BAD_USAGE);
+    let Some(verb) = millwright::parse(args) else {
+        eprintln!("{}", millwright::USAGE);
+        return ExitCode::from(BAD_USAGE);
     };
-    if let Some(why) = file_issue::refused_in_audit(&verb, |k| std::env::var(k).ok()) {
+    if let Some(why) = refused_in_audit(&verb, get) {
         eprintln!("{why}");
-        return ExitCode::from(file_issue::IN_AUDIT);
+        return ExitCode::from(IN_AUDIT);
     }
     if let Some(notice) = settings.left_out_notice() {
         eprintln!("millwright: {notice}");
@@ -484,13 +494,13 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("millwright: {e}");
-            return ExitCode::from(file_issue::GH_FAILED);
+            return ExitCode::from(GH_FAILED);
         }
     };
-    let code = rt.block_on(file_issue::run(
+    let code = rt.block_on(file_issue_run(
         &verb,
         &settings,
-        &millwright::Operator::default(),
+        &operator(get),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     ));
@@ -499,7 +509,7 @@ fn file_issue_verb(args: &[String]) -> ExitCode {
 
 /// A malformed setting stops a verb before it reads anything (rule 2).
 fn login_ok(f: &Factory) -> Result<(), ExitCode> {
-    if pulls::is_login(&f.login) {
+    if is_login(&f.login) {
         return Ok(());
     }
     eprintln!(
@@ -517,19 +527,24 @@ fn not_read(repo: &str, verb: &str, why: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn stuck_verb(f: &Factory) -> ExitCode {
+fn stuck_verb(f: &Factory, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
-    on_operator(&f.repo, "stuck", |site, said| async move {
-        pulls::stuck_of(&site, &said, &f.login, now()).await
+    on_operator(&f.repo, "stuck", get, |site, said| async move {
+        stuck_of(&site, &said, &f.login, now()).await
     })
 }
 
 /// One verb's passes over the operator's site of `repo`, on a runtime of
 /// its own: its lines printed, or why it read nothing and exit 2. What its
 /// handles met is said once on stderr either way.
-fn on_operator<F, Fut>(repo: &str, verb: &str, run: F) -> ExitCode
+fn on_operator<F, Fut>(
+    repo: &str,
+    verb: &str,
+    get: &impl Fn(&str) -> Option<String>,
+    run: F,
+) -> ExitCode
 where
     F: FnOnce(std::sync::Arc<dyn tehas_ports::Site>, std::rc::Rc<millwright::Said>) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<String>, String>>,
@@ -540,7 +555,7 @@ where
     };
     let said = std::rc::Rc::new(millwright::Said::default());
     let done = rt.block_on(async {
-        let site = millwright::Operator::default().site(repo)?;
+        let site = operator(get).site(repo)?;
         run(site, std::rc::Rc::clone(&said)).await
     });
     millwright::say_once(repo, &said);
@@ -559,7 +574,7 @@ where
 /// on stdout is its record's id, not the verb's; its stderr is the caller's.
 struct MwMem(std::path::PathBuf);
 
-impl release::Memory for MwMem {
+impl Memory for MwMem {
     fn act(&self, n: u64, kind: &str, note: &str) {
         let mut cmd = std::process::Command::new(&self.0);
         cmd.args(["act", &n.to_string(), kind, note]);
@@ -585,27 +600,27 @@ impl release::Memory for MwMem {
 /// The release tracker reads and writes as the operator's own `gh` login,
 /// on the repository's site (I4 slice 15), made when the verb first reaches
 /// GitHub.
-fn release_verb(r: &Release) -> ExitCode {
-    let operator = millwright::Operator::default();
+fn release_verb(r: &Release, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let operator = operator(get);
     let repo = r.repo.clone();
-    let gh = release::Tracker::new(tehas_ports::Actor::Operator, move || operator.site(&repo));
+    let gh = Tracker::new(tehas_ports::Actor::Operator, move || operator.site(&repo));
     let now = now();
     let today = chrono::DateTime::from_timestamp(now, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let mut io = release::Io {
+    let mut io = Io {
         out: &mut out,
         err: &mut err,
         today,
         now,
     };
-    ExitCode::from(release::run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
+    ExitCode::from(release_run(&r.args, &gh, &MwMem(r.mem.clone()), &mut io))
 }
 
-fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
+fn stale_verb(s: &Stale, stdin: Option<String>, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
     // A malformed setting stops the verb before it reads anything (rule 2).
-    let hours = match stale::hours(&s.hours) {
+    let hours = match hours(&s.hours) {
         Ok(h) => h,
         Err(why) => {
             eprintln!("industry-millwright: {why}");
@@ -613,7 +628,7 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
         }
     };
     for l in std::iter::once(&s.login).chain(&s.ignore) {
-        if !pulls::is_login(l) {
+        if !is_login(l) {
             eprintln!("industry-millwright: a login is <name> or <slug>[bot], not {l:?}");
             return ExitCode::from(78);
         }
@@ -622,12 +637,12 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
     let asks = match &s.industry {
         None => Err("no --industry-stdin".to_owned()),
         Some(factory) => match stdin {
-            Some(text) => stale::asks(&text, factory),
+            Some(text) => asks(&text, factory),
             None => {
                 let mut text = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
                     .map_err(|e| e.to_string())
-                    .and_then(|_| stale::asks(&text, factory))
+                    .and_then(|_| asks(&text, factory))
             }
         },
     };
@@ -637,13 +652,13 @@ fn stale_verb(s: &Stale, stdin: Option<String>) -> ExitCode {
         );
         Vec::new()
     });
-    on_operator(&s.repo, "stale", |site, said| async move {
-        let (items, ignore) = stale::read(&site, &said, &s.login, &s.ignore).await?;
-        Ok(stale::stale(&items, &asks, &ignore, hours, now()))
+    on_operator(&s.repo, "stale", get, |site, said| async move {
+        let (items, ignore) = stale_read(&site, &said, &s.login, &s.ignore).await?;
+        Ok(stale(&items, &asks, &ignore, hours, now()))
     })
 }
 
-fn approvals_verb(a: &Approvals) -> ExitCode {
+fn approvals_verb(a: &Approvals, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
     let shown = a.record.display();
     let record_failed = |why: &str| {
         eprintln!("industry-millwright: approvals: {shown}: {why}");
@@ -659,8 +674,12 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
     let mut queue = String::new();
     let got = std::io::stdin()
         .read_to_string(&mut queue)
-        .map_err(|e| approvals::Stop::Queue(e.to_string()))
-        .and_then(|_| approvals::verb(&record, &queue, |numbers| read_waiting(&a.repo, numbers)));
+        .map_err(|e| Stop::Queue(e.to_string()))
+        .and_then(|_| {
+            verb(&record, &queue, |numbers| {
+                read_waiting(&a.repo, numbers, get)
+            })
+        });
     match got {
         Ok(done) => {
             if let Err(why) = write_record(&a.record, &done.record) {
@@ -671,23 +690,27 @@ fn approvals_verb(a: &Approvals) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(approvals::Stop::Record(why)) => record_failed(&why),
-        Err(approvals::Stop::Queue(why)) => {
+        Err(Stop::Record(why)) => record_failed(&why),
+        Err(Stop::Queue(why)) => {
             eprintln!("industry-millwright: approvals: the queue did not read: {why}");
             ExitCode::from(3)
         }
-        Err(approvals::Stop::NotRead(why)) => not_read(&a.repo, "approvals", &why),
+        Err(Stop::NotRead(why)) => not_read(&a.repo, "approvals", &why),
     }
 }
 
 /// The waiting issues `numbers` of `repo`, read as the operator; what the
 /// read met is said once.
-fn read_waiting(repo: &str, numbers: &[u64]) -> Result<Vec<approvals::Waiting>, String> {
+fn read_waiting(
+    repo: &str,
+    numbers: &[u64],
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Vec<Waiting>, String> {
     let rt = millwright::site_runtime()?;
     let said = millwright::Said::default();
     let got = rt.block_on(async {
-        let site = millwright::Operator::default().site(repo)?;
-        approvals::read(&site, &said, numbers).await
+        let site = operator(get).site(repo)?;
+        approvals_read(&site, &said, numbers).await
     });
     millwright::say_once(repo, &said);
     got
@@ -702,7 +725,11 @@ fn write_record(path: &std::path::Path, text: &str) -> Result<(), String> {
     settings::write_atomic(path, text.as_bytes(), 0o666).map_err(|e| e.to_string())
 }
 
-fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
+fn titles_verb(
+    f: &Factory,
+    stdin: Option<String>,
+    get: &impl Fn(&str) -> Option<String>,
+) -> ExitCode {
     if let Err(code) = login_ok(f) {
         return code;
     }
@@ -716,28 +743,22 @@ fn titles_verb(f: &Factory, stdin: Option<String>) -> ExitCode {
     };
     if let Err(why) = read
         .map_err(|e| e.to_string())
-        .and_then(|_| pulls::api_of(&api, &f.repo))
+        .and_then(|_| api_of(&api, &f.repo))
     {
         eprintln!("industry-millwright: no title written: {why}");
         return ExitCode::from(3);
     }
-    on_operator(&f.repo, "titles", |site, said| async move {
-        let found = pulls::factorys(&site, &said, &f.login).await?;
-        Ok(pulls::keep(&site, &said, &found).await)
+    on_operator(&f.repo, "titles", get, |site, said| async move {
+        let found = factorys(&site, &said, &f.login).await?;
+        Ok(keep(&site, &said, &found).await)
     })
 }
 
-/// The hold `held` prints, for `reserved`.
-fn held_line(repo: &str, issue: u64) -> Result<Option<String>, String> {
-    let hold = millwright::read_hold(repo, issue)?;
-    Ok(hold.map(|h| hold::line(issue, &h)))
-}
-
-fn held_verb(o: &OneIssue) -> ExitCode {
-    let found = millwright::read_hold(&o.repo, o.issue);
+fn held_verb(o: &OneIssue, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let found = millwright::read_hold(get(millwright::API_SETTING), &o.repo, o.issue);
     match found {
         Ok(Some(h)) => {
-            println!("{}", hold::line(o.issue, &h));
+            println!("{}", hold_line(o.issue, &h));
             ExitCode::SUCCESS
         }
         Ok(None) => ExitCode::from(1),
@@ -750,24 +771,28 @@ fn held_verb(o: &OneIssue) -> ExitCode {
 
 /// The line of issue `issue` of `repo`, read as the operator; what the
 /// read met is said once.
-fn read_line(repo: &str, issue: u64) -> Result<overlap::Line, String> {
+fn read_line(
+    repo: &str,
+    issue: u64,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<Line, String> {
     let rt = millwright::site_runtime()?;
     let said = millwright::Said::default();
     let got = rt.block_on(async {
-        let site = millwright::Operator::default().site(repo)?;
-        overlap::line(&site, &said, issue).await
+        let site = operator(get).site(repo)?;
+        overlap_line(&site, &said, issue).await
     });
     millwright::say_once(repo, &said);
     got
 }
 
-fn overlap_verb(o: &OneIssue) -> ExitCode {
-    let line = match read_line(&o.repo, o.issue) {
+fn overlap_verb(o: &OneIssue, get: &impl Fn(&str) -> Option<String>) -> ExitCode {
+    let line = match read_line(&o.repo, o.issue, get) {
         Ok(l) => l,
         Err(why) => return not_read(&o.repo, "overlap", &why),
     };
-    let found = overlap::overlap(o.issue, &line);
-    let code = overlap::exit(&line, &found);
+    let found = overlap(o.issue, &line);
+    let code = exit(&line, &found);
     if code == 3 {
         eprintln!(
             "industry-millwright: #{} names no paths in backticks; nothing compared",

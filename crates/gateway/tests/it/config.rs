@@ -149,6 +149,18 @@ fn server_urls() {
     ] {
         refused(("https://llm.example/v1/", bad), "not an http(s) URL");
     }
+    // Admitted by `is_server_url`, refused by hyper's Uri: a forwarded
+    // call to one of these fails at the request builder (#2119).
+    for bad in [
+        "https://llm.example/v1<",
+        "https://llm.example/v1>",
+        "https://llm.example/v1`",
+    ] {
+        refused(
+            ("https://llm.example/v1/", bad),
+            "not a URL a request can be made with",
+        );
+    }
 }
 
 #[test]
@@ -183,7 +195,7 @@ fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 
@@ -195,6 +207,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         let d = dir.join(name);
         std::fs::create_dir_all(&d).unwrap();
         settings::Factory {
+            annexes: None,
             models: Default::default(),
             name: name.to_owned(),
             dir: d,
@@ -214,7 +227,6 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             budget: settings::Budget::default(),
             tickets: None,
             wizard: None,
-            obeya: None,
             milestones: None,
             release: None,
             alerts: settings::Alerts::default(),
@@ -222,6 +234,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             domain: None,
             remanufacture: settings::Remanufacture::default(),
             om_outbox: None,
+            sandbox: None,
             app: None,
         }
     };
@@ -416,6 +429,7 @@ fn chat_alone_is_a_gateway_caller() {
     let dir = scratch();
     let mut s = industry(&dir);
     s.workshop = Some(settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: vec!["acme-web".into()],
         pass_minutes: 15,
@@ -427,7 +441,6 @@ fn chat_alone_is_a_gateway_caller() {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
     let key = "k".repeat(40);

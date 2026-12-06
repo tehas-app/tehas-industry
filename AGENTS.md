@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard v2 (`tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/2026-11-26/v2
+This repository follows tehas-standard v3 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/v3/v3
 
 Rules for agents working in this repository.
 
@@ -114,12 +114,13 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 
 ## Coding standard
 
-`tehas.toml`'s `[standard] version` says which standard this repository
-follows (`v2` since 2.0.0-alpha.1; see
+`.tehas/tehas.toml`'s `[standard] version` says which standard this repository
+follows (`v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
-(tehas-docs, `wiki/decisions/architecture-method.md`). v2 is about where
-knowledge lives, not the code style, which stays as "Style" says. The rules
-in short:
+(tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
+`v3/coding.md`). v2 is about where knowledge lives, not the code style,
+which stays as "Style" says. v3 keeps those rules and adds the rules for
+what a browser runs. The rules in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -132,16 +133,30 @@ in short:
 - R7 tests at the interface, on the ports' fakes;
 - R8 dependencies point inward;
 - R9 expand, then contract;
-- R10 small steps that keep behaviour.
+- R10 small steps that keep behaviour;
+- R11 a page or a view draws on the tehas kit, nothing else, and takes
+  third-party code only as a verified vendor library;
+- R12 every module a person writes is type-checked by one pinned checker
+  in strict mode, escape hatches counted and ratcheting down;
+- R13 the front end keeps a pure model too: no DOM, clock, network or
+  storage inside one;
+- R14 a plugin uses the host's surfaces, never its own copies;
+- R15 the prototype is the oracle (a SHOULD, with the oracle kit in
+  `prototype/oracle/`);
+- R16 a front end searches the existing code first, uses what the browser
+  offers natively, and reviews Modern Web Guidance 1.x for the features
+  it touches.
 
 The architecture test, `python3 -I scripts/architecture.py`, holds the
-counts in `architecture.toml`, with its own tests in
+counts in `.tehas/architecture.toml`, with its own tests in
 `scripts/architecture_test.py`. The script is the same file in every
 tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
 lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
-enforces at `v2` and skips at `v1`; on a pull request run it with
-`--base origin/<base>`. The map of who knows
+enforces at `v2` and above and skips at `v1`; on a pull request run it with
+`--base origin/<base>`. The pointer follows the `v3` line: each run
+resolves the line's latest stamp, and the check libraries and the toolchain
+pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review
 every pull request into the branch, and every one from `v2` on, against
 the questions in `docs/architecture-review.md`, and answer them in the
@@ -171,14 +186,17 @@ adds it to `retired.names`, and `crates/xtask/tests/it/retired.rs` fails when it
 comes back anywhere but tests and docs. The list's header names the files it
 reads.
 
-`api/surface-2.0.txt` lists every public name, written by `cargo xtask
+`api/surface-2.1.txt` lists every public name, written by `cargo xtask
 surface` from the code; `docs/contract.md` says what is public.
-`crates/xtask/tests/it/surface.rs` fails when a listed name is gone from the
-code, and when the file is stale. A change that adds a command, flag,
-setting, route, label or other public name runs `cargo xtask surface` and
-commits the file. One that deletes a public name does the same and adds the
-name to `retired.names`, and only before the freeze that `docs/contract.md`
-names (v2.0.0-beta.1 for 2.0).
+`api/surface-2.0.txt` is 2.0's list as released, never written again.
+`crates/xtask/tests/it/surface.rs` fails when a name of the 2.0 list is gone
+from the code without its line in `api/surface-2.1-departures.txt`, when a
+departure is still in the code, and when the 2.1 list is stale. A change
+that adds a command, flag, setting, route, label or other public name runs
+`cargo xtask surface` and commits the file. One that deletes a public name
+does the same and adds the name to `retired.names`, and only before the
+freeze that `docs/contract.md` names (v2.0.0-beta.1 for 2.0), or by the
+owner's decision with its line in the departures file.
 
 The time budget: no single test file (a module of `tests/it/`) runs over
 60 s, and the whole gate takes 210 s or less with a warm build cache on a 16-core machine (202 s when

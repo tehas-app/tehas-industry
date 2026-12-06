@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tehas_ports::fake::World;
@@ -13,10 +14,17 @@ use tehas_ports::{
     AccountId, Actor, Applied, At, Body, Bound, ChangeToken, Cite, Cites, CloseReason, Comment,
     CommentId, Cursor, Depth, Did, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark,
     MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, NewTicket, Outcome, Part,
-    Posted, Priority, Report, Reports, Revision, Site, Step, StepPart, Target, TargetEdit,
-    TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets,
-    Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
+    Passing, Posted, Priority, Report, Reports, Revision, Sent, Site, Step, StepPart, Target,
+    TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites,
+    Tickets, Took, Unprepared, WebLink, Whole, Window, WithCloser, Within, WorkItem,
 };
+
+/// What GitHub did with a press's note when its answer is lost, once: the
+/// note was posted; the answer of it never came back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Loss {
+    Posted,
+}
 
 /// What a shaped site and its handles share.
 pub struct State {
@@ -30,6 +38,14 @@ pub struct State {
     pub debug: Mutex<Option<WorkItem>>,
     /// GitHub's address of the project, `https://github.example/<repo>`.
     web: String,
+    /// While it holds one, the next press of a note is answered as GitHub
+    /// taking it only part of, or not answering it at all.
+    pub lose: Mutex<Option<Loss>>,
+    /// While it is set, every press's apply waits there: the test releases
+    /// it once the presses it wants interleaved have all arrived.
+    pub holding: AtomicBool,
+    /// How many press applies have arrived at `holding`.
+    pub arrived: AtomicUsize,
 }
 
 impl State {
@@ -57,6 +73,9 @@ impl Shaped {
             fail_file: Mutex::default(),
             debug: Mutex::default(),
             web: format!("https://github.example/{repo}"),
+            lose: Mutex::default(),
+            holding: AtomicBool::new(false),
+            arrived: AtomicUsize::new(0),
         });
         let mut hooks = crate::ports_forward::Hooks::default();
         {
@@ -93,7 +112,7 @@ impl Shaped {
         }
         hooks.mark_name = Some(Arc::new(|_site: &dyn Site, mark: &Mark| {
             // A mark by its label, as GitHub's adapter names it.
-            github_client::ports::text::label_of(mark)
+            github_client::ports::label_of(mark)
         }));
         hooks.until = Some(Arc::new(|pass, _until| Arc::new(pass.clone())));
         Shaped {
@@ -106,6 +125,20 @@ impl Shaped {
     pub fn site(&self) -> Arc<dyn Site> {
         self.pass.clone()
     }
+}
+
+/// What GitHub answers when it took a note and its answer was lost: no
+/// part applied, the note's part stopped on an unreadable answer.
+fn lost_answer() -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+    let mut applied = Applied::default();
+    applied.stopped = Some((
+        StepPart::Note,
+        Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        },
+    ));
+    (applied, None)
 }
 
 /// The login a person's key names, as the workshop makes the key.
@@ -191,8 +224,13 @@ impl Tickets for ShapedWrites {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.inner.parts(key)
     }
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<tehas_ports::ClosedTicket>> {
-        self.inner.closed_since(since, bound)
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<tehas_ports::ClosedTicket>> {
+        self.inner.closed_since(filter, since, bound)
     }
     fn search(
         &mut self,
@@ -244,7 +282,20 @@ impl TicketWrites for ShapedWrites {
         key: &TicketKey,
         step: &Step,
     ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
-        self.inner.apply(key, step)
+        self.state.arrived.fetch_add(1, Ordering::SeqCst);
+        while self.state.holding.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let loss = self.state.lose.lock().unwrap().take();
+        match loss {
+            // GitHub took the note and its answer was lost, or answered
+            // nothing: either way the press keeps its cut.
+            Some(Loss::Posted) if step.note.is_some() => {
+                self.inner.apply(key, step);
+                lost_answer()
+            }
+            _ => self.inner.apply(key, step),
+        }
     }
     fn prepare(&mut self) -> Result<(), Unprepared> {
         self.inner.prepare()

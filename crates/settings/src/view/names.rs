@@ -1,7 +1,7 @@
 //! What service-containers reads of the settings for its names: the sites
 //! Caddy serves besides the factories' wildcards (its `names` module), one
 //! list for every writer of the Caddyfile, built from `[workshop]`,
-//! `[wizard]`, `[obeya]`, `[gateway]` and the developers.
+//! `[wizard]`, `[annex.obeya]`, `[gateway]` and the developers.
 //! Callers build it with [`Sites::of`].
 //!
 //! The names of the sites (`CHAT_NAME`, `GATEWAY_NAME`, `WIZARD_NAME` and
@@ -55,12 +55,12 @@ impl WizardNames {
     }
 }
 
-/// What the names need of `[obeya]`.
+/// What the names need of Obeya's `[annex.obeya]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObeyaNames {
     /// The container's fixed address on the bridge.
     pub address: Ipv4Addr,
-    /// The port of `[obeya] listen`, in Obeya's container.
+    /// The port of `[annex.obeya] listen`, in Obeya's container.
     pub port: u16,
 }
 

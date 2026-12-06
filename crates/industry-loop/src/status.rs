@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use decision::{Priority, Seconds};
 use settings::Settings;
+use wire::EVENTS_KEPT;
 use wire::events::{Builder, Envelope, Heard};
-use wire::status::EVENTS_KEPT;
-pub use wire::status::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
+pub use wire::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 
 use crate::control::refresh::{self, Outcome};
 use crate::line;
@@ -102,7 +102,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
 /// The events the loop raised lately, for the snapshot: a listener of the
 /// loop's dispatcher keeps the newest [`EVENTS_KEPT`], oldest first. The
 /// snapshot is the one way they leave the loop: the gate passes the view to
-/// the workshop, whose `/obeya` stream relays them. Kept in memory only, so
+/// the workshop, whose `/annex/obeya` stream relays them. Kept in memory only, so
 /// a restarted loop starts with none, which raises nothing twice.
 #[derive(Clone, Default)]
 pub struct Recent(Arc<Mutex<VecDeque<Envelope>>>);
@@ -258,9 +258,39 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
     )
 }
 
+/// One annex in the text status, read at `now` (#2272): the factories it
+/// is on for, its release, whether it answered and the age of its view
+/// list, in that order.
+fn annex_line(a: &wire::Annex, now: Seconds) -> String {
+    let on = if a.factories.is_empty() {
+        "on for no factory".to_owned()
+    } else {
+        format!("on for {}", a.factories.join(", "))
+    };
+    let release = match &a.release {
+        Some(tag) => format!("release {tag}"),
+        None => "no release run here".to_owned(),
+    };
+    let fault = a.fault.as_deref();
+    let reached = match (a.reachable, fault) {
+        (Some(true), None) => "reachable".to_owned(),
+        (Some(true), Some(f)) => format!("reachable, its last ask {f}"),
+        (Some(false), f) => format!("not reachable: {}", f.unwrap_or("no answer")),
+        (None, Some(f)) => format!("reachable not known: {f}"),
+        (None, None) => "reachable not known".to_owned(),
+    };
+    let list = match a.view_list_at {
+        Some(at) => format!("view list {} old", ago(now - at)),
+        None => "no view list read".to_owned(),
+    };
+    format!("{}: {on}; {release}; {reached}; {list}", a.name)
+}
+
 /// The view for a person, read at `now`: the same view `--json` prints.
 /// With `usage`, the token totals are added below the pools in a block of
 /// their own, laid out by `usage::render`; the view does not depend on them.
+/// The parts' view lists, which the caller reads at the command edge, say
+/// one line per entry at the foot.
 pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
     let mut out = Vec::new();
     let age = now - s.at;
@@ -420,6 +450,30 @@ pub fn render(s: &View, now: Seconds, usage: Option<&usage::Totals>) -> String {
     }
     if !s.features.is_empty() {
         out.push(format!("features: {}", s.features.join(", ")));
+    }
+    if !s.view_lists.is_empty() {
+        out.push("view lists:".to_owned());
+        for e in &s.view_lists {
+            let held = match e.views.len() {
+                0 => "no views".to_owned(),
+                1 => "1 view".to_owned(),
+                n => format!("{n} views"),
+            };
+            let mut line = format!("  {}: {held}", e.part);
+            if let Some(at) = e.at {
+                line.push_str(&format!(", last read {}", wire::stamp(at)));
+            }
+            if let Some(fault) = &e.fault {
+                line.push_str(&format!(", {fault}"));
+            }
+            out.push(line);
+        }
+    }
+    if !s.annexes.is_empty() {
+        out.push("annexes:".to_owned());
+        for a in &s.annexes {
+            out.push(format!("  {}", annex_line(a, now)));
+        }
     }
     if let Some(totals) = usage {
         out.push(String::new());

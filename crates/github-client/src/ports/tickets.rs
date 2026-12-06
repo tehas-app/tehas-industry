@@ -1585,7 +1585,12 @@ impl Tickets for Items {
         })
     }
 
-    fn closed_since(&mut self, _since: At, _bound: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(
+        &mut self,
+        _filter: &Filter,
+        _since: At,
+        _bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
         self.not_yet()
     }
 

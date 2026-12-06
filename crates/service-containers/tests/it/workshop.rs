@@ -289,7 +289,7 @@ fn fix_repo_answers(f: &Fake, w: &World) {
 fn create(
     f: &Fake,
     w: &World,
-    s: &settings::Settings,
+    s: &provision::layout::Loaded,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let installed = w.installed.borrow();
@@ -302,7 +302,7 @@ fn create(
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
-    let s = settings::load(&w.repo);
+    let s = provision::layout::load_settings(&w.l, &w.repo);
     let s = match s {
         Ok(s) => s,
         Err(p) => panic!("{p}"),
@@ -717,9 +717,12 @@ fn a_container_that_never_boots_stops_the_chat_and_says_where_it_is_stuck() {
     f.there(ON, Presence::Stopped)
         .boots(&Target::Service(ON), &[BootStep::Waiting]);
     let mut said = Vec::new();
-    let Err(Stop::Failed(e)) = create(&f, &w, &settings::load(&w.repo).unwrap(), &mut |l: &str| {
-        said.push(l.to_owned())
-    }) else {
+    let Err(Stop::Failed(e)) = create(
+        &f,
+        &w,
+        &provision::layout::load_settings(&w.l, &w.repo).unwrap(),
+        &mut |l: &str| said.push(l.to_owned()),
+    ) else {
         panic!("the chat must stop");
     };
     assert!(e.contains("workshop"), "{e}");
@@ -1244,7 +1247,7 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
 fn no_chat_is_78() {
     let w = world(false, &[]);
     let f = fake();
-    let s = settings::load(&w.repo).unwrap();
+    let s = provision::layout::load_settings(&w.l, &w.repo).unwrap();
     let got = create(&f, &w, &s, &mut |_| {});
     assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
     assert!(f.ran().is_empty() && f.asked().is_empty());
@@ -1394,13 +1397,13 @@ fn with_obeya(w: &World) {
     let toml = w.repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "url = \"http://industry.lan\"\n",
-        "url = \"http://industry.lan\"\nobeya = true\n",
+        "url = \"http://industry.lan\"\nannexes = [\"obeya\"]\n",
     );
     std::fs::write(
         &toml,
         format!(
-            "{text}\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.lan\"\n\
-             model = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+            "{text}\n[annex.obeya]\nurl = \"http://obeya.lan\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
         ),
     )
     .unwrap();
@@ -1414,7 +1417,7 @@ fn with_obeya_the_workshop_needs_its_key_before_any_step() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
-        Err(Stop::Settings(e)) => assert!(e.contains("INDUSTRY_OBEYA_KEY"), "{e}"),
+        Err(Stop::Settings(e)) => assert!(e.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{e}"),
         other => panic!("{other:?}"),
     }
     assert!(f.ran().is_empty(), "{:?}", f.ran());
@@ -1423,7 +1426,7 @@ fn with_obeya_the_workshop_needs_its_key_before_any_step() {
 #[test]
 fn a_short_obeya_key_is_refused_without_showing_it() {
     let mut s = all_secrets();
-    s.push(("INDUSTRY_OBEYA_KEY", "short".to_owned()));
+    s.push(("INDUSTRY_ANNEX_OBEYA_KEY", "short".to_owned()));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_obeya(&w);
@@ -1432,7 +1435,7 @@ fn a_short_obeya_key_is_refused_without_showing_it() {
     fix_repo_answers(&f, &w);
     match run(&f, &w) {
         Err(Stop::Settings(e)) => {
-            assert!(e.contains("INDUSTRY_OBEYA_KEY"), "{e}");
+            assert!(e.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{e}");
             assert!(!e.contains("short"), "{e}");
         }
         other => panic!("{other:?}"),
@@ -1444,7 +1447,7 @@ fn a_short_obeya_key_is_refused_without_showing_it() {
 fn obeyas_key_travels_on_stdin_to_the_workshops_secrets() {
     let key = "obeya-key-0123456789abcdefghijklmnopqrst";
     let mut s = all_secrets();
-    s.push(("INDUSTRY_OBEYA_KEY", key.to_owned()));
+    s.push(("INDUSTRY_ANNEX_OBEYA_KEY", key.to_owned()));
     let pairs: Vec<(&str, &str)> = s.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let w = world(true, &pairs);
     with_obeya(&w);
@@ -1452,7 +1455,7 @@ fn obeyas_key_travels_on_stdin_to_the_workshops_secrets() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    let file = "/var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY";
+    let file = "/var/lib/industry-workshop/secrets/INDUSTRY_ANNEX_OBEYA_KEY";
     assert_eq!(f.input_of(file).unwrap().trim(), key);
     for l in f.every_line() {
         assert!(!l.contains(key), "Obeya's key on a command line: {l}");
@@ -1466,7 +1469,7 @@ fn without_obeya_the_workshop_gets_no_obeya_key() {
     fresh(&f);
     fix_repo_answers(&f, &w);
     run(&f, &w).unwrap();
-    assert!(f.input_of("INDUSTRY_OBEYA_KEY").is_none());
+    assert!(f.input_of("INDUSTRY_ANNEX_OBEYA_KEY").is_none());
 }
 
 #[test]

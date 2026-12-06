@@ -1,24 +1,25 @@
-//! Obeya's routes on a factory, `/obeya/f/<factory>/...` (tehas-obeya's
+//! Obeya's routes on a factory, `/annex/obeya/f/<factory>/...` (tehas-obeya's
 //! spec `2026-11-18-obeya.md`, "What Obeya asks industry"): the tickets,
 //! the work order, the releases, one ticket, its presses and comments, a
 //! filing and the live stream, with GitHub stood in for.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use factory_api::factory::{AnswerAsk, AnswerOutcome, Choice, Output};
 use github_client::fake;
-use github_client::ports::text;
+use github_client::ports::{label_of, mark_of};
 use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use net::now;
 use queue::milestone::{self as ms, Version};
-use queue::ticket::label;
+use queue::ticket;
 use queue::{Epic, State, View};
 use serde_json::{Value, json};
 use tehas_ports::fake::{FakeSite, World};
@@ -30,22 +31,21 @@ use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::App;
-use workshop::web::{page_ask, person_key};
+use workshop::web::{BODY_MAX, page_ask, person_key};
 use workshop_auth::{Auth, Person, Sites, challenge, form};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
-use workshop_sync::board::Change;
-use workshop_sync::board::Known;
+use workshop_sessions::{Input, Sink};
+use workshop_sync::AnswerFault;
+use workshop_sync::Answering;
+use workshop_sync::BoardChange as Change;
+use workshop_sync::Floor;
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::milestones::{Setup as MilestoneSetup, Shown, View as Milestones};
-use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::ports::AnswerFault;
-use workshop_sync::ports::Answering;
-use workshop_sync::ports::Floor;
-use workshop_sync::store::Store;
+use workshop_sync::obeya::{AnnexKeys, Grant, Grants, ObeyaAccess};
 use workshop_sync::ticket_chat::{Fut, Setup};
 
 use crate::samples;
-use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item};
+use crate::support::{FACTORY, LANDING, OBEYA, OBEYA_KEY, OFF, REPO, item, padded};
 
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const TOKEN: &str = fake::USER_TOKEN;
@@ -275,12 +275,12 @@ impl Tracker {
                 )),
                 Write::Mark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.add.push(text::label_of(&mark));
+                        last.1.add.push(label_of(&mark));
                     }
                 }
                 Write::Unmark { ticket, mark } => {
                     if let Some(last) = out.last_mut().filter(|l| l.0 == n(&ticket)) {
-                        last.1.remove.push(text::label_of(&mark));
+                        last.1.remove.push(label_of(&mark));
                     }
                 }
                 Write::Close { ticket, reason } => {
@@ -682,7 +682,7 @@ fn planning() -> Value {
     let old = PLAN_Q.replace("turn=2", "turn=1");
     issue(
         434,
-        &[label::QUESTION],
+        &[ticket::QUESTION],
         vec![
             comment_on_434("acme-bot", &old),
             comment_on_434("acme-bot", PLAN_Q),
@@ -820,11 +820,11 @@ fn view() -> View {
 
 fn issues() -> BTreeMap<u64, Value> {
     BTreeMap::from([
-        (431, issue(431, &[label::NEEDS_PERSON], vec![comment(ASK)])),
+        (431, issue(431, &[ticket::NEEDS_PERSON], vec![comment(ASK)])),
         (432, issue(432, &["bug"], vec![])),
-        (405, issue(405, &[label::EPIC], vec![])),
-        (406, issue(406, &[label::READY, label::RUNNING], vec![])),
-        (407, issue(407, &[label::READY], vec![])),
+        (405, issue(405, &[ticket::EPIC], vec![])),
+        (406, issue(406, &[ticket::READY, ticket::RUNNING], vec![])),
+        (407, issue(407, &[ticket::READY], vec![])),
         (433, ready_to_merge()),
     ])
 }
@@ -832,7 +832,7 @@ fn issues() -> BTreeMap<u64, Value> {
 /// 433, built: its pull request #512 waits for review and merge, and its
 /// preview is up.
 fn ready_to_merge() -> Value {
-    let mut i = issue(433, &[label::AWAITING_MERGE], vec![]);
+    let mut i = issue(433, &[ticket::AWAITING_MERGE], vec![]);
     i["closedByPullRequestsReferences"] = json!({"nodes": [{"number": 512}]});
     i
 }
@@ -955,6 +955,7 @@ impl Floor for Floors {
                 status: Some(if printed.is_empty() { 3 } else { 0 }),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             factory_api::factory::QuestionOutcome::read(n, &out)
         })
@@ -993,6 +994,7 @@ impl Floor for Floors {
                 status: Some(0),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             ask.outcome(&out).map_err(AnswerFault::Failed)
         })
@@ -1065,7 +1067,7 @@ impl Runs {
     }
 }
 
-impl workshop::console::Consoles for Runs {
+impl workshop::Consoles for Runs {
     fn sessions(&self, n: u64) -> Fut<'_, factory_api::mcp::Sessions> {
         Box::pin(async move { typed(self.page(n)) })
     }
@@ -1186,6 +1188,32 @@ async fn rig_kept(
     roll: settings::Roll,
     mode: settings::Milestones,
 ) -> Rig {
+    rig_keyed(read, release, roll, mode, crate::support::obeya_keys()).await
+}
+
+/// The read rig of [`rig`] with Obeya's key holding `grants` alone.
+async fn rig_granted(grants: &[Grant]) -> Rig {
+    let keys = AnnexKeys::new()
+        .with_key("obeya".into(), OBEYA_KEY.into())
+        .with_grants("obeya".into(), Grants::of(grants.iter().copied()));
+    rig_keyed(
+        true,
+        false,
+        settings::Roll::Off,
+        settings::Milestones::Industry,
+        keys,
+    )
+    .await
+}
+
+/// [`rig_kept`] with `keys` as the door's table.
+async fn rig_keyed(
+    read: bool,
+    release: bool,
+    roll: settings::Roll,
+    mode: settings::Milestones,
+    keys: AnnexKeys,
+) -> Rig {
     let dir = TestDir::new("obeya-routes");
     let store = Arc::new(Store::open(&dir.to_path_buf().join("chat.db")).unwrap());
     let (notify, _) = broadcast::channel(8);
@@ -1203,6 +1231,7 @@ async fn rig_kept(
     app.obeya_with(
         ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_string()]),
     );
+    app.annex_keys_with(keys);
     app.set_known(Known {
         factories: [FACTORY.to_string(), OFF.to_string()].into(),
         repos: BTreeMap::from([
@@ -1235,7 +1264,7 @@ async fn rig_kept(
     let runs = Arc::new(Runs::default());
     app.keep_consoles(BTreeMap::from([(
         FACTORY.to_owned(),
-        Arc::clone(&runs) as Arc<dyn workshop::console::Consoles>,
+        Arc::clone(&runs) as Arc<dyn workshop::Consoles>,
     )]));
     let bumps = Arc::new(Bumps::default());
     let site: Arc<dyn Site> = bumped(tracker.site(), Arc::clone(&bumps));
@@ -1337,7 +1366,7 @@ impl Rig {
         )
     }
 
-    /// `rest` under `/obeya/f/<FACTORY>/` with Obeya's key and `session`.
+    /// `rest` under `/annex/obeya/f/<FACTORY>/` with Obeya's key and `session`.
     async fn obeya(
         &self,
         session: &str,
@@ -1347,9 +1376,10 @@ impl Rig {
     ) -> (u16, Value) {
         self.send(
             method,
-            &format!("/obeya/f/{FACTORY}/{rest}"),
+            &format!("/annex/obeya/f/{FACTORY}/{rest}"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", session),
             ],
             body,
@@ -1386,8 +1416,11 @@ impl Rig {
         let (status, body) = self
             .send(
                 "POST",
-                "/obeya/take",
-                &[("x-industry-obeya", OBEYA_KEY)],
+                "/annex/obeya/take",
+                &[
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-annex-key", OBEYA_KEY),
+                ],
                 Some(json!({"code": code, "verifier": VERIFIER})),
             )
             .await;
@@ -1430,14 +1463,22 @@ fn units(board: &Value, slot: usize) -> Vec<Value> {
 async fn every_route_wants_the_key_then_the_session() {
     let r = rig().await;
     let session = r.session().await;
-    let path = format!("/obeya/f/{FACTORY}/tickets");
+    let path = format!("/annex/obeya/f/{FACTORY}/tickets");
     let (status, body) = r
         .send("GET", &path, &[("x-industry-session", &session)], None)
         .await;
     assert_eq!(status, 401);
     assert_eq!(body["error"], "Obeya's key is missing or wrong");
     let (status, body) = r
-        .send("GET", &path, &[("x-industry-obeya", OBEYA_KEY)], None)
+        .send(
+            "GET",
+            &path,
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+            ],
+            None,
+        )
         .await;
     assert_eq!(status, 401);
     assert_eq!(body["error"], "sign in first");
@@ -1448,7 +1489,11 @@ async fn every_route_wants_the_key_then_the_session() {
         .send(
             "GET",
             &path,
-            &[("x-industry-obeya", OBEYA_KEY), ("cookie", &r.cookie)],
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+                ("cookie", &r.cookie),
+            ],
             None,
         )
         .await;
@@ -1476,9 +1521,10 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
         let (status, body) = r
             .send(
                 method,
-                &format!("/obeya/f/{OFF}/{rest}"),
+                &format!("/annex/obeya/f/{OFF}/{rest}"),
                 &[
-                    ("x-industry-obeya", OBEYA_KEY),
+                    ("x-industry-annex", "obeya"),
+                    ("x-industry-annex-key", OBEYA_KEY),
                     ("x-industry-session", &session),
                 ],
                 Some(json!({})),
@@ -1490,6 +1536,283 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
     let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
     assert_eq!(status, 404);
     assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+}
+
+/// The one sentence a route the annex's grants do not hold is refused
+/// with, for every annex (#2271).
+const GRANT_REFUSED: &str = "The annex holds no grant for this route.";
+
+impl Rig {
+    /// `rest` under `/annex/obeya/` with Obeya's key and, when given,
+    /// `session`: the annex asking as itself when there is none.
+    async fn annex(&self, session: Option<&str>, method: &str, rest: &str) -> (u16, Value) {
+        let mut headers = vec![
+            ("x-industry-annex", "obeya"),
+            ("x-industry-annex-key", OBEYA_KEY),
+        ];
+        if let Some(s) = session {
+            headers.push(("x-industry-session", s));
+        }
+        let body = (method == "POST").then(|| json!({}));
+        self.send(method, &format!("/annex/obeya/{rest}"), &headers, body)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_route_the_grants_do_not_hold_is_refused_with_the_one_sentence() {
+    // #2271: Obeya's own grants (tehas-obeya #473 lists them; no queue).
+    let r = rig_granted(&[
+        Grant::Person,
+        Grant::TicketsRead,
+        Grant::TicketsWrite,
+        Grant::ReleasesRead,
+        Grant::ReleasesWrite,
+        Grant::Events,
+    ])
+    .await;
+    let session = r.session().await;
+    let f = format!("f/{FACTORY}");
+    let (status, body) = r
+        .annex(Some(&session), "GET", &format!("{f}/tickets"))
+        .await;
+    assert_eq!(status, 200, "a granted route answers: {body}");
+    for (method, rest) in [("GET", "queue"), ("POST", "queue")] {
+        let (status, body) = r
+            .annex(Some(&session), method, &format!("{f}/{rest}"))
+            .await;
+        assert_eq!(status, 403, "{method} {rest}: {body}");
+        assert_eq!(body, json!({"error": GRANT_REFUSED}), "{method} {rest}");
+    }
+    // The grant is asked before the factory is: a factory Obeya is not on
+    // for answers the same refusal, so it says nothing of the factory.
+    let (status, body) = r
+        .annex(Some(&session), "GET", &format!("f/{OFF}/queue"))
+        .await;
+    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+}
+
+#[tokio::test]
+async fn each_route_asks_its_own_grant() {
+    // #2271: with every grant but one, the routes of that one alone are
+    // refused, with the session of a person who may read the factory.
+    let routes: [(Grant, &[(&str, &str)]); 6] = [
+        (
+            Grant::TicketsRead,
+            &[
+                ("GET", "tickets"),
+                ("GET", "ticket/431"),
+                ("GET", "ticket/431/entry/1"),
+                ("GET", "ticket/431/debug"),
+                ("GET", "ticket/431/session"),
+                ("GET", "activity"),
+            ],
+        ),
+        (
+            Grant::TicketsWrite,
+            &[
+                ("POST", "ticket/431/act"),
+                ("POST", "ticket/431/comment"),
+                ("POST", "ticket/431/withdraw"),
+                ("POST", "ticket/431/change"),
+                ("POST", "ticket/431/text"),
+                ("POST", "file"),
+            ],
+        ),
+        (Grant::QueueRead, &[("GET", "queue")]),
+        (Grant::QueueWrite, &[("POST", "queue")]),
+        (Grant::ReleasesRead, &[("GET", "releases")]),
+        (
+            Grant::ReleasesWrite,
+            &[
+                ("POST", "releases/plan"),
+                ("POST", "releases/prepare"),
+                ("POST", "releases/move"),
+                ("POST", "releases/apply"),
+                ("POST", "releases/release"),
+            ],
+        ),
+    ];
+    for (missing, rows) in routes {
+        let held: Vec<Grant> = Grant::ALL
+            .into_iter()
+            .filter(|g| *g != missing && *g != Grant::FactoryRead)
+            .collect();
+        let r = rig_granted(&held).await;
+        let session = r.session().await;
+        for (method, rest) in rows {
+            let path = format!("f/{FACTORY}/{rest}");
+            let (status, body) = r.annex(Some(&session), method, &path).await;
+            assert_eq!(
+                (status, &body),
+                (403, &json!({"error": GRANT_REFUSED})),
+                "{method} {rest} without {}",
+                missing.word()
+            );
+        }
+        // Every other route of the factory is not the grant's refusal.
+        for (other, rows) in routes.iter().filter(|(g, _)| *g != missing) {
+            for (method, rest) in rows.iter() {
+                let path = format!("f/{FACTORY}/{rest}");
+                let (_, body) = r.annex(Some(&session), method, &path).await;
+                assert_ne!(
+                    body["error"],
+                    GRANT_REFUSED,
+                    "{method} {rest} holds {} without {}",
+                    other.word(),
+                    missing.word()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_person_the_annex_acts_for_no_one() {
+    // #2271: every grant but `person`. Take, who and signout are refused,
+    // and so is a factory's route with a session header: the grant is
+    // asked before the session is read.
+    let held: Vec<Grant> = Grant::ALL
+        .into_iter()
+        .filter(|g| *g != Grant::Person)
+        .collect();
+    let r = rig_granted(&held).await;
+    for (method, rest) in [("POST", "take"), ("GET", "who"), ("POST", "signout")] {
+        let (status, body) = r.annex(Some("any"), method, rest).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    let f = format!("f/{FACTORY}");
+    for (method, rest) in [
+        ("GET", "skills"),
+        ("GET", "report"),
+        ("POST", "report"),
+        ("GET", "events"),
+        ("GET", "ticket/431"),
+        ("POST", "ticket/431/comment"),
+        ("GET", "tickets"),
+    ] {
+        let (status, body) = r.annex(Some("any"), method, &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // The key's own route needs no grant: the recipe asks it.
+    let (status, body) = r.annex(None, "GET", "serves").await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
+    let r = rig_granted(&[]).await;
+    let (status, body) = r.annex(None, "GET", "serves").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["factories"], json!([FACTORY]));
+    for (method, rest) in [
+        ("POST", "take"),
+        ("GET", "who"),
+        ("GET", "f/acme-web/tickets"),
+        ("GET", "f/acme-web/events"),
+    ] {
+        let (status, body) = r.annex(None, method, rest).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // A wrong key is still the key's refusal: the grants are asked after it.
+    let (status, body) = r
+        .send(
+            "GET",
+            "/annex/obeya/who",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", "wrong"),
+            ],
+            None,
+        )
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+}
+
+#[tokio::test]
+async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
+    // #2271: `factory.read` with the reads' own grants, and no `person`.
+    let r = rig_granted(&[
+        Grant::FactoryRead,
+        Grant::TicketsRead,
+        Grant::QueueRead,
+        Grant::ReleasesRead,
+    ])
+    .await;
+    let f = format!("f/{FACTORY}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/tickets")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["tickets"].as_array().map(Vec::len), Some(6), "{body}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/queue")).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r.annex(None, "GET", &format!("{f}/releases")).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r
+        .annex(None, "GET", &format!("{f}/activity?issue=431"))
+        .await;
+    assert_ne!(status, 401, "{body}");
+    assert_ne!(status, 403, "{body}");
+    // A factory it is not on for is not read.
+    let (status, body) = r.annex(None, "GET", &format!("f/{OFF}/tickets")).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "Obeya is not on for that factory");
+    // What is one person's, and every write, is not the annex's to ask.
+    for (method, rest) in [
+        ("GET", "ticket/431"),
+        ("GET", "events"),
+        ("POST", "queue"),
+        ("POST", "ticket/431/comment"),
+        ("GET", "skills"),
+    ] {
+        let (status, body) = r.annex(None, method, &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+    // A session header is a person's ask, which the annex may not make.
+    let (status, body) = r.annex(Some("any"), "GET", &format!("{f}/tickets")).await;
+    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+}
+
+#[tokio::test]
+async fn factory_read_asks_the_route_s_own_grant_too() {
+    let r = rig_granted(&[Grant::FactoryRead, Grant::TicketsRead]).await;
+    let f = format!("f/{FACTORY}");
+    let (status, _) = r.annex(None, "GET", &format!("{f}/tickets")).await;
+    assert_eq!(status, 200);
+    for rest in ["queue", "releases"] {
+        let (status, body) = r.annex(None, "GET", &format!("{f}/{rest}")).await;
+        assert_eq!(
+            (status, &body),
+            (403, &json!({"error": GRANT_REFUSED})),
+            "{rest}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_person_and_no_factory_read_a_read_still_wants_a_session() {
+    // The reads an annex may make as itself still ask a person's session
+    // of an annex without `factory.read`, as before grants.
+    let r = rig_granted(&[Grant::Person, Grant::TicketsRead]).await;
+    let (status, body) = r.annex(None, "GET", &format!("f/{FACTORY}/tickets")).await;
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(body["error"], "sign in first");
 }
 
 #[tokio::test]
@@ -1581,9 +1904,10 @@ async fn the_list_reads_the_previews_behind_and_says_when_they_change() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -1843,7 +2167,7 @@ async fn a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers(
 /// A World where #3 is ready, and #4, ready, has `closers` open pull
 /// requests closing it.
 fn closed_by(closers: u64) -> World {
-    let ready = text::mark_of(label::READY);
+    let ready = mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -1911,7 +2235,7 @@ async fn a_queue_pass_puts_a_ticket_that_did_not_read_in_left_out_and_takes_it_o
 
 /// Tickets 3 and 4, ready, for the passes of IND-B82.
 fn two_tickets() -> World {
-    let ready = text::mark_of(label::READY);
+    let ready = mark_of(ticket::READY);
     let world = World::new();
     world
         .clone()
@@ -1963,9 +2287,10 @@ async fn a_queue_pass_that_reads_a_tickets_logbook_changed_hints_that_ticket_onc
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -2344,7 +2669,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
     let writes = r.tracker.writes();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, 432);
-    assert_eq!(writes[0].1.add, vec![label::READY]);
+    assert_eq!(writes[0].1.add, vec![ticket::READY]);
     assert_eq!(writes[0].2, "jules", "written as the person");
     // The same refusals as the ticket page's.
     let (status, body) = r
@@ -2807,6 +3132,507 @@ async fn where_write_access_cannot_be_told_a_comment_is_held_as_an_answer() {
     assert!(r.tracker.writes().is_empty());
 }
 
+/// The body of `POST .../ticket/<n>/comment` with a key: the person's
+/// words, an answer to the millwright's ask, and the key Obeya gives the
+/// press so a repeat is not posted twice.
+fn asked_with_key(text: &str, key: &str) -> Value {
+    json!({"text": text, "answers_ask": true, "key": key})
+}
+
+/// How many comments of `text` jules's presses have put on ticket 431.
+fn note_posts(r: &Rig, text: &str) -> usize {
+    r.tracker
+        .writes()
+        .iter()
+        .filter(|(n, w, l)| *n == 431 && w.comment == text && l == "jules")
+        .count()
+}
+
+/// A press GitHub answered nothing has left a cut: its note is at GitHub
+/// and its end is not. One repeat is finishing that cut; a second repeat
+/// of the same key must not become a fresh press of the same comment once
+/// the cut is taken. The read that lets the second repeat through is the
+/// read it acts on, and the cut is taken once.
+#[tokio::test]
+async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The first press: GitHub posted the note and its answer was lost.
+    *r.tracker.shaped.state.lose.lock().unwrap() = Some(crate::github_shaped::Loss::Posted);
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_ne!(status, 200, "the press with no answer: {body}");
+    assert!(
+        r.store.cut(FACTORY, 431, "jules").unwrap().is_some(),
+        "the press left a cut"
+    );
+    assert_eq!(note_posts(&r, "One word."), 1, "the note is at GitHub once");
+    // Another repeat takes the cut and is finishing it while this press
+    // stands between its two reads: the cut is gone when it comes to act.
+    let fired = Arc::new(AtomicUsize::new(0));
+    let f = Arc::clone(&fired);
+    let person = r.tracker.person.clone();
+    let p = person.clone();
+    let store = Arc::clone(&r.store);
+    person.after_read(move || {
+        if f.fetch_add(1, Ordering::SeqCst) == 0 {
+            let s = Arc::clone(&store);
+            p.after_read(move || {
+                s.clear_cut(FACTORY, 431, "jules").unwrap();
+            });
+        }
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the repeat whose cut was taken: {body}");
+    assert_eq!(body["error"], workshop::web::CUT_TAKEN, "{body}");
+    assert_eq!(
+        note_posts(&r, "One word."),
+        1,
+        "the comment went out once: {:?}",
+        r.tracker.writes()
+    );
+    // A further repeat posts nothing more either.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the next repeat: {body}");
+    assert_eq!(note_posts(&r, "One word."), 1);
+}
+
+#[tokio::test]
+async fn a_comment_with_a_key_repeated_posts_once_and_answers_the_first_url() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    assert!(!first.is_empty(), "{body}");
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1, "the key pressed once");
+    assert_eq!(writes[0].1.comment, "One word.");
+    assert_eq!(writes[0].2, "jules", "written as the person");
+    // The same person, ticket and key again: the first press answers, and
+    // GitHub is not pressed a second time.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    let writes = r.tracker.writes();
+    assert_eq!(writes.len(), 1, "one press in all: {writes:?}");
+}
+
+#[tokio::test]
+async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_more() {
+    let r = rig().await;
+    let session = r.session().await;
+    // The first press does not come back: GitHub did not say whether it
+    // took the note, so the press ended without a url.
+    *r.tracker.refuse.lock().unwrap() = Some(Outcome::Unavailable {
+        why: Passing::Server,
+        sent: Sent::Maybe,
+    });
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_ne!(status, 200, "the unfinished press: {body}");
+    assert_eq!(body["url"], Value::Null, "{body}");
+    let pressed = r.tracker.writes().len();
+    // GitHub answers again; the same person presses the same key again
+    // while the first press has no end: nothing more is posted.
+    *r.tracker.refuse.lock().unwrap() = None;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "the repeat: {body}");
+    assert_eq!(body["error"], workshop::web::KEY_ON_WAY);
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        pressed,
+        "the repeat posted no second comment: {writes:?}"
+    );
+}
+
+/// A press the handler's own checks refuse before GitHub is pressed must
+/// leave no key behind: the same person with their own sign-in may press
+/// the key at once, as no press of it ever went.
+#[tokio::test]
+async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim() {
+    let r = rig().await;
+    // jules's access is read once with their token and kept; a sign-in
+    // that holds no token of theirs then reaches the press.
+    let _ = r.obeya(&r.session().await, "GET", "ticket/431", None).await;
+    let id = r
+        .auth
+        .session_for(Person::new("jules".into(), String::new()), now())
+        .unwrap();
+    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &notoken,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    // The refusal took no press and left no claim: the key presses now.
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the key after the refused press: {status} {body}"
+    );
+    assert_ne!(body["url"], Value::Null, "{body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A `key` the handler will not take is a bad request before anything
+/// else: empty once trimmed, longer than the cap, or not a word at all.
+/// None of them reaches the claim or GitHub.
+#[tokio::test]
+async fn a_comment_key_said_wrong_is_a_bad_request() {
+    let r = rig().await;
+    let session = r.session().await;
+    for (key, says) in [
+        (json!(""), "the empty key"),
+        (json!("x".repeat(201)), "the key over the cap"),
+        (json!(7), "the key that is not a word"),
+    ] {
+        let (status, body) = r
+            .obeya(
+                &session,
+                "POST",
+                "ticket/431/comment",
+                Some(json!({"text": "One word.", "answers_ask": true, "key": key})),
+            )
+            .await;
+        assert_eq!(status, 400, "{says}: {body}");
+    }
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+}
+
+/// The ask's guard is asked of the issue before any claim: a keyed
+/// comment held by the ask leaves no key behind, so the press after it is
+/// held by the ask again, not by a claim that never pressed.
+#[tokio::test]
+async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = json!({"text": "Per account.", "key": "chat-9"});
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked.clone()))
+        .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer."
+    );
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked))
+        .await;
+    assert_eq!(status, 409, "the press after the held one: {body}");
+    assert_eq!(
+        body["error"],
+        "The millwright waits for an answer here. This comment will be taken as your answer.",
+        "the ask holds it again: no claim was ever taken"
+    );
+    assert!(r.tracker.writes().is_empty(), "nothing posted");
+    // The held key is not spent: the same press that says it answers goes.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(json!({"text": "Per account.", "answers_ask": true, "key": "chat-9"})),
+        )
+        .await;
+    assert_eq!(status, 200, "the key after the ask: {body}");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// A key that already posted answers its own address whatever the ticket
+/// and the sign-in have become since: the row is read first, before any
+/// guard or wall, so the lost 200 is answered at once and nothing is
+/// posted again.
+#[tokio::test]
+async fn a_comment_key_that_posted_answers_its_url_after_the_ticket_locks() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // A cycle begins on the ticket: it is locked now.
+    r.tracker.world.clone().ticket(432, |t| {
+        t.mark(mark_of(ticket::READY))
+            .mark(mark_of(ticket::RUNNING))
+    });
+    // The press whose 200 was lost comes back: the comment is on GitHub,
+    // so the key answers its url and nothing is posted again.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "the retry of the posted key: {body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+/// The same for the sign-in: a key that already posted answers its url to
+/// a session that holds no token of its own, as its comment is on GitHub
+/// already and the press is over.
+#[tokio::test]
+async fn a_comment_key_that_posted_answers_its_url_without_a_token() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    let id = r
+        .auth
+        .session_for(Person::new("jules".into(), String::new()), now())
+        .unwrap();
+    let notoken = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &notoken,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "the retry without a token: {body}");
+    assert_eq!(body["url"], first, "the first press's url");
+    assert_eq!(r.tracker.writes().len(), 1, "one comment in all");
+}
+
+#[tokio::test]
+async fn a_comment_key_from_another_person_is_a_different_entry() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // Another person with the same key on the same ticket: their own
+    // press, not an answer from the first entry.
+    let id = r
+        .auth
+        .session_for(Person::new("teammate".into(), TOKEN.into()), now())
+        .unwrap();
+    let other = r.session_of(&format!("industry_session={id}")).await;
+    let (status, body) = r
+        .obeya(
+            &other,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(body["url"], first, "the other person pressed");
+    let theirs = body["url"].as_str().unwrap().to_owned();
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each person's key pressed once: {writes:?}"
+    );
+    assert_eq!(writes[1].1.comment, "One word.");
+    assert_eq!(writes[1].2, "teammate", "written as the person");
+    // Each person repeating their own key answers their own entry: the
+    // entries are kept apart by the login as well as the key.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "jules's own entry");
+    let (status, body) = r
+        .obeya(
+            &other,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], theirs, "the teammate's own entry");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each entry pressed once in all: {writes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_key_on_another_ticket_is_a_different_entry() {
+    let r = rig().await;
+    let session = r.session().await;
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["url"].as_str().unwrap().to_owned();
+    // The same key on another ticket: its own press.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(body["url"], first, "the other ticket pressed");
+    let on_432 = body["url"].as_str().unwrap().to_owned();
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each ticket's key pressed once: {writes:?}"
+    );
+    assert_eq!(writes[1].0, 432);
+    // Repeating the key answers each ticket's own entry: the entries are
+    // kept apart by the ticket as well as the key.
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/431/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], first, "431's own entry");
+    let (status, body) = r
+        .obeya(
+            &session,
+            "POST",
+            "ticket/432/comment",
+            Some(asked_with_key("One word.", "chat-9")),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["url"], on_432, "432's own entry");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "each entry pressed once in all: {writes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_comment_without_a_key_presses_as_today() {
+    let r = rig().await;
+    let session = r.session().await;
+    let asked = json!({"text": "One word.", "answers_ask": true});
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked.clone()))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = r
+        .obeya(&session, "POST", "ticket/431/comment", Some(asked))
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let writes = r.tracker.writes();
+    assert_eq!(
+        writes.len(),
+        2,
+        "a keyless comment presses each time: {writes:?}"
+    );
+    assert!(
+        writes
+            .iter()
+            .all(|w| w.1.comment == "One word." && w.2 == "jules"),
+        "{writes:?}"
+    );
+}
+
 #[tokio::test]
 async fn every_route_wants_a_person_who_may_read_the_repository() {
     let r = rig().await;
@@ -2942,7 +3768,7 @@ fn labelled(r: &Rig) -> Vec<(u64, String)> {
         .person_writes()
         .into_iter()
         .filter_map(|(n, w)| match w {
-            Write::Mark { mark, .. } => Some((n, text::label_of(&mark))),
+            Write::Mark { mark, .. } => Some((n, label_of(&mark))),
             _ => None,
         })
         .collect()
@@ -3170,9 +3996,10 @@ async fn the_stream_sends_the_queue_then_hints_of_what_changed() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -3223,9 +4050,10 @@ async fn a_milestones_read_that_changes_the_releases_hints_releases_alone() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -3295,9 +4123,10 @@ async fn the_stream_ends_when_the_session_does() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -3309,9 +4138,10 @@ async fn the_stream_ends_when_the_session_does() {
     let (status, _) = r
         .send(
             "POST",
-            "/obeya/signout",
+            "/annex/obeya/signout",
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             Some(json!({})),
@@ -3646,8 +4476,8 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
     // sync refuses too.
     r.tracker.track("jules");
     r.tracker.world.clone().ticket(432, |t| {
-        t.mark(text::mark_of(label::READY))
-            .mark(text::mark_of(label::RUNNING))
+        t.mark(mark_of(ticket::READY))
+            .mark(mark_of(ticket::RUNNING))
     });
     let (status, body) = r
         .obeya(
@@ -3819,8 +4649,8 @@ async fn a_point_with_a_secret_adds_nothing() {
     assert_eq!(person_writes(&r).len(), 1);
 }
 
-fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::activity::Act {
-    workshop_sync::activity::Act {
+fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::Act {
+    workshop_sync::Act {
         seq,
         at,
         factory: factory.into(),
@@ -3865,9 +4695,10 @@ async fn a_refill_reaches_the_stream_as_its_release_and_tickets() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/events"),
+            &format!("/annex/obeya/f/{FACTORY}/events"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -3936,7 +4767,8 @@ async fn the_old_answer_press_is_no_press() {
 async fn the_answers_are_the_choices_tehas_question_gives() {
     let r = rig().await;
     r.plan_434();
-    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.tracker
+        .insert(issue(435, &[ticket::NEEDS_PERSON], vec![]));
     let session = r.session().await;
     let (status, v) = r.obeya(&session, "GET", "ticket/434", None).await;
     assert_eq!(status, 200, "{v}");
@@ -3999,7 +4831,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
     r.plan_434();
     r.app
         .board()
-        .features_read(FACTORY, workshop_sync::watch::Features::Lacks("answer"));
+        .features_read(FACTORY, workshop_sync::Features::Lacks("answer"));
     let session = r.session().await;
     for press in [
         json!({"issue": 434, "choice": "end", "by": "jules"}),
@@ -4305,7 +5137,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
     // The sync sees the factory take the question label off: it acted.
     let at = now();
     let read = |labels: &[&str], events| {
-        workshop_sync::tickets::Read::new(
+        workshop_sync::Read::new(
             434,
             labels.iter().map(|l| (*l).to_owned()).collect(),
             events,
@@ -4314,18 +5146,18 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             None,
         )
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::QUESTION], vec![])],
+        &[read(&[ticket::QUESTION], vec![])],
         &BTreeSet::new(),
         at - 5,
     )
     .unwrap();
     // The person's own label change is not the factory acting.
-    let own = workshop_sync::tickets::LabelEvent {
+    let own = workshop_sync::LabelEvent {
         at: at + 1,
-        label: label::LEAN.to_owned(),
+        label: ticket::LEAN.to_owned(),
         added: true,
         actor: Some(tehas_ports::Account::new(
             tehas_ports::Realm::Tickets,
@@ -4333,18 +5165,18 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             tehas_ports::AccountKind::Person,
         )),
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::QUESTION, label::LEAN], vec![own.clone()])],
+        &[read(&[ticket::QUESTION, ticket::LEAN], vec![own.clone()])],
         &BTreeSet::new(),
         at + 1,
     )
     .unwrap();
     assert!(r.store.pending(FACTORY, 434).unwrap().is_some());
-    let gone = workshop_sync::tickets::LabelEvent {
+    let gone = workshop_sync::LabelEvent {
         at: at + 2,
-        label: label::QUESTION.to_owned(),
+        label: ticket::QUESTION.to_owned(),
         added: false,
         actor: Some(tehas_ports::Account::new(
             tehas_ports::Realm::Tickets,
@@ -4352,10 +5184,10 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
             tehas_ports::AccountKind::Bot,
         )),
     };
-    workshop_sync::tickets::record(
+    workshop_sync::record(
         &r.store,
         FACTORY,
-        &[read(&[label::LEAN], vec![own, gone])],
+        &[read(&[ticket::LEAN], vec![own, gone])],
         &BTreeSet::new(),
         at + 2,
     )
@@ -4438,15 +5270,25 @@ fn sse_block(event: &str, data: &Value) -> String {
 #[tokio::test]
 async fn the_samples_are_what_the_routes_answer() {
     let r = rig().await;
-    let key = ("x-industry-obeya", OBEYA_KEY);
+    let key = ("x-industry-annex-key", OBEYA_KEY);
 
     // The gate.
     let (status, body) = r
-        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[], None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/tickets"),
+            &[],
+            None,
+        )
         .await;
     samples::check("error.key.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/obeya/f/{FACTORY}/tickets"), &[key], None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/tickets"),
+            &[("x-industry-annex", "obeya"), key],
+            None,
+        )
         .await;
     samples::check("error.session.json", answer(status, body));
 
@@ -4463,8 +5305,8 @@ async fn the_samples_are_what_the_routes_answer() {
     let (status, body) = r
         .send(
             "POST",
-            "/obeya/take",
-            &[key],
+            "/annex/obeya/take",
+            &[("x-industry-annex", "obeya"), key],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
@@ -4473,32 +5315,53 @@ async fn the_samples_are_what_the_routes_answer() {
     let (status, body) = r
         .send(
             "POST",
-            "/obeya/take",
-            &[key],
+            "/annex/obeya/take",
+            &[("x-industry-annex", "obeya"), key],
             Some(json!({"code": code, "verifier": VERIFIER})),
         )
         .await;
     samples::check("take.refused.json", answer(status, body));
-    let person = [key, ("x-industry-session", session.as_str())];
-    let (status, body) = r.send("GET", "/obeya/who", &person, None).await;
+    let person = [
+        ("x-industry-annex", "obeya"),
+        key,
+        ("x-industry-session", session.as_str()),
+    ];
+    let (status, body) = r.send("GET", "/annex/obeya/who", &person, None).await;
     samples::check("who.json", answer(status, body));
     let (status, body) = r
         .send(
             "GET",
-            &format!("/obeya/who?factory={FACTORY}"),
+            &format!("/annex/obeya/who?factory={FACTORY}"),
             &person,
             None,
         )
         .await;
     samples::check("who.factory.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/obeya/who?factory={OFF}"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/who?factory={OFF}"),
+            &person,
+            None,
+        )
         .await;
     samples::check("who.not-on.json", answer(status, body));
-    let (status, body) = r.send("GET", "/obeya/serves", &[key], None).await;
+    let (status, body) = r
+        .send(
+            "GET",
+            "/annex/obeya/serves",
+            &[("x-industry-annex", "obeya"), key],
+            None,
+        )
+        .await;
     samples::check("serves.json", answer(status, body));
     let (status, body) = r
-        .send("GET", &format!("/obeya/f/{OFF}/tickets"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{OFF}/tickets"),
+            &person,
+            None,
+        )
         .await;
     samples::check("error.not-on.json", answer(status, body));
 
@@ -4509,7 +5372,12 @@ async fn the_samples_are_what_the_routes_answer() {
 
     // The live stream, open while the presses below are made.
     let resp = r
-        .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &person,
+            None,
+        )
         .await;
     let mut stream = resp.into_body();
     let mut buf = String::new();
@@ -4699,7 +5567,7 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("activity.json", answer(status, body));
 
     let (status, body) = r
-        .send("POST", "/obeya/signout", &person, Some(json!({})))
+        .send("POST", "/annex/obeya/signout", &person, Some(json!({})))
         .await;
     samples::check("signout.json", answer(status, body));
     r.app.board().paused(FACTORY, "a test".into());
@@ -4799,7 +5667,8 @@ async fn the_samples_are_what_the_routes_answer() {
     samples::check("act.answer.not-yours.json", answer(status, body));
     // A stopped ticket, with the choices its stop offers.
     let r = rig().await;
-    r.tracker.insert(issue(435, &[label::NEEDS_PERSON], vec![]));
+    r.tracker
+        .insert(issue(435, &[ticket::NEEDS_PERSON], vec![]));
     r.floor.will_ask(QUESTION_PARK);
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/435", None).await;
@@ -4807,7 +5676,7 @@ async fn the_samples_are_what_the_routes_answer() {
     // A ticket closed by more open pull requests than the view reads (a
     // fork's can add them): none read, so none is drawn, and it says so.
     let r = rig().await;
-    let mut many = issue(437, &[label::READY], vec![]);
+    let mut many = issue(437, &[ticket::READY], vec![]);
     many["closedByPullRequestsReferences"] = json!({"nodes": (520..526)
         .map(|n| json!({"number": n, "state": "OPEN", "mergedAt": null}))
         .collect::<Vec<_>>()});
@@ -5290,7 +6159,7 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     // from the first whole line in them.
     let line = |i: usize| format!("line {i:05} of the build\n");
     let long: String = (0..4000).map(line).collect();
-    assert!(long.len() > workshop::console::CHUNK);
+    assert!(long.len() > workshop::CHUNK);
     r.runs
         .logs
         .lock()
@@ -5303,7 +6172,7 @@ async fn a_session_console_opens_on_its_end_and_reads_on() {
     assert_eq!(body["size"], long.len());
     assert_eq!(body["next"], long.len());
     let text = body["text"].as_str().unwrap();
-    assert!(text.len() <= workshop::console::CHUNK);
+    assert!(text.len() <= workshop::CHUNK);
     assert!(text.ends_with(&line(3999)));
     assert!(text.starts_with("line "), "{}", &text[..40]);
     let offset = body["offset"].as_u64().unwrap() as usize;
@@ -5495,12 +6364,12 @@ async fn the_rolling_sample_is_what_the_route_answers() {
 const GHP: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 fn at(t: &str) -> i64 {
-    workshop_sync::flow::epoch(&format!("2026-11-20T{t}Z")).unwrap()
+    workshop_sync::epoch(&format!("2026-11-20T{t}Z")).unwrap()
 }
 
 /// A label put on (`on`) or taken off by `by` at `t`, as the board reads it.
 fn label_event(on: bool, label: &str, by: &str, t: &str) -> tehas_ports::TicketEvent {
-    let m = text::mark_of(label);
+    let m = mark_of(label);
     let mut e = tehas_ports::TicketEvent::new(if on {
         tehas_ports::Happened::Marked(m)
     } else {
@@ -5563,14 +6432,14 @@ fn flow_rig(r: &Rig) {
             &queue::ticket::Ticket::Question,
             None,
             &[
-                workshop_sync::store::HistoryRow {
+                workshop_sync::HistoryRow {
                     at: at("10:01:00"),
                     before: "Not ready".into(),
                     after: "Queued".into(),
                     source: queue::ticket::Source::Person("jules".into()),
                     what: "jules added tehas:ready".into(),
                 },
-                workshop_sync::store::HistoryRow {
+                workshop_sync::HistoryRow {
                     at: at("10:03:00"),
                     before: "Queued".into(),
                     after: "Question".into(),
@@ -5588,7 +6457,7 @@ fn flow_rig(r: &Rig) {
             431,
             "jules",
             at("10:06:00"),
-            workshop_sync::store::ChatKind::Press,
+            workshop_sync::ChatKind::Press,
             "jules answered: Per address",
         )
         .unwrap();
@@ -5716,9 +6585,10 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     let resp = r
         .request(
             "GET",
-            &format!("/obeya/f/{FACTORY}/ticket/431/debug"),
+            &format!("/annex/obeya/f/{FACTORY}/ticket/431/debug"),
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", &session),
             ],
             None,
@@ -5726,11 +6596,7 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
         .await;
     assert_eq!(resp.status(), 200);
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    assert!(
-        bytes.len() <= workshop_sync::flow::ANSWER_MAX,
-        "{}",
-        bytes.len()
-    );
+    assert!(bytes.len() <= workshop_sync::ANSWER_MAX, "{}", bytes.len());
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["capped"], true);
     let comments: Vec<&Value> = body["events"]
@@ -5746,18 +6612,18 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
     );
     assert_eq!(comments.last().unwrap()["id"], 39, "the newest is kept");
     let one = comments[0]["body"].as_str().unwrap();
-    assert!(one.len() <= workshop_sync::flow::BODY_MAX);
-    assert!(one.ends_with(workshop_sync::flow::CUT));
+    assert!(one.len() <= workshop_sync::BODY_MAX);
+    assert!(one.ends_with(workshop_sync::CUT));
 }
 
 /// Obeya's repository, and the refusal that names it, byte for byte,
 /// whichever crate writes the name.
 #[test]
 fn a_debug_output_names_obeya_s_repository() {
-    assert_eq!(workshop::report::REPO, "tehas-app/tehas-obeya");
+    assert_eq!(workshop::report::REPO, "tehas-app/tehas-annex-obeya");
     assert_eq!(
         workshop::report::cannot_file(),
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
 }
 
@@ -5785,7 +6651,7 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
         (status, &body),
         (
             200,
-            &json!({"can": true, "repo": "tehas-app/tehas-obeya", "private": false})
+            &json!({"can": true, "repo": "tehas-app/tehas-annex-obeya", "private": false})
         )
     );
     samples::check("report.can.json", answer(status, body));
@@ -5801,8 +6667,8 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body,
-        json!({"url": "https://github.example/tehas-app/tehas-obeya/issues/1", "number": 1,
-               "repo": "tehas-app/tehas-obeya", "private": false})
+        json!({"url": "https://github.example/tehas-app/tehas-annex-obeya/issues/1", "number": 1,
+               "repo": "tehas-app/tehas-annex-obeya", "private": false})
     );
     samples::check("report.json", answer(status, body));
     let filed = r.report.filed();
@@ -5855,7 +6721,7 @@ async fn a_person_without_access_cannot_file() {
         (status, &body),
         (
             200,
-            &json!({"can": false, "repo": "tehas-app/tehas-obeya", "private": true})
+            &json!({"can": false, "repo": "tehas-app/tehas-annex-obeya", "private": true})
         )
     );
     samples::check("report.can.false.json", answer(status, body));
@@ -5865,7 +6731,7 @@ async fn a_person_without_access_cannot_file() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(
         body["error"],
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     samples::check("report.refused.json", answer(status, body));
     // GitHub refuses the filing itself.
@@ -5879,7 +6745,7 @@ async fn a_person_without_access_cannot_file() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(
         body["error"],
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     assert!(r.report.filed().is_empty());
     // A filing that does not read is refused before GitHub is asked.
@@ -5912,8 +6778,107 @@ async fn a_long_output_is_filed_with_its_newest_lines() {
     assert!(!sent.contains("\nevent 0\n"));
 }
 
+/// Obeya's POST doors read their bodies through the size gate of
+/// `web.rs`, in the handlers behind `obeya_factory`: the route table
+/// names the dispatcher as their owner, so no text it reads reaches the
+/// answer, and the doors are proven here instead, in the running App, as
+/// the wizard's doors are in `wizard_api.rs` (#2197). The cap is read
+/// from its owner, `BODY_MAX`, not copied, and each body is padded to
+/// exactly its byte count: the cap passes, the cap and one is refused.
+/// The report door reads through the gate of its output, whose cap the
+/// two consts that own it rebuild, and `POST /annex/obeya/take` through the
+/// plain gate before its seat trades the code.
+#[tokio::test]
+async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
+    let r = rig().await;
+    let session = r.session().await;
+    let doors: [(&str, Value); 11] = [
+        ("queue", json!({})),
+        ("releases/apply", json!({})),
+        ("releases/move", json!({})),
+        ("releases/prepare", json!({})),
+        ("releases/release", json!({})),
+        ("ticket/431/act", json!({})),
+        ("ticket/431/text", json!({})),
+        ("ticket/431/change", json!({})),
+        ("ticket/431/withdraw", json!({})),
+        ("ticket/431/comment", json!({})),
+        ("file", json!({})),
+    ];
+    for (rest, base) in doors {
+        let (status, v) = r
+            .obeya(
+                &session,
+                "POST",
+                rest,
+                Some(padded(base.clone(), BODY_MAX + 1)),
+            )
+            .await;
+        assert_eq!(status, 413, "POST {rest}: {v}");
+        assert_eq!(v["error"], "the request is too big", "POST {rest}");
+        let (status, v) = r
+            .obeya(&session, "POST", rest, Some(padded(base, BODY_MAX)))
+            .await;
+        assert_ne!(status, 413, "POST {rest}: the cap itself passes: {v}");
+    }
+    // The report door reads through the bigger gate of its output, so a
+    // BODY_MAX body is read there and only the gate's own cap and one is
+    // refused. `REPORT_REQUEST_MAX` is private; the consts that own it
+    // rebuild it.
+    let gate = workshop::report::OUTPUT_MAX * 2 + (64 << 10);
+    let filing = || {
+        json!({"title": "The answer was taken as a reply", "expected": "E",
+               "instead": "", "body": ""})
+    };
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), BODY_MAX)))
+        .await;
+    assert_ne!(status, 413, "the report door reads a BODY_MAX body: {v}");
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), gate)))
+        .await;
+    assert_ne!(status, 413, "the report gate: the cap itself passes: {v}");
+    let (status, v) = r
+        .obeya(&session, "POST", "report", Some(padded(filing(), gate + 1)))
+        .await;
+    assert_eq!(status, 413, "the report gate: {v}");
+    assert_eq!(v["error"], "the request is too big", "the report gate");
+    // The frame code's door, asked with the key alone.
+    let (status, v) = r
+        .send(
+            "POST",
+            "/annex/obeya/take",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+            ],
+            Some(padded(json!({}), BODY_MAX + 1)),
+        )
+        .await;
+    assert_eq!(status, 413, "POST /annex/obeya/take: {v}");
+    assert_eq!(
+        v["error"], "the request is too big",
+        "POST /annex/obeya/take"
+    );
+    let (status, v) = r
+        .send(
+            "POST",
+            "/annex/obeya/take",
+            &[
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
+            ],
+            Some(padded(json!({}), BODY_MAX)),
+        )
+        .await;
+    assert_ne!(
+        status, 413,
+        "POST /annex/obeya/take: the cap itself passes: {v}"
+    );
+}
+
 /// Each route Obeya calls on a factory, as (method, the path under
-/// `/obeya/f/<factory>/`), with a body that reads.
+/// `/annex/obeya/f/<factory>/`), with a body that reads.
 const FACTORY_ROUTES: [(&str, &str); 24] = [
     ("GET", "events"),
     ("GET", "tickets"),
@@ -5946,18 +6911,18 @@ const FACTORY_ROUTES: [(&str, &str); 24] = [
 /// them: its industry adapter compares them as they are.
 #[tokio::test]
 async fn obeya_s_sentences_are_sent_where_it_matches_them() {
-    use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
+    use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
     let r = rig().await;
     let session = r.session().await;
     let mut every: Vec<(&str, String)> = vec![
-        ("POST", "/obeya/take".to_owned()),
-        ("GET", "/obeya/who".to_owned()),
-        ("POST", "/obeya/signout".to_owned()),
+        ("POST", "/annex/obeya/take".to_owned()),
+        ("GET", "/annex/obeya/who".to_owned()),
+        ("POST", "/annex/obeya/signout".to_owned()),
     ];
     every.extend(
         FACTORY_ROUTES
             .iter()
-            .map(|(m, rest)| (*m, format!("/obeya/f/{FACTORY}/{rest}"))),
+            .map(|(m, rest)| (*m, format!("/annex/obeya/f/{FACTORY}/{rest}"))),
     );
     // Obeya's key missing, or another, with the person's session or not.
     for (method, path) in &every {
@@ -5965,7 +6930,8 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
             vec![],
             vec![("x-industry-session", session.as_str())],
             vec![
-                ("x-industry-obeya", "not-obeya-s-key"),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", "not-obeya-s-key"),
                 ("x-industry-session", session.as_str()),
             ],
         ] {
@@ -5978,12 +6944,13 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         }
     }
     let person = [
-        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
         ("x-industry-session", session.as_str()),
     ];
     // A factory Obeya is not on for.
     for (method, rest) in FACTORY_ROUTES {
-        let path = format!("/obeya/f/{OFF}/{rest}");
+        let path = format!("/annex/obeya/f/{OFF}/{rest}");
         let (status, body) = r.send(method, &path, &person, Some(json!({}))).await;
         assert_eq!(
             (status, &body["error"]),
@@ -5991,11 +6958,16 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
             "{method} {path}"
         );
     }
-    let path = format!("/obeya/who?factory={OFF}");
+    let path = format!("/annex/obeya/who?factory={OFF}");
     let (status, body) = r.send("GET", &path, &person, None).await;
     assert_eq!((status, &body["error"]), (404, &json!(NOT_ON)), "{path}");
     let (status, body) = r
-        .send("GET", &format!("/obeya/f/{OFF}/skills"), &person, None)
+        .send(
+            "GET",
+            &format!("/annex/obeya/f/{OFF}/skills"),
+            &person,
+            None,
+        )
         .await;
     samples::check("skills.missing.json", answer(status, body));
     // A person whose account cannot read the factory's repository.
@@ -6323,7 +7295,7 @@ fn envelope(source: &str, event: &str, key: &str, at: &str, data: Value) -> Valu
 }
 
 /// A status view holding `events`, as the gate passes it to the workshop.
-fn status_with(events: &[Value]) -> wire::status::View {
+fn status_with(events: &[Value]) -> wire::View {
     serde_json::from_value(json!({
         "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
         "features": [], "lines": [], "disk": null, "skill_repos": [],
@@ -6391,11 +7363,17 @@ async fn the_stream_relays_the_events_of_its_factory_once() {
     let r = rig().await;
     let session = r.session().await;
     let person = [
-        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
         ("x-industry-session", session.as_str()),
     ];
     let resp = r
-        .request("GET", &format!("/obeya/f/{FACTORY}/events"), &person, None)
+        .request(
+            "GET",
+            &format!("/annex/obeya/f/{FACTORY}/events"),
+            &person,
+            None,
+        )
         .await;
     let mut body = resp.into_body();
     let mut buf = String::new();

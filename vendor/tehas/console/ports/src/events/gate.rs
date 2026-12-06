@@ -3,7 +3,7 @@
 //! `Gated` come in 2.1 with the first gate's raise point.
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::words::key_of;
 use super::{rfc3339, How, Key, Name, Source, When, API};
@@ -183,12 +183,21 @@ pub struct GateAnswer {
     pub why: Option<Why>,
 }
 
+/// The schema's object is closed: a field this copy does not know does not
+/// read, so the raise holds on it.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AnswerWire {
     api: u32,
     answer: Verdict,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     why: Option<Why>,
+}
+
+/// A why that is there is a string, as the schema says: a null does not
+/// read. A why left out reads as none.
+fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Why>, D::Error> {
+    Why::deserialize(d).map(Some)
 }
 
 impl TryFrom<AnswerWire> for GateAnswer {

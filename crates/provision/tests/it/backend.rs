@@ -1,7 +1,7 @@
 //! The Incus backend's command lines: tehas runs as the factory's user,
 //! with no shell between, and the standard error kept for the log is short.
 
-use provision::backend::{Incus, first_line};
+use provision::{Incus, first_line};
 
 #[test]
 fn incus_runs_tehas_as_the_factory_user_without_a_shell() {

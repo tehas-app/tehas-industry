@@ -1,0 +1,1361 @@
+//! The poll of the view lists the annex parts publish
+//! ([`crate::view_list`]), beside the bridge-fragment poll it follows as
+//! the precedent (docs/specs/2026-12-01-ui-layer.md, section 7.2). It asks
+//! in the background and keeps each part's last good list while the part
+//! is down or slow, as [`super::fragments`] does for fragments, for at
+//! most [`view_list::MAX_AGE`] past its last good read. A list that is
+//! refused, a list larger than [`view_list::BODY_MAX`], and a part that
+//! stops serving its list, leave that part's views out at once, as the
+//! spec's rule 3 says; a body that breaks mid-read is a transport failure,
+//! and keeps its list until the age. What the poll keeps it writes whole
+//! to [`wire::view_list::FILE`] under the workshop's own state, and the
+//! host's `industry status` reads that file read-only through the machine
+//! port: the name, the path and the typed entries are `wire`'s
+//! `view_list` module, so the writer and the reader cannot part.
+//!
+//! The parts industry asks are the registered annexes (#2262): each
+//! `[annex.<name>]` entry's `url`, at `GET /view-list`, over the bridge's
+//! own door with the `Host` its site is served under, as the fragment
+//! poll asks Obeya: the workshop's container and the annexes' are port
+//! isolated and cannot reach each other directly. The door is the
+//! bridge's whatever the url says; the url gives only the `Host`. The
+//! list is a public document and no key is sent with the ask. Each
+//! annex's list is kept, aged and said under its own name, so one that
+//! fails leaves the others' views as they are. Obeya runs from its
+//! `[annex.obeya]` entry alone since 2.1 (#2263), so it is asked at its
+//! entry's url as any annex is.
+
+use super::ask::{self, Asker};
+use super::*;
+use crate::view_list;
+
+/// The annex whose kept list the shell's bar draws its menu from.
+pub(crate) const PART: &str = settings::view::annex::NAME;
+
+/// One annex the list poll asks: its registered name, and the origin its
+/// `[annex.<name>] url` gives, None when nothing registers one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Annex {
+    pub(crate) name: String,
+    pub(crate) origin: Option<String>,
+}
+
+/// The annexes the list poll asks, by the registry: every annex industry
+/// knows that has an `[annex.<name>]` entry, at its url.
+pub(crate) fn annexes(s: &settings::Settings) -> Vec<Annex> {
+    annexes_of(&settings::view::annex::KNOWN, |name| {
+        settings::view::annex::registered(s, name).map(|a| a.url.clone())
+    })
+}
+
+/// [annexes] over its two answers, so the rule is tested without a
+/// settings repository: `known` in its order, each at what `url` answers
+/// for it, and none that nothing registers.
+fn annexes_of(known: &[&str], url: impl Fn(&str) -> Option<String>) -> Vec<Annex> {
+    known
+        .iter()
+        .filter_map(|name| {
+            url(name).map(|origin| Annex {
+                name: (*name).to_owned(),
+                origin: Some(origin),
+            })
+        })
+        .collect()
+}
+
+/// The `Host` an ask of `origin`'s site names: its authority, the name
+/// and port the site is served under. None when `origin` is not an
+/// origin by the settings' one rule ([`settings::is_origin`]): the load
+/// refuses such a url, so this is the poll failing closed on a value
+/// made by hand, never a guess at the host.
+fn authority(origin: &str) -> Option<&str> {
+    if !settings::is_origin(origin) {
+        return None;
+    }
+    origin.split_once("://").map(|(_, rest)| rest)
+}
+
+/// What the list poll keeps: each part's last good list and when it was
+/// read, and each part's last failed ask by kind, so a poll that stays
+/// broken says so once.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// Each part's last good list and the second of its last good read,
+    /// by the part's name.
+    lists: Mutex<BTreeMap<String, KeptList>>,
+    /// Each part's last failed ask, by its kind.
+    faults: Mutex<BTreeMap<String, String>>,
+    /// The views each part's last read left out and said, so a list that
+    /// keeps leaving the same view out says it once and not every round.
+    said: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Where the poll's file goes, once `serve` names the state
+    /// directory. None means no file is written, as before a workshop
+    /// was told where its state is.
+    dir: OnceLock<std::path::PathBuf>,
+    /// The last failed write of the file, said once while it lasts.
+    write_fault: Mutex<Option<String>>,
+    /// The annexes the poll asks, as `serve` read them from the registry
+    /// once. None given, none asked.
+    annexes: OnceLock<Vec<Annex>>,
+}
+
+/// A kept list with the second of its last good read, so age can end the
+/// keeping the way [`crate::fragment`]'s `at` ends a fragment's.
+struct KeptList {
+    read: view_list::Read,
+    at: i64,
+}
+
+/// Whether a list read at `at` is past its keeping at `now`: too old, or
+/// read from the future, as [`crate::fragment`] ages its kept.
+fn aged_out(at: i64, now: i64) -> bool {
+    !(0..=view_list::MAX_AGE).contains(&(now - at))
+}
+
+impl Kept {
+    /// The part's last good list, as the poll kept it, while it is fresh:
+    /// older than [`view_list::MAX_AGE`] past its last good read it is
+    /// gone and said, as [`crate::fragment`] ages a kept fragment. The
+    /// check and the drop are one taking of the lock, so a `get` cannot
+    /// drop what the poll just refreshed.
+    /// The kept list of `part`, if one is held and young: read by the
+    /// shell that draws the menu (#2098, spec 7.2's draw clause).
+    pub(crate) fn get(&self, part: &str, now: i64) -> Option<view_list::Read> {
+        let mut lists = lock(&self.lists);
+        match lists.get(part) {
+            Some(kept) if !aged_out(kept.at, now) => Some(kept.read.clone()),
+            Some(_) => {
+                lists.remove(part);
+                drop(lists);
+                self.fault(part, Some("aged out".to_owned()));
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Drops every kept list past its keeping and says each once, under
+    /// the fault's saying rule: a part that stays unreachable loses its
+    /// views at the age, not forever after. The taking and the dropping
+    /// are one lock, so no `get` in between can leave an aged list kept.
+    fn prune(&self, now: i64) {
+        let aged: Vec<String> = {
+            let mut lists = lock(&self.lists);
+            let aged: Vec<String> = lists
+                .iter()
+                .filter(|(_, kept)| aged_out(kept.at, now))
+                .map(|(part, _)| part.clone())
+                .collect();
+            for part in &aged {
+                lists.remove(part);
+            }
+            aged
+        };
+        for part in aged {
+            self.fault(&part, Some("aged out".to_owned()));
+        }
+    }
+
+    /// Where the poll's file goes: the state directory that `serve`
+    /// names, once.
+    pub(crate) fn set_dir(&self, dir: std::path::PathBuf) {
+        let _ = self.dir.set(dir);
+    }
+
+    /// The annexes the poll asks: what `serve` read of the registry,
+    /// once.
+    pub(crate) fn set_annexes(&self, annexes: Vec<Annex>) {
+        let _ = self.annexes.set(annexes);
+    }
+
+    /// The file's entries as the keeper holds them at `now`: every part
+    /// with a kept list or a fault, by name. An aged list is dropped
+    /// first, so the file never shows views the keeper would not answer
+    /// with, and a part whose list was refused is the entry of no views
+    /// and its fault: never stale views next to a fault.
+    fn entries(&self, now: i64) -> Vec<wire::view_list::Entry> {
+        self.prune(now);
+        let lists = lock(&self.lists);
+        let faults = lock(&self.faults);
+        let parts: std::collections::BTreeSet<&String> =
+            lists.keys().chain(faults.keys()).collect();
+        parts
+            .into_iter()
+            .map(|part| wire::view_list::Entry {
+                part: part.clone(),
+                views: lists
+                    .get(part)
+                    .map(|kept| kept.read.list.views.clone())
+                    .unwrap_or_default(),
+                at: lists.get(part).map(|kept| kept.at),
+                fault: faults.get(part).cloned(),
+            })
+            .collect()
+    }
+
+    /// What the poll keeps, written to [`wire::view_list::FILE`] under
+    /// the state directory with [`settings::write_atomic`], the one way
+    /// this workspace replaces a file, so the status command reads either
+    /// the previous whole file or the new one, never a half. The sync
+    /// write is an effect at the edge: it runs on a blocking task, as
+    /// [`super::App`]'s other file writes do, so a slow disk never holds
+    /// the poll's loop. A write that fails is said once, like a failed
+    /// ask; the old file stays while it lasts. No directory, no write: a
+    /// workshop not told its state keeps no file.
+    async fn write(&self, now: i64) {
+        let Some(dir) = self.dir.get() else {
+            return;
+        };
+        let body = serde_json::to_vec(&self.entries(now)).expect("the entries are JSON");
+        let path = dir.join(wire::view_list::FILE);
+        let said = path.clone();
+        let done = tokio::task::spawn_blocking(move || settings::write_atomic(&path, &body, 0o666))
+            .await
+            .map_err(|_| format!("{}: the write task died", said.display()))
+            .and_then(|w| w.map_err(|e| format!("{}: {e}", said.display())));
+        self.wrote(done.err());
+    }
+
+    /// Says a failed write of the file once, and its ending once, as
+    /// [`Kept::fault`] does an ask's.
+    fn wrote(&self, fault: Option<String>) {
+        let mut last = lock(&self.write_fault);
+        if *last == fault {
+            return;
+        }
+        match &fault {
+            Some(why) => eprintln!("industry-workshop: the view lists file: {why}"),
+            None => {
+                if last.is_some() {
+                    eprintln!("industry-workshop: the view lists file is written again");
+                }
+            }
+        }
+        *last = fault;
+    }
+
+    /// One answer of the ask. A read list is kept and its left-out views
+    /// said. A part that stops serving its list, or whose list fails to
+    /// read whole, loses its views at once: the spec's rule that a list
+    /// that fails to read leaves that part's views out. A transport
+    /// failure keeps the last good list, as the fragment poll does, until
+    /// the list ages out at [`view_list::MAX_AGE`].
+    fn apply(&self, part: &str, ask: Ask, at: i64) {
+        match ask {
+            Ask::Read(read) => {
+                self.say(part, &read.left_out);
+                lock(&self.lists).insert(part.to_owned(), KeptList { read, at });
+                self.fault(part, None);
+            }
+            Ask::NotServed => {
+                lock(&self.lists).remove(part);
+                self.fault(part, Some("not served".to_owned()));
+            }
+            Ask::Refused(why) => {
+                lock(&self.lists).remove(part);
+                self.fault(part, Some(why));
+            }
+            Ask::Failed(kind) => self.fault(part, Some(kind)),
+        }
+        self.prune(at);
+    }
+
+    /// Logs a failed ask by its kind only, and only when the kind changes.
+    fn fault(&self, part: &str, fault: Option<String>) {
+        ask::fault_said(
+            &self.faults,
+            part,
+            fault,
+            |part, kind| format!("industry-workshop: {part}'s view list: {kind}"),
+            |part| format!("industry-workshop: {part}'s view list is read again"),
+        );
+    }
+
+    /// Logs the views this read left out, when they are not the set left
+    /// out last time.
+    fn say(&self, part: &str, left_out: &[String]) {
+        let mut said = lock(&self.said);
+        if said.get(part).is_some_and(|was| was == left_out) {
+            return;
+        }
+        for line in left_out {
+            eprintln!("{}", said_line(part, line));
+        }
+        said.insert(part.to_owned(), left_out.to_vec());
+    }
+}
+
+/// The longest a left-out view is said at, in characters of the line the
+/// reader made. An id and a message from a bad list are not trusted to be
+/// short.
+const LINE_MAX: usize = 200;
+
+/// One left-out line as it is logged. A bad view names itself, so the
+/// log shows one line, never more: whitespace and controls, the line and
+/// paragraph separators, the bidi controls, and the zero-width, joining,
+/// annotation and tag characters are each escaped as `\u(n)`, and the
+/// line is capped at [`LINE_MAX`] characters without splitting an escape:
+/// a line of plain text reaches exactly the cap. The log keeps its
+/// promise of one line per view, whatever a part answers.
+fn said_line(part: &str, line: &str) -> String {
+    // Escaped pieces first, so the cap can stop at a piece's end and
+    // never cut one in half.
+    let mut pieces = Vec::new();
+    for ch in line.chars() {
+        let plain = matches!(ch, ' '..='~') || {
+            // Everything above ASCII passes except what can break a line,
+            // hide text or end a format run: whitespace of any width, and
+            // every character the one hides check in `wire::view_list`
+            // refuses in kept text. The check has one owner, so what the
+            // log escapes and what the reader refuses cannot part.
+            ch > '\u{7f}' && !ch.is_whitespace() && !wire::view_list::hides_char(ch)
+        };
+        if plain {
+            pieces.push(ch.to_string());
+        } else {
+            pieces.push(format!("\\u({})", ch as u32));
+        }
+    }
+    // A line that fits goes whole; a longer one is capped at the last
+    // whole pieces that leave room for the ellipsis, so a line of plain
+    // text of exactly the cap reaches it uncut.
+    let mut kept: Vec<String> = Vec::new();
+    let mut len = 0;
+    let mut cut = false;
+    for piece in pieces {
+        let n = piece.chars().count();
+        if len + n > LINE_MAX {
+            cut = true;
+            break;
+        }
+        len += n;
+        kept.push(piece);
+    }
+    if cut {
+        while len > LINE_MAX - 1 {
+            len -= kept.pop().map_or(0, |p| p.chars().count());
+        }
+        kept.push("…".to_owned());
+    }
+    format!(
+        "industry-workshop: {part}'s view list leaves out {}",
+        kept.concat()
+    )
+}
+
+enum Ask {
+    /// A list that read: kept, with its left-out views said.
+    Read(view_list::Read),
+    /// The part answers 404: it serves no list, so its views go.
+    NotServed,
+    /// The whole body refused: by the typed reader (`version <n>`,
+    /// `malformed`, `unreadable` for kept text that hides) or by the cap
+    /// (`too large`). Its views go and the fault names the kind.
+    Refused(String),
+    /// The ask itself failed: `timeout`, `refused`, `status <n>`,
+    /// `broken body`, `cannot ask` or `no door`. The last good list stays
+    /// until it ages out.
+    Failed(String),
+}
+
+impl App {
+    /// Asks each registered annex for its view list now, and every
+    /// [`view_list::POLL`] after, for as long as the workshop runs.
+    /// Without Obeya's access, which holds the bridge's door, it returns
+    /// at once, as [`App::keep_fragments`] does.
+    pub async fn keep_view_lists(self: Arc<Self>) {
+        if self.obeya.get().is_none() {
+            return;
+        }
+        let client = asker();
+        loop {
+            self.view_lists_round(&client).await;
+            tokio::time::sleep(view_list::POLL).await;
+        }
+    }
+
+    async fn view_lists_round(&self, client: &Asker) {
+        let Some(o) = self.obeya.get() else {
+            return;
+        };
+        self.view_lists.round(client, o.door(), now).await;
+    }
+}
+
+impl Kept {
+    /// One round of the poll: each annex asked in turn, each answer kept
+    /// under its own name, then one write of the file. `clock` is read
+    /// once, after the asks, for the keeping and the writing, so the file
+    /// says what the keeper said at one instant.
+    async fn round(&self, client: &Asker, door: Option<SocketAddr>, clock: impl Fn() -> i64) {
+        let annexes = self.annexes.get().map(Vec::as_slice).unwrap_or_default();
+        let mut asked = Vec::with_capacity(annexes.len());
+        for annex in annexes {
+            asked.push((annex.name.as_str(), ask_annex(client, door, annex).await));
+        }
+        let at = clock();
+        for (name, ask) in asked {
+            self.apply(name, ask, at);
+        }
+        self.write(at).await;
+    }
+}
+
+/// Asks one annex for its list. An annex with no registered url, or one
+/// that is not an origin, is not asked: its entry is refused whole as
+/// `unreadable`, its views out and the other annexes' untouched.
+async fn ask_annex(client: &Asker, door: Option<SocketAddr>, annex: &Annex) -> Ask {
+    match annex.origin.as_deref().and_then(authority) {
+        Some(host) => ask_view_list(client, door, host).await,
+        None => Ask::Refused("unreadable".to_owned()),
+    }
+}
+
+async fn ask_view_list(client: &Asker, door: Option<SocketAddr>, host: &str) -> Ask {
+    // The list is a public document: no key goes with the ask.
+    let raw = ask::ask_door(
+        client,
+        door,
+        host,
+        None,
+        "/view-list",
+        view_list::BODY_MAX,
+        view_list::TIMEOUT,
+    )
+    .await;
+    ask_of(raw)
+}
+
+/// What the poll makes of one ask's raw answer: the fault words the
+/// status command reads back (`wire::view_list::reached`, #2272), so a
+/// test ties each way an ask ends to that reading.
+fn ask_of(raw: ask::Raw) -> Ask {
+    let failed = |kind: &str| Ask::Failed(kind.to_owned());
+    // Each way the ask itself fails carries its Ask already, with a word
+    // of its own, so no two ways that treat the kept list differently
+    // can say the same kind and go unsaid.
+    match raw {
+        ask::Raw::Ok(body) => match view_list::read(&body) {
+            Ok(read) => Ask::Read(read),
+            // The fault names the kind only, never the body, as the
+            // fragment poll logs its kind only: a body that changes each
+            // poll says the same thing once.
+            Err(view_list::Refused::Version(v)) => Ask::Refused(format!("version {v}")),
+            Err(view_list::Refused::Malformed(_)) => Ask::Refused("malformed".to_owned()),
+            Err(view_list::Refused::Text) => Ask::Refused("unreadable".to_owned()),
+        },
+        ask::Raw::NotFound => Ask::NotServed,
+        // A body over the cap is the part serving what no reader can
+        // hold: a refusal of the whole body, like a malformed one, so
+        // its views go. A body that breaks mid-read is the ask
+        // failing, and the last good list stays.
+        ask::Raw::TooLarge => Ask::Refused("too large".to_owned()),
+        ask::Raw::BrokenBody => failed("broken body"),
+        ask::Raw::CannotAsk => failed("cannot ask"),
+        ask::Raw::Timeout => failed("timeout"),
+        ask::Raw::Refused => failed("refused"),
+        ask::Raw::NoDoor => failed("no door"),
+        ask::Raw::Status(status) => failed(&format!("status {status}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::asker;
+    use hyper_util::rt::TokioIo;
+    use std::net::SocketAddr;
+    use tokio::net::TcpListener;
+
+    const SAMPLE: &str = include_str!("../../../../api/view-list.sample.json");
+
+    /// The part the single-annex tests ask: the one annex industry knows.
+    const PART: &str = settings::view::annex::NAME;
+
+    /// The `Host` the single-annex tests ask under; the fakes answer any.
+    const HOST: &str = "annex.example.org";
+
+    /// The clock the tests answer the ask with: one fixed second, so the
+    /// age of a kept list is what a test sets and never the wall.
+    const NOW: i64 = 1_700_000_000;
+
+    /// What the fake Obeya answers, changed as a test goes on.
+    #[derive(Clone)]
+    struct Says {
+        status: u16,
+        body: Option<String>,
+        delay: std::time::Duration,
+    }
+
+    impl Default for Says {
+        fn default() -> Self {
+            Says {
+                status: 200,
+                body: Some(SAMPLE.to_owned()),
+                delay: std::time::Duration::ZERO,
+            }
+        }
+    }
+
+    /// A fake Obeya at the returned door, answering `/view-list` with what
+    /// `says` holds; anything else it answers 404.
+    async fn fake_obeya() -> (SocketAddr, Arc<Mutex<Says>>) {
+        let says = Arc::new(Mutex::new(Says::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        let s = Arc::clone(&says);
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let s = Arc::clone(&s);
+                tokio::spawn(async move {
+                    let service =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let s = Arc::clone(&s);
+                            async move {
+                                let says = s.lock().unwrap().clone();
+                                tokio::time::sleep(says.delay).await;
+                                let asked = req.uri().path() == "/view-list";
+                                let (status, body) = if asked {
+                                    (says.status, says.body.unwrap_or_default())
+                                } else {
+                                    (404, String::new())
+                                };
+                                Ok::<_, std::convert::Infallible>(
+                                    hyper::Response::builder()
+                                        .status(status)
+                                        .body(Full::new(Bytes::from(body)))
+                                        .unwrap(),
+                                )
+                            }
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        (door, says)
+    }
+
+    #[tokio::test]
+    async fn a_good_list_is_kept() {
+        let (door, _says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let read = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        assert_eq!(read.list.part, settings::view::annex::NAME);
+        assert_eq!(read.list.views.len(), 1);
+        assert!(read.left_out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_part_that_stops_serving_its_list_loses_it() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
+        *says.lock().unwrap() = Says {
+            status: 404,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
+            "a part that serves no list keeps one"
+        );
+    }
+
+    /// A transport failure keeps the last good list: a part that is down
+    /// or answers in error keeps its views, as the fragment poll keeps a
+    /// fragment.
+    #[tokio::test]
+    async fn a_failed_ask_keeps_the_last_good_list() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let good = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert_eq!(
+            kept.get(settings::view::annex::NAME, NOW)
+                .expect("the last good list"),
+            good,
+            "a 500 replaced it"
+        );
+    }
+
+    /// The spec's rule 3 of the list: a list that fails to read whole
+    /// leaves that part's views out, not keeps them stale. A body that is
+    /// not a list, and a list of another version, each clear the kept
+    /// list, whatever the last good one held.
+    #[tokio::test]
+    async fn a_list_that_fails_to_read_loses_its_views() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_some());
+        let refused_bodies = [
+            "not json".to_owned(),
+            format!(
+                "{{\"list\": 2, \"part\": \"{}\", \"version\": \"1\", \"views\": []}}",
+                PART
+            ),
+        ];
+        for body in refused_bodies {
+            *says.lock().unwrap() = Says {
+                status: 200,
+                body: Some(body.to_owned()),
+                delay: std::time::Duration::ZERO,
+            };
+            kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+            assert!(
+                kept.get(settings::view::annex::NAME, NOW).is_none(),
+                "{body} left a stale list kept"
+            );
+        }
+    }
+
+    /// The age ends the keeping: a part whose transport keeps failing
+    /// keeps its last good list at most [`view_list::MAX_AGE`] past the
+    /// read, then its views go the way of a list that fails to read.
+    #[tokio::test]
+    async fn a_list_that_ages_out_loses_its_views() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
+            "the good read was not kept"
+        );
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        let later = NOW + view_list::MAX_AGE + 1;
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, later);
+        assert!(
+            kept.get(PART, later).is_none(),
+            "a list past its age kept its views",
+        );
+    }
+
+    /// A 200 whose body is over the cap is a refusal of the whole body,
+    /// not a transport failure: it leaves the views out instead of
+    /// keeping the last good list. The padding is spaces, so the body
+    /// stays valid JSON and only the cap can be the reason.
+    #[tokio::test]
+    async fn an_over_cap_list_is_refused() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
+            "the good read was not kept"
+        );
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(format!("{SAMPLE}{}", " ".repeat(view_list::BODY_MAX))),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
+            "an over-cap body kept the last good list",
+        );
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(format!(
+                "{SAMPLE}{}",
+                " ".repeat(view_list::BODY_MAX - SAMPLE.len() - 16)
+            )),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
+            "a valid body under the cap was refused",
+        );
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_keeps_the_last_good_list() {
+        let (door, says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let good = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(SAMPLE.to_owned()),
+            delay: view_list::TIMEOUT * 3,
+        };
+        let started = std::time::Instant::now();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            started.elapsed() < view_list::TIMEOUT * 2,
+            "the ask outlived its timeout"
+        );
+        assert_eq!(
+            kept.get(settings::view::annex::NAME, NOW)
+                .expect("the last good list"),
+            good
+        );
+    }
+
+    #[tokio::test]
+    async fn no_door_is_said_and_nothing_is_asked() {
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), None, HOST).await, NOW);
+        assert!(kept.get(settings::view::annex::NAME, NOW).is_none());
+    }
+
+    /// A view this reader does not know is left out and said, and the
+    /// poller keeps the list the rest makes.
+    #[tokio::test]
+    async fn a_list_with_a_bad_view_is_kept_with_the_rest() {
+        let (door, says) = fake_obeya().await;
+        let mut v: serde_json::Value = serde_json::from_str(SAMPLE).expect("sample");
+        let good = v["views"][0].clone();
+        let mut bad = good.clone();
+        bad["id"] = "bad".into();
+        bad["for"] = "everyone signed in".into();
+        v["views"] = serde_json::json!([bad, good]);
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(v.to_string()),
+            delay: std::time::Duration::ZERO,
+        };
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let read = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the list is kept");
+        assert_eq!(read.list.views.len(), 1);
+        assert_eq!(read.list.views[0].id, "room");
+        assert_eq!(read.left_out.len(), 1);
+        assert!(read.left_out[0].starts_with("bad"), "{}", read.left_out[0]);
+    }
+
+    /// An id and a message come from a bad list and are said as they
+    /// came, so each class a name can hide behind is caught: a newline,
+    /// a control, a line or paragraph separator, a bidi control, and the
+    /// format and tag characters the escaper names; the capped line of
+    /// plain text is exactly the cap.
+    #[test]
+    fn a_said_line_is_escaped_and_capped() {
+        let sneaky = format!(
+            "a\nb\u{7}\u{2028}\u{202e}\u{61c}\u{180e}\u{2060}\u{206a}\u{fff9}\u{e0040}{}",
+            "x".repeat(LINE_MAX * 2)
+        );
+        let line = said_line(PART, &sneaky);
+        assert!(!line.contains('\n'), "the said line broke into two");
+        for (what, ch) in [
+            ("newline", '\n'),
+            ("bell", '\u{7}'),
+            ("separator", '\u{2028}'),
+            ("bidi", '\u{202e}'),
+            ("arabic mark", '\u{61c}'),
+            ("mongolian separator", '\u{180e}'),
+            ("word joiner", '\u{2060}'),
+            ("format toggle", '\u{206a}'),
+            ("annotation control", '\u{fff9}'),
+            ("tag character", '\u{e0040}'),
+        ] {
+            assert!(!line.contains(ch), "a {what} reached the log");
+            assert!(
+                line.contains(&format!("\\u({})", ch as u32)),
+                "the {what} was not escaped: {line}"
+            );
+        }
+        let said = line
+            .strip_prefix("industry-workshop: obeya's view list leaves out ")
+            .expect("the said line lost its head");
+        assert_eq!(said.chars().count(), LINE_MAX, "the cap: {said}");
+        assert!(said.ends_with('…'), "the capped line: {said}");
+    }
+
+    /// The cap lands between whole escaped pieces, never inside one: a
+    /// long line whose tail would have been cut mid-escape ends short of
+    /// the cap with no half escape, and every escape that remains is
+    /// closed.
+    #[test]
+    fn the_cap_never_splits_an_escape() {
+        let line = format!("{}{}", "x".repeat(LINE_MAX - 5), '\u{2028}');
+        let said = said_line(PART, &line)
+            .strip_prefix("industry-workshop: obeya's view list leaves out ")
+            .expect("the said line lost its head")
+            .to_owned();
+        assert!(said.chars().count() <= LINE_MAX, "the cap was overrun");
+        assert!(said.ends_with('…'), "the capped line: {said}");
+        assert!(
+            !said.contains(&format!("\\u({})", '\u{2028}' as u32)),
+            "the escape at the cut was not left whole or left out: {said}"
+        );
+        assert_eq!(
+            said.matches("\\u(").count(),
+            said.matches(')').count(),
+            "an escape was split: {said}"
+        );
+    }
+
+    /// A plain line of exactly the cap reaches it whole, without the
+    /// ellipsis: the cap cuts longer lines, not lines of its own length.
+    #[test]
+    fn the_cap_fits_a_plain_line_exactly() {
+        let plain = "x".repeat(LINE_MAX);
+        let said = said_line(PART, &plain)
+            .strip_prefix("industry-workshop: obeya's view list leaves out ")
+            .expect("the said line lost its head")
+            .to_owned();
+        assert_eq!(said, plain, "a plain line of the cap was cut");
+        let long = "x".repeat(LINE_MAX + 1);
+        let said = said_line(PART, &long)
+            .strip_prefix("industry-workshop: obeya's view list leaves out ")
+            .expect("the said line lost its head")
+            .to_owned();
+        assert_eq!(said.chars().count(), LINE_MAX, "the cap was overrun");
+        assert!(said.ends_with('…'), "the capped line: {said}");
+    }
+
+    /// A part that only ever answered in error has no list to keep: the
+    /// entry says no views with its fault from the first round.
+    #[tokio::test]
+    async fn a_part_that_never_answered_says_no_views_and_its_fault() {
+        let (door, says) = fake_obeya().await;
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let entries = kept.entries(NOW);
+        assert_eq!(entries.len(), 1, "the asked part is in: {entries:?}");
+        assert_eq!(entries[0].part, PART);
+        assert!(entries[0].views.is_empty());
+        assert_eq!(entries[0].at, None);
+        assert_eq!(entries[0].fault.as_deref(), Some("status 500"));
+    }
+
+    /// What the poll keeps reaches the state directory as
+    /// [`wire::view_list::FILE`], and the typed entries say the kept
+    /// views, the second of the good read, and no fault.
+    #[tokio::test]
+    async fn the_written_file_holds_the_kept_list() {
+        let (door, _says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-write");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        kept.write(NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
+        assert_eq!(
+            entries,
+            vec![wire::view_list::Entry {
+                part: PART.to_owned(),
+                views: good.list.views,
+                at: Some(NOW),
+                fault: None,
+            }]
+        );
+    }
+
+    /// The status view's rule, from the spec and the PM: a part whose
+    /// list was refused keeps no views to show. The written file says so
+    /// from the round that refused it: no views with the fault, never
+    /// stale views next to a fault.
+    #[tokio::test]
+    async fn a_refused_list_is_written_as_no_views_with_its_fault() {
+        let (door, says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-refused");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some("not json".to_owned()),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        kept.write(NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].part, PART);
+        assert!(
+            entries[0].views.is_empty(),
+            "the refused list stayed in the file: {:?}",
+            entries[0]
+        );
+        assert_eq!(entries[0].fault.as_deref(), Some("malformed"));
+    }
+
+    /// Kept text that hides is `unreadable` for the whole part, the
+    /// status view's rule beside a refused list's: the written file of
+    /// the refusing round says no views with that fault, never stale
+    /// views whose words hide.
+    #[tokio::test]
+    async fn a_list_whose_text_hides_is_written_as_no_views_unreadable() {
+        let (door, says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-hides");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let mut hiding =
+            serde_json::from_str::<serde_json::Value>(SAMPLE).expect("the sample reads");
+        hiding["views"][0]["title"] = "Roo\u{202e}m".into();
+        *says.lock().unwrap() = Says {
+            status: 200,
+            body: Some(serde_json::to_string(&hiding).expect("the list is JSON")),
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        kept.write(NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(
+            entries[0].views.is_empty(),
+            "views whose text hides stayed in the file: {:?}",
+            entries[0]
+        );
+        assert_eq!(entries[0].fault.as_deref(), Some("unreadable"));
+    }
+
+    /// A transport failure is said as one: the entry keeps its last good
+    /// views and names the fault kind, and the file says both, so the
+    /// status view is what the keeper is.
+    #[tokio::test]
+    async fn a_transport_failure_writes_views_and_their_fault() {
+        let (door, says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-transport");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        kept.write(NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].views.len(), 1, "the last good list went missing");
+        assert_eq!(entries[0].at, Some(NOW));
+        assert_eq!(entries[0].fault.as_deref(), Some("status 500"));
+    }
+
+    /// The age ends the keeping in the file too: a part whose transport
+    /// kept failing past the age is gone from the next write, not kept
+    /// as views of an age it no longer holds.
+    #[tokio::test]
+    async fn the_written_file_drops_an_aged_list() {
+        let (door, says) = fake_obeya().await;
+        let d = testing::TestDir::new("workshop-view-lists-aged");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        *says.lock().unwrap() = Says {
+            status: 500,
+            body: None,
+            delay: std::time::Duration::ZERO,
+        };
+        let later = NOW + view_list::MAX_AGE + 1;
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, later);
+        kept.write(later).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        // The aged part is still known and says its fault, but with no
+        // views and no good read to check: the age emptied the entry.
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(entries[0].views.is_empty(), "aged views reached the file");
+        assert_eq!(entries[0].at, None);
+    }
+
+    /// A poll with no state directory keeps its lists and writes no
+    /// file: the status view of a workshop not told its state is the
+    /// empty list, not a half-written promise.
+    #[tokio::test]
+    async fn no_state_directory_writes_no_file() {
+        let (door, _says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        kept.write(NOW).await; // no directory: nothing is written, nothing is said
+    }
+
+    /// The keeper alone ages a list out between the polls: a `get` past
+    /// the age drops it and says it, without an ask in between.
+    #[tokio::test]
+    async fn get_alone_drops_an_aged_list() {
+        let (door, _says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_some(),
+            "the good read was not kept"
+        );
+        assert!(
+            kept.get(PART, NOW + view_list::MAX_AGE + 1).is_none(),
+            "a getter waited for a poll that would never come"
+        );
+    }
+
+    /// A clock that goes backwards ends the keeping too: an entry from
+    /// ahead is as little trusted as one from far behind, as
+    /// [`crate::fragment`] ages its kept.
+    #[tokio::test]
+    async fn a_clock_going_backwards_drops_the_list() {
+        let (door, _says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(
+            PART,
+            ask_view_list(&asker(), Some(door), HOST).await,
+            NOW + 10,
+        );
+        assert!(
+            kept.get(PART, NOW + 10).is_some(),
+            "the good read was not kept"
+        );
+        assert!(
+            kept.get(settings::view::annex::NAME, NOW).is_none(),
+            "a list from ahead of the clock kept its views"
+        );
+    }
+
+    /// A body that breaks mid-read is the ask failing, not the list
+    /// refusing: the last good list stays until the age, as the spec's
+    /// transport rule says, where a list refused whole would clear it.
+    #[tokio::test]
+    async fn a_body_that_breaks_mid_read_keeps_the_list() {
+        let (door, _says) = fake_obeya().await;
+        let kept = Kept::default();
+        kept.apply(PART, ask_view_list(&asker(), Some(door), HOST).await, NOW);
+        let good = kept
+            .get(settings::view::annex::NAME, NOW)
+            .expect("the sample list is kept");
+        let broken = fake_obeya_broken_body().await;
+        kept.apply(PART, ask_view_list(&asker(), Some(broken), HOST).await, NOW);
+        assert_eq!(
+            kept.get(settings::view::annex::NAME, NOW)
+                .expect("the last good list"),
+            good,
+            "a body that broke mid-read cleared the kept list"
+        );
+    }
+
+    /// The sample list as annex `part` writes it.
+    fn list_of(part: &str) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(SAMPLE).expect("sample");
+        v["part"] = part.into();
+        v.to_string()
+    }
+
+    /// A fake bridge door, as Caddy serves the annexes' sites on it: it
+    /// answers `/view-list` with the body `lists` holds for the ask's
+    /// `Host`, and 404 for a `Host` it does not serve, so an ask only
+    /// reaches a list under the name its own annex is served by.
+    async fn fake_door(lists: BTreeMap<String, String>) -> SocketAddr {
+        let lists = Arc::new(lists);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let lists = Arc::clone(&lists);
+                tokio::spawn(async move {
+                    let service =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let lists = Arc::clone(&lists);
+                            async move {
+                                let host = req
+                                    .headers()
+                                    .get(header::HOST)
+                                    .and_then(|h| h.to_str().ok())
+                                    .unwrap_or_default();
+                                let body = (req.uri().path() == "/view-list")
+                                    .then(|| lists.get(host).cloned())
+                                    .flatten();
+                                let (status, body) = match body {
+                                    Some(body) => (200, body),
+                                    None => (404, String::new()),
+                                };
+                                Ok::<_, std::convert::Infallible>(
+                                    hyper::Response::builder()
+                                        .status(status)
+                                        .body(Full::new(Bytes::from(body)))
+                                        .unwrap(),
+                                )
+                            }
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        door
+    }
+
+    fn annex(name: &str, origin: Option<&str>) -> Annex {
+        Annex {
+            name: name.to_owned(),
+            origin: origin.map(str::to_owned),
+        }
+    }
+
+    /// #2262: two registered annexes, each served under its own url's
+    /// name at the bridge's door, and both lists reach the poll's file,
+    /// each under its annex's name. One round asks both.
+    #[tokio::test]
+    async fn two_registered_annexes_both_reach_the_file() {
+        let door = fake_door(BTreeMap::from([
+            ("plant-a.example.org".to_owned(), list_of("plant-a")),
+            ("plant-b.example.org:8443".to_owned(), list_of("plant-b")),
+        ]))
+        .await;
+        let d = testing::TestDir::new("workshop-view-lists-two-annexes");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![
+            annex("plant-a", Some("https://plant-a.example.org")),
+            annex("plant-b", Some("https://plant-b.example.org:8443")),
+        ]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
+        let entry = |part: &str| wire::view_list::Entry {
+            part: part.to_owned(),
+            views: good.list.views.clone(),
+            at: Some(NOW),
+            fault: None,
+        };
+        assert_eq!(entries, vec![entry("plant-a"), entry("plant-b")]);
+    }
+
+    /// #2262: an annex with no registered url, and one whose url is not
+    /// an origin, are each the `unreadable` entry with no views, and are
+    /// never asked; the registered annex beside them still shows its list.
+    #[tokio::test]
+    async fn an_annex_without_a_readable_url_is_unreadable_alone() {
+        let door = fake_door(BTreeMap::from([(
+            "plant-a.example.org".to_owned(),
+            list_of("plant-a"),
+        )]))
+        .await;
+        let d = testing::TestDir::new("workshop-view-lists-unreadable-url");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![
+            annex("plant-a", Some("https://plant-a.example.org")),
+            annex("plant-b", None),
+            annex("plant-c", Some("plant-c.example.org")),
+            annex("plant-d", Some("https://plant-d.example.org/path")),
+        ]);
+        // A list kept under a name before is not kept past a round that
+        // cannot read its url: the refusal clears it, as a refused list
+        // does, never stale views next to the fault.
+        let good = view_list::read(SAMPLE.as_bytes()).expect("the sample reads");
+        kept.apply("plant-b", Ask::Read(good), NOW);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        let entries = wire::view_list::from_bytes(&body);
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries[0].part, "plant-a");
+        assert_eq!(
+            entries[0].views.len(),
+            1,
+            "the readable annex lost its list"
+        );
+        assert_eq!(entries[0].fault, None);
+        for e in &entries[1..] {
+            assert!(e.views.is_empty(), "{e:?}");
+            assert_eq!(e.at, None, "{e:?}");
+            assert_eq!(e.fault.as_deref(), Some("unreadable"), "{e:?}");
+        }
+    }
+
+    /// #2262: with Obeya the one registered annex, the file the poll
+    /// writes is byte for byte the one it wrote while it asked under
+    /// the 2.0 section's url (the snapshot below is that file).
+    #[tokio::test]
+    async fn one_registered_annex_writes_todays_file() {
+        let door = fake_door(BTreeMap::from([(HOST.to_owned(), SAMPLE.to_owned())])).await;
+        let d = testing::TestDir::new("workshop-view-lists-snapshot");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.set_annexes(vec![annex(PART, Some(&format!("https://{HOST}")))]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        assert_eq!(String::from_utf8(body).expect("the file is text"), SNAPSHOT);
+    }
+
+    /// The file one round over the sample writes at [`NOW`], as the poll
+    /// wrote it before the registry was read.
+    const SNAPSHOT: &str = "[{\"part\":\"obeya\",\"views\":[{\"id\":\"room\",\"title\":\"Room\",\"place\":{\"kind\":\"factory-tab\",\"order\":10},\"source\":{\"kind\":\"surface\",\"path\":\"/obeya/{factory}/room\"},\"for\":\"repository-readers\"}],\"at\":1700000000,\"fault\":null}]";
+
+    /// No annexes given, none asked: a round writes the empty list.
+    #[tokio::test]
+    async fn no_annexes_ask_nothing() {
+        let d = testing::TestDir::new("workshop-view-lists-none");
+        let kept = Kept::default();
+        kept.set_dir(d.to_path_buf());
+        kept.round(&asker(), None, || NOW).await;
+        let body = std::fs::read(d.join(wire::view_list::FILE)).expect("the poll wrote its file");
+        assert!(wire::view_list::from_bytes(&body).is_empty());
+    }
+
+    /// The registry's rule: each known annex with an entry is asked at its
+    /// url, in the registry's order; a known annex nothing registers is
+    /// not asked, Obeya's name among them (#2263: no 2.0 section stands in
+    /// for its entry).
+    #[test]
+    fn the_registry_names_the_annexes_asked() {
+        let name = settings::view::annex::NAME;
+        let url = |n: &str| (n == "plant-a").then(|| "https://plant-a.example.org".to_owned());
+        assert_eq!(
+            annexes_of(&["plant-a", name], url),
+            vec![annex("plant-a", Some("https://plant-a.example.org"))]
+        );
+        let registered = |_: &str| Some("https://annex.example.org".to_owned());
+        assert_eq!(
+            annexes_of(&["plant-a", name], registered),
+            vec![
+                annex("plant-a", Some("https://annex.example.org")),
+                annex(name, Some("https://annex.example.org"))
+            ]
+        );
+    }
+
+    /// The `Host` is the origin's authority, port and all, and a value
+    /// that is not an origin gives none.
+    #[test]
+    fn the_host_is_the_origins_authority() {
+        assert_eq!(
+            authority("https://plant-a.example.org"),
+            Some("plant-a.example.org")
+        );
+        assert_eq!(
+            authority("http://plant-a.example.org:8080"),
+            Some("plant-a.example.org:8080")
+        );
+        for bad in [
+            "",
+            "plant-a.example.org",
+            "https://plant-a.example.org/",
+            "https://plant-a.example.org/x",
+            "ftp://plant-a.example.org",
+            "https://user@plant-a.example.org",
+        ] {
+            assert_eq!(authority(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A fake Obeya that promises a body and dies before it ends: the
+    /// answer breaks mid-read, which is the ask failing.
+    async fn fake_obeya_broken_body() -> SocketAddr {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let door = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut asked = [0u8; 1024];
+                    let _ = stream.read(&mut asked).await;
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100000\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(b"{\"list\": 1").await;
+                    // The connection ends here: the promised body does not.
+                });
+            }
+        });
+        door
+    }
+
+    /// Each way an ask ends, as the poll words its fault, reads in the
+    /// status command as whether the part answered (#2272): a list read,
+    /// a 404, any other status, a body refused by the reader or the cap
+    /// say it answered; a timeout, a refused connection, a body that
+    /// broke and a gateway status (502, 503, 504: the door answered for
+    /// a part that did not) say it did not; an ask never made, and kept
+    /// text that hides, cannot say. A new way an ask ends fails the match below until it
+    /// is placed.
+    #[test]
+    fn each_way_an_ask_ends_reads_as_whether_the_part_answered() {
+        fn expected(raw: &ask::Raw) -> Option<bool> {
+            match raw {
+                ask::Raw::Status(502..=504) => Some(false),
+                ask::Raw::Ok(_) | ask::Raw::NotFound | ask::Raw::Status(_) | ask::Raw::TooLarge => {
+                    Some(true)
+                }
+                ask::Raw::Timeout | ask::Raw::Refused | ask::Raw::BrokenBody => Some(false),
+                ask::Raw::NoDoor | ask::Raw::CannotAsk => None,
+            }
+        }
+        let hides = SAMPLE.replacen("\"Room\"", "\"Ro\u{200b}om\"", 1);
+        let cases = [
+            (ask::Raw::Ok(SAMPLE.into()), Some(true)),
+            (ask::Raw::Ok("not json".into()), Some(true)),
+            (
+                ask::Raw::Ok(SAMPLE.replacen("\"list\": 1", "\"list\": 9", 1).into()),
+                Some(true),
+            ),
+            (ask::Raw::NotFound, Some(true)),
+            (ask::Raw::Status(500), Some(true)),
+            (ask::Raw::Status(501), Some(true)),
+            (ask::Raw::Status(502), Some(false)),
+            (ask::Raw::Status(503), Some(false)),
+            (ask::Raw::Status(504), Some(false)),
+            (ask::Raw::Status(505), Some(true)),
+            (ask::Raw::TooLarge, Some(true)),
+            (ask::Raw::Timeout, Some(false)),
+            (ask::Raw::Refused, Some(false)),
+            (ask::Raw::BrokenBody, Some(false)),
+            (ask::Raw::NoDoor, None),
+            (ask::Raw::CannotAsk, None),
+        ];
+        for (raw, want) in cases {
+            let said = format!("{raw:?}");
+            if !matches!(raw, ask::Raw::Ok(_)) {
+                assert_eq!(expected(&raw), want, "{said}");
+            }
+            let kept = Kept::default();
+            kept.apply(PART, ask_of(raw), NOW);
+            let entries = kept.entries(NOW);
+            assert_eq!(entries.len(), 1, "{said}: {entries:?}");
+            assert_eq!(
+                wire::view_list::reached(&entries[0]),
+                want,
+                "{said}: {entries:?}"
+            );
+        }
+        let kept = Kept::default();
+        kept.apply(PART, ask_of(ask::Raw::Ok(hides.clone().into())), NOW);
+        let entries = kept.entries(NOW);
+        assert_eq!(entries[0].fault.as_deref(), Some("unreadable"), "{hides}");
+        assert_eq!(wire::view_list::reached(&entries[0]), None);
+    }
+}

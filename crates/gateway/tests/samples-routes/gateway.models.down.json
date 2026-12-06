@@ -1,0 +1,14 @@
+{
+  "status": 502,
+  "headers": {
+    "content-type": "application/json",
+    "x-upstream": null,
+    "retry-after": null
+  },
+  "body": {
+    "error": {
+      "message": "no model server of the pool could be reached",
+      "type": "gateway"
+    }
+  }
+}

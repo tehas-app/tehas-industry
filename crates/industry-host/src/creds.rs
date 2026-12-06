@@ -32,6 +32,12 @@ fn project_layer(f: &str) -> Result<(), String> {
     }
 }
 
+/// The variable in industry's shared layer that holds the key the people's
+/// kept refresh tokens are sealed with, for their sandboxes (#1846): 32
+/// bytes as hex, as github-client's `Kept` takes it, which `industry init`
+/// makes when industry.toml has `[sandbox]`. Only root reads the layer.
+pub const SANDBOX_TOKENS_KEY: &str = "INDUSTRY_SANDBOX_TOKENS_KEY";
+
 /// The layers of industry's own that are not the shared one.
 pub const OWN_LAYERS: [&str; 1] = [settings::MILLWRIGHT];
 
@@ -402,7 +408,7 @@ fn restart_readers<R: Runner>(
 /// Whether a failed `systemctl` said the unit hit its start limit. systemctl
 /// says so in words only: "start of the service was attempted too often",
 /// or "start-limit-hit" from the unit's result.
-fn start_limit_hit(out: &provision::backend::Output) -> bool {
+fn start_limit_hit(out: &provision::Output) -> bool {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), out.stderr);
     text.contains("attempted too often") || text.contains("start-limit-hit")
 }
@@ -467,24 +473,36 @@ pub fn elevate(l: &Layout, settings: &Path, rest: &[String]) -> Vec<String> {
 /// industry is in incus-admin, root on the host, so this gives nothing
 /// away.
 pub fn elevate_workshop(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "workshop")
+    elevate_root(l, settings, millwright_layer, &["workshop", "create"])
 }
 
 /// `systemd-run`'s arguments for `wizard create`, as `workshop create`'s: the
 /// wizard's keys are millwright's and the workshop's, and it writes Caddy's names,
 /// which are root's.
 pub fn elevate_wizard(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "wizard")
+    elevate_root(l, settings, millwright_layer, &["wizard", "create"])
 }
 
-/// `systemd-run`'s arguments for `obeya create`, as `wizard create`'s: Obeya
-/// shares millwright's gateway key, and it writes Caddy's names, which are
-/// root's.
-pub fn elevate_obeya(l: &Layout, settings: &Path, millwright_layer: bool) -> Vec<String> {
-    elevate_root(l, settings, millwright_layer, "obeya")
+/// `systemd-run`'s arguments for `annex apply`, with the annex `name` the
+/// person gave or none, as `wizard create`'s: Obeya shares millwright's
+/// gateway key, and it writes Caddy's names, which are root's.
+pub fn elevate_annex(
+    l: &Layout,
+    settings: &Path,
+    millwright_layer: bool,
+    name: Option<&str>,
+) -> Vec<String> {
+    let mut words = vec!["annex", "apply"];
+    words.extend(name);
+    elevate_root(l, settings, millwright_layer, &words)
 }
 
-fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &str) -> Vec<String> {
+fn elevate_root(
+    l: &Layout,
+    settings: &Path,
+    millwright_layer: bool,
+    command: &[&str],
+) -> Vec<String> {
     let mut a: Vec<String> = [
         "--pipe",
         "--wait",
@@ -506,7 +524,8 @@ fn elevate_root(l: &Layout, settings: &Path, millwright_layer: bool, command: &s
     }
     a.push("--".to_owned());
     a.push(l.bin().join("industry").display().to_string());
-    a.extend([command.to_owned(), "create".to_owned(), "--repo".to_owned()]);
+    a.extend(command.iter().map(|w| (*w).to_owned()));
+    a.push("--repo".to_owned());
     a.push(settings.display().to_string());
     a
 }

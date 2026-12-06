@@ -93,6 +93,32 @@ pub fn secret_samples() -> Vec<Sample> {
         "-----BEGIN ENCRYPTED PRIVATE KEY-----".to_owned(),
         "BEGIN ENCRYPTED PRIVATE KEY",
     ));
+    // PGP writes BLOCK after the words, at both ends: the label runs to the
+    // hyphens that close it, so no ` BLOCK-----` may stand after a mask.
+    out.push(sample(
+        Shape::PrivateKey,
+        format!(
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n{body}\n{body}\n-----END PGP PRIVATE KEY BLOCK-----\n"
+        ),
+        " BLOCK-----",
+    ));
+    // The old encrypted PEM: its two headers, a blank line, the body, and
+    // no END line to stop at.
+    out.push(sample(
+        Shape::PrivateKey,
+        format!(
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0123456789ABCDEF0123456789ABCDEF\n\n{body}\n{body}\n(cut)"
+        ),
+        body,
+    ));
+    // A key body whose lines carry a log prefix: the body is still key text.
+    out.push(sample(
+        Shape::PrivateKey,
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n2026-12-03 12:00:01 INFO {body}\n2026-12-03 12:00:02 INFO {body}\n(cut)"
+        ),
+        body,
+    ));
 
     // {"alg":"HS256"}, {"sub":"made-up"} and a made-up signature.
     let jwt = format!(
@@ -162,6 +188,7 @@ pub fn plain_lines() -> Vec<String> {
         "-----BEGIN CERTIFICATE-----",
         "-----END PRIVATE KEY-----",
         "eyJ alone, a.b.c and eyJhbGciOiJIUzI1NiJ9.only-two",
+        "see eyJabcdefgh.example.com now",
         "version 1.2.3.4",
     ]
     .map(str::to_owned)

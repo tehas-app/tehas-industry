@@ -9,12 +9,16 @@ use serde::{Deserialize, Serialize};
 use crate::ids::opaque;
 use crate::{At, NotValid, ProjectName};
 
-/// Which supplier an account belongs to. Two at most in an allowed setup.
-/// Where tickets come from the code host, every account is `CodeHost`.
+/// Which role's supplier an account belongs to. Three at most in an
+/// allowed setup. Where a role's supplier is the code host, its accounts
+/// are `CodeHost`: where issues and tickets come from the code host, every
+/// account is `CodeHost`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Realm {
     /// The code host's accounts.
     CodeHost,
+    /// The accounts of an issues supplier that is not the code host.
+    Issues,
     /// The tickets supplier's accounts.
     Tickets,
 }

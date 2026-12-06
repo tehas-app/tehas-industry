@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
+use provision::Output;
 use provision::Service;
-use provision::backend::Output;
 use provision::create::Runner;
 use provision::layout::Layout;
 use serde_json::json;
@@ -48,6 +48,7 @@ fn out(reply: Reply) -> io::Result<Output> {
             "failed".to_owned()
         },
         stdout: reply.stdout,
+        stderr_bytes: 0,
     })
 }
 
@@ -164,6 +165,12 @@ pub struct World {
 impl World {
     pub fn settings(&self) -> settings::Settings {
         settings::load(&self.repo).unwrap_or_else(|p| panic!("{p}"))
+    }
+
+    /// The settings as root loads them, from a copy of its own: the host
+    /// is under a folder of the test's, whose owner stands in for root.
+    pub fn loaded(&self) -> provision::layout::Loaded {
+        provision::layout::load_settings(&self.l, &self.repo).unwrap_or_else(|p| panic!("{p}"))
     }
 
     pub fn write_secrets(&self, secrets: &[(&str, String)]) {

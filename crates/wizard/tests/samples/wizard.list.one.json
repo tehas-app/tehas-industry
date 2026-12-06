@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff"
+  },
+  "body": {
+    "login": "ann",
+    "can_file": true,
+    "audience": "This will be public on GitHub.",
+    "drafts": [
+      {
+        "id": 1,
+        "kind": "feature",
+        "part": null,
+        "title": null,
+        "body": null,
+        "touched": 1800000000,
+        "kept": false,
+        "filed_number": null,
+        "version": 1,
+        "expiry": {
+          "state": "fresh"
+        }
+      }
+    ]
+  }
+}

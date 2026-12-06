@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-industry/api/view-list.schema.json",
+  "title": "a part's view list",
+  "description": "The document a part publishes to say which views it offers, which the industry's shell reads and draws (docs/specs/2026-12-01-ui-layer.md, section 7.2). An annex plant answers it at GET /view-list at the root of the plant's API base URL industry has configured, as application/json; Obeya will serve it from tehas-obeya. The core's views are compiled into the shell and are not here. A plugin's list comes through the factory API, which is open (the spec, section 13), but its shape is this. Public: plugin builders write against it, so within version 1 a field or a value is only added. A reader ignores a field it does not know and treats a value it does not know as unknown; it refuses a list whose list version it does not know, naming the version before it types the shape, and leaves out a view of a place kind, a for value or a source kind it does not know and says so, and so a view with a field it needs missing or of another type, never guessing. Every object is closed, so a field industry adds is added here too. The path of a surface is where the part's API sends its A2UI v1.0 stream; the renderer (the spec, section 7.3) resolves it, the list promises nothing more. The test module in crates/workshop/src/view_list.rs checks api/view-list.sample.json beside this file against it, and that module's reader against the sample. The typed shape is `wire`'s `view_list` module, which the status view shares: the workshop's reader types a part's body into it, its list poll writes its file from it, and `industry status --json` prints the same entries.",
+  "type": "object",
+  "required": ["list", "part", "version", "views"],
+  "additionalProperties": false,
+  "properties": {
+    "list": {"const": 1},
+    "part": {"type": "string", "description": "The part that writes the list, as people name it: obeya."},
+    "version": {"type": "string", "description": "The part's own version that wrote the list."},
+    "views": {"type": "array", "items": {"$ref": "#/$defs/view"}}
+  },
+  "$defs": {
+    "view": {
+      "type": "object",
+      "required": ["id", "title", "place", "source", "for"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "description": "Names the view within its part's list."},
+        "title": {"type": "string", "description": "The label the shell shows for the view."},
+        "place": {"$ref": "#/$defs/place"},
+        "source": {"$ref": "#/$defs/source"},
+        "for": {"enum": ["signed-in", "repository-readers", "admins"], "description": "Who may see the view: signed-in is everyone signed in, repository-readers those who may read the factory's repository, admins the instance's admins. The source checks again (the spec, section 4 rule 5)."}
+      }
+    },
+    "place": {
+      "type": "object",
+      "required": ["kind", "order"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["menu", "factory-tab", "ticket", "landing"], "description": "Where the view sits: menu is the shell's menu, factory-tab a tab of a factory, ticket a ticket, landing the landing page."},
+        "order": {"type": "integer", "minimum": 0, "description": "Its place among the views of that kind, smaller first."}
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": ["kind", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["core", "surface", "plugin"], "description": "Where the view's content comes from: surface is an A2UI v1.0 stream from the part's API, drawn by the shell's renderer and catalog; plugin is a plugin's framed view on its own origin (plugin standard v3, section 9); core is industry's own code, and a part's list does not name it: a list that names it gets that view left out and said."},
+        "path": {"type": "string", "description": "For a surface, where on the part's API the stream is, for a plugin where its files are. An address is written as the part serves it, with {factory} where the factory's name goes."}
+      }
+    }
+  }
+}

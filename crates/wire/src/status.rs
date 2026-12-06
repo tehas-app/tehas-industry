@@ -48,7 +48,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub disk: Option<Disk>,
     /// The newest events the loop raised, oldest first, each with its
-    /// factory as `source`: what the workshop's `/obeya` stream relays.
+    /// factory as `source`: what the workshop's `/annex/obeya` stream relays.
     /// Default: see [`Snapshot`].
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
@@ -95,11 +95,61 @@ pub struct View {
     /// command reads the host's record when it prints the view.
     #[serde(default)]
     pub skill_repos: Vec<SkillRepo>,
+    /// The parts' view lists as the workshop's list poll keeps them, read
+    /// from the poll's file ([`crate::view_list::FILE`]) under the state
+    /// directory when the command prints the view. The loop does not keep
+    /// them and neither does the workshop's memory reach here: the poll
+    /// writes the file. An absent file is the empty list; a file that is
+    /// there and does not read says so with one `unreadable` entry. A
+    /// part whose list was refused shows no views and its fault. How long
+    /// an entry stays good is the reader's check against its `at`, as the
+    /// shell (#2098) will keep it.
+    #[serde(default)]
+    pub view_lists: Vec<crate::view_list::Entry>,
+    /// Each registered annex (#2272, epic #2155 item 9): the factories it
+    /// is on for, its release, whether it answered and when its view list
+    /// last read, as the command puts the settings beside the view lists
+    /// when it prints the view. The loop does not keep them. Empty when
+    /// the settings register no annex or none were read.
+    #[serde(default)]
+    pub annexes: Vec<Annex>,
     /// The newest events the loop raised, oldest first, at most
     /// [`EVENTS_KEPT`], each with its factory as `source`. The workshop sends
-    /// the ones it has not seen on the `/obeya` stream of their factory.
+    /// the ones it has not seen on the `/annex/obeya` stream of their factory.
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
+}
+
+/// One registered annex as `industry status` lists it (#2272): its
+/// name, the factories it is on for, the release industry runs of it,
+/// whether it answered the workshop's last ask for its view list, and
+/// when that list last read. Every field is written, null where it is
+/// not known; the shape is closed as a view list entry's is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Annex {
+    /// The annex's name, as its `[annex.<name>]` entry registers it.
+    pub name: String,
+    /// The factories it is on for, by name: each factory's own `[workshop]
+    /// annexes`, else industry's.
+    pub factories: Vec<String>,
+    /// The tag of the release industry runs of it; None when industry
+    /// runs none (the plant runs elsewhere).
+    #[serde(deserialize_with = "crate::present")]
+    pub release: Option<String>,
+    /// Whether it answered the poll's last ask, as
+    /// [`crate::view_list::reached`] reads its entry; None when that
+    /// cannot be told.
+    #[serde(deserialize_with = "crate::present")]
+    pub reachable: Option<bool>,
+    /// The second its view list last read, seconds since the epoch; None
+    /// while none has. Its age is the reader's, against its own clock.
+    #[serde(deserialize_with = "crate::present")]
+    pub view_list_at: Option<Seconds>,
+    /// The kind of the poll's last failed ask of it, while it lasts, as
+    /// its view list entry says.
+    #[serde(deserialize_with = "crate::present")]
+    pub fault: Option<String>,
 }
 
 /// The events list, read and written one envelope at a time: an envelope
@@ -186,6 +236,8 @@ impl View {
             lines,
             disk,
             skill_repos,
+            view_lists: Vec::new(),
+            annexes: Vec::new(),
             events,
         }
     }

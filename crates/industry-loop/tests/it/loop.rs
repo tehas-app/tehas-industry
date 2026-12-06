@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
+use industry_loop::UsageDb;
 use industry_loop::tick::{API_EVERY, Ledger, Memory, Saved, StateDir, Totals, tick};
 use industry_loop::usage;
-use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use settings::Settings;
 use wire::disk;
@@ -37,6 +37,7 @@ pub(super) fn ok(json: &Value) -> Output {
         status: Some(0),
         stdout: json.to_string().into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -45,6 +46,7 @@ fn failed(status: i32, stderr: &str) -> Output {
         status: Some(status),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -171,7 +173,7 @@ fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 
@@ -203,6 +205,7 @@ fn settings_with(
             (
                 (*name).to_owned(),
                 settings::Factory {
+                    annexes: None,
                     models: Default::default(),
                     name: (*name).to_owned(),
                     dir: PathBuf::from(format!("factories/{name}")),
@@ -222,7 +225,6 @@ fn settings_with(
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
                     wizard: None,
-                    obeya: None,
                     milestones: None,
                     release: None,
                     alerts: settings::Alerts::default(),
@@ -230,6 +232,7 @@ fn settings_with(
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     om_outbox: None,
+                    sandbox: None,
                     app: None,
                 },
             )
@@ -4332,7 +4335,7 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     );
 
     s.gateway = Some(gateway(&d.join("records.jsonl")));
-    s.archive = Some(settings::view::archive::Section {
+    s.archive = Some(settings::view::ArchiveSection {
         dir: d.join("archive"),
     });
     let snap = industry_loop::status::snapshot(&s, &m, T);
@@ -5213,10 +5216,8 @@ fn with_wip(mut s: Settings, name: &str, cap: u32) -> Settings {
 }
 
 fn reviewed(m: &mut Memory, name: &str, at: i64, count: Result<u32, String>) {
-    m.reviews.insert(
-        name.to_owned(),
-        industry_loop::reviews::Read::new(at, count),
-    );
+    m.reviews
+        .insert(name.to_owned(), industry_loop::Read::new(at, count));
 }
 
 #[tokio::test]
@@ -5281,7 +5282,7 @@ async fn a_stale_count_is_no_count() {
     let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
     let mut m = Memory::default();
     reviewed(&mut m, "a", T, Ok(0));
-    let later = T + industry_loop::reviews::STALE_AFTER + 1;
+    let later = T + industry_loop::STALE_AFTER + 1;
     let log = tick(&fake, &s, None, &UsageDb, &mut m, later).await;
     assert_eq!(
         log,
@@ -5300,12 +5301,12 @@ async fn no_wip_reads_no_pull_requests() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert_eq!(log, ["a: 1 cycles, plan on, given"]);
-    assert!(industry_loop::reviews::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
+    assert!(industry_loop::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
 }
 
 #[test]
 fn only_a_factory_with_a_wip_is_read_and_then_every_so_often() {
-    use industry_loop::reviews::{EVERY, Read, due};
+    use industry_loop::{EVERY, Read, due};
     let s = with_wip(
         settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]),
         "a",
@@ -5358,22 +5359,14 @@ async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
     );
 
     // The next read sees #2's pull request; the cap still holds.
-    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(1));
+    let mut read = industry_loop::Read::new(T + industry_loop::EVERY, Ok(1));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
-    let log = tick(
-        &fake,
-        &s,
-        None,
-        &UsageDb,
-        &mut m,
-        T + industry_loop::reviews::EVERY,
-    )
-    .await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + industry_loop::EVERY).await;
     assert!(log.is_empty(), "{log:?}");
 
     // A review done frees the slot.
-    reviewed(&mut m, "a", T + 2 * industry_loop::reviews::EVERY, Ok(0));
+    reviewed(&mut m, "a", T + 2 * industry_loop::EVERY, Ok(0));
     m.reviews.get_mut("a").unwrap().ran = [1].into();
     let log = tick(
         &fake,
@@ -5381,7 +5374,7 @@ async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
         None,
         &UsageDb,
         &mut m,
-        T + 2 * industry_loop::reviews::EVERY,
+        T + 2 * industry_loop::EVERY,
     )
     .await;
     assert_eq!(log, ["a: 2 cycles, plan on, given"]);
@@ -5418,21 +5411,13 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
     running(&fake, "a", &[1, 2]);
     reviewed(&mut m, "a", T, Ok(0));
     tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-    // #2 ended, and the read at T + industry_loop::reviews::EVERY did not see its pull request
+    // #2 ended, and the read at T + industry_loop::EVERY did not see its pull request
     // labelled yet.
-    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(0));
+    let mut read = industry_loop::Read::new(T + industry_loop::EVERY, Ok(0));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
     running(&fake, "a", &[1]);
-    let log = tick(
-        &fake,
-        &s,
-        None,
-        &UsageDb,
-        &mut m,
-        T + industry_loop::reviews::EVERY,
-    )
-    .await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + industry_loop::EVERY).await;
     assert_eq!(log, ["a: 1 cycles, plan on, wip full"], "still full");
 }
 

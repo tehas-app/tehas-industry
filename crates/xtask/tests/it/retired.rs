@@ -208,24 +208,42 @@ fn the_standards_shared_script_is_not_scanned() {
     assert!(scanned("scripts/x/architecture.py"));
 }
 
-/// tehas-standard's v2 script, the same bytes in every repository. Its
-/// sha256s pin it, since the retired-names scan skips it: a new version
-/// changes these with the standard, in all repositories together.
-const STANDARD_SCRIPT: [(&str, &str); 2] = [
-    (
-        "scripts/architecture.py",
-        "485a7e639236c5236e542ff7fb2c9b9d815fcb7646745cbdb5c89f180cd0452b",
-    ),
-    (
-        "scripts/architecture_test.py",
-        "dc24197b1b772a5112229231af6d8cb21ebb4deae9ad58656dddd1f807e2698a",
-    ),
-];
+/// tehas-standard's scripts, vendored byte for byte. The retired-names
+/// scan skips them, so each must be pinned: its sha256 is in
+/// `.tehas/tehas.toml`'s `[sha256]` table, which tehas-standard's
+/// `tools/dot_tehas.py sync` writes when the repository takes a version.
+const STANDARD_SCRIPT: [&str; 2] = ["scripts/architecture.py", "scripts/architecture_test.py"];
+
+/// The `"path" = "sha256"` lines of `.tehas/tehas.toml`'s `[sha256]` table.
+fn pinned() -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(root().join(".tehas/tehas.toml"))
+        .expect("the pointer is in the tree");
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == "[sha256]";
+            continue;
+        }
+        if let (true, Some((key, value))) = (inside, line.split_once('=')) {
+            let unquote = |s: &str| s.trim().trim_matches('"').to_string();
+            out.push((unquote(key), unquote(value)));
+        }
+    }
+    out
+}
 
 #[test]
 fn the_standards_shared_script_is_the_standards_bytes() {
     use sha2::{Digest, Sha256};
-    for (path, want) in STANDARD_SCRIPT {
+    let pins = pinned();
+    for path in STANDARD_SCRIPT {
+        let want = pins
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_else(|| panic!("{path} is not pinned in .tehas/tehas.toml [sha256]"));
         let bytes = std::fs::read(root().join(path)).expect("the standard's script is in the tree");
         let got: String = Sha256::digest(&bytes)
             .iter()
@@ -233,7 +251,7 @@ fn the_standards_shared_script_is_the_standards_bytes() {
             .collect();
         assert_eq!(
             got, want,
-            "{path} is not tehas-standard's bytes: take the standard's file, or change it there and in every repository together"
+            "{path} is not tehas-standard's bytes: take the standard's file with tools/dot_tehas.py sync, never edit it here"
         );
     }
 }

@@ -10,10 +10,10 @@ use queue::line::{Holds, Pass, Record, Shift, Slots};
 use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::sync::broadcast;
-use wire::status::View;
+use wire::View;
 use workshop::web::App;
-use workshop_sessions::session::Sink;
-use workshop_sync::store::Store;
+use workshop_sessions::Sink;
+use workshop_sync::Store;
 
 use crate::support::Quiet;
 

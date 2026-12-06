@@ -1,0 +1,1286 @@
+openapi: 3.1.0
+info:
+  title: tehas industry
+  version: 2.0.0
+  description: The external routes of the industry workshop. The routes are
+    those the surface's ROUTES table lists as public
+    (crates/xtask/src/surface/mod.rs); the test in
+    crates/xtask/tests/it/openapi.rs fails when this document and the
+    router disagree either way. info.version names the release line the
+    routes are contracted under, industry 2.0 (docs/contract.md); the
+    tree's version stands in the crate manifests. The components are the
+    JSON Schemas published in api/ for consumers, not answers of the
+    routes above. The status document is the answer of the status
+    command, the view list is what an annex plant serves at its root, and
+    the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
+    The contract decides public the senders' messages under /api/, the
+    routes under /host/, /annex/obeya/ and /wizard/, /health and
+    /auth/frame (docs/contract.md). Public means reachable from outside: the /api/
+    routes answer under a named sender's bearer key, and the wizard's and
+    Obeya's routes under their service keys, as named in the security
+    schemes.
+paths:
+  /api/{factory}/messages:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postApiFactoryMessages
+      summary: Send one message to the factory's chat, as a named sender.
+      security:
+        - senderKey: []
+      responses:
+        "202":
+          description: The message is kept; the answer is its id.
+        "400":
+          description: The message has no text.
+        "401":
+          description: A sender's key is needed.
+        "403":
+          description: This sender may not message this factory.
+        "404":
+          description: This factory is not served here.
+        "413":
+          description: The message is over the length limit.
+        "429":
+          description: This sender sent too many messages to this factory this hour.
+        "500":
+          description: The message could not be kept.
+  /api/{factory}/messages/{id}:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getApiFactoryMessagesId
+      summary: The answer to the sender's own message, waiting or given.
+      security:
+        - senderKey: []
+      responses:
+        "200":
+          description: state waiting, or state answered with the answer.
+        "401":
+          description: A sender's key is needed.
+        "403":
+          description: This sender may not message this factory.
+        "404":
+          description: No such message of this sender.
+        "500":
+          description: The store failed.
+  /auth/frame:
+    get:
+      operationId: getAuthFrame
+      summary: The signing-in frame, which posts the code back to one named origin.
+      responses:
+        "200":
+          description: The frame page.
+        "400":
+          description: The origin or the challenge is wrong.
+        "404":
+          description: Neither the wizard nor Obeya is configured.
+        "503":
+          description: No code can be made.
+  /health:
+    get:
+      operationId: getHealth
+      summary: The liveness answer.
+      responses:
+        "200":
+          description: ok, plain text.
+  /host/bridge.json:
+    get:
+      operationId: getHostBridgeJson
+      summary: The host bridge's menu.
+      responses:
+        "200":
+          description: The menu.
+        "404":
+          description: Asked under the wrong site.
+  /host/obeya/ticket/{n}:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getHostObeyaTicketN
+      summary: Redirect the Obeya note's link for a ticket to the Obeya ticket page.
+      responses:
+        "303":
+          description: The redirect to the Obeya ticket page.
+        "404":
+          description: Obeya does not serve this factory, or the ticket is not a number.
+  /host/ticket/{n}:
+    parameters:
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getHostTicketN
+      summary: Redirect the dashboard's link for a ticket to its page in the shell.
+      responses:
+        "303":
+          description: The redirect to the ticket's page in the shell, /f/<factory>/t/<n> on the landing site.
+        "404":
+          description: No sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
+  /annex/obeya/f/{factory}/activity:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryActivity
+      summary: The factory's activity for the tab.
+      security:
+        - obeyaKey: []
+          session: []
+        - obeyaKey: []
+      responses:
+        "200":
+          description: The activity.
+        "400":
+          description: The query is missing issue=n.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/events:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryEvents
+      summary: One person's Obeya change stream of the factory.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The stream, the queue and hints, ending signed_out when the session does.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/queue:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryQueue
+      summary: The millwright queue of the factory.
+      security:
+        - obeyaKey: []
+          session: []
+        - obeyaKey: []
+      responses:
+        "200":
+          description: The queue.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+    post:
+      operationId: postObeyaFactoryQueue
+      summary: Apply a named move in the factory's queue.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The queue, after the move.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryReleases
+      summary: The release view of the factory.
+      security:
+        - obeyaKey: []
+          session: []
+        - obeyaKey: []
+      responses:
+        "200":
+          description: The releases.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases/apply:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryReleasesApply
+      summary: Apply the Auto-release plan. Tickets move, nothing is released.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The plan, applied.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases/move:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryReleasesMove
+      summary: Move a ticket or an epic into a release slot.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The board, after the move.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases/plan:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryReleasesPlan
+      summary: Plan what Auto release would move. Nothing is written.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: What Auto release would move.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases/prepare:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryReleasesPrepare
+      summary: Prepare a release.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The release, after the press.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/releases/release:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryReleasesRelease
+      summary: Release a prepared release.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The release, after the press.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/report:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryReport
+      summary: Whether a debug report may be filed, and where.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The filing's standing.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+    post:
+      operationId: postObeyaFactoryReport
+      summary: File the debug output as an issue.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The filing.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/skills:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactorySkills
+      summary: The skills of the factory.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The skills.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryTicketN
+      summary: One ticket as the tab reads it.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket.
+        "400":
+          description: The ticket number is not a number.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/act:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryTicketNAct
+      summary: Press a decision word on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket, after the press.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+        "504":
+          description: The answer did not come in time.
+  /annex/obeya/f/{factory}/ticket/{n}/change:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryTicketNChange
+      summary: Change a field of the ticket.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket, after the change.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/comment:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryTicketNComment
+      summary: Comment on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket, after the comment.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/debug:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryTicketNDebug
+      summary: The ticket's debug view.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The debug view.
+        "400":
+          description: The ticket number is not a number.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: No such ticket of this factory.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/entry/{id}:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryTicketNEntryId
+      summary: One entry of the ticket by id.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The entry.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: No such entry of this ticket.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/session:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryTicketNSession
+      summary: The ticket's session.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The session.
+        "400":
+          description: The offset is not a number.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+        "504":
+          description: The answer did not come in time.
+  /annex/obeya/f/{factory}/ticket/{n}/text:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryTicketNText
+      summary: Save text on the ticket.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket, after the save.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/ticket/{n}/withdraw:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: n
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryTicketNWithdraw
+      summary: Withdraw the ticket.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The ticket, after the withdrawal.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/tickets:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getObeyaFactoryTickets
+      summary: The tickets index of the factory.
+      security:
+        - obeyaKey: []
+          session: []
+        - obeyaKey: []
+      responses:
+        "200":
+          description: The tickets.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: This factory is not served here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/f/{factory}/file:
+    parameters:
+      - name: factory
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: postObeyaFactoryFile
+      summary: File tickets into a release, as the person.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The filed release's draft reference.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The person is not a reader of the factory, or the
+            annex holds no grant for this route.
+        "404":
+          description: No such release or ticket.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /annex/obeya/serves:
+    get:
+      operationId: getObeyaServes
+      summary: What this host serves for Obeya.
+      security:
+        - obeyaKey: []
+      responses:
+        "200":
+          description: The served list.
+        "401":
+          description: Obeya's key is missing or wrong.
+  /annex/obeya/signout:
+    post:
+      operationId: postObeyaSignout
+      summary: End the Obeya session.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: Signed out.
+        "401":
+          description: Sign in first.
+        "403":
+          description: The annex holds no grant for this route.
+  /annex/obeya/take:
+    post:
+      operationId: postObeyaTake
+      summary: Trade the frame's code for the Obeya session.
+      security:
+        - obeyaKey: []
+      responses:
+        "200":
+          description: Signed in.
+        "400":
+          description: The body is not JSON, or it lacks a code and a verifier.
+        "401":
+          description: Obeya's key is missing or wrong, or the code is not
+            the one the workshop gave for this verifier, or it took too long.
+        "403":
+          description: The annex holds no grant for this route.
+        "413":
+          description: The body is over the limit.
+  /annex/obeya/who:
+    get:
+      operationId: getObeyaWho
+      summary: Whose Obeya session is this.
+      security:
+        - obeyaKey: []
+          session: []
+      responses:
+        "200":
+          description: The login.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person, or the annex holds no grant
+            for this route.
+        "404":
+          description: Not here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /wizard/change:
+    post:
+      operationId: postWizardChange
+      summary: Change a field of a filed issue.
+      security:
+        - wizardKey: []
+          session: []
+      responses:
+        "200":
+          description: The issue, after the change.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person.
+        "404":
+          description: Not here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /wizard/file:
+    post:
+      operationId: postWizardFile
+      summary: File the draft as a new issue.
+      security:
+        - wizardKey: []
+          session: []
+      responses:
+        "200":
+          description: The new issue's reference.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person.
+        "404":
+          description: No such factory or draft.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "500":
+          description: The store failed.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /wizard/take:
+    post:
+      operationId: postWizardTake
+      summary: Trade the frame's code for the wizard session.
+      security:
+        - wizardKey: []
+      responses:
+        "200":
+          description: Signed in.
+        "400":
+          description: The body is not JSON, or it lacks a code and a verifier.
+        "401":
+          description: The wizard's key is missing or wrong, or the code is
+            not the one the workshop gave for this verifier, or it took too long.
+        "413":
+          description: The body is over the limit.
+  /wizard/token:
+    post:
+      operationId: postWizardToken
+      summary: The wizard's token press.
+      security:
+        - wizardKey: []
+          session: []
+      responses:
+        "200":
+          description: The token state.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person.
+        "404":
+          description: Not here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "429":
+          description: Too many of these presses an hour.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /wizard/withdraw:
+    post:
+      operationId: postWizardWithdraw
+      summary: Withdraw a filed issue.
+      security:
+        - wizardKey: []
+          session: []
+      responses:
+        "200":
+          description: The issue, after the withdrawal.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person.
+        "404":
+          description: Not here.
+        "409":
+          description: Refused as things stand.
+        "413":
+          description: The body is over the limit.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+  /wizard/serves:
+    get:
+      operationId: getWizardServes
+      summary: What this host serves for the wizard.
+      security:
+        - wizardKey: []
+      responses:
+        "200":
+          description: The served list.
+        "401":
+          description: The wizard's key is missing or wrong.
+  /wizard/who:
+    get:
+      operationId: getWizardWho
+      summary: Whose wizard session is this.
+      security:
+        - wizardKey: []
+          session: []
+      responses:
+        "200":
+          description: The login.
+        "400":
+          description: The request is refused, the reason said.
+        "401":
+          description: Sign in first.
+        "403":
+          description: Refused to this person.
+        "404":
+          description: Not here.
+        "409":
+          description: Refused as things stand.
+        "422":
+          description: Refused, the reason said.
+        "502":
+          description: GitHub could not answer.
+        "503":
+          description: The read was not ready.
+components:
+  securitySchemes:
+    senderKey:
+      type: http
+      scheme: bearer
+      description: The key of a named sender, set under
+        [workshop.senders.<name>] with the factories it may reach, and held
+        in that sender's variable of the secrets (docs/contract.md, the
+        senders' messages).
+    wizardKey:
+      type: apiKey
+      in: header
+      name: x-industry-wizard
+      description: The wizard's service key.
+    obeyaKey:
+      type: apiKey
+      in: header
+      name: x-industry-annex-key
+      description: Obeya's service key.
+    session:
+      type: apiKey
+      in: header
+      name: x-industry-session
+      description: A person's session id, given by take.
+  schemas:
+    Status:
+      $ref: "status.schema.json"
+    ViewList:
+      $ref: "view-list.schema.json"
+    ChatCatalog:
+      $ref: "chat-catalog.schema.json"

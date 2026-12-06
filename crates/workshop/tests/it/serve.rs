@@ -23,6 +23,8 @@ use tokio::process::{Child, ChildStderr};
 use github_client::fake;
 use testing::fake_mcp;
 
+use crate::support::app_key_pem;
+
 const GATEWAY_KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 const MCP_KEY: &str = "mcp-key-fedcba9876543210fedcba9876543210";
 const REPLY: &str = "It printed `hello-from-shell`.";
@@ -136,12 +138,7 @@ impl Setup {
     fn secrets(&self) -> PathBuf {
         let s = self.d.path().join("secrets");
         std::fs::create_dir_all(&s).unwrap();
-        let pem = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../github-client/tests/fixtures/test-app-key.pem"),
-        )
-        .unwrap();
-        write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &pem, 0o600);
+        write_mode(&s.join("INDUSTRY_GITHUB_APP_KEY"), &app_key_pem(), 0o600);
         write_mode(&s.join("INDUSTRY_MCP_KEY_ACME_WEB"), fake_mcp::KEY, 0o600);
         write_mode(
             &s.join("INDUSTRY_WORKSHOP_GATE_KEY"),
@@ -276,6 +273,35 @@ impl Setup {
         let headers = resp.headers().clone();
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         (status, headers, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// Asks an annex route at the door, naming the annex and giving one
+    /// key (#2261). The status and the body, as the door answered.
+    async fn door_ask(&self, key: &str) -> (u16, String) {
+        self.door_ask_at(key, "/annex/obeya/serves").await
+    }
+
+    /// `GET path` at Obeya's door with `key`, as Obeya asks with no session.
+    async fn door_ask_at(&self, key: &str, path: &str) -> (u16, String) {
+        let stream = TcpStream::connect(("127.0.0.1", self.port()))
+            .await
+            .unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", "industry.tehas")
+            .header("x-industry-annex", "obeya")
+            .header("x-industry-annex-key", key)
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let resp = tx.send_request(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
     }
 
     /// Signs in on the chat's site as GitHub's web flow does: the button,
@@ -582,7 +608,8 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
         json!([{"name": "acme-web", "waiting": false, "repo": "acme/acme-web",
-                "origin": "http://acme-web.tehas"}])
+                "origin": "http://acme-web.tehas",
+                "tickets": "http://industry.tehas/f/acme-web/t/"}])
     );
 
     // The factory's own site answers the host bridge, with its ticket pages.
@@ -593,14 +620,15 @@ async fn serves_a_factory_end_to_end() {
     assert_eq!(headers["cache-control"], "no-store");
     let bridge: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(bridge["ticketLink"], "/host/ticket/{n}", "{body}");
-    // The dashboard's ticket link goes on to the host site, which holds the
-    // page and its session; the factory's own site sets no cookie.
+    // The dashboard's ticket link goes on to the ticket's page in the
+    // shell on the landing site, which holds the session (#2098); the
+    // factory's own site sets no cookie.
     let (status, headers, _) = s
         .request("GET", "acme-web.tehas", "/host/ticket/9", None, None)
         .await;
     assert_eq!(status, 303);
     assert_eq!(
-        headers["location"], "http://acme-web-host.tehas/ticket/9",
+        headers["location"], "http://industry.tehas/f/acme-web/t/9",
         "{headers:?}"
     );
     assert!(headers.get("set-cookie").is_none(), "{headers:?}");
@@ -1031,8 +1059,8 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
     let secrets = s.secrets();
     append(
         &s.repo.join("industry.toml"),
-        "\n[obeya]\nlisten = \"127.0.0.1:8493\"\nurl = \"http://obeya.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     let out = s
         .command(&secrets, "http://127.0.0.1:9")
@@ -1041,8 +1069,186 @@ async fn obeya_without_its_key_is_78_before_pi_starts() {
         .unwrap();
     assert_eq!(out.status.code(), Some(78));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
+    // #2263 part 2: the demand names the annex's variable alone; 2.0's
+    // is read nowhere, so nothing points a person at it.
+    assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
+    assert!(!err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
     assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+/// Serves a workshop with an `[annex.obeya]` entry whose annex key files are
+/// written as `new` and `old` name them, and asks the door with each key
+/// in `asks`. The answers come back; the boot itself is the test.
+async fn obeya_boot_door(
+    new: Option<&str>,
+    old: Option<&str>,
+    asks: &[&str],
+) -> Vec<(u16, String)> {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    for (name, value) in [
+        ("INDUSTRY_ANNEX_OBEYA_KEY", new),
+        ("INDUSTRY_OBEYA_KEY", old),
+    ] {
+        if let Some(v) = value {
+            write_mode(&secrets.join(name), v, 0o600);
+        }
+    }
+    let served = s.serve(&secrets, &gh.url).await;
+    s.up().await;
+    let mut out = Vec::new();
+    for key in asks {
+        out.push(s.door_ask(key).await);
+    }
+    served.stop().await;
+    out
+}
+
+/// Serves a workshop whose `[annex.obeya]` entry holds `grants` (a TOML
+/// line, empty for none), and asks the door `GET path` with the key.
+async fn obeya_granted_door(grants: &str, path: &str) -> (u16, String) {
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        &format!(
+            "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:{}\"\n{grants}\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+            free_port()
+        ),
+    );
+    write_mode(
+        &secrets.join("INDUSTRY_ANNEX_OBEYA_KEY"),
+        "annex-key",
+        0o600,
+    );
+    let served = s.serve(&secrets, &gh.url).await;
+    s.up().await;
+    let answer = s.door_ask_at("annex-key", path).await;
+    served.stop().await;
+    answer
+}
+
+#[tokio::test]
+async fn the_boot_gives_the_door_the_entry_s_grants() {
+    // #2271: the grants written in [annex.obeya] reach the door. With
+    // `person`, `who` asks a session as before; with none written (the
+    // default) it is refused with the one sentence; the key's own route
+    // answers either way.
+    let (status, body) = obeya_granted_door("grants = [\"person\"]", "/annex/obeya/who").await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("sign in first"), "{body}");
+    let (status, body) = obeya_granted_door("", "/annex/obeya/who").await;
+    assert_eq!(status, 403, "{body}");
+    assert!(
+        body.contains("The annex holds no grant for this route."),
+        "{body}"
+    );
+    let (status, body) = obeya_granted_door("", "/annex/obeya/serves").await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn the_boot_gives_the_door_the_new_key_when_both_are_read() {
+    // #2261 R9, #2263: with both variables present the door opens on the
+    // new one alone, and 2.0's is read nowhere. The workshop's own asks of
+    // Obeya send the new one too:
+    // host_bridge::the_workshops_asks_of_obeya_send_the_annex_key_when_the_2_0_key_is_there_too.
+    let answers = obeya_boot_door(
+        Some("annex-new-key"),
+        Some("legacy-old-key"),
+        &["annex-new-key", "legacy-old-key"],
+    )
+    .await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the new key at the door: {}",
+        answers[0].1
+    );
+    assert_eq!(
+        answers[1].0, 401,
+        "the 2.0 key must not open the door: {}",
+        answers[1].1
+    );
+    assert!(
+        answers[1].1.contains("Obeya's key is missing or wrong"),
+        "{}",
+        answers[1].1
+    );
+}
+
+#[tokio::test]
+async fn the_2_0_key_alone_refuses_the_boot_naming_the_annex_key() {
+    // #2263 part 2: 2.0's INDUSTRY_OBEYA_KEY is no fallback. With it the
+    // only key file, the boot is the missing key's 78, which names the
+    // annex's variable and not the file that is there.
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    append(
+        &s.repo.join("industry.toml"),
+        "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"127.0.0.1:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
+    let out = s
+        .command(&secrets, "http://127.0.0.1:9")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(78));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("INDUSTRY_ANNEX_OBEYA_KEY"), "{err}");
+    assert!(!err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
+    assert!(!err.contains("legacy-old-key"), "{err}");
+    assert!(!s.d.path().join("log/starts").exists(), "pi was started");
+}
+
+#[tokio::test]
+async fn obeya_out_with_the_2_0_key_left_boots_and_its_door_is_shut() {
+    // Obeya out and the old key left: a host that took Obeya out (no
+    // [annex.obeya]) and still holds 2.0's key file, as the guide leaves
+    // it until its last step. The workshop boots, the annex door refuses
+    // that key in the annex key header, and nothing it says names the old
+    // file.
+    let gh = fake::start(fake::Script::default());
+    let s = setup("http://127.0.0.1:9/mcp");
+    s.fakes();
+    let secrets = s.secrets();
+    write_mode(&secrets.join("INDUSTRY_OBEYA_KEY"), "legacy-old-key", 0o600);
+    let served = s.serve(&secrets, &gh.url).await;
+    s.up().await;
+    let (status, body) = s.door_ask("legacy-old-key").await;
+    let err = served.stop().await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("Obeya's key is missing or wrong"), "{body}");
+    assert!(!err.contains("INDUSTRY_OBEYA_KEY"), "{err}");
+    assert!(!err.contains("legacy-old-key"), "{err}");
+}
+
+#[tokio::test]
+async fn the_boot_opens_the_door_with_the_new_key_alone() {
+    // The third way of the three the review names: the annex's own file
+    // is the only one present. The boot must read it, fail closed
+    // without it, and open the door with it.
+    let answers = obeya_boot_door(Some("annex-new-key"), None, &["annex-new-key"]).await;
+    assert_eq!(
+        answers[0].0, 200,
+        "the new key alone at the door: {}",
+        answers[0].1
+    );
 }
 
 /// The redirect's target and the cookies it sets, as `name=value`.

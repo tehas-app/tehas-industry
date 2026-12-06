@@ -2,8 +2,8 @@
 //! workshop's container on Incus, and the state its workshop keeps there.
 
 use industry::WorkshopProbe;
-use industry_loop::liveness::Probe;
-use provision::backend::Incus;
+use industry_loop::Probe;
+use provision::Incus;
 
 #[test]
 fn the_probe_runs_in_the_workshop_s_container_and_reads_its_state() {

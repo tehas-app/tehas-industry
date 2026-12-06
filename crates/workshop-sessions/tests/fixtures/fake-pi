@@ -31,7 +31,8 @@
 # pid-n, its arguments one a line to args-n, the system prompt file it was
 # given to system-n (MISSING when there was none), and every record it reads
 # to records-n, MW_SKILLS_COMMIT to commit-n and TMPDIR to tmpdir-n, so a test
-# sees what reached which process. It leaves a file left-n in its TMPDIR.
+# sees what reached which process. It leaves a file left-n in its TMPDIR
+# before it writes tmpdir-n.
 # While $FAKE_PI_LOG/read-skill exists, each prompt reads a skill under
 # $FAKE_SKILLS. While $FAKE_PI_LOG/guard-hold exists, each prompt starts with a
 # shell command the merge guard held. When its stdin closes it writes eof-n,
@@ -45,8 +46,12 @@ echo "$n" >"$log/starts"
 echo "$$" >"$log/pid-$n"
 printf '%s\n' "$@" >"$log/args-$n"
 printf '%s\n' "${MW_SKILLS_COMMIT:-none}" >"$log/commit-$n"
-printf '%s\n' "${TMPDIR:-none}" >"$log/tmpdir-$n"
+# left-n goes first and tmpdir-n is moved into place whole: a test that
+# sees tmpdir-n sees left-n too. Written the other way round, a test on a
+# busy host read tmpdir-n before left-n was there (#2341).
 [[ -d ${TMPDIR:-} ]] && echo "start $n" >"$TMPDIR/left-$n"
+printf '%s\n' "${TMPDIR:-none}" >"$log/.tmpdir-$n"
+mv "$log/.tmpdir-$n" "$log/tmpdir-$n"
 grep -qx "$n" "$log/die-at" 2>/dev/null && exit 1
 
 # The prompt file is read once, as pi reads it at its start. It is moved

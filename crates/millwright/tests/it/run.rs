@@ -11,8 +11,8 @@ use millwright::Said;
 use millwright::check::{Decision, Precedent};
 use millwright::facts::{self, Factory};
 use millwright::marker::{self, Action};
-use millwright::run;
 use millwright::tickets::Index;
+use millwright::{DELTA_MAX, HostStart, Report, sync};
 use model_client::{Prompt, Reply};
 use serde_json::Value;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, TicketsOp, World};
@@ -153,13 +153,13 @@ const ANSWERED_AND_8: (usize, usize) = (3, 5);
 async fn synced(site: &Arc<dyn Site>, want: (usize, usize)) -> Index {
     let mut index = Index::memory();
     let said = Said::default();
-    let n = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
+    let n = sync(site, &said, &mut index, "acme-web", DELTA_MAX)
         .await
         .unwrap();
     assert_eq!((n.tickets, n.comments), want, "{n:?}");
     assert!(!n.more);
     // A second sync from the cursors finds nothing new.
-    let again = run::sync(site, &said, &mut index, "acme-web", run::DELTA_MAX)
+    let again = sync(site, &said, &mut index, "acme-web", DELTA_MAX)
         .await
         .unwrap();
     assert_eq!((again.tickets, again.comments), (0, 0), "{again:?}");
@@ -187,10 +187,10 @@ async fn run(
     site: &Arc<dyn Site>,
     model: &Canned<'_>,
     index: &Index,
-    host: &impl run::HostStart,
-) -> (Result<run::Report, String>, Vec<String>) {
+    host: &impl HostStart,
+) -> (Result<Report, String>, Vec<String>) {
     let said = Said::default();
-    let got = run::run(site, &said, model, index, &factory(), host).await;
+    let got = millwright::run(site, &said, model, index, &factory(), host).await;
     (got, said.lines())
 }
 
@@ -395,7 +395,7 @@ async fn nothing_to_decide_asks_no_model() {
 /// For a run that starts nothing: every start it asks for fails.
 struct NoHostStart;
 
-impl run::HostStart for NoHostStart {
+impl HostStart for NoHostStart {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
         Err(format!(
             "{project}: #{issue}: this run starts nothing from the host"
@@ -410,7 +410,7 @@ struct Host {
     fails: Option<String>,
 }
 
-impl run::HostStart for Host {
+impl HostStart for Host {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
         self.asked.borrow_mut().push((project.to_owned(), issue));
         self.fails.clone().map_or(Ok(()), Err)
@@ -481,8 +481,8 @@ fn asked_and_answered_on(w: World, who: &str) -> World {
     };
     let s = FakeSite::new(&w);
     w.set_now(At::new(T0 + 720));
-    let text = millwright::comment::render(&ask, "acme/web", "m", "alice");
-    let markers = millwright::comment::markers(&ask).unwrap();
+    let text = millwright::render(&ask, "acme/web", "m", "alice");
+    let markers = millwright::markers(&ask).unwrap();
     s.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
         .unwrap()
         .note(&key(7), &text, &markers)
@@ -762,7 +762,7 @@ async fn the_factory_s_own_app_is_known_by_its_login_and_kind() {
         ..factory()
     };
     let said = Said::default();
-    run::run(&s, &said, &model, &index, &f, &Host::default())
+    millwright::run(&s, &said, &model, &index, &f, &Host::default())
         .await
         .unwrap();
     let asked = model.asked.borrow();
@@ -809,8 +809,8 @@ async fn a_bot_on_the_allowlist_never_answers() {
         .unwrap()
         .note(
             &key(7),
-            &millwright::comment::render(&ask, "acme/web", "m", "alice"),
-            &millwright::comment::markers(&ask).unwrap(),
+            &millwright::render(&ask, "acme/web", "m", "alice"),
+            &millwright::markers(&ask).unwrap(),
         )
         .unwrap();
     w.set_now(At::new(T0 + 900));
@@ -837,7 +837,7 @@ async fn a_bot_on_the_allowlist_never_answers() {
     });
     let model = canned(RETRY);
     let said = Said::default();
-    let report = run::run(&s, &said, &model, &index, &f, &Host::default())
+    let report = millwright::run(&s, &said, &model, &index, &f, &Host::default())
         .await
         .unwrap();
     let asked = model.asked.borrow();
@@ -1024,9 +1024,7 @@ async fn the_index_pages_its_deltas_over_passes() {
     let two = NonZeroU32::new(2).unwrap();
     let (mut tickets, mut comments, mut passes) = (0, 0, 0);
     loop {
-        let n = run::sync(&s, &said, &mut index, "acme-web", two)
-            .await
-            .unwrap();
+        let n = sync(&s, &said, &mut index, "acme-web", two).await.unwrap();
         tickets += n.tickets;
         comments += n.comments;
         passes += 1;
@@ -1054,7 +1052,7 @@ async fn a_spent_delta_fails_the_sync_with_one_line() {
     let s = faulty(&w, Op::Tickets(TicketsOp::Delta), spent);
     let said = Said::default();
     let mut index = Index::memory();
-    let e = run::sync(&s, &said, &mut index, "acme-web", run::DELTA_MAX)
+    let e = sync(&s, &said, &mut index, "acme-web", DELTA_MAX)
         .await
         .unwrap_err();
     assert!(e.starts_with("the tickets' changes: "), "{e}");

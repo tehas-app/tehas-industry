@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use decision::Priority;
 use factory_api::{History, LimitShow};
+use industry_loop::UsageDb;
 use industry_loop::tick::{Memory, raise_events, tick};
-use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
-use wire::events::witness::{LimitSource, Witness, line_events};
 use wire::events::{Builder, Dispatcher, Envelope, Heard, Name, rfc3339};
+use wire::events::{LimitSource, Witness, line_events};
 
 use super::r#loop::{Fake, Machine, T, machine, ok, settings, shown, status};
 
@@ -376,6 +376,7 @@ fn failed_output(status: i32, stderr: &str) -> factory_api::factory::Output {
         status: Some(status),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -384,6 +385,7 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
         status: Some(0),
         stdout: text.as_bytes().to_vec(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -393,7 +395,7 @@ fn ok_text(text: &str) -> factory_api::factory::Output {
 #[tokio::test]
 async fn the_snapshot_keeps_the_newest_events_raised() {
     use industry_loop::status::Recent;
-    use wire::status::EVENTS_KEPT;
+    use wire::EVENTS_KEPT;
     let fake = Fake::default().with(
         "a",
         Machine {

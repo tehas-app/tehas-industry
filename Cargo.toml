@@ -3,6 +3,7 @@ resolver = "2"
 # Listed by name, not by glob: an untracked folder under crates/ must not
 # change what cargo builds.
 members = [
+    "crates/a2ui",
     "crates/bounded",
     "crates/decision",
     "crates/factory-api",
@@ -22,6 +23,7 @@ members = [
     "crates/queue",
     "crates/redact",
     "crates/remanufacture",
+    "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
     "crates/site",
@@ -42,6 +44,9 @@ exclude = ["vendor/tehas/console/ports"]
 # One feature set per dependency, the union of what the crates ask for, so a
 # build of one crate reuses what a build of the workspace compiled.
 askama = { version = "0.14", default-features = false, features = ["config", "derive", "std"] }
+# The axum move (#2091): the union of the feature sets the wizard and the
+# gateway will ask for. http1 only: these are HTTP/1 servers.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 bytes = "1"
 calamine = { version = "0.39.0", default-features = false }
@@ -56,9 +61,14 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# The open flags the settings copy asks of the kernel (O_NOFOLLOW,
+# O_NONBLOCK and O_NOCTTY) and the error it names (ELOOP), named for
+# each target; no call of its own is made.
+libc = "0.2"
 minisign-verify = "0.2"
 pdf-extract = "0.12.1"
-proc-macro2 = "1"
+# `span-locations`: the surface reader names the line of what it cannot read.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 quick-xml = "0.42.0"
 regex = "1"
 ring = "0.17"
@@ -76,7 +86,11 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"
+unicode-general-category = "1.1.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
+# Wipes a buffer that held a secret before its memory is freed: the
+# person's tokens' requests, answers and sealed files (#1846).
+zeroize = "1"
 
 [workspace.package]
 edition = "2024"

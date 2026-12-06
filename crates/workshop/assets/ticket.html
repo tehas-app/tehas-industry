@@ -13,6 +13,7 @@
 {% for path in crate::assets::TICKET_JS_IMPORTS %}<link rel="modulepreload" href="{{ path }}">
 {% endfor %}</head>
 <body>
+{% include "shell-bar.html" %}
 {% if frame.is_none() %}<header class="topbar">
   <a class="mark" href="/"><img src="/favicon.svg" alt="" width="26" height="26"><img class="wordmark" src="/tehas-logotype.svg" alt="tehas" width="92" height="26"><small>{{factory}}</small></a>
   <nav class="links tk-links">{% if let Some(login) = login %}<span class="who">{{ login }}</span>{% endif %}<form class="signout" method="post" action="/auth/signout"><button type="submit">Sign out</button></form></nav>
@@ -27,7 +28,7 @@
     <section class="tk-pane tk-logbook tk-pending" data-part="logbook" data-partial aria-label="Logbook"><div class="tk-ph"><h2>Logbook</h2></div></section>
   </div>
 </main>
-{% if frame.is_none() %}<footer class="foot slim">tehas industry v{{ crate::pages::VERSION }}</footer>
+{% if frame.is_none() %}{% include "shell-foot.html" %}
 {% endif %}<script type="module" src="{{ crate::assets::TICKET_JS }}"></script>
 </body>
 </html>

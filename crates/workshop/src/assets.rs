@@ -16,7 +16,7 @@ const CSS: &str = "text/css; charset=utf-8";
 /// `chat.css` as the pages name it.
 pub const CHAT_CSS: &str = "/chat.c4943ef1.css";
 /// `chat.js` as the pages name it.
-pub const CHAT_JS: &str = "/chat.832e52da.js";
+pub const CHAT_JS: &str = "/chat.3b3c3b72.js";
 /// `feed.js` as the pages name it.
 pub const FEED_JS: &str = "/feed.7f9c4e66.js";
 /// `industry-ask.render.js` as the pages name it.
@@ -30,7 +30,7 @@ pub const INDUSTRY_CHAT_BAR_RENDER_JS: &str = "/industry-chat-bar.render.4e4d661
 /// `industry-chat-queue.js` as the pages name it.
 pub const INDUSTRY_CHAT_QUEUE_JS: &str = "/industry-chat-queue.caa3b6fe.js";
 /// `industry-chat-queue.model.js` as the pages name it.
-pub const INDUSTRY_CHAT_QUEUE_MODEL_JS: &str = "/industry-chat-queue.model.e76f1f4b.js";
+pub const INDUSTRY_CHAT_QUEUE_MODEL_JS: &str = "/industry-chat-queue.model.b396756e.js";
 /// `industry-chat-queue.render.js` as the pages name it.
 pub const INDUSTRY_CHAT_QUEUE_RENDER_JS: &str = "/industry-chat-queue.render.853a73a2.js";
 /// `industry-chat-talk.js` as the pages name it.
@@ -62,7 +62,7 @@ pub const LANDING_JS: &str = "/landing.ad217b42.js";
 /// `landing.wire.js` as the pages name it.
 pub const LANDING_WIRE_JS: &str = "/landing.wire.2ba65f41.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.900b1e75.js";
+pub const MILESTONES_JS: &str = "/milestones.a01a89a8.js";
 /// `pages.css` as the pages name it.
 pub const PAGES_CSS: &str = "/pages.f1aa6cca.css";
 /// `parts.js` as the pages name it.
@@ -72,7 +72,7 @@ pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
-pub const SOLID_JS: &str = "/solid.445e62f1.js";
+pub const SOLID_JS: &str = "/solid.9bbcf36b.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/state.b369a912.js";
 /// `stream.js` as the pages name it.
@@ -82,7 +82,7 @@ pub const SWAP_JS: &str = "/swap.bd576b84.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.b7015abb.css";
 /// `theme-industry.css` as the pages name it.
-pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.e350442f.css";
+pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.9b64e109.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 /// `ticket.js` as the pages name it.

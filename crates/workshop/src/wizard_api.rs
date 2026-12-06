@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use github_client::ports::{self, People, WORKSHOP_WIZARD};
 use hyper::Method;
-use queue::ticket::{self, Ticket, label};
+use queue::ticket::{self, Ticket};
 use redact::Secret;
 use serde_json::{Value, json};
 use site::param;
@@ -32,7 +32,7 @@ use workshop_sync::ticket_chat;
 use crate::web::ticket_port::{self, Pressed};
 use workshop_auth::{Person, Served};
 use workshop_sync::github::{Speaker, outcome_clause, split_repo};
-use workshop_sync::store::{Filed, Store};
+use workshop_sync::{Filed, Store};
 
 /// The line a filed issue's body starts with.
 pub const SHAPED: &str = "Shaped with the ticket wizard.";
@@ -690,11 +690,11 @@ fn has_pr(item: &WorkItem) -> bool {
 
 /// A cycle's mark is on it now, or was put on it in the history read.
 fn cycle_started(item: &WorkItem) -> bool {
-    label::CYCLE
+    ticket::CYCLE
         .iter()
         .any(|l| item.ticket.digest.marks.contains(l))
         || item.ticket.history.items.iter().any(
-            |e| matches!(&e.what, tehas_ports::Happened::Marked(m) if label::CYCLE.contains(m)),
+            |e| matches!(&e.what, tehas_ports::Happened::Marked(m) if ticket::CYCLE.contains(m)),
         )
 }
 
@@ -747,7 +747,7 @@ fn text<'a>(v: &'a Value, name: &str) -> Option<&'a str> {
 }
 
 /// `GET .../who`: the person's login, and with `factory` what they may do
-/// there; Obeya's `/obeya/who` answers with it too.
+/// there; Obeya's `/annex/obeya/who` answers with it too.
 pub async fn who(env: &Env<'_>, query: &str, person: &Person) -> Reply {
     let Some(factory) = param(query, "factory").filter(|f| !f.is_empty()) else {
         return ok(json!({ "login": person.login }));

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use redact::{Secret, secret_samples};
 use serde_json::json;
 use workshop::web::Sender;
-use workshop::wizard_api::{Reply, Token};
+use workshop::{Reply, Token};
 
 #[test]
 fn a_read_token_prints_no_value() {

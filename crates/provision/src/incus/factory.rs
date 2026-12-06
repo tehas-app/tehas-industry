@@ -336,6 +336,7 @@ async fn incus_with(
         status: out.status.code(),
         stdout: out.stdout,
         stderr: first_line(&out.stderr),
+        stderr_bytes: out.stderr.len(),
     })
 }
 

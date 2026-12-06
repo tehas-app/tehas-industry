@@ -2,11 +2,12 @@
 //! ticket page"): one person's chat about one ticket, the ticket's logbook,
 //! and what may be pressed on it.
 //!
-//! Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
-//! (spec `docs/specs/2026-11-08-host-bridge.md`), where every link to a
-//! ticket leads, through `/host/ticket/<n>` on the factory's own site; the
-//! chat site keeps it at `/<factory>/ticket/<n>`, which the wizard's frame
-//! shows.
+//! It is drawn on the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
+//! (spec `docs/specs/2026-11-08-host-bridge.md`), and in the shell on the
+//! landing site, `/f/<factory>/t/<n>` (#2098), where industry's own pages
+//! link a ticket and where `/host/ticket/<n>` on the factory's own site
+//! leads; the chat site keeps it at `/<factory>/ticket/<n>`, which the
+//! wizard's frame shows.
 //!
 //! What the page shows is worked out here from what was read, with no
 //! network, clock or store (AGENTS.md rule 4): the ticket as the board
@@ -20,8 +21,8 @@ use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
 
-use github_client::ports::text;
-use queue::ticket::{self, Action, Hold, Said, Ticket, label};
+use github_client::ports::mark_of;
+use queue::ticket::{self, Action, Hold, Said, Ticket};
 use queue::{State, View};
 use serde_json::{Value, json};
 use site::markdown::{self, Refs};
@@ -117,7 +118,7 @@ pub fn port_step(step: &ticket::Step, of: Option<u64>) -> Option<PortStep> {
     let marks = |labels: &[&str]| -> Option<Vec<Mark>> {
         labels
             .iter()
-            .map(|l| Some(text::mark_of(l)).filter(|m| *m != Mark::Unknown))
+            .map(|l| Some(mark_of(l)).filter(|m| *m != Mark::Unknown))
             .collect()
     };
     let close = match step.close {
@@ -1155,18 +1156,18 @@ pub fn milestone(item: &WorkItem) -> Option<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    let mark = text::mark_of(label);
+    let mark = mark_of(label);
     item.ticket.digest.marks.contains(&mark)
 }
 
 /// Whether a done ticket shipped: the factory said so with its shipped
 /// label, or a merged pull request closed it.
 pub fn shipped(item: &WorkItem, pr: Option<&ChangeDigest>) -> bool {
-    carries(item, label::SHIPPED)
+    carries(item, ticket::SHIPPED)
         || pr.is_some_and(|p| matches!(p.state, ChangeState::Merged { .. }))
 }
 
 /// Whether a planning flow's label is on the ticket.
 pub fn planning_labels(item: &WorkItem) -> bool {
-    carries(item, label::PLAN) || carries(item, label::REFINE)
+    carries(item, ticket::PLAN) || carries(item, ticket::REFINE)
 }

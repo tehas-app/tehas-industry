@@ -3,6 +3,7 @@
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,10 @@ pub struct Checkout {
     git: String,
     remote: String,
     gap: Duration,
+    /// What the environment of a child is read through: the wizard's
+    /// own when this is None, a test's own view for tests. Only the
+    /// names of `CHILD_ENV` are ever asked of it.
+    env: Option<Arc<crate::ChildEnv<'static>>>,
     /// When the last refresh succeeded. Held across a refresh, so two
     /// callers do not run `git` on the same directory together.
     last: Mutex<Option<Instant>>,
@@ -41,6 +46,7 @@ impl Checkout {
             git: "git".to_owned(),
             remote: "https://github.com".to_owned(),
             gap: GAP,
+            env: None,
             last: Mutex::new(None),
             tree: RwLock::new(()),
         }
@@ -62,6 +68,17 @@ impl Checkout {
     /// Another time between two refreshes. For tests.
     pub fn with_gap(mut self, gap: Duration) -> Checkout {
         self.gap = gap;
+        self
+    }
+
+    /// Another view of the environment a child is given. For tests, so
+    /// one can hold a planted secret-looking name without touching the
+    /// process of anyone else.
+    pub fn with_env(
+        mut self,
+        look: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Checkout {
+        self.env = Some(Arc::new(look));
         self
     }
 
@@ -184,15 +201,18 @@ impl Checkout {
 
     async fn git(&self, askpass: &Path, args: &[&str]) -> Result<(), String> {
         let mut cmd = Command::new(&self.git);
-        crate::scrubbed(&mut cmd)
-            .args(["-c", "credential.helper="])
-            .args(args)
-            .env("GIT_ASKPASS", askpass)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+        match &self.env {
+            None => crate::child_env(&mut cmd),
+            Some(look) => crate::child_env_by(&mut cmd, |name| look(name)),
+        }
+        .args(["-c", "credential.helper="])
+        .args(args)
+        .env("GIT_ASKPASS", askpass)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
         let mut child = crate::spawn(&mut cmd, "git")
             .await
             .map_err(|_| "git could not be run".to_owned())?;

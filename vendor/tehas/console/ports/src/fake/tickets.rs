@@ -36,7 +36,7 @@ fn open_of(s: &State, key: &TicketKey) -> bool {
 
 fn ticket(s: &State, at: usize, depth: Depth, history: Option<Window>) -> Got<Ticket> {
     let item = &s.items[at];
-    let digest = digest(s, item).ok_or(Outcome::NotFound)?;
+    let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
     let history = match history.or(depth.history()) {
         Some(w) => window(&item.history, w)?,
         None => Took {
@@ -88,16 +88,19 @@ fn blocker(s: &State, on: &Item) -> Blocker {
     }
 }
 
-/// Every ticket's digest, in list order.
-fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Vec<TicketDigest> {
-    let mut all: Vec<TicketDigest> = s
-        .items
-        .iter()
-        .filter(|i| keep(i))
-        .filter_map(|i| digest(s, i))
-        .collect();
+/// Every ticket's digest, in list order. A named mark the board answers
+/// with no id is taken here, not refused: the site's digest reads take
+/// the label, and only the board's own read refuses it (the board read's
+/// refusal is pinned beside these reads' acceptance below, #4050).
+fn listed(s: &State, keep: impl Fn(&super::state::ItemRec) -> bool) -> Got<Vec<TicketDigest>> {
+    let mut all: Vec<TicketDigest> = Vec::new();
+    for i in s.items.iter().filter(|i| keep(i)) {
+        if let Some(d) = digest(s, i, false)? {
+            all.push(d);
+        }
+    }
     list_order(&mut all);
-    all
+    Ok(all)
 }
 
 /// Does the filter take the item?
@@ -123,24 +126,26 @@ fn newest_first<T>(all: &mut [T], digest: impl Fn(&T) -> &TicketDigest) {
     all.sort_by_key(|x| std::cmp::Reverse(digest(x).updated));
 }
 
-/// The closed tickets whose close time `when` takes, in list order. A
-/// ticket's merged changes are those that close it where ticket and
-/// blueprint are one item; none in a split world.
-fn closed_tickets(s: &State, when: impl Fn(At) -> bool) -> Vec<ClosedTicket> {
-    listed(s, |i| !i.open && i.closed.is_some_and(&when))
-        .into_iter()
-        .filter_map(|d| {
-            let at = s.ticket_at(&d.key)?;
-            let item = &s.items[at];
-            Some(ClosedTicket {
-                closed: item.closed?,
-                closer: item.closer.clone(),
-                part_count: item.parts.len() as u32,
-                merged: merged_closing(s, item),
-                digest: d,
-            })
+/// The closed tickets whose close time `when` takes and whose item
+/// `filter` takes, in list order. A ticket's merged changes are those that
+/// close it where ticket and blueprint are one item; none in a split world.
+fn closed_tickets(s: &State, filter: &Filter, when: impl Fn(At) -> bool) -> Got<Vec<ClosedTicket>> {
+    Ok(listed(s, |i| {
+        !i.open && i.closed.is_some_and(&when) && takes(filter, i)
+    })?
+    .into_iter()
+    .filter_map(|d| {
+        let at = s.ticket_at(&d.key)?;
+        let item = &s.items[at];
+        Some(ClosedTicket {
+            closed: item.closed?,
+            closer: item.closer.clone(),
+            part_count: item.parts.len() as u32,
+            merged: merged_closing(s, item),
+            digest: d,
         })
-        .collect()
+    })
+    .collect())
 }
 
 /// The merged changes that close a ticket, where ticket and blueprint are
@@ -158,11 +163,12 @@ fn merged_closing(s: &State, item: &ItemRec) -> Vec<ChangeDigest> {
 }
 
 /// The notes of a ticket: its own where ticket and blueprint are apart,
-/// none where they are one item.
+/// none where they are one item, or the item's comments where the world
+/// says its same-item tickets answer (`World::same_item_notes`).
 fn notes_of(s: &State, at: usize) -> Vec<Comment> {
     match s.layout {
-        Layout::SameItem => Vec::new(),
-        Layout::Split => comments_of(s, &s.items[at].comments, false),
+        Layout::SameItem if !s.same_item_notes => Vec::new(),
+        _ => comments_of(s, &s.items[at].comments, false),
     }
 }
 
@@ -315,13 +321,13 @@ impl Tickets for Handle {
 
     fn list(&mut self, filter: &Filter, bound: Bound) -> Got<Whole<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            whole(listed(s, |i| takes(filter, i)), bound)
+            whole(listed(s, |i| takes(filter, i))?, bound)
         })
     }
 
     fn recent(&mut self, filter: &Filter, n: NonZeroU32) -> Got<Took<TicketDigest>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = listed(s, |i| takes(filter, i));
+            let mut all = listed(s, |i| takes(filter, i))?;
             newest_first(&mut all, |d| d);
             Ok(first(all, n.get()))
         })
@@ -329,7 +335,7 @@ impl Tickets for Handle {
 
     fn recently_closed(&mut self, n: NonZeroU32) -> Got<Took<ClosedTicket>> {
         self.run(Pool::Calls, |s, _| {
-            let mut all = closed_tickets(s, |_| true);
+            let mut all = closed_tickets(s, &Filter::default(), |_| true)?;
             newest_first(&mut all, |c| &c.digest);
             Ok(first(all, n.get()))
         })
@@ -340,14 +346,14 @@ impl Tickets for Handle {
             if !s.count_any_on && !filter.carrying_any.is_empty() {
                 return Err(Outcome::Refused(Refusal::Unsupported));
             }
-            Ok(listed(s, |i| takes(filter, i)).len() as u64)
+            Ok(listed(s, |i| takes(filter, i))?.len() as u64)
         })
     }
 
     fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
-            digest(s, &s.items[at]).ok_or(Outcome::NotFound)
+            digest(s, &s.items[at], false)?.ok_or(Outcome::NotFound)
         })
     }
 
@@ -355,7 +361,7 @@ impl Tickets for Handle {
         self.each(keys, |s, _, k| {
             let at = at_ticket(s, k)?;
             let item = &s.items[at];
-            let digest = digest(s, item).ok_or(Outcome::NotFound)?;
+            let digest = digest(s, item, false)?.ok_or(Outcome::NotFound)?;
             let mut with = WithCloser::new(digest);
             if !item.open {
                 with.closer = item.closer.clone();
@@ -426,9 +432,20 @@ impl Tickets for Handle {
         })
     }
 
-    fn closed_since(&mut self, since_at: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since_at: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
         self.run(Pool::Calls, |s, _| {
-            whole(closed_tickets(s, |c| c >= since_at), bound)
+            if matches!(filter.open, Some(true)) {
+                return Err(Outcome::Refused(Refusal::Invalid));
+            }
+            if filter.kind.is_some() || filter.target.is_some() {
+                return Err(Outcome::Refused(Refusal::Unsupported));
+            }
+            whole(closed_tickets(s, filter, |c| c >= since_at)?, bound)
         })
     }
 
@@ -448,7 +465,7 @@ impl Tickets for Handle {
                         Within::Titles => matches(words, &i.title),
                         Within::Everything => matches(words, &format!("{}\n{}", i.title, i.text)),
                     }
-            });
+            })?;
             Ok(first(hits, n.get()))
         })
     }
@@ -457,7 +474,7 @@ impl Tickets for Handle {
         self.run(Pool::Calls, |s, _| {
             let mine = listed(s, |i| {
                 i.created >= since_at && i.author.as_ref().and_then(|a| a.id.as_ref()) == Some(by)
-            });
+            })?;
             let all = mine
                 .into_iter()
                 .filter_map(|d| {
@@ -489,7 +506,7 @@ impl Tickets for Handle {
                         || comments_of(s, &i.comments, false)
                             .iter()
                             .any(|c| has_marker(&c.markers, kind, key)))
-            });
+            })?;
             whole_kept(found.into_iter().map(|d| d.key).collect())
         })
     }
@@ -548,7 +565,7 @@ impl Tickets for Handle {
             if !s.targets.iter().any(|t| t.id == *target) {
                 return Err(Outcome::NotFound);
             }
-            whole(listed(s, |i| i.target.as_ref() == Some(target)), bound)
+            whole(listed(s, |i| i.target.as_ref() == Some(target))?, bound)
         })
     }
 
@@ -565,7 +582,9 @@ impl Tickets for Handle {
             let mut tickets = Vec::new();
             let mut notes = Vec::new();
             for (at, item) in s.items.iter().enumerate() {
-                let Some(d) = digest(s, item) else { continue };
+                let Some(d) = digest(s, item, false)? else {
+                    continue;
+                };
                 if item.seq > after {
                     let mut change = TicketChange::new(d.clone());
                     change.text = item.text.clone();
@@ -1285,5 +1304,136 @@ mod tests {
             let got = h.history(&w.key(1), whole, None).unwrap();
             assert_eq!(got.items, [e.clone(), bare.clone()]);
         }
+    }
+
+    /// A site's board answer names every label it carries, so a digest
+    /// names every mark it carries with a board id: the seeded id where
+    /// a test seeded one, and the label's own name as `LA_<name>`
+    /// otherwise, as the stubs and hand-made answers give them (#4050).
+    #[test]
+    fn every_mark_a_digest_carries_names_its_board_id() {
+        use crate::{Filter, MarkHeld, MarkId};
+        let ready = Mark::Act(Act::Approve);
+        let w = World::new()
+            .ticket(1, |t| t.title("a").mark(ready.clone()))
+            .ticket(2, |t| t.title("b").mark(Mark::Epic));
+        w.board_id(&ready, "LE_seeded");
+        let site = FakeSite::new(&w);
+        let mut h = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let all = h
+            .list(&Filter::default(), Bound::new(100).unwrap())
+            .unwrap();
+        let held = |n: u64| {
+            all.items()
+                .iter()
+                .find(|d| d.key == w.key(n))
+                .expect("the ticket is listed")
+                .marks_held
+                .clone()
+        };
+        assert_eq!(
+            held(1),
+            [MarkHeld::new(ready.clone(), MarkId::new("LE_seeded"))]
+        );
+        assert_eq!(
+            held(2),
+            [MarkHeld::new(Mark::Epic, MarkId::new("LA_mark:epic"))]
+        );
+    }
+
+    /// The explicit clear, and its scope: the digest reads take a mark
+    /// the board answers with no id, as the site's digest reads parse
+    /// such an answer, the name kept and no id held. The four reads
+    /// named here pin that scope: the refusal is the board read's own,
+    /// nowhere else (#4050).
+    #[test]
+    fn a_cleared_board_id_refuses_only_the_board_read() {
+        use crate::{CloseReason, Filter};
+        let ready = Mark::Act(Act::Approve);
+        let w = World::new().ticket(1, |t| t.title("a").mark(ready.clone()));
+        w.unseed_board_id(&ready);
+        let site = FakeSite::new(&w);
+        let mut h = site
+            .tickets(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let listed = h
+            .list(&Filter::default(), Bound::new(100).unwrap())
+            .unwrap();
+        let d = listed
+            .items()
+            .iter()
+            .find(|d| d.key == w.key(1))
+            .expect("list takes the item");
+        assert!(d.marks.contains(&ready), "the name is kept");
+        assert!(
+            !d.marks_held.iter().any(|held| held.mark == ready),
+            "the read holds no id for a mark that has none"
+        );
+        let recent = h
+            .recent(&Filter::default(), std::num::NonZeroU32::new(10).unwrap())
+            .unwrap();
+        assert!(
+            recent.items.iter().any(|d| d.key == w.key(1)),
+            "recent takes the item"
+        );
+        let (key, got) = h.several_with_closers(&[w.key(1)]).remove(0);
+        assert_eq!(key, w.key(1));
+        got.expect("several_with_closers takes the item");
+        site.ticket_writes(&Actor::Ours(Scope::Full), Caller::new("test.write"))
+            .unwrap()
+            .close(&w.key(1), &CloseReason::Done)
+            .unwrap();
+        let closed = h
+            .closed_since(&Filter::default(), At::new(0), Bound::new(100).unwrap())
+            .unwrap();
+        assert!(
+            closed.items().iter().any(|c| c.digest.key == w.key(1)),
+            "closed_since takes the item"
+        );
+    }
+
+    /// The board's own read is the one that refuses: the ticket that
+    /// carries a named mark with no id is refused for its own key, as
+    /// the site's board read refuses it, and the rest of the page
+    /// stands (#4050).
+    #[test]
+    fn the_board_read_refuses_a_ticket_with_a_cleared_board_id() {
+        use crate::{BoardAsk, Depth, Outcome, Unread};
+        let ready = Mark::Act(Act::Approve);
+        let plan = Mark::Act(Act::Plan);
+        let w = World::new()
+            .ticket(1, |t| t.title("a").mark(ready.clone()))
+            .ticket(2, |t| t.title("b").mark(plan));
+        w.unseed_board_id(&ready);
+        let site = FakeSite::new(&w);
+        let mut b = site
+            .board(&Actor::Ours(Scope::Full), Caller::new("test.fake"))
+            .unwrap();
+        let work = b
+            .open_work(
+                &BoardAsk::new(Depth::Cut { notes: 0 }),
+                Bound::new(100).unwrap(),
+            )
+            .unwrap();
+        let refused = work
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(1))
+            .expect("the page names the ticket");
+        assert_eq!(
+            refused.1.as_ref().err(),
+            Some(&Outcome::Unread(Unread::Malformed)),
+            "the board read refuses the item, not the page"
+        );
+        let stands = work
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(2))
+            .expect("the page names the other ticket");
+        stands.1.as_ref().expect("the rest of the page stands");
     }
 }

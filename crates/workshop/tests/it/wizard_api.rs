@@ -21,15 +21,15 @@ use tehas_ports::{AccountKind, At, CloseReason, Site, Standing, Write};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::web::App;
-use workshop::wizard_api::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
+use workshop::web::{App, BODY_MAX};
+use workshop::{MINTS_PER_HOUR, SHAPED, may_close, reason_of, walk_back};
 use workshop_auth::{Auth, Person, Seat, Sites, WizardAccess, challenge};
-use workshop_sessions::session::Sink;
-use workshop_sync::board::Known;
-use workshop_sync::store::{Filed, Store};
+use workshop_sessions::Sink;
+use workshop_sync::Known;
+use workshop_sync::{Filed, Store};
 
 use crate::ports_fake::PersonSite;
-use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO};
+use crate::support::{FACTORY, LANDING, OFF, Quiet, REPO, padded};
 
 const KEY: &str = "wizard-key-not-real";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -49,7 +49,7 @@ fn key(login: &str) -> String {
 }
 
 fn mark(label: &str) -> tehas_ports::Mark {
-    github_client::ports::text::mark_of(label)
+    github_client::ports::mark_of(label)
 }
 
 /// Issue #7 as `ticket` makes it from one filed by `author`, its title
@@ -395,6 +395,38 @@ async fn the_token_route_needs_a_person_s_session() {
         assert!(v.get("token").is_none());
     }
     assert!(r.gh.calls().is_empty(), "{:?}", r.gh.calls());
+}
+
+/// The size gate of web.rs stands before all three POST doors: a body
+/// past the cap answers 413 before it is parsed, and the cap itself
+/// passes. The cap is read from its owner, `BODY_MAX`, not copied, and
+/// each body is padded to exactly its byte count, so the pair pins the
+/// boundary rather than a body comfortably past it. The document's 413
+/// for these doors answers here, in the running App, where the route
+/// reader cannot follow the hop (#2197).
+#[tokio::test]
+async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
+    let r = rig().await;
+    let doors = [
+        (
+            "/wizard/change",
+            json!({"factory": FACTORY, "number": 7, "title": "t"}),
+        ),
+        (
+            "/wizard/file",
+            json!({"factory": FACTORY, "draft": "d", "title": "t"}),
+        ),
+        ("/wizard/withdraw", json!({"factory": FACTORY, "number": 7})),
+    ];
+    for (path, base) in doors {
+        let (status, v) = r
+            .call("POST", path, Some(padded(base.clone(), BODY_MAX + 1)))
+            .await;
+        assert_eq!(status, 413, "{path}: {v}");
+        assert_eq!(v["error"], "the request is too big", "{path}");
+        let (status, v) = r.call("POST", path, Some(padded(base, BODY_MAX))).await;
+        assert_ne!(status, 413, "{path}: the cap itself passes: {v}");
+    }
 }
 
 #[tokio::test]
@@ -958,7 +990,7 @@ fn a_pull_request_or_a_past_cycle_stops_withdraw_but_not_change() {
     // A pull request that names it, or is connected to it.
     let mut named = read_issue(&[], &[]);
     named.ticket.mentioned_by.push(Ref::Here(change(9)));
-    let running = github_client::ports::text::mark_of("tehas:running");
+    let running = github_client::ports::mark_of("tehas:running");
     let ran = read_issue(&[], &[Happened::Marked(running)]);
     for issue in [linked, named, ran] {
         assert_eq!(
@@ -1276,11 +1308,10 @@ async fn of_two_alike_in_one_second_the_lost_press_is_the_newest_by_number() {
 // --- the typed forms beside the loose body (IND-G4a, tehas-obeya#329) -------------
 
 use wire::Visibility;
-use workshop::wizard_api;
 
 /// The reply of an answer as the routes write it: a status and a body.
-fn answered(status: u16, body: Value) -> wizard_api::Reply {
-    wizard_api::Reply {
+fn answered(status: u16, body: Value) -> workshop::Reply {
+    workshop::Reply {
         status,
         body,
         signed_out: false,
@@ -1311,7 +1342,7 @@ fn the_typed_standing_answers_the_who_samples_as_the_loose_reads_do() {
     assert_eq!(reply.login().as_deref(), Some("jules"));
     assert_eq!(
         reply.who(),
-        Some(wizard_api::Who {
+        Some(workshop::Who {
             login: "jules".into(),
             can_read: true,
             can_file: true,
@@ -1352,7 +1383,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         answered(status, v).token(),
-        Some(wizard_api::Token {
+        Some(workshop::Token {
             token: redact::Secret::new(SCOPED),
             expires_at: SCOPED_EXPIRES.into(),
             expires: 4_070_908_800,
@@ -1374,7 +1405,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(status, v);
     assert_eq!(
         reply.changed(),
-        Some(wizard_api::Changed {
+        Some(workshop::Changed {
             number: 7,
             changed: true,
         })
@@ -1386,7 +1417,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(status, v);
     assert_eq!(
         reply.withdrawn(),
-        Some(wizard_api::Withdrawn {
+        Some(workshop::Withdrawn {
             number: 7,
             closed: true,
         })
@@ -1396,7 +1427,7 @@ async fn the_typed_forms_answer_the_bytes_the_routes_answer() {
     let reply = answered(200, sample_body("text.json"));
     assert_eq!(
         reply.appended(),
-        Some(wizard_api::Appended {
+        Some(workshop::Appended {
             ok: true,
             url: "https://github.example/acme/acme-web/issues/432".into(),
         })

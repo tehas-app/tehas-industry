@@ -2,9 +2,8 @@
 //! the one deck the session and the page share. The waits themselves are
 //! workshop-sessions' tests/it/waits.rs.
 
-use workshop_sessions::ask::{WaitRow, waits_of};
-use workshop_sessions::session::Keep;
-use workshop_sync::store::Store;
+use workshop_sessions::{Keep, WaitRow, waits_of};
+use workshop_sync::Store;
 
 /// A report that names two waits, as the skill teaches the model to write it.
 fn report() -> &'static str {

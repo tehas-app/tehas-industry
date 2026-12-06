@@ -16,11 +16,23 @@ fn industry() -> Result<PathBuf, String> {
     }
 }
 
+/// The example settings, which name no workshop: no run asks anything of
+/// any container, as in status_view_command.
+fn example_repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
+}
+
 /// Run the command and report its exit code, its output and its error.
+/// Every run names the example settings with `--repo`: a machine that is
+/// a host cannot turn a test of this file into a call into a container.
 fn run(args: &[&Path]) -> (i32, String, String) {
     let bin = industry().expect("the industry binary beside the test binary");
+    let repo = example_repo();
+    let mut full: Vec<&Path> = args.to_vec();
+    full.push(Path::new("--repo"));
+    full.push(repo.as_path());
     let out = process::Command::new(&bin)
-        .args(args)
+        .args(&full)
         .output()
         .expect("the command runs");
     (

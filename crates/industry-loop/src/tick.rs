@@ -38,8 +38,8 @@ use settings::{Budget, Settings};
 
 use factory_api::factory::{Backend, Factory, HistoryFailure, REFRESH_TIMEOUT};
 use wire::disk::Hold;
-use wire::events::witness::{self, LimitSource, Witness};
 use wire::events::{Dispatcher, Event, Source};
+use wire::events::{LimitSource, Witness, ordered};
 
 use crate::alerts;
 use crate::reviews;
@@ -280,6 +280,11 @@ pub struct Saved {
     /// Each factory's running cycles from its last answer, so a factory
     /// that does not answer after a restart still counts them.
     pub running: BTreeMap<String, u32>,
+    /// Each factory's sandboxes running from its last answer, kept as
+    /// `running` is, since each takes a cycle's room in the pool (#1848).
+    /// Default, so a file an older loop left still loads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sandboxes: BTreeMap<String, u32>,
     /// What each factory last reported it runs, from `tehas api --json`.
     /// A factory that reports no tag is installed from an untagged
     /// checkout, which is not drift, and such a report takes away the one it
@@ -640,6 +645,12 @@ pub async fn tick<B: Backend + Sync>(
                 let own = at_budget(&f.name, AsPool::Factory, &f.budget, &spent);
                 pool_holds(&mut log, memory, &f.name, pool_name, pool_spent);
                 let mut seen = observe(&f.name, f.priority, answer, known, own || pool_spent);
+                if statuses
+                    .get(f.name.as_str())
+                    .is_none_or(|s| s.sessions.is_none())
+                {
+                    seen.sandboxes = memory.saved.sandboxes.get(&f.name).copied().unwrap_or(0);
+                }
                 seen.disk_held = disk_held;
                 seen.wip = f.wip;
                 // The issues running now; the last ones known when the
@@ -669,6 +680,11 @@ pub async fn tick<B: Backend + Sync>(
             .collect();
         for f in &factories {
             memory.saved.running.insert(f.name.clone(), f.running);
+            if f.sandboxes == 0 {
+                memory.saved.sandboxes.remove(&f.name);
+            } else {
+                memory.saved.sandboxes.insert(f.name.clone(), f.sandboxes);
+            }
             match &f.report {
                 Some(r) => memory.reported.insert(f.name.clone(), r.clone()),
                 None => memory.reported.remove(&f.name),
@@ -701,6 +717,7 @@ pub async fn tick<B: Backend + Sync>(
     // Forget what belongs to factories and pools that are gone.
     let known = |n: &String| settings.factories.contains_key(n);
     memory.saved.running.retain(|n, _| known(n));
+    memory.saved.sandboxes.retain(|n, _| known(n));
     memory
         .saved
         .pools
@@ -1177,7 +1194,7 @@ pub async fn raise_events<B: Backend + Sync>(
                     ));
                 }
                 found.extend(lines.events);
-                witness::ordered(&mut found);
+                ordered(&mut found);
             }
             // Said once while it lasts, whatever the next failure is; asked
             // again after API_EVERY.

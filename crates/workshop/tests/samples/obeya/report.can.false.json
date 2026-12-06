@@ -2,7 +2,7 @@
   "status": 200,
   "body": {
     "can": false,
-    "repo": "tehas-app/tehas-obeya",
+    "repo": "tehas-app/tehas-annex-obeya",
     "private": true
   }
 }

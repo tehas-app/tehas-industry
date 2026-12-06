@@ -107,6 +107,7 @@ fn recipe() -> Recipe<'static> {
         applied_words: "the wizard's files and program: already applied",
         served_route: "/wizard/serves",
         header: "x-industry-wizard",
+        names_itself: None,
         workshop_calls_words: "the wizard's calls would not reach it",
         workshop_needed_words: "the wizard",
     }
@@ -121,7 +122,7 @@ pub fn container_steps(image: &str, address: Ipv4Addr) -> Result<Vec<Step>, Stri
 /// The secrets, the key, the config, the program and the unit, up to
 /// systemd reading it, each put by a rename.
 pub fn steps(c: &WizardMachine<'_>) -> Result<Vec<Step>, String> {
-    service::steps(&recipe(), c.bin, &c.puts)
+    service::steps(&recipe(), c.bin, &c.puts, &[])
 }
 
 /// The unit on, a restart, its answer on its port asked from the host, and
@@ -261,7 +262,7 @@ fn puts(config: String, secrets: Vec<(String, String)>, key: &str) -> Vec<Put> {
 
 /// The digest of everything [`steps`] writes: the files and the program.
 pub fn digest(c: &WizardMachine<'_>) -> Result<String, String> {
-    service::digest(&recipe(), &c.puts, c.bin)
+    service::digest(&recipe(), &c.puts, c.bin, "")
 }
 
 /// Whether `/proc/<pid>/status` shows a process that can gain nothing:
@@ -295,6 +296,7 @@ fn bring_up<R: Runner>(
         w.listen.port(),
         files,
         bin,
+        (&[], ""),
         say,
     )
 }
@@ -331,7 +333,7 @@ pub fn create<R: Runner>(
     let container = match (&s.wizard, on.is_empty()) {
         (Some(w), false) => {
             let config = config_json(s)?;
-            let answers = provision::layout::answers::load(l).map_err(Stop::Settings)?;
+            let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(s, &suffix);
                 if !problems.is_empty() {

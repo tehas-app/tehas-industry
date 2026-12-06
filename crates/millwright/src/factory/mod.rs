@@ -34,9 +34,9 @@
 
 mod backend;
 mod board;
-pub mod read;
+pub(crate) mod read;
 
-pub use board::{Chain, Park, READY_MAX, STOPS_MAX, Sites, chain, park, queued, stops};
+pub use board::{Chain, Park, Sites, chain, park, queued, stops};
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +48,7 @@ use std::time::Duration;
 
 use factory_api::factory::{Asked, Factory};
 use factory_api::{History, HistoryLines, Status};
+use github_client::ports::GhLogin;
 use tehas_ports::Site;
 
 use crate::site::{self, Operator, Said};
@@ -174,20 +175,14 @@ const VERBS: &[&str] = &[
 /// How long a read the adapter captures may take before it is given up.
 const READ_BOUND: Duration = Duration::from_secs(300);
 
-/// The settings `mw-env.sh` loaded, as the process environment holds them.
+/// The settings `mw-env.sh` loaded, as the one scan of the process
+/// environment read them (#2131: the scan belongs to `main`; a getter here
+/// reads the map, never the environment again).
 pub struct Env {
     vars: HashMap<String, String>,
 }
 
 impl Env {
-    /// The process's settings, or the one of the millwright's that is not
-    /// Unicode and so cannot be read.
-    pub fn from_process() -> Result<Env, crate::NotUnicode> {
-        Ok(Env {
-            vars: crate::process_vars()?.into_iter().collect(),
-        })
-    }
-
     pub fn of(vars: HashMap<String, String>) -> Env {
         Env { vars }
     }
@@ -707,7 +702,7 @@ impl<'a> Tehas<'a> {
             mcp,
             factory: env.get("MW_FACTORY"),
             repo: env.get("MW_REPO"),
-            operator: Operator::default(),
+            operator: Operator::new(GhLogin::new(), env.set(site::API_SETTING).map(String::from)),
             rt: OnceCell::new(),
             loud: Ssh::new(env, false),
             quiet: Ssh::new(env, true),
@@ -1378,3 +1373,24 @@ const UNCOMMITTED: &str = r#"w=$(ls -d ~/tehas/work/*-@N@ 2>/dev/null | head -1)
 /// The dispatcher and refresh logs, replayed from the mark and then
 /// followed.
 const FOLLOW: &str = r#"logs="$HOME/tehas/logs/dispatch.log $HOME/tehas/logs/refresh.log"; [ -z '@LAST@' ] || tail -q -n 3000 $logs 2>/dev/null | awk -v t='@LAST@' '/^20[0-9][0-9]-/ && $1 > t' | sort; tail -q -n0 -F $logs 2>/dev/null"#;
+
+#[cfg(test)]
+mod tests {
+    use super::Env;
+    use std::collections::HashMap;
+
+    #[test]
+    fn env_reads_only_the_map_it_was_handed() {
+        // PATH is set in every process: a getter that read the environment
+        // again would answer it. An empty map answers unset.
+        let env = Env::of(HashMap::new());
+        assert_eq!(env.get("PATH"), "");
+        assert_eq!(env.set("PATH"), None);
+        // The map's value is the answer, whatever the environment holds.
+        let mut vars = HashMap::new();
+        vars.insert("PATH".to_string(), "sentinel".to_string());
+        let env = Env::of(vars);
+        assert_eq!(env.get("PATH"), "sentinel");
+        assert_eq!(env.set("PATH"), Some("sentinel"));
+    }
+}

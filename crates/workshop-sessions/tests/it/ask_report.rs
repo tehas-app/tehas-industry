@@ -1,7 +1,7 @@
 //! The lines a report says wait, which the page reads out of the transcript
 //! it already holds and draws as rows with a button per choice.
 
-use workshop_sessions::ask::{CHOICES, WAITS_HEAD, deck, from_report, parse_waits};
+use workshop_sessions::{CHOICES, WAITS_HEAD, deck, from_report, parse_waits};
 
 /// A waits-line as the skill tells the model to write it.
 fn waits(issue: u64, question: &str, opts: &[&str]) -> String {
