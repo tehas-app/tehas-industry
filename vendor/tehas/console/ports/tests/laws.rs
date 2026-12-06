@@ -130,6 +130,128 @@ fn tickets_removing_an_absent_mark_is_done() {
 }
 
 #[test]
+fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let third = MarkName::new("ReAdY").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    for split in [false, true] {
+        let make = |title: &str| {
+            let w = if split {
+                World::split()
+            } else {
+                World::same_item()
+            };
+            w.ticket(1, |t| t.title(title).mark(Mark::Project(ready.clone())))
+        };
+        // On and off, in both setups: the plain site and Faulty.
+        for faulty in [false, true] {
+            let w = make("a ticket");
+            let key = w.key(1);
+            let plain = FakeSite::new(&w);
+            let wrapped = Faulty::new(FakeSite::new(&w));
+            let site: &dyn Site = if faulty { &wrapped } else { &plain };
+            // Put on the other case of a name already on: done, and the
+            // one mark keeps the case it was put on with.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.mark(&key, &Mark::Project(other.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert_eq!(d.marks, vec![Mark::Project(ready.clone())]);
+            // Take it off naming the third case: the mark was on.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.unmark(&key, &Mark::Project(third.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert!(d.marks.is_empty(), "{:?}", d.marks);
+        }
+        // Rename naming the other case renames the mark that is on.
+        let w = make("renamed");
+        w.rename_mark(
+            &Mark::Project(other.clone()),
+            &Mark::Project(shipped.clone()),
+        );
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(shipped.clone())]);
+    }
+}
+
+#[test]
+fn tickets_a_rename_onto_a_name_the_ticket_holds_keeps_one_mark() {
+    let ready = MarkName::new("ready").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    let other = MarkName::new("SHIPPED").unwrap();
+    for split in [false, true] {
+        let w = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        // A World builder holds both names, so no put-on dedup is on the way.
+        let w = w.ticket(1, |t| {
+            t.title("renamed onto")
+                .mark(Mark::Project(shipped.clone()))
+                .mark(Mark::Project(ready.clone()))
+        });
+        // Rename onto the other case of the name already on: the old mark
+        // goes and the one held stays with the case it was put on with.
+        w.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(
+            d.marks,
+            vec![Mark::Project(shipped.clone())],
+            "{:?}",
+            d.marks
+        );
+    }
+}
+
+#[test]
+fn tickets_a_rename_naming_only_the_case_of_the_held_mark_renames_it() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let same = MarkName::new("ready").unwrap();
+    for split in [false, true] {
+        // Rename onto the other case of its own name: a site's rename
+        // renames, it does not delete: the mark stays, named READY.
+        let a = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let a = a.ticket(1, |t| {
+            t.title("case only").mark(Mark::Project(ready.clone()))
+        });
+        a.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&a);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[a.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(other.clone())], "{:?}", d.marks);
+        // Rename onto its own name, the same case: still a rename, not a
+        // delete: the mark stays.
+        let b = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let b = b.ticket(2, |t| {
+            t.title("identity").mark(Mark::Project(ready.clone()))
+        });
+        b.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(same.clone()));
+        let site = FakeSite::new(&b);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[b.key(2)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(ready.clone())], "{:?}", d.marks);
+    }
+}
+
+#[test]
 fn tickets_closing_a_closed_ticket_is_done() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("done").closed(CloseReason::Done));
@@ -4449,10 +4571,11 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         bl.blueprint(bp(1), Depth::All).map(|_| ()),
         Err(Outcome::NotFound)
     );
-    // The setup the world gives a split's two sites joins through its links.
+    // The setup the world gives a split's three sites joins through its links.
     let w = w.link(1, 101);
     let setup = Setup::Split(Split {
         code_host: Arc::new(FakeSite::realm(&w, Realm::CodeHost)),
+        issues: Arc::new(FakeSite::realm(&w, Realm::Issues)),
         tickets: Arc::new(FakeSite::realm(&w, Realm::Tickets)),
         links: Arc::new(w.clone()),
     });
@@ -4463,6 +4586,70 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         .unwrap();
     assert_eq!(item.blueprints.len(), 1);
     assert_eq!(item.blueprints[0].no, bp(101));
+}
+
+/// A split world's three sites, one for each role: each makes its own
+/// role's handles and refuses another role's, so a caller that asks a
+/// role's handles of the wrong site fails (Decided 132).
+#[test]
+fn a_split_worlds_site_of_one_role_refuses_the_handles_of_another() {
+    let w = World::split();
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let code_host = FakeSite::realm(&w, Realm::CodeHost);
+    let issues = FakeSite::realm(&w, Realm::Issues);
+    let tickets = FakeSite::realm(&w, Realm::Tickets);
+    assert_eq!(code_host.realms(), [Realm::CodeHost]);
+    assert_eq!(issues.realms(), [Realm::Issues]);
+    assert_eq!(tickets.realms(), [Realm::Tickets]);
+
+    assert!(code_host.code_host(&full(), C).is_ok());
+    assert!(code_host.code_host_writes(&full(), C).is_ok());
+    assert_eq!(code_host.blueprints(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(
+        code_host.blueprint_writes(&full(), C).map(|_| ()),
+        unsupported
+    );
+    assert_eq!(code_host.tickets(&full(), C).map(|_| ()), unsupported);
+
+    assert!(issues.blueprints(&full(), C).is_ok());
+    assert!(issues.blueprint_writes(&full(), C).is_ok());
+    assert_eq!(issues.code_host(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.code_host_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.tickets(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.ticket_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.board(&full(), C).map(|_| ()), unsupported);
+
+    assert!(tickets.tickets(&full(), C).is_ok());
+    assert_eq!(tickets.blueprints(&full(), C).map(|_| ()), unsupported);
+
+    // While issues come from the code host, an issue's accounts are the
+    // code host's: the issues site writes as the code host's account.
+    let mut bl = issues.blueprint_writes(&full(), C).unwrap();
+    bl.open(&NewBlueprint {
+        title: "b".into(),
+        body: Body::Text(String::new()),
+        markers: vec![],
+    })
+    .unwrap();
+    let wrote = w.wrote();
+    assert_eq!(wrote.len(), 1);
+    assert_eq!(wrote[0].by.realm, Realm::CodeHost);
+    assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    // And so is its identity's: the issues site's own account is the code
+    // host's, the tickets site's the ticket realm's.
+    let me = issues.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::CodeHost);
+    let me = tickets.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::Tickets);
+
+    // The one site of a same-item world serves all three roles.
+    let one = FakeSite::new(&World::same_item());
+    assert_eq!(
+        one.realms(),
+        [Realm::CodeHost, Realm::Issues, Realm::Tickets]
+    );
+    assert!(one.blueprints(&full(), C).is_ok());
+    assert!(one.board(&full(), C).is_ok());
 }
 
 // `Faulty`, through the resilience cases.

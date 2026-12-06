@@ -1115,9 +1115,14 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.call(Op::Tickets(T::Parts), Err, |h| h.parts(key))
     }
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
         self.call(Op::Tickets(T::ClosedSince), Err, |h| {
-            h.closed_since(since, bound)
+            h.closed_since(filter, since, bound)
         })
     }
     fn search(

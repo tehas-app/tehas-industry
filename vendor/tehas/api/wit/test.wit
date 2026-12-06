@@ -1,0 +1,81 @@
+/// The world a plugin's tests are built against: the plugin's own world, a
+/// fake that arranges the host and reads it back, and the cases the tests
+/// export (docs/specs/2026-11-25-plugins-operator-floating.md, part 2).
+/// `tehas plugin test` runs each dist/test/*.js in a fresh instance of it,
+/// against tehas's fakes of the host functions. api/tehas-test.js is the
+/// prelude that implements `tests` over test() cases.
+
+/// What a test arranges before it calls its driver, and reads back after.
+/// A case starts from the manifest's grants and an empty host: the prelude
+/// calls reset before each one.
+interface fake {
+  use types.{error};
+  use model.{chat-request, chat-answer};
+
+  /// A change to one file in a commit.
+  record file-change {
+    path: string,
+    /// The file's new bytes; none removes it.
+    data: option<list<u8>>,
+  }
+
+  record commit-spec {
+    subject: string,
+    author: string,
+    /// Seconds since the Unix epoch.
+    time: f64,
+    changes: list<file-change>,
+  }
+
+  /// The run's grants, as the manifest's asks words (product, history,
+  /// model:<tokens>, keep, ...), in place of the manifest's own. A word that
+  /// is no ask is refused.
+  grants: func(asks: list<string>) -> result<_, error>;
+  /// Puts a file at a run path under any root, read-only ones included
+  /// (/product, /feed/<name>.json, ...). A path outside the roots, a link or
+  /// ".." is refused.
+  file: func(path: string, data: list<u8>) -> result<_, error>;
+  /// Adds a commit on top of the history and makes it the head. Answers its
+  /// sha. The product's files follow the head.
+  commit: func(spec: commit-spec) -> result<string, error>;
+  /// Leaves a path out of the narrow view at every commit, as a secret file
+  /// is left out.
+  leave-out: func(path: string) -> result<_, error>;
+  /// Queues the next answer of model.chat. With none queued, model.chat
+  /// fails with unavailable.
+  answer: func(next: chat-answer);
+  /// Makes the next call of a function fail with err. name is as in
+  /// api/wit/functions.txt; another name is refused.
+  fail: func(name: string, err: error) -> result<_, error>;
+  /// The bytes the run wrote at a path. Missing when it wrote none there.
+  written: func(path: string) -> result<list<u8>, error>;
+  /// The paths the run wrote or removed, in order.
+  writes: func() -> list<string>;
+  /// The requests model.chat was given, in order.
+  asked: func() -> list<chat-request>;
+  /// The run's log lines, in order.
+  logged: func() -> list<string>;
+  /// Back to the start: the manifest's grants, and no files, history,
+  /// answers, failures, writes or log lines.
+  reset: func();
+}
+
+/// What a plugin's tests export.
+interface tests {
+  record case {
+    name: string,
+    /// Why the case failed; none when it passed.
+    failure: option<string>,
+  }
+
+  /// Runs the cases whose names contain filter, or all of them, in the
+  /// order they were registered.
+  run: func(filter: option<string>) -> list<case>;
+}
+
+/// A plugin's tests: everything a driver has, plus the fake, and the cases.
+world plugin-test {
+  include plugin;
+  import fake;
+  export tests;
+}
