@@ -2455,7 +2455,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"can\":false,\"repo\":\"tehas-app/tehas-obeya\",\"private\":true}"
+  "body": "{\"can\":false,\"repo\":\"tehas-app/tehas-annex-obeya\",\"private\":true}"
  },
  {
   "name": "obeya f POST report",

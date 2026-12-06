@@ -1865,7 +1865,7 @@ A host that runs Obeya on 2.0 takes Obeya out before `industry upgrade` and
 puts it back in 2.1's names after: "Obeya from 2.0" below gives the steps.
 A host whose settings hold neither 2.0 name upgrades as before.
 
-Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
+Obeya is released from its own repository, `tehas-app/tehas-annex-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
 settings pin and checks it against the public key the settings hold. Both are
 the owner's steps, done once and again for each new Obeya release:

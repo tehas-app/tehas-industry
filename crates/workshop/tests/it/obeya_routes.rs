@@ -6620,10 +6620,10 @@ async fn a_long_flow_keeps_its_newest_events_under_the_cap() {
 /// whichever crate writes the name.
 #[test]
 fn a_debug_output_names_obeya_s_repository() {
-    assert_eq!(workshop::report::REPO, "tehas-app/tehas-obeya");
+    assert_eq!(workshop::report::REPO, "tehas-app/tehas-annex-obeya");
     assert_eq!(
         workshop::report::cannot_file(),
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
 }
 
@@ -6651,7 +6651,7 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
         (status, &body),
         (
             200,
-            &json!({"can": true, "repo": "tehas-app/tehas-obeya", "private": false})
+            &json!({"can": true, "repo": "tehas-app/tehas-annex-obeya", "private": false})
         )
     );
     samples::check("report.can.json", answer(status, body));
@@ -6667,8 +6667,8 @@ async fn a_debug_output_is_filed_in_obeya_as_the_person() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body,
-        json!({"url": "https://github.example/tehas-app/tehas-obeya/issues/1", "number": 1,
-               "repo": "tehas-app/tehas-obeya", "private": false})
+        json!({"url": "https://github.example/tehas-app/tehas-annex-obeya/issues/1", "number": 1,
+               "repo": "tehas-app/tehas-annex-obeya", "private": false})
     );
     samples::check("report.json", answer(status, body));
     let filed = r.report.filed();
@@ -6721,7 +6721,7 @@ async fn a_person_without_access_cannot_file() {
         (status, &body),
         (
             200,
-            &json!({"can": false, "repo": "tehas-app/tehas-obeya", "private": true})
+            &json!({"can": false, "repo": "tehas-app/tehas-annex-obeya", "private": true})
         )
     );
     samples::check("report.can.false.json", answer(status, body));
@@ -6731,7 +6731,7 @@ async fn a_person_without_access_cannot_file() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(
         body["error"],
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     samples::check("report.refused.json", answer(status, body));
     // GitHub refuses the filing itself.
@@ -6745,7 +6745,7 @@ async fn a_person_without_access_cannot_file() {
     assert_eq!(status, 403, "{body}");
     assert_eq!(
         body["error"],
-        "Your account cannot open issues in tehas-app/tehas-obeya."
+        "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     assert!(r.report.filed().is_empty());
     // A filing that does not read is refused before GitHub is asked.

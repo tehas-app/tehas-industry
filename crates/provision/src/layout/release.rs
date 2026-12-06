@@ -32,7 +32,7 @@ pub fn files(tag: &str, arch: &str) -> [String; 3] {
 }
 
 /// Where Obeya's releases are.
-pub const OBEYA_REPO: &str = "tehas-app/tehas-obeya";
+pub const OBEYA_REPO: &str = "tehas-app/tehas-annex-obeya";
 
 /// Obeya's program, the one file its tarball must hold.
 pub const OBEYA_PROGRAM: &str = "tehas-obeya";
