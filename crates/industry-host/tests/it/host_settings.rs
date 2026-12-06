@@ -571,6 +571,95 @@ fn a_second_init_generates_the_annex_key_and_leaves_the_2_0_line() {
     );
 }
 
+/// With `[sandbox]`, init generates the key the people's kept refresh
+/// tokens are sealed with (#1846): 32 random bytes as hex, in industry's
+/// secrets, which only root reads. A second init keeps it, since a new key
+/// would open none of the tokens kept.
+#[test]
+fn init_generates_the_sandbox_tokens_key_with_sandbox() {
+    let (_root, l) = host();
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[sandbox]\n");
+    std::fs::write(&toml, text).unwrap();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !needs.secrets.iter().any(|s| s.contains("SANDBOX")),
+        "generated, not asked: {:?}",
+        needs.secrets
+    );
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY)
+        .unwrap_or_else(|| panic!("no sandbox tokens key in {written}"));
+    assert_eq!(key.len(), 64, "{key}");
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_SANDBOX_TOKENS_KEY"),
+        "{said:?}"
+    );
+
+    // A second init on a host that holds the key leaves it as it is.
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+             INDUSTRY_SANDBOX_TOKENS_KEY={key}\n"
+        ),
+    );
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !said.iter().any(|m| m.contains("SANDBOX_TOKENS_KEY")),
+        "{said:?}"
+    );
+    if let Some(written) = h.input_text("systemd-creds encrypt --name=industry.env") {
+        assert_eq!(
+            settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY)
+                .as_deref(),
+            Some(key.as_str())
+        );
+    }
+}
+
+/// Without `[sandbox]` no sandbox runs, and no key is made for it.
+#[test]
+fn init_without_sandbox_generates_no_sandbox_tokens_key() {
+    let (_root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap_or_default();
+    assert!(
+        settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY).is_none(),
+        "{written}"
+    );
+    assert!(
+        !said.iter().any(|m| m.contains("SANDBOX_TOKENS_KEY")),
+        "{said:?}"
+    );
+}
+
 /// A 1.0.x `[concierge]`, which 2.0 ignores.
 fn with_concierge(l: &Layout) {
     let toml = l.settings().join("industry.toml");

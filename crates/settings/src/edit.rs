@@ -6,12 +6,26 @@
 //! Each edit keeps the file's comments and layout, and is checked by loading
 //! the settings again: a change that leaves them malformed is put back.
 //!
+//! A person runs these commands as root on a host, over a checkout the
+//! `industry` user can change. They therefore read and write the checkout
+//! only as [`crate::checkout`] says: no link is followed into it, and a
+//! file another user owns, one another hand can write, or one with a second
+//! name stops the command with its path. The settings themselves are read
+//! from a copy of the reader's own, as root's loads read them
+//! (`provision::layout::load_settings`).
+//!
 //! [`Retag`] moves a factory's tag in a settings checkout. Only the tests
 //! use it since fleet's push went (#1932).
 
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+
+use crate::checkout;
+use crate::rewrite::unfollowed;
 
 /// What `add` and `set` write to a factory's `factory.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,27 +193,96 @@ pub(crate) fn edit_pool(
     Ok(doc.to_string())
 }
 
+/// Why a read of the copy refused: the tree itself, a link or a file with
+/// two names among them, or the settings it holds.
+enum Refused {
+    Tree(String),
+    Settings(String),
+}
+
+/// A private folder under the system's temp folder, for the copy an edit
+/// reads the settings from: made new under a name of this process alone, at
+/// mode 700, and taken away when the read is done. A name another hand took
+/// meanwhile, a link among them, is passed over as a taken staging name is.
+struct Scratch(PathBuf);
+
+/// The count that makes each scratch folder of this process new.
+static SCRATCHES: AtomicU64 = AtomicU64::new(0);
+
+impl Scratch {
+    fn new() -> Result<Scratch, String> {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir();
+        let mut last = String::from("the temp folder");
+        for _ in 0..files::TRIES {
+            let n = SCRATCHES.fetch_add(1, Ordering::Relaxed);
+            let at = base.join(format!("industry-settings.{}.{}", std::process::id(), n));
+            match std::fs::create_dir(&at) {
+                Ok(()) => {
+                    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("{}: {e}", at.display()))?;
+                    return Ok(Scratch(at));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last = format!("{}: {e}", at.display());
+                }
+                Err(e) => return Err(format!("{}: {e}", at.display())),
+            }
+        }
+        Err(format!("no name of this process is free: {last}"))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The settings read from a copy of the checkout in a folder of the reader's
+/// own: the copy [`crate::copy`] makes, which follows no link, takes each
+/// file as the look saw it, and refuses a tree with a link, a pipe or a
+/// file with two names in it. It is what `industry settings check` and
+/// root's loads read; the edit of a single file goes through the held
+/// folders of [`crate::checkout`] instead.
+fn read_copy(repo: &Path) -> Result<crate::Settings, Refused> {
+    let scratch = Scratch::new().map_err(Refused::Tree)?;
+    let copy = scratch.0.join("settings");
+    crate::copy(repo, &copy, false).map_err(Refused::Tree)?;
+    crate::load(&copy).map_err(|p| Refused::Settings(p.to_string()))
+}
+
 /// The settings must load before a change, so a change is never blamed for
 /// a problem that was there already.
 fn load_before(repo: &Path) -> Result<(), String> {
-    crate::load(repo)
-        .map(|_| ())
-        .map_err(|p| format!("the settings are malformed already; fix these first:\n{p}"))
+    read_copy(repo).map(|_| ()).map_err(|r| match r {
+        Refused::Tree(e) => e,
+        Refused::Settings(p) => {
+            format!("the settings are malformed already; fix these first:\n{p}")
+        }
+    })
 }
 
-/// Write `text` to `path` and load the settings; put the old text back if
-/// they no longer load.
-fn write_checked(repo: &Path, path: &Path, text: &str) -> Result<(), String> {
-    let old = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Err(p) = crate::load(repo) {
-        std::fs::write(path, old).map_err(|e| {
-            format!(
-                "{}: {e}; and the change left the settings malformed",
-                path.display()
-            )
+/// Write `text` at `name` of the held `folder`, and load the settings from a
+/// fresh copy; put the old text back if they no longer load.
+#[allow(clippy::too_many_arguments)]
+fn write_checked(
+    repo: &Path,
+    folder: &checkout::Folder,
+    name: &str,
+    kept: &checkout::Kept,
+    old: &str,
+    text: &str,
+) -> Result<(), String> {
+    folder.write(name, text, kept)?;
+    if let Err(p) = read_copy(repo) {
+        folder.write(name, old, kept).map_err(|e| {
+            format!("{e}; and the change left the settings as they could not be read")
         })?;
-        return Err(format!("not changed; it would leave:\n{p}"));
+        return Err(match p {
+            Refused::Tree(e) => format!("not changed; {e}"),
+            Refused::Settings(p) => format!("not changed; it would leave:\n{p}"),
+        });
     }
     Ok(())
 }
@@ -213,10 +296,18 @@ pub fn set(repo: &Path, name: &str, change: &FactoryChange) -> Result<PathBuf, S
     if !crate::is_name(name) {
         return Err(format!("{name:?} is not a project name"));
     }
-    let path = repo.join(crate::factory_file(name));
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    write_checked(repo, &path, &edit_factory(&text, change)?)?;
-    Ok(path)
+    let file = crate::factory_file(name);
+    let (folder, file_name) = checkout::folder(repo, &file)?;
+    let (text, kept) = folder.read(&file_name)?;
+    write_checked(
+        repo,
+        &folder,
+        &file_name,
+        &kept,
+        &text,
+        &edit_factory(&text, change)?,
+    )?;
+    Ok(repo.join(file))
 }
 
 /// Make `factories/<name>/` from a tehas instance directory and a new
@@ -236,10 +327,6 @@ pub fn add(
             "{name:?} is not a project name (lowercase letters, digits and -)"
         ));
     }
-    let dir = repo.join("factories").join(name);
-    if dir.exists() {
-        return Err(format!("{} is there already", dir.display()));
-    }
     let entries =
         std::fs::read_dir(instance).map_err(|e| format!("{}: {e}", instance.display()))?;
     let mut copy = Vec::new();
@@ -247,7 +334,10 @@ pub fn add(
     for e in entries {
         let e = e.map_err(|e| format!("{}: {e}", instance.display()))?;
         let file = e.file_name().to_string_lossy().into_owned();
-        if crate::instance_files().any(|f| f == file) && e.path().is_file() {
+        // An entry that is not a plain file is left out, never copied
+        // through a link: the instance comes from outside the checkout.
+        let plain = e.file_type().map_err(|e| format!("{file}: {e}"))?.is_file();
+        if crate::instance_files().any(|f| f == file) && plain {
             copy.push(file);
         } else {
             left.push(file);
@@ -255,18 +345,43 @@ pub fn add(
     }
     left.sort();
 
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let made = (|| {
+    // The new factory's folder, made in the checkout's own `factories`,
+    // which an empty checkout gets made beside it. The name is looked at
+    // unfollowed first: a name that is there already, a link, or one in
+    // another hand stops here, before an instance file is read and before
+    // anything is staged, and the factory that is there is left alone.
+    let (top, factories_name) = checkout::folder(repo, "factories")?;
+    let factories = top.dir(&factories_name)?;
+    let dir = factories.mkdir(name)?;
+    let made = (|| -> Result<(), String> {
         for file in &copy {
-            std::fs::copy(instance.join(file), dir.join(file))
+            // Read as the copy reads: the name opened with O_NOFOLLOW and
+            // the mode taken from the opened file, so an instance file
+            // swapped for a link after the look is refused, not read.
+            let (mut f, m) = unfollowed(&instance.join(file), file)?;
+            if !m.is_file() {
+                return Err(format!("{file}: not a plain file"));
+            }
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)
                 .map_err(|e| format!("{file}: {e}"))?;
+            dir.write_new(file, &bytes, m.mode() & 0o755)?;
         }
-        std::fs::write(dir.join("factory.toml"), edit_factory("", change)?)
-            .map_err(|e| format!("factory.toml: {e}"))?;
-        crate::load(repo).map_err(|p| format!("not added; it would leave:\n{p}"))
+        dir.write_new("factory.toml", edit_factory("", change)?.as_bytes(), 0o644)?;
+        match read_copy(repo) {
+            Ok(_) => Ok(()),
+            Err(Refused::Tree(e)) => Err(e),
+            Err(Refused::Settings(p)) => Err(format!("not added; it would leave:\n{p}")),
+        }
     })();
     if let Err(e) = made {
-        let _ = std::fs::remove_dir_all(&dir);
+        // Take back only the folder this call made, through the descriptors
+        // held open: never a path resolved again, which a link at an
+        // earlier name could lead root to remove. A name swapped after the
+        // make is refused and left in place, and the person is told.
+        factories
+            .remove_made(name, &dir)
+            .map_err(|c| format!("{e}; and its clean-up was refused: {c}"))?;
         return Err(e);
     }
     Ok(left)
@@ -287,14 +402,17 @@ pub fn pool_set(
     if !crate::is_name(name) {
         return Err(format!("{name:?} is not a pool name"));
     }
-    let path = repo.join("industry.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (folder, file_name) = checkout::folder(repo, "industry.toml")?;
+    let (text, kept) = folder.read(&file_name)?;
     write_checked(
         repo,
-        &path,
+        &folder,
+        &file_name,
+        &kept,
+        &text,
         &edit_pool(&text, name, ceiling, max_wait, budget)?,
     )?;
-    Ok(path)
+    Ok(repo.join("industry.toml"))
 }
 
 /// `text` with its top-level `tag = "<from>"` set to `to`. Fails unless
@@ -332,24 +450,36 @@ pub fn retag(text: &str, from: &str, to: &str) -> Result<String, String> {
 /// A factory's `factory.toml` in a settings checkout, read and retagged but
 /// not written, so that every file of a change is checked before any is.
 pub struct Retag {
-    path: PathBuf,
+    /// the checkout the file is in, as it was given
+    repo: PathBuf,
+    /// the file's path below the checkout, as the error names it
+    file: String,
     text: String,
+    kept: checkout::Kept,
 }
 
 impl Retag {
-    /// Read `factories/<name>/factory.toml` in `checkout` and move its tag
-    /// from `from` to `to` ([`retag`]). The error names the file.
-    pub fn read(checkout: &Path, name: &str, from: &str, to: &str) -> Result<Retag, String> {
+    /// Read `factories/<name>/factory.toml` in `repo` and move its tag from
+    /// `from` to `to` ([`retag`]). The error names the file.
+    pub fn read(repo: &Path, name: &str, from: &str, to: &str) -> Result<Retag, String> {
         let file = crate::factory_file(name);
-        let path = checkout.join(&file);
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
+        let (folder, file_name) =
+            checkout::folder(repo, &file).map_err(|e| format!("{file}: {e}"))?;
+        let (text, kept) = folder.read(&file_name)?;
         let text = retag(&text, from, to).map_err(|e| format!("{file}: {e}"))?;
-        Ok(Retag { path, text })
+        Ok(Retag {
+            repo: repo.to_owned(),
+            file,
+            text,
+            kept,
+        })
     }
 
-    /// Write the retagged file.
+    /// Write the retagged file, the way through the checkout checked again
+    /// just before the write.
     pub fn write(&self) -> Result<(), String> {
-        std::fs::write(&self.path, &self.text).map_err(|e| format!("{}: {e}", self.path.display()))
+        let (folder, file_name) = checkout::folder(&self.repo, &self.file)?;
+        folder.write(&file_name, &self.text, &self.kept)
     }
 }
 

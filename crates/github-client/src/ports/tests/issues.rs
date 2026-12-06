@@ -6,7 +6,7 @@
 //! from slice 1's words, never by hand.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 use tehas_ports::{Actor, At, Covers, PortName, Scope, Secret, SiteId, Token, TokenStore};
@@ -132,10 +132,13 @@ pub(super) fn played_with(
     (GitHub::new(options).expect("a playing site"), player)
 }
 
-/// The tickets and blueprints handle of `site`, as the factory, with a
-/// pass of twenty seconds.
+/// The tickets and blueprints handle of `site`, as the factory makes it:
+/// the deadline is the site's own pass length, the one `site.tickets()`
+/// gives it. A hand-written few seconds only measures how busy the machine
+/// is while the player answers at once (#2361). A test about a deadline
+/// takes `items_until` and names its own.
 pub(super) fn items(site: &GitHub) -> Items {
-    items_until(site, Instant::now() + Duration::from_secs(20))
+    items_until(site, site.deadline())
 }
 
 pub(super) fn items_until(site: &GitHub, deadline: Instant) -> Items {

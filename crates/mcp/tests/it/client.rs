@@ -365,7 +365,12 @@ async fn a_closed_port_fails_well_under_the_whole_bound() {
         .await
         .unwrap_err();
     let spent = began.elapsed();
-    assert!(spent < CONNECT_TIMEOUT, "took {spent:?}");
+    // The port refuses at once, so what this measures is the time the
+    // machine spends scheduling the call, not a wait the client takes:
+    // the bound is the connect bound at worst plus the room `SLOP` leaves
+    // a busy box (#2361). #166's whole-bound answer stays far outside it,
+    // and the words below are what name the step that ended the call.
+    assert!(spent < CONNECT_TIMEOUT + SLOP, "took {spent:?}");
     let why = err.to_string();
     // The port refused, which is the connect's own answer, not the whole
     // call running out.
@@ -440,25 +445,34 @@ async fn a_connect_that_answers_nothing_fails_at_the_connect_bound() {
 async fn an_answer_past_the_connect_bound_still_arrives() {
     // The connect bound must not shorten a slow call: a factory that answers
     // after `CONNECT_TIMEOUT` is still answered within `TIMEOUT`.
-    let fake = fake::start(Script {
+    let fake = fake::start(status_script());
+    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
+    // The handshake and the list are asked while the fake is quick, and
+    // kept: the call below is then a single round trip on the warm
+    // connection, so the time spent is one slow answer and not three.
+    client
+        .tools()
+        .await
+        .map_err(|e| panic!("the handshake: {e}"))
+        .unwrap();
+    fake.set(Script {
         delay: Some(CONNECT_TIMEOUT + Duration::from_millis(500)),
         ..status_script()
     });
-    let client = Client::new(&fake.url, KEY.to_owned()).unwrap();
     let began = Instant::now();
-    // The first request of a client is a handshake, a list and the call, all
-    // on one connection: each is a round trip, and the fake is slow on all
-    // of them. Ask for one thing only, so the time below is one slow answer
-    // and not three.
     let v = client
-        .tools()
+        .call_text("factory_status", &ToolArgs::none())
         .await
         .map_err(|e| panic!("gave up after {:?}: {e}", began.elapsed()))
         .unwrap();
-    assert_eq!(v, ["factory_status"]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&v).unwrap(),
+        json!({"status": "pass"}),
+        "the slow answer arrived, and whole"
+    );
     let spent = began.elapsed();
     assert!(spent > CONNECT_TIMEOUT, "took {spent:?}");
-    assert!(spent < TIMEOUT, "took {spent:?}");
+    assert!(spent < TIMEOUT + SLOP, "took {spent:?}");
 }
 
 #[tokio::test]

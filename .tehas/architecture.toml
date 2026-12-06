@@ -128,11 +128,11 @@ why = "27, a written departure past 2.0 to 2.1 by the owner's decision of 2026-1
 id = "fake-github-shapes"
 rule = "R7"
 what = "the shared fake answers the GitHub port, not GitHub's paths and query text"
-pattern = 'query\.contains\(|/repos/|"/app|"/user|"/graphql|"/login/oauth'
+pattern = 'query\.contains\(|/repos/|"/app|"/user|"/graphql|"/login/'
 files = ["crates/github-client/src/fake.rs"]
 comment = "//"
-max = 24
-why = "24, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1979: the fake GitHub answers by GitHub's paths and query text for the consumers' tests that still drive it so; those tests moving onto the ports' fakes ends it, or the owner accepts what is left as a floor by name. Before: 24 at the industrial engineer's removal (2.0 beta, owner 2026-11-25), unchanged: engineer program.rs leaves the consumers named, since the engineer is gone (#1778). Before: 24 at I4 slice 23b, unchanged: open: the fake GitHub, the adapter's own since slice 23, still serves the consumers' tests that mint its tokens (workshop serve.rs and wizard_api.rs, workshop-sync watch.rs); once they mint from tehas's World it serves the adapter's tests alone. Before: 24 at I4 slice 23, github-client's surface to the ports, the stranger's reader and the App's setup (`legacy` became `ports::text`, `testing::fake_github` became the adapter's own `github_client::fake` behind its `fake` feature, the App's 1.x `Client` and its cache, releases and repository reads went with nothing calling them): the fake's 24 lines moved with it from testing/src/fake_github.rs to github-client/src/fake.rs, and `files` names its new place, so the same 24 are counted: it is still the fake every crate's tests share. Before: 24 at I4 slice 22c: testing/src/fake_github_app.rs 6 to 0, for good: the file went, its last users (service-containers', provision's create and lifecycle, industry's millwright tests) on tehas's fake site over a `World`. The `files` list still names it; nothing is there to count. Before: At e0c2fdae: testing/src/fake_github.rs 25. The aim then: 0. I1: the fake tracker and code host replace it; the adapter keeps recorded samples. 31 at I7 step 12 (#1572), by a move, not a new fake: the fake GitHub the host's commands meet (an App's installation and token, its login, a release's files, a tarball) was industry's tests/it/common and is testing/src/fake_github_app.rs, so provision's tests and industry's share it; its 6 shape lines left tests-github-paths and are counted here. It goes with fake_github.rs, at I1 and I4. 30 at I12 step 21: the fake's answer to the comment edits query went with Gh::comment_edits."
+max = 25
+why = "25 at #1846, raised by name: the pattern widens from `/login/oauth` to `/login/`, so every github.com sign-in route the fake answers is counted, and the fake's new device flow route (`/login/device/code`, the start a person's own token begins with) is its one new line; the device flow's polls and a user token's refresh share the web flow's `/login/oauth/access_token` line, already counted. The adapter's own tests of the device flow drive it; it goes when the fake answers the identity port and not GitHub's own routes. Before: 24, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1979: the fake GitHub answers by GitHub's paths and query text for the consumers' tests that still drive it so; those tests moving onto the ports' fakes ends it, or the owner accepts what is left as a floor by name. Before: 24 at the industrial engineer's removal (2.0 beta, owner 2026-11-25), unchanged: engineer program.rs leaves the consumers named, since the engineer is gone (#1778). Before: 24 at I4 slice 23b, unchanged: open: the fake GitHub, the adapter's own since slice 23, still serves the consumers' tests that mint its tokens (workshop serve.rs and wizard_api.rs, workshop-sync watch.rs); once they mint from tehas's World it serves the adapter's tests alone. Before: 24 at I4 slice 23, github-client's surface to the ports, the stranger's reader and the App's setup (`legacy` became `ports::text`, `testing::fake_github` became the adapter's own `github_client::fake` behind its `fake` feature, the App's 1.x `Client` and its cache, releases and repository reads went with nothing calling them): the fake's 24 lines moved with it from testing/src/fake_github.rs to github-client/src/fake.rs, and `files` names its new place, so the same 24 are counted: it is still the fake every crate's tests share. Before: 24 at I4 slice 22c: testing/src/fake_github_app.rs 6 to 0, for good: the file went, its last users (service-containers', provision's create and lifecycle, industry's millwright tests) on tehas's fake site over a `World`. The `files` list still names it; nothing is there to count. Before: At e0c2fdae: testing/src/fake_github.rs 25. The aim then: 0. I1: the fake tracker and code host replace it; the adapter keeps recorded samples. 31 at I7 step 12 (#1572), by a move, not a new fake: the fake GitHub the host's commands meet (an App's installation and token, its login, a release's files, a tarball) was industry's tests/it/common and is testing/src/fake_github_app.rs, so provision's tests and industry's share it; its 6 shape lines left tests-github-paths and are counted here. It goes with fake_github.rs, at I1 and I4. 30 at I12 step 21: the fake's answer to the comment edits query went with Gh::comment_edits."
 
 [[check]]
 id = "mcp-tool-names"
@@ -509,42 +509,42 @@ why = "106 at I4 slice 23b, unchanged: a floor by file (docs/architecture.md, Fl
 [[check]]
 id = "core-effects"
 rule = "R3"
-what = "the core (decision, queue, industry-loop's control module, ticket-text, and wire's events module) uses no network, clock, file, process or environment"
+what = "the core (decision, queue, industry-loop's control module, ticket-text, wire's events module, and sandbox) uses no network, clock, file, process or environment"
 pattern = '\b(tokio|hyper|rusqlite|std::fs|fs::(read|write|read_dir|read_to_string)|std::net|std::process|std::env|SystemTime|Instant::now|Utc::now|Local::now|net::now)\b'
-files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/wire/src/events/**"]
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/wire/src/events/**", "crates/sandbox/src/**"]
 comment = "//"
 max = 0
-why = "0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: At e0c2fdae: rubrics/src/lib.rs 2. I3: rubrics takes its files from its caller (RubricSet::from_files), so 0. I7 step 3 moved the clock from web-kit to net, so the pattern reads `net::now` in place of `web_kit::now`: 0 before and after. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 0 before and after. I11's first pull request adds crates/wire/src/events/** (R3, plan I11: the pure parts return what happened and the shell raises the event): the witness decides which events a poll holds from what the loop read and the time it passes in, and the dispatcher calls listeners in the raiser's thread; 0 before and after."
+why = "0 at #1845: the sandbox crate joins the core (who may enter a factory's sandbox, a pure decision, and the one question it puts to the identity port it is handed), so its files join these; 0 before and after. Before: 0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: At e0c2fdae: rubrics/src/lib.rs 2. I3: rubrics takes its files from its caller (RubricSet::from_files), so 0. I7 step 3 moved the clock from web-kit to net, so the pattern reads `net::now` in place of `web_kit::now`: 0 before and after. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 0 before and after. I11's first pull request adds crates/wire/src/events/** (R3, plan I11: the pure parts return what happened and the shell raises the event): the witness decides which events a poll holds from what the loop read and the time it passes in, and the dispatcher calls listeners in the raiser's thread; 0 before and after."
 
 [[check]]
 id = "core-untyped"
 rule = "R4"
 what = "the core takes no serde_json Value"
 pattern = '\bserde_json::Value\b|use serde_json::(\{[^}]*\b)?Value\b|&Value\b'
-files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**"]
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/sandbox/src/**"]
 comment = "//"
 max = 0
-why = "0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: 0 at I4 slice 6 (#1685), the aim: queue/src/blocked.rs 8 to 0. `marker`, `last_marker`, `named` and `held_by` take tehas-ports' `Marker` (Blocked, Unreadable of its kind, or Bare) and `links` and `link_numbers` take queue's typed `Linked` and `Link`; the callers' Value walk is workshop-sync's private `typed` module, deleted at slice 18, and millwright's factory/read.rs, deleted at slice 16. Before: At e0c2fdae: queue/src/blocked.rs 8. Aim 0. I4: queue::blocked takes the tracker port's typed issue. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 8 before and after."
+why = "0 at #1845: the sandbox crate joins the core (who may enter a factory's sandbox, a pure decision, and the one question it puts to the identity port it is handed), so its files join these; 0 before and after. Before: 0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: 0 at I4 slice 6 (#1685), the aim: queue/src/blocked.rs 8 to 0. `marker`, `last_marker`, `named` and `held_by` take tehas-ports' `Marker` (Blocked, Unreadable of its kind, or Bare) and `links` and `link_numbers` take queue's typed `Linked` and `Link`; the callers' Value walk is workshop-sync's private `typed` module, deleted at slice 18, and millwright's factory/read.rs, deleted at slice 16. Before: At e0c2fdae: queue/src/blocked.rs 8. Aim 0. I4: queue::blocked takes the tracker port's typed issue. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 8 before and after."
 
 [[check]]
 id = "core-supplier-words"
 rule = "R2"
 what = "the core reads no GitHub field names or state words"
 pattern = '\["(nodes|blockedBy|nameWithOwner|totalCount|comments|author|editor)"\]|"(OPEN|CLOSED|MERGEABLE|CONFLICTING)"'
-files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**"]
+files = ["crates/decision/src/**", "crates/queue/src/**", "crates/industry-loop/src/control/**", "crates/ticket-text/src/**", "crates/sandbox/src/**"]
 comment = "//"
 max = 0
-why = "0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: 0 at I4 slice 13, the aim: industry-loop/src/control/refresh.rs 2 to 0 (`Mergeable::from_github`'s CONFLICTING and MERGEABLE went; the scheduler reads the port's `Mergeable`, and its labels are the port's marks). Before: 2 at I4 slice 6 (#1685): queue/src/blocked.rs 21 to 0 (its GraphQL field names and state words went with its Value reads; the fixtures went to typed tests in queue/tests/it/blocked.rs). Left: industry-loop/src/control/refresh.rs 2, which I4 slice 13 takes. Before: At e0c2fdae: queue/src/blocked.rs 21, control/src/refresh.rs 2. 8 of blocked.rs's are test fixtures in its #[cfg(test)] module. Aim 0. I4. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 23 before and after, control's 2 now in industry-loop/src/control/refresh.rs."
+why = "0 at #1845: the sandbox crate joins the core (who may enter a factory's sandbox, a pure decision, and the one question it puts to the identity port it is handed), so its files join these; 0 before and after. Before: 0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: 0 at I4 slice 13, the aim: industry-loop/src/control/refresh.rs 2 to 0 (`Mergeable::from_github`'s CONFLICTING and MERGEABLE went; the scheduler reads the port's `Mergeable`, and its labels are the port's marks). Before: 2 at I4 slice 6 (#1685): queue/src/blocked.rs 21 to 0 (its GraphQL field names and state words went with its Value reads; the fixtures went to typed tests in queue/tests/it/blocked.rs). Left: industry-loop/src/control/refresh.rs 2, which I4 slice 13 takes. Before: At e0c2fdae: queue/src/blocked.rs 21, control/src/refresh.rs 2. 8 of blocked.rs's are test fixtures in its #[cfg(test)] module. Aim 0. I4. I7 step 11 renamed crates/control to industry-loop, with control's code as its `control` module, so the glob follows it to crates/industry-loop/src/control/**: 23 before and after, control's 2 now in industry-loop/src/control/refresh.rs."
 
 [[check]]
 id = "core-inward"
 rule = "R8"
 what = "the core's crates depend on no shell or adapter crate"
 pattern = '^\s*(settings|factory-api|wire|net|site|files|github-client|gate-client|mcp|model-client|millwright|workshop|workshop-sessions|workshop-auth|workshop-sync|industry|industry-loop|industry-host|provision|service-containers)\s*='
-files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/ticket-text/Cargo.toml"]
+files = ["crates/decision/Cargo.toml", "crates/queue/Cargo.toml", "crates/ticket-text/Cargo.toml", "crates/sandbox/Cargo.toml"]
 comment = "#"
 max = 0
-why = "0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. I3: the login rule moved into queue::login, so queue's settings went. Left: control's factory-api, for tehas's Status, Limit and RefreshAsk; a type of control's own would copy most of Status, so I7 (which folds control) takes it. Aim 0. Since I7 (#1556) the pattern no longer names github-app, a crate that is gone (no core crate named it); the count is the same. I7 step 3 added net, a shared crate, to the pattern: 1 before and after. I7 step 5 put site, a shared crate, in the pattern in place of web-kit, which is gone (no core crate named either): 1 before and after. I7 step 7 added workshop-sessions, a shell crate, to the pattern; no core crate names it. 0 at I7 step 11, by a move, not a fix: crates/control became industry-loop, a shell crate, and its code is now industry-loop's `control` module, so control/Cargo.toml leaves the files and its factory-api edge is no longer a core crate's. The edge is still there, in industry-loop/Cargo.toml, and the module still reads tehas's Status, Limit, LimitSet and RefreshAsk: docs/architecture.md writes it as an R8 departure. The globs of core-effects, core-untyped and core-supplier-words follow the module to crates/industry-loop/src/control/**, and loop-control-inward (0) holds that it uses no settings, adapter, wire or helper and no sibling module. industry-loop joins the pattern as a shell crate (plan, I7, \"Patterns move with names\"); no core crate names it. I7 step 8 adds workshop-auth, a shell crate; no core crate names it, so 0 before and after. I7 step 12 (#1572) adds provision, a shell crate, to the pattern; no core crate names it, so 0 before and after. Since I7 step 9 the pattern names workshop-sync, a shell crate (plan, I7, \"Patterns move with names\"); the count is the same. I7 step 13 (#1583) adds service-containers, a shell crate, to the pattern (plan, I7, \"Patterns move with names\"); no core crate names it, so 0 before and after. I7 step 15 (#1595) added industry-host, a shell crate, to the pattern: 0 before and after. Slice 3D of I4 (the file lock and the atomic write, one owner) added files, a shared crate, to the pattern: no core crate names it, so 0 before and after."
+why = "0 at #1845: the sandbox crate joins the core (who may enter a factory's sandbox, a pure decision, and the one question it puts to the identity port it is handed), so its files join these; 0 before and after. Before: 0 at the industrial engineer's removal (2.0 beta, owner 2026-11-25): the rubrics glob goes from the files, since the engineer is gone (#1778) and the rubrics crate with it; it matched nothing: 0 before and after. Before: At e0c2fdae: control/Cargo.toml 1, queue/Cargo.toml 1. I3: the login rule moved into queue::login, so queue's settings went. Left: control's factory-api, for tehas's Status, Limit and RefreshAsk; a type of control's own would copy most of Status, so I7 (which folds control) takes it. Aim 0. Since I7 (#1556) the pattern no longer names github-app, a crate that is gone (no core crate named it); the count is the same. I7 step 3 added net, a shared crate, to the pattern: 1 before and after. I7 step 5 put site, a shared crate, in the pattern in place of web-kit, which is gone (no core crate named either): 1 before and after. I7 step 7 added workshop-sessions, a shell crate, to the pattern; no core crate names it. 0 at I7 step 11, by a move, not a fix: crates/control became industry-loop, a shell crate, and its code is now industry-loop's `control` module, so control/Cargo.toml leaves the files and its factory-api edge is no longer a core crate's. The edge is still there, in industry-loop/Cargo.toml, and the module still reads tehas's Status, Limit, LimitSet and RefreshAsk: docs/architecture.md writes it as an R8 departure. The globs of core-effects, core-untyped and core-supplier-words follow the module to crates/industry-loop/src/control/**, and loop-control-inward (0) holds that it uses no settings, adapter, wire or helper and no sibling module. industry-loop joins the pattern as a shell crate (plan, I7, \"Patterns move with names\"); no core crate names it. I7 step 8 adds workshop-auth, a shell crate; no core crate names it, so 0 before and after. I7 step 12 (#1572) adds provision, a shell crate, to the pattern; no core crate names it, so 0 before and after. Since I7 step 9 the pattern names workshop-sync, a shell crate (plan, I7, \"Patterns move with names\"); the count is the same. I7 step 13 (#1583) adds service-containers, a shell crate, to the pattern (plan, I7, \"Patterns move with names\"); no core crate names it, so 0 before and after. I7 step 15 (#1595) added industry-host, a shell crate, to the pattern: 0 before and after. Slice 3D of I4 (the file lock and the atomic write, one owner) added files, a shared crate, to the pattern: no core crate names it, so 0 before and after."
 
 [[check]]
 id = "untyped-defaults"
@@ -891,3 +891,119 @@ files = ["crates/wire/src/**/*.rs"]
 comment = "//"
 max = 0
 why = "0 at the raise_envelope pull request (#1648): tehas-ports' Dispatcher::raise_envelope (tehas#2945, vendored at 6483baf8a) raises an envelope with its source, so wire's own Builder and Dispatcher went and industry raises through the ports' own, with its rules: LOG is the log's priority, Builder::log takes a listener id, and a raise inside a raise is no longer refused by industry's guard. Before: Added by #1646 at 2 (its Builder and its Dispatcher): tehas-ports' Dispatcher raises a payload with no source, and industry raises an envelope with its factory as source, so wire keeps a small dispatcher over tehas's Envelope until tehas-ports' Dispatcher::raise_envelope lands (tehas#2945); the pull request that takes it removes wire's and sets this to 0. The two have drifted: wire's LOG is the listener id \"log\" where the ports' is an i16 priority, wire's reserved() lowers i16::MAX to MAX-1 where the ports panic (not_log), and Builder::log's arguments differ; the swap takes the ports' rules. Aim 0."
+
+# The checks tehas-standard v3 requires where their language is present
+# (coding R11 to R13). Added at the move to v3, each max at today's
+# measured count; the front-end clean-up (tehas-industry#2374) lowers them.
+
+[[check]]
+id = "kit-solid-import"
+rule = "R11"
+what = "no import of the kit's Solid outside a render file"
+pattern = "[\"'](?:solid-js|@solidjs/[A-Za-z0-9./_-]+|[A-Za-z0-9./_-]*solid[A-Za-z0-9._-]*\\.js)[\"']"
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
+allowed = ["crates/workshop/assets/*.render.js", "crates/wizard/assets/*.render.js"]
+comment = "//"
+max = 0
+why = "Added at the move to v3 at 0: the pages' own drawing happens in the render files, the only files allowed to import the kit's Solid (the kit of tehas, vendored under vendor/tehas and named by its manifest). No other web file imports it. The aim: it stays so."
+
+[[check]]
+id = "kit-copy"
+rule = "R11"
+what = "no kit file copied outside the kit's home"
+pattern = "(?<=[\"' /])(?<!/tehas/host/fun/kit/)(?<!/tehas/host/fun/kit/vendor/)(?:solid[A-Za-z0-9._-]*\\.js|kit\\.css|island\\.js|feed\\.js|stream\\.js|press\\.js|state\\.js|parts\\.js|request\\.js|events\\.js)\\b"
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
+comment = "//"
+max = 2
+why = "2 at the fix round of this pull request, measured, a floor: the count is a kit name loaded from outside the kit's home, which is what v3 coding.md R11 keeps: a file named solid*.js or a kit file outside the kit's own home. The name is anchored to a slash, a quote or a space, and two lookbehinds skip /tehas/host/fun/kit/ and /tehas/host/fun/kit/vendor/, the kit's home. The two measured are prose: the JSDoc of crates/wizard/assets/industry-wizard.wire.js names kit/feed.js (line 48) and kit/stream.js (line 52). Nothing else counts: loads from the home are skipped by the lookbehinds, mentions inside a // line are skipped by the comment rule, and the repository's own island state files (industry-chat.state.js and its friends) fail the anchor, their state.js beginning after a dot, not at a slash, a quote or a space. The names now hold every file of the kit's home (events.js, feed.js, island.js, kit.css, parts.js, press.js, request.js, state.js, stream.js and the kit's own solid.js); the list of the last round left out parts.js and request.js, whose loads its why claimed to count. No kit file is copied out of the home; a copy would name one outside it and join the count. The pattern of the move stood on the bare names and measured 42, the repository's own state files and prose among them; the pattern of the last round began at vendor/tehas/ and measured 28, only the loads from the home, where a real copy joined no count. Both counts are retired with their patterns. The front-end clean-up (tehas-industry#2374) rewords the two comments to name the loads they describe or takes them; the aim: 0, no kit file outside the kit's own home."
+
+[[check]]
+id = "kit-own-fetch"
+rule = "R11"
+what = "no own fetch: data goes through the kit"
+pattern = '\bfetch\s*\('
+files = ["crates/workshop/assets/industry-ask.render.js", "crates/workshop/assets/industry-chat-bar.render.js", "crates/workshop/assets/industry-chat-queue.render.js", "crates/workshop/assets/industry-chat-talk.render.js", "crates/workshop/assets/industry-ticket.render.js", "crates/wizard/assets/industry-wizard.render.js", "crates/workshop/assets/industry-chat-bar.js", "crates/workshop/assets/industry-chat-queue.js", "crates/workshop/assets/industry-chat-talk.js", "crates/workshop/assets/industry-chat.wire.js", "crates/workshop/assets/industry-ticket.wire.js", "crates/workshop/assets/industry-chat.state.js", "crates/workshop/assets/industry-ticket.state.js", "crates/wizard/assets/industry-wizard.wire.js", "crates/wizard/assets/industry-wizard.state.js", "crates/workshop/assets/chat.test.html"]
+comment = "//"
+max = 3
+why = "3 at the move to v3, measured, a floor: industry-chat.wire.js fetches twice for the chat's data instead of going through the kit's feed.js or stream.js, and chat.test.html, the kit's test page, fetches once to load what it checks. The island and render files hold none. The front-end clean-up (tehas-industry#2374) takes the two wire fetches through the kit; the test page's own load can stay with a written reason or go. The aim: 0 outside a written reason."
+
+[[check]]
+id = "kit-raw-html"
+rule = "R11"
+what = "no raw HTML writing outside the kit"
+pattern = '\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b|\bdocument\.write\b'
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
+allowed = ["crates/workshop/assets/kit.js"]
+comment = "//"
+max = 19
+why = "19 at the move to v3, measured, a floor: the two test pages name raw HTML 14 times. Eleven of those are reads of innerHTML or outerHTML in the failure messages of chat.test.html's checks, two wrap the innerHTML and outerHTML setters of Element.prototype so the test can log what the page writes, and one is ticket.test.html writing its skeleton fixture. landing.js and swap.js draw with innerHTML instead of the kit's Solid (5). Drawing on the kit is R11; the workshop's own kit.js is allowed: it holds the page helpers the workshop's pages and the wizard share, and it writes no raw HTML today, so it holds none of the count. The kit itself lives under vendor/tehas, and kit-copy counts the lines that load it. The front-end clean-up (tehas-industry#2374) takes the five draws to the kit or leaves a written reason. The aim: 0 outside the kit with a written reason."
+
+[[check]]
+id = "vendor-unlisted"
+rule = "R11"
+what = "no path into a vendor folder the vendor list does not name"
+pattern = '(?:vendor|node_modules)/[A-Za-z0-9.@_/-]+'
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
+comment = "//"
+max = 38
+why = "38 at the move to v3, measured, a floor: every match is a path into vendor/tehas, the kit and the tehas files vendored by cargo xtask tehas pull and named file by file with a hash by vendor/tehas/manifest.toml (the gate fails when a vendored file differs from its manifest, so the list is kept true by that, not by this count). No web file names a path into a vendor or node_modules folder the manifest does not name. The aim: it stays so; a new third party comes only as a verified vendor library, listed with its hash."
+
+[[check]]
+id = "ts-strict"
+rule = "R12"
+what = "no opting out of TypeScript's strict mode"
+pattern = "--(?:strictNullChecks|noImplicitAny|strict)[\"']?\\s*[,=]\\s*[\"']?\\s*$|\\b(?:strictNullChecks|noImplicitAny|strict)[\"']?\\s*:\\s*[\"']?\\s*$|@ts-nocheck\\s*$"
+start = "--(?:strictNullChecks|noImplicitAny|strict)\\b|\\b(?:strictNullChecks|noImplicitAny|strict)[\"']?\\s*:\\s*|@ts-nocheck"
+end = "[\"']?false[\"']?\\s*[,;\\]\\s]*$|(?<=@ts-nocheck)"
+mode = "spans"
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs", "crates/xtask/src/types.rs"]
+max = 1
+why = "1 at the fix round of this pull request, measured, a floor: the opt-out itself, not the flag's name. The check spans from a strict flag item to a false value item and counts the pair, so the floor holds what turns strict off. The check holds no comment key on purpose: with one set to // the script drops every line that begins with // before matching, so a // @ts-nocheck on its own line, the shape an opt-out in a web file takes, would count 0; sh-escape leaves its key out for the same reason. The one measured is the checker itself: crates/xtask/src/types.rs runs tsc with strict off, the way AGENTS.md says (the scripts predate the check; tsc 7 checks them with JSDoc, not strict yet): its options array holds the item \"--strict\", and, on the next line, the item \"false\". A @ts-nocheck anywhere, comment lines among them, opens its span on that line and closes on it, so an opt-out in that shape counts where it sits. The single-line strict: false pattern of the move could not see that pair, and the pattern of the last round matched the flag item alone, so turning strict on with \"true\" would have left the count at 1 and the why naming an opt-out that is gone. The spans check counts the value in its other shapes too: --strict=false as one item, and strict, strictNullChecks or noImplicitAny turned off by : false or by the flag and value items on two lines; a second opt-out, in that file or in a web file, takes the count above the floor and stops the gate. The rise from 0 to the measured count is the ruling of the move's counted read, this pull request. The front-end clean-up (tehas-industry#2374) types the scripts and turns strict on in that one place; the check then bites in earnest. The aim: 0, with no opt-out."
+
+[[check]]
+id = "ts-escape"
+rule = "R12"
+what = "no TypeScript escape: @ts-ignore, @ts-nocheck, @ts-expect-error, any or {*}"
+pattern = '@ts-(?:ignore|nocheck|expect-error)|\A(?!\s*//).*(?:\bany\b|\{\*\})'
+files = ["crates/workshop/assets/*.js", "crates/workshop/assets/*.html", "crates/wizard/assets/*.js", "crates/wizard/assets/*.html", "crates/workshop/tests/*.js", "crates/workshop/tests/*.mjs", "crates/wizard/tests/*.mjs"]
+max = 83
+why = "83 at the fifth fix round of this pull request, measured, a floor: the count the fixed pattern measures, set with no headroom above it. All 83 are the word any in plain language and JSDoc of the pages' own scripts: ticket.parts.test.js holds 78 (its sample HTML says 'any phone' and its mocks carry {any} in JSDoc), industry-wizard.model.js 2, kit.js 1, ticket.test.html 1 and milestones.js 1; none is an @ts directive and none is {*}. The check holds no comment key on purpose, the reason sh-escape names: with comment set to // the script drops every line that begins with // before matching, so a // @ts-ignore or // @ts-nocheck on its own line counted 0 and @ts-expect-error was not in the pattern at all: the check could not see the escape it exists to catch (the counted read of round 3). Without the key the pattern itself keeps both sides of the seam: @ts-ignore, @ts-nocheck and @ts-expect-error count on every line, comment lines among them, and the word any or {*} counts only on a line that does not begin with //, so the eight prose any that sit in // comment lines (chat.test.html 2, industry-ticket.render.js, landing.js, milestones.js 2, ticket.test.html, landing_models.test.mjs) stay out of the count, as they did under the key. No file holds an @ts directive today (grep finds none). The front-end clean-up (tehas-industry#2374) types the scripts, gives the samples their own data file and lowers this. The aim: 0 in new code, and the old ratchets down."
+
+[[check]]
+id = "rs-escape"
+rule = "R12"
+what = "no lint is switched off in Rust: clippy runs with -D warnings and nothing escapes it"
+pattern = '#!?\[allow\('
+files = ["crates/**/*.rs"]
+comment = "//"
+max = 45
+why = "45 at this pull request at the merged tip, measured, a floor: 23 allow(clippy::too_many_arguments) plus the one the settings-edit fix of v2.1 brings into crates/settings/src/edit.rs, 24 together; 17 allow(dead_code) kept for items a later step of the v2 line takes or removes, and 4 more each with its own reason (type_complexity, async_fn_in_trait, ptr_arg, and one written over its own lines with its reason sentence in the Send-not-Sync test of crates/github-client/src/ports/tests/bridge.rs). clippy runs with -D warnings everywhere else; AGENTS.md's gate makes every warning an error. Each allow sits where the code explains it. The aim: none left, one at a time, each pull request that removes one lowering this."
+
+[[check]]
+id = "py-escape"
+rule = "R12"
+what = "no type check is switched off in Python"
+pattern = '#\s*type:\s*ignore|\bAny\b'
+files = ["scripts/*.py", "docs/gateway-check/*.py"]
+comment = "#"
+max = 1
+why = "1, a floor: the single match is scripts/architecture.py:83, a docstring line that begins 'Any other value', prose rather than an escape. That script is tehas-standard's, the same file in every tehas repository and vendored byte for byte, so it is never edited here. scripts/architecture_test.py and docs/gateway-check/upstream.py hold none, and no file switches a type check off. The aim: it stays so."
+
+[[check]]
+id = "sh-escape"
+rule = "R12"
+what = "no shellcheck warning is switched off in shell"
+pattern = '#\s*shellcheck\s+disable'
+files = ["scripts/*.sh", ".pi/*.sh", "skills/millwright/scripts/*.sh", "skills/millwright/adapters/**/*.sh"]
+max = 3
+why = "3 at the move to v3, measured, a floor: skills/millwright/scripts/mw-env.sh disables SC1090 and SC1091 twice for files it sources by a computed path, which shellcheck cannot follow. No other script switches a warning off. (The check holds no comment key on purpose: a # comment would drop exactly the disable lines it counts.) The aim: 0 where shellcheck can be satisfied, and a written reason where it cannot."
+
+[[check]]
+id = "model-pure"
+rule = "R13"
+what = "the model code does no IO and reaches no UI state"
+pattern = '\b(?:document|window|localStorage)\b|Date\.now|new Date\(|\bfetch\s*\(|\btehas\.'
+files = ["crates/workshop/assets/*.model.js", "crates/wizard/assets/*.model.js"]
+comment = "//"
+max = 5
+why = "5 at the move to v3, measured, a floor: industry-ticket.model.js has two new Date() and industry-chat-talk.model.js has two, each to format the time from the nowMs the model is given, which R13 answers by taking the clock from outside (a pure formatter over a broken-out date, or the parts page passes). The fifth is HIDE_KEY in industry-ticket.model.js: its name holds tehas. as text, a key named for the tehas ticket page, not a call. The models read no document, window, storage or fetch. The front-end clean-up (tehas-industry#2374) takes these to 0. The aim: 0."

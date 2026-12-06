@@ -27,7 +27,7 @@
 //! - **end**: the closed word a cycle ended with.
 //!
 //! Each event's name is written as a string in tehas-ports and nowhere in
-//! industry (`event-names` in architecture.toml). Code names
+//! industry (`event-names` in .tehas/architecture.toml). Code names
 //! [`Name::CycleEnded`].
 
 mod envelope;

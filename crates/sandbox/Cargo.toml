@@ -1,0 +1,15 @@
+[package]
+name = "sandbox"
+version = "0.1.0"
+description = "The sandbox's rules: who may enter a factory's sandbox"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+queue = { path = "../queue" }
+tehas-ports.workspace = true
+
+[lints]
+workspace = true

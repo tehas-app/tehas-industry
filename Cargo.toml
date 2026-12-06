@@ -23,6 +23,7 @@ members = [
     "crates/queue",
     "crates/redact",
     "crates/remanufacture",
+    "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
     "crates/site",
@@ -87,6 +88,9 @@ toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
+# Wipes a buffer that held a secret before its memory is freed: the
+# person's tokens' requests, answers and sealed files (#1846).
+zeroize = "1"
 
 [workspace.package]
 edition = "2024"
