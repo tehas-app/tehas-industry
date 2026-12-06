@@ -2,9 +2,11 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
-## Unreleased
+## v2.1.0-rc.1 (2026-12-06)
 
-Changes since v2.1.0-beta.2.
+The first release candidate of 2.1: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-rc.1`), since `latest` never points at a pre-release; it carries everything on the v2.1 line since v2.1.0-beta.2.
+
+Adopter actions, in short: nothing to do for the sandbox work, since nothing calls it yet and no host changes, and keep any `[sandbox]` settings you hold, they are checked and let no one in yet, exactly as in beta.2; and upgrade a test host by name (`sudo industry upgrade --version v2.1.0-rc.1`). Each entry below says its own.
 
 - `industry factory add`, `industry factory set`, `industry pool set` and `industry factory upgrade --tag` follow no link into the settings checkout. A person runs these four as root on a host, and the checkout is the `industry` user's to change, so a link in it could lead a root read, or a root write, out of the settings and into any file on the host. Each command now reads and writes only the settings' own: the way to the checkout is walked as the settings' copy walks it, every folder and file below it is seen without following a link and opened as it was seen, and each write is staged beside the file and renamed over it, so a link is never followed and a name put in the file's place after the look is refused rather than written. What is not the settings' own stops the command with its path and exit 78, before a byte is read or a file is changed: a link, a folder or file another user owns, one anyone outside it can write, or a file with a second name (a hard link). The command's own read of the settings, before the change and after it, reads a copy of the reader's own, as root's loads read the checkout only from a copy, so a link anywhere in the tree stops the edit with its path. A written file keeps its owner, its group and its mode. A file copied from a tehas instance directory is taken only as a plain file, so a link among them is left out, not copied. Adopter action: the settings repository may hold no link and no file with a second name, as the settings' copy already asked; put the file or the folder itself in place of any of them. No command, flag, setting, route or other public name changes. The other parts of the issue, the workshop's git run as root, the tag bump's `git status`, the reads given the copy's folder by argument, and copies left under `/var/lib/industry-upgrade` by a killed command, are open (#2357).
 
