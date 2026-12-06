@@ -5,9 +5,10 @@
   "commit": "0123456789abcdef0123456789abcdef01234567",
   "pin": "0123456789abcdef0123456789abcdef01234567",
   "manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "dist_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "label": "Floorplan",
-  "license": "Apache-2.0",
-  "build": "Dockerfile",
+  "license": null,
+  "build": null,
   "asks": [
     {
       "ask": "view",
@@ -20,7 +21,7 @@
       "granted": true
     },
     {
-      "ask": "model",
+      "ask": "model:2000000",
       "does": "chat completions through a socket, up to the tokens of the grant a run",
       "granted": true
     },
@@ -34,12 +35,7 @@
     "hook:after:change.offered"
   ],
   "grants_commit": "0123456789abcdef0123456789abcdef01234567",
-  "bases": [
-    {
-      "image": "node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "onbuild": []
-    }
-  ],
+  "bases": [],
   "model": {
     "provider": "local",
     "host": "127.0.0.1",
@@ -52,5 +48,11 @@
   "refusals": [],
   "settings": [
     "TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"0123456789abcdef0123456789abcdef01234567 view product model:2000000 action:refresh\""
+  ],
+  "left": [
+    "that the engine parses each JavaScript file, and the plugin's tests, which need the engine",
+    "each vendor library against its upstream, which needs a fetch",
+    "each WebAssembly module's audit of part 1.1: its imports, features and name section",
+    "each import of solid-js and @solidjs/web against the kit's exports"
   ]
 }

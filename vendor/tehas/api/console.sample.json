@@ -1,0 +1,11 @@
+{
+  "api": 1,
+  "ended": false,
+  "issue": "7",
+  "lines": [
+    "cycle for issue 7 begins",
+    "reading the issue and its linked files",
+    "build: 3 of 5 checks pass"
+  ],
+  "name": "console-7.txt"
+}

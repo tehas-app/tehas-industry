@@ -1,0 +1,138 @@
+{
+  "action-unpaired.json": [
+    "actions[refresh]: the action refresh needs the ask action:refresh"
+  ],
+  "actions-over.json": [
+    "actions: at most 2"
+  ],
+  "ask-twice.json": [
+    "asks: product is asked twice"
+  ],
+  "ask-unknown.json": [
+    "asks: weather: is not a grant 2.0 knows, of the standard's \u00a75 and the host's own list"
+  ],
+  "asks-over.json": [
+    "asks: at most 32"
+  ],
+  "clock-range.json": [
+    "asks: clock:tue-mon@06:00: clock: the range tue-mon does not run forward"
+  ],
+  "clock-time.json": [
+    "asks: clock:daily@24:00: clock: 24:00 is not a time of 00:00 to 23:59"
+  ],
+  "clock-times-over.json": [
+    "asks: clock: at most 24 times a day, and mon has 25"
+  ],
+  "clock-words-over.json": [
+    "asks: clock: at most 4 words"
+  ],
+  "driver-no-timeout.json": [
+    "timeout is missing: a driver runs, and a run has seconds"
+  ],
+  "entry-shared.json": [
+    "views[1]: the entry dist/view/map.js is the view map's too"
+  ],
+  "every-bare.json": [
+    "asks: every:6: every: 6 has no unit, and means every:6h"
+  ],
+  "every-floor.json": [
+    "asks: every:30m: under the 1h floor of a plugin that asks model"
+  ],
+  "every-over.json": [
+    "asks: every:721h: every: the period is at most 720h"
+  ],
+  "every-unit.json": [
+    "asks: every:60m: every: 60m is written every:1h"
+  ],
+  "extra-build.json": [
+    "build: no field of manifest version 2"
+  ],
+  "frame-url.json": [
+    "asks: frame:support=https://chat.example/tehas: frame: a manifest asks frame bare; the pages are the admin's grant, frame:<id>=<url>"
+  ],
+  "group-deep.json": [
+    "groups[2].group floors: a group in a group holds no group, two levels at most"
+  ],
+  "group-unknown.json": [
+    "views[0].group plans: no group of this plugin's groups"
+  ],
+  "hook-shape.json": [
+    "hooks[0].at: expected hook:<when>:<event>"
+  ],
+  "hook-unpaired.json": [
+    "hooks[0]: the hook hook:after:change.offered needs the ask hook:after:change.offered"
+  ],
+  "http-plugin.json": [
+    "asks: http: only an adapter reaches the network"
+  ],
+  "label-over.json": [
+    "label: expected 1 to 24 characters"
+  ],
+  "live-unknown.json": [
+    "asks: live:cycles: live: cycles is not one of status, running, analytics, plugins"
+  ],
+  "missing-label.json": [
+    "label: required and missing"
+  ],
+  "not-json.json": [
+    "the manifest is not JSON: EOF while parsing a value at line 1 column 21"
+  ],
+  "not-object.json": [
+    "the manifest is not a JSON object"
+  ],
+  "path-trailing.json": [
+    "wasm[m].path \"dist/wasm/m.wasm/\": expected a file under dist/wasm/, of letters, digits and ._-, with no . or .. and no trailing /"
+  ],
+  "plugin-1.json": [
+    "plugin is 1: this tehas reads manifest version 2"
+  ],
+  "realm-unknown.json": [
+    "adapter.realms: forge is no realm: expected code-host, issues or tickets",
+    "adapter is missing: kind adapter is part 10's adapter"
+  ],
+  "requires-range.json": [
+    "requires.tehas \">=2.1\": not <major>.<minor>, each a whole number of at most 9 digits and no leading zero"
+  ],
+  "requires-unknown.json": [
+    "requires.yokoten: not a part tehas knows: tehas, industry or obeya"
+  ],
+  "schedule-both.json": [
+    "asks: every: and clock: together, and a plugin holds one schedule kind"
+  ],
+  "skill-outside.json": [
+    "skills[0] \"grill.md\": expected a file under skills/, of letters, digits and ._-, with no . or .. and no trailing /"
+  ],
+  "skills-over.json": [
+    "skills: at most 8"
+  ],
+  "source-bare.json": [
+    "wasm[m].source \"src/\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
+  ],
+  "source-outside.json": [
+    "wasm[m].source \"lib/engine\": expected a file or a folder under src/, of letters, digits and ._-, with no . or .."
+  ],
+  "spec-erratum.json": [
+    "spec \"2.0.0-r8.1\": not <major>.<minor>.<patch>-r<revision>"
+  ],
+  "timeout-no-driver.json": [
+    "driver is missing: only a run has seconds to give"
+  ],
+  "timeout-over.json": [
+    "timeout 601: out of the table's bounds, 1 to 600 whole seconds"
+  ],
+  "version-tag.json": [
+    "version \"v0.3.1\": not <major>.<minor>.<patch>, each a whole number of at most 9 digits and no leading zero"
+  ],
+  "view-twice.json": [
+    "views[1]: the view map is there twice"
+  ],
+  "view-unpaired.json": [
+    "views[0]: the view map needs the ask view:map"
+  ],
+  "views-empty.json": [
+    "views: expected 1 to 4 views"
+  ],
+  "views-over.json": [
+    "views: expected 1 to 4 views"
+  ]
+}

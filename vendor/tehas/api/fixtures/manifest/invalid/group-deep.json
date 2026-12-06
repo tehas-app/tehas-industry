@@ -1,0 +1,39 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r13",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "asks": [
+    "view:map"
+  ],
+  "groups": [
+    {
+      "id": "plans",
+      "title": "Plans",
+      "area": "top",
+      "order": 350
+    },
+    {
+      "id": "floors",
+      "title": "Floors",
+      "area": "top",
+      "order": 10,
+      "group": "plans"
+    },
+    {
+      "id": "rooms",
+      "title": "Rooms",
+      "area": "top",
+      "order": 10,
+      "group": "floors"
+    }
+  ],
+  "views": [
+    {
+      "id": "map",
+      "entry": "dist/view/map.js",
+      "open": "page",
+      "group": "rooms"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 //! The adapter's front: `Site`, which makes one realm's handles, its
-//! meter's line, `MeterRow`, and `Setup` and `Split`, one site or two sites
-//! as one setup.
+//! meter's line, `MeterRow`, and `Setup` and `Split`, one site or a site
+//! for each role as one setup.
 
 use std::sync::Arc;
 
@@ -17,8 +17,8 @@ use crate::{
 /// longer has, or a given token past its time, is `SignedOut`, and a write
 /// handle asked as `Anonymous` is `Forbidden`.
 pub trait Site: Send + Sync {
-    /// The realms this site serves: a code host serves both where tickets
-    /// come from its own tracker.
+    /// The realms this site serves: a code host serves all three where
+    /// issues and tickets come from its own tracker.
     fn realms(&self) -> &[Realm];
     /// A tickets read handle.
     fn tickets(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Tickets + Send>>;
@@ -138,19 +138,22 @@ new!(
     points
 );
 
-/// A setup: one site, or a code host's site and a tickets site. The one
-/// thing a program's wiring hands its callers.
+/// A setup: one site, or a site for each role. The one thing a program's
+/// wiring hands its callers.
 pub enum Setup {
     /// One site serves every port.
     One(Arc<dyn Site>),
-    /// A code host's site and a tickets site.
+    /// A site for each role.
     Split(Split),
 }
 
-/// Two sites as one setup, and the links between their items.
+/// A site for each role as one setup, and the links between their items.
+/// A site that serves several roles is named for each.
 pub struct Split {
-    /// The site of the code host realm: blueprints and the code host.
+    /// The site of the code host realm.
     pub code_host: Arc<dyn Site>,
+    /// The site of the issues realm: blueprints.
+    pub issues: Arc<dyn Site>,
     /// The site of the ticket realm.
     pub tickets: Arc<dyn Site>,
     /// Which blueprints each ticket has.
@@ -161,8 +164,9 @@ impl Setup {
     fn site_of(&self, realm: Realm) -> &dyn Site {
         match (self, realm) {
             (Setup::One(site), _) => site.as_ref(),
-            (Setup::Split(split), Realm::Tickets) => split.tickets.as_ref(),
             (Setup::Split(split), Realm::CodeHost) => split.code_host.as_ref(),
+            (Setup::Split(split), Realm::Issues) => split.issues.as_ref(),
+            (Setup::Split(split), Realm::Tickets) => split.tickets.as_ref(),
         }
     }
 
@@ -176,18 +180,18 @@ impl Setup {
         self.site_of(Realm::Tickets).ticket_writes(by, caller)
     }
 
-    /// A blueprints read handle, from the code host's site.
+    /// A blueprints read handle, from the site of the issues realm.
     pub fn blueprints(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Blueprints + Send>> {
-        self.site_of(Realm::CodeHost).blueprints(by, caller)
+        self.site_of(Realm::Issues).blueprints(by, caller)
     }
 
-    /// A blueprints write handle, from the code host's site.
+    /// A blueprints write handle, from the site of the issues realm.
     pub fn blueprint_writes(
         &self,
         by: &Actor,
         caller: Caller,
     ) -> Got<Box<dyn BlueprintWrites + Send>> {
-        self.site_of(Realm::CodeHost).blueprint_writes(by, caller)
+        self.site_of(Realm::Issues).blueprint_writes(by, caller)
     }
 
     /// A code host read handle, from the code host's site.
@@ -238,19 +242,21 @@ impl Setup {
             Setup::One(site) => Setup::One(site.until(until)),
             Setup::Split(split) => Setup::Split(Split {
                 code_host: split.code_host.until(until),
+                issues: split.issues.until(until),
                 tickets: split.tickets.until(until),
                 links: Arc::clone(&split.links),
             }),
         }
     }
 
-    /// `One`: the site's own board. `Split`: a `Join` over handles of both.
+    /// `One`: the site's own board. `Split`: a `Join` over the handles of
+    /// each role's site.
     pub fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>> {
         match self {
             Setup::One(site) => site.board(by, caller),
             Setup::Split(split) => Ok(Box::new(Join {
                 tickets: split.tickets.tickets(by, caller)?,
-                blueprints: split.code_host.blueprints(by, caller)?,
+                blueprints: split.issues.blueprints(by, caller)?,
                 code_host: split.code_host.code_host(by, caller)?,
                 links: Arc::clone(&split.links),
             })),

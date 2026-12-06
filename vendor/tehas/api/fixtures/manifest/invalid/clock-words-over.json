@@ -1,0 +1,13 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r8",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "asks": [
+    "clock:mon@06:00",
+    "clock:tue@06:00",
+    "clock:wed@06:00",
+    "clock:thu@06:00",
+    "clock:fri@06:00"
+  ]
+}

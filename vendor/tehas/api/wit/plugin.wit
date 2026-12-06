@@ -1,0 +1,197 @@
+/// The host API of tehas plugins: what a driver may call, one group of
+/// imports for each grant, and the one function it exports. Written once
+/// here; the operator's Rust side and tehas.d.ts are generated from it
+/// (docs/specs/2026-11-25-plugins-2.0.0-operator.md, part 5).
+///
+/// The manifest's "plugin": 2 names this package's major, and a minor only
+/// adds. No u64 or s64: jco maps them to bigint, so sizes, counts and times
+/// are u32 or f64. Paths are the run's absolute paths (/product, /out,
+/// /state, /feed/<name>.json, ...), with no links and no "..".
+package tehas:plugin@2.0.0;
+
+/// The one error every host function fails with. Each case carries what was
+/// asked, in tehas's words, and says when it is returned. The set is closed,
+/// so a driver can catch a case by name.
+interface types {
+  variant error {
+    /// The run's grants do not cover the call. Nothing was done.
+    not-granted(string),
+    /// The call is not allowed as asked: a path outside a granted root, a
+    /// left-out path, a link, "..", or a bad argument.
+    refused(string),
+    /// No such file, commit, module or export.
+    missing(string),
+    /// The run's read, token or time budget is spent.
+    budget(string),
+    /// An answer or a write over its cap.
+    too-large(string),
+    /// The call ran past its own deadline (operator part 1, H2). The call
+    /// is abandoned, and the run goes on or ends on its own limits.
+    timeout(string),
+    /// The host could not serve the call for a reason of its own, not the
+    /// plugin's, such as a model service that is down. The plugin may
+    /// handle it, for example by going on without that answer.
+    unavailable(string),
+  }
+}
+
+/// Files under the run's grants. Any input grant opens the reads of its
+/// root; /out is always writable; /state needs keep.
+interface fs {
+  use types.{error};
+
+  enum kind { file, dir, other }
+
+  record entry {
+    path: string,
+    kind: kind,
+  }
+
+  record file-stat {
+    kind: kind,
+    size: f64,
+    /// Milliseconds since the Unix epoch.
+    mtime-ms: f64,
+  }
+
+  read: func(path: string) -> result<list<u8>, error>;
+  /// The entries under a directory; with recursive, all of them.
+  %list: func(path: string, recursive: bool) -> result<list<entry>, error>;
+  stat: func(path: string) -> result<file-stat, error>;
+  /// Writes a whole file: under /out always, under /state with keep.
+  write: func(path: string, data: list<u8>) -> result<_, error>;
+  remove: func(path: string) -> result<_, error>;
+}
+
+/// The product's history, answered by core from the factory's clone, with
+/// the narrow view's left-out paths gone at every commit. Needs product or
+/// history.
+interface git {
+  use types.{error};
+
+  enum object-kind { blob, tree, commit }
+
+  record tree-entry {
+    path: string,
+    kind: object-kind,
+    sha: string,
+  }
+
+  record commit {
+    sha: string,
+    subject: string,
+    author: string,
+    /// Seconds since the Unix epoch.
+    time: f64,
+    /// The paths the commit changed.
+    paths: list<string>,
+  }
+
+  enum change-kind { added, modified, deleted, renamed, other }
+
+  record change {
+    path: string,
+    kind: change-kind,
+  }
+
+  /// The commit the run reads.
+  head: func() -> result<string, error>;
+  default-branch: func() -> result<string, error>;
+  /// The unified diff from base to head, two revisions.
+  diff: func(base: string, head: string) -> result<string, error>;
+  /// A file's bytes at a revision.
+  show: func(rev: string, path: string) -> result<list<u8>, error>;
+  /// The entries of a directory at a revision; "" is the root.
+  tree: func(rev: string, path: string) -> result<list<tree-entry>, error>;
+  /// A blob's bytes by its hash.
+  blob: func(sha: string) -> result<list<u8>, error>;
+  is-ancestor: func(ancestor: string, rev: string) -> result<bool, error>;
+  /// The clone's changes against its head.
+  status: func() -> result<list<change>, error>;
+  /// At most max commits from rev back, those touching path when given.
+  log: func(rev: string, path: option<string>, max: u32) -> result<list<commit>, error>;
+  /// The tracked files at a revision.
+  files: func(rev: string) -> result<list<string>, error>;
+}
+
+/// The factory's model. Needs model:<tokens>; each answer counts against it.
+interface model {
+  use types.{error};
+
+  enum role { system, user, assistant }
+
+  record message {
+    role: role,
+    content: string,
+  }
+
+  record chat-request {
+    messages: list<message>,
+    max-tokens: u32,
+  }
+
+  record chat-answer {
+    text: string,
+    /// The tokens the call used.
+    tokens: u32,
+  }
+
+  chat: func(req: chat-request) -> result<chat-answer, error>;
+}
+
+/// Another entry of the plugin's own dist/, in a fresh instance under the
+/// same grants and limits.
+interface run {
+  use types.{error};
+
+  record exit {
+    stdout: string,
+    code: s32,
+  }
+
+  module: func(path: string, argv: list<string>, env: list<tuple<string, string>>) -> result<exit, error>;
+}
+
+/// The WebAssembly modules the manifest lists. A module's memory is its
+/// own: bytes go in and out by copy.
+interface wasm {
+  use types.{error};
+
+  resource module {
+    /// Calls an export with numbers in and numbers out.
+    call: func(name: string, args: list<f64>) -> result<list<f64>, error>;
+    /// Copies bytes into the module's memory at offset.
+    copy-in: func(offset: u32, data: list<u8>) -> result<_, error>;
+    /// Copies len bytes out of the module's memory at offset.
+    copy-out: func(offset: u32, len: u32) -> result<list<u8>, error>;
+  }
+
+  /// A new instance of a module the manifest names.
+  load: func(name: string) -> result<module, error>;
+}
+
+/// The run's log. Always granted.
+interface log {
+  log: func(line: string);
+}
+
+/// What a driver exports.
+interface driver {
+  use types.{error};
+
+  /// ctx is the run's context as JSON, with its trigger. The answer is
+  /// JSON too: a gate listener's is a gate answer.
+  run: func(ctx: string) -> result<string, error>;
+}
+
+/// The whole world a plugin is built against. Every import is linked; the
+/// operator refuses a call its grants do not cover.
+world plugin {
+  import fs;
+  import git;
+  import model;
+  import run;
+  import wasm;
+  import log;
+  export driver;
+}

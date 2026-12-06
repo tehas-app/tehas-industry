@@ -1,0 +1,11 @@
+{
+  "api": 1,
+  "ended": true,
+  "issue": "9",
+  "lines": [
+    "cycle for issue 9 begins",
+    "review: the driver asks for one change",
+    "cycle ended: pull request open"
+  ],
+  "name": "console-9.txt"
+}
