@@ -139,6 +139,16 @@
       "reason": "expected github: others are not built in this release"
     },
     {
+      "name": "TEHAS_ISSUES",
+      "rule": "one-of",
+      "when": "always",
+      "default": "github",
+      "words": [
+        "github"
+      ],
+      "reason": "expected github: others are not built in this release"
+    },
+    {
       "name": "TEHAS_TICKETS",
       "rule": "one-of",
       "when": "always",

@@ -1,0 +1,47 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r13",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "version": "0.3.1",
+  "requires": {
+    "tehas": "2.1",
+    "industry": "2.1",
+    "obeya": "1.1"
+  },
+  "asks": [
+    "view:map",
+    "view:notes"
+  ],
+  "groups": [
+    {
+      "id": "plans",
+      "title": "Plans",
+      "area": "top",
+      "order": 350
+    },
+    {
+      "id": "floors",
+      "title": "Floors",
+      "area": "top",
+      "order": 10,
+      "group": "plans"
+    }
+  ],
+  "views": [
+    {
+      "id": "map",
+      "entry": "dist/view/map.js",
+      "open": "page",
+      "group": "floors",
+      "order": 20
+    },
+    {
+      "id": "notes",
+      "entry": "dist/view/notes.js",
+      "open": "dock",
+      "area": "bottom",
+      "order": 950
+    }
+  ]
+}

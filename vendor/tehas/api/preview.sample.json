@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "state": "ok",
+  "generatedAt": "2026-11-20T10:00:00Z",
+  "disk": {
+    "freeBytes": 12345678,
+    "low": false,
+    "minFreeBytes": 1048576
+  },
+  "lastSweep": {
+    "time": "2026-11-20T09:00:00Z",
+    "removed": 3
+  },
+  "previews": [
+    {"number": null, "name": "main", "sha": "abc123", "state": "serving", "reason": "", "time": "2026-11-20T09:55:00Z", "title": "Widget home", "url": "https://github.com/acme/widget", "address": "https://uat-main.example.org/"},
+    {"number": 12, "name": null, "sha": "def456", "state": "serving", "reason": "", "time": "2026-11-20T09:58:00Z", "title": "Add the thing", "url": "https://github.com/acme/widget/pull/12", "address": "https://uat-12.example.org/"},
+    {"number": 9, "name": null, "sha": "789abc", "state": "build-failed", "reason": "the recipe failed", "time": "2026-11-20T09:50:00Z", "title": null, "url": null, "address": null}
+  ]
+}

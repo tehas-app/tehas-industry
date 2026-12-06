@@ -510,10 +510,11 @@ async fn a_spent_budget_is_one_failed_sync() {
     assert!(github_client::limit::is_spent(&err), "{err}");
 }
 
-/// Two fakes as one site, the way a split setup is one (`Setup::Split`):
+/// Two Worlds as one site, the way a split setup is one (`Setup::Split`):
 /// the tickets from one World, the blueprints and the changes from another,
-/// joined by tehas's `Join` over the same numbers (`SameItem`). Each fake
-/// serves its realm alone, so a read of the wrong realm is refused.
+/// each realm behind a fake of its own, joined by tehas's `Join` over the
+/// same numbers (`SameItem`). Each fake serves its realm alone, so a read
+/// of the wrong realm is refused.
 struct TwoFakes(tehas_ports::Setup);
 
 impl TwoFakes {
@@ -521,6 +522,7 @@ impl TwoFakes {
         use tehas_ports::Realm;
         TwoFakes(tehas_ports::Setup::Split(tehas_ports::Split {
             code_host: Arc::new(FakeSite::realm(code_host, Realm::CodeHost)),
+            issues: Arc::new(FakeSite::realm(code_host, Realm::Issues)),
             tickets: Arc::new(FakeSite::realm(tickets, Realm::Tickets)),
             links: Arc::new(tehas_ports::SameItem),
         }))

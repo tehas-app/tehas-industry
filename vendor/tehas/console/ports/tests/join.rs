@@ -293,7 +293,7 @@ impl Tickets for StubTickets {
     fn parts(&mut self, _: &TicketKey) -> Got<Whole<Part>> {
         Err(unsupported())
     }
-    fn closed_since(&mut self, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(&mut self, _: &Filter, _: At, _: Bound) -> Got<Whole<ClosedTicket>> {
         let closed = self
             .tickets
             .iter()
@@ -1159,54 +1159,72 @@ impl Site for StubSite {
 const CALLER: Caller = Caller::new("test.join");
 
 #[test]
-fn a_split_setup_takes_each_handle_from_its_realms_site() {
+fn a_split_setup_takes_each_handle_from_its_roles_site() {
+    let invalid = Outcome::Refused(Refusal::Invalid);
     let split = Setup::Split(Split {
         code_host: Arc::new(StubSite::failing(Realm::CodeHost, Outcome::NotFound)),
+        issues: Arc::new(StubSite::failing(Realm::Issues, invalid.clone())),
         tickets: Arc::new(StubSite::failing(Realm::Tickets, Outcome::Forbidden)),
         links: Arc::new(SameItem),
     });
     let by = Actor::Ours(Scope::Read);
     let forbidden = Some(Outcome::Forbidden);
     let not_found = Some(Outcome::NotFound);
+    let invalid = Some(invalid);
     assert_eq!(split.tickets(&by, CALLER).err(), forbidden);
     assert_eq!(split.ticket_writes(&by, CALLER).err(), forbidden);
-    assert_eq!(split.blueprints(&by, CALLER).err(), not_found);
-    assert_eq!(split.blueprint_writes(&by, CALLER).err(), not_found);
+    assert_eq!(split.blueprints(&by, CALLER).err(), invalid);
+    assert_eq!(split.blueprint_writes(&by, CALLER).err(), invalid);
     assert_eq!(split.code_host(&by, CALLER).err(), not_found);
     assert_eq!(split.code_host_writes(&by, CALLER).err(), not_found);
     assert_eq!(split.identity(Realm::Tickets, &by, CALLER).err(), forbidden);
+    assert_eq!(split.identity(Realm::Issues, &by, CALLER).err(), invalid);
     assert_eq!(
         split.identity(Realm::CodeHost, &by, CALLER).err(),
         not_found
     );
     assert_eq!(split.board(&by, CALLER).err(), forbidden);
+    let late = split.until(At::new(0));
+    let timeout = Some(Outcome::Unavailable {
+        why: Passing::Timeout,
+        sent: Sent::No,
+    });
+    assert_eq!(late.blueprints(&by, CALLER).err(), timeout);
+    assert_eq!(late.code_host(&by, CALLER).err(), timeout);
+    assert_eq!(late.tickets(&by, CALLER).err(), timeout);
 
     let one = Setup::One(Arc::new(StubSite::failing(
         Realm::CodeHost,
         Outcome::NotFound,
     )));
     assert_eq!(one.board(&by, CALLER).err(), not_found, "the site's own");
-    assert_eq!(
-        one.identity(Realm::Tickets, &by, CALLER).err(),
-        Some(unsupported()),
-        "a realm the site does not serve"
-    );
+    for realm in [Realm::Issues, Realm::Tickets] {
+        assert_eq!(
+            one.identity(realm, &by, CALLER).err(),
+            Some(unsupported()),
+            "a realm the site does not serve"
+        );
+    }
 }
 
 #[test]
-fn a_split_setups_board_is_a_join_over_both_sites() {
+fn a_split_setups_board_is_a_join_over_the_three_sites() {
     let (t, b, c, l) = handles();
     let tickets_site = StubSite {
         tickets: Some(t),
         ..StubSite::failing(Realm::Tickets, Outcome::Forbidden)
     };
-    let code_host_site = StubSite {
+    let issues_site = StubSite {
         blueprints: Some(b),
+        ..StubSite::failing(Realm::Issues, Outcome::Refused(Refusal::Invalid))
+    };
+    let code_host_site = StubSite {
         code_host: Some(c),
         ..StubSite::failing(Realm::CodeHost, Outcome::NotFound)
     };
     let setup = Setup::Split(Split {
         code_host: Arc::new(code_host_site),
+        issues: Arc::new(issues_site),
         tickets: Arc::new(tickets_site),
         links: Arc::new(l),
     });

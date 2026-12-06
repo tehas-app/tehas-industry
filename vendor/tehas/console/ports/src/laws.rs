@@ -157,7 +157,12 @@ pub mod tickets {
         bound: Bound,
     ) -> Law {
         const LAW: &str = "tickets::recently_closed_is_newest_updated_first";
-        let since = got(LAW, "closed_since", h.closed_since(At::new(0), bound))?.into_items();
+        let since = got(
+            LAW,
+            "closed_since",
+            h.closed_since(&Filter::default(), At::new(0), bound),
+        )?
+        .into_items();
         let page = got(LAW, "recently_closed", h.recently_closed(first))?;
         for c in &page.items {
             hold(since.contains(c), LAW, || {
@@ -465,7 +470,11 @@ pub mod tickets {
         if let Some(t) = answered(LAW, "recently_closed", h.recently_closed(first))? {
             digests.extend(t.items.into_iter().map(|c| ("recently_closed", c.digest)));
         }
-        if let Some(w) = answered(LAW, "closed_since", h.closed_since(since, bound))? {
+        if let Some(w) = answered(
+            LAW,
+            "closed_since",
+            h.closed_since(&Filter::default(), since, bound),
+        )? {
             digests.extend(
                 w.into_items()
                     .into_iter()
@@ -614,7 +623,12 @@ pub mod tickets {
         bound: Bound,
     ) -> Law {
         const LAW: &str = "tickets::several_lists_merged_as_closed_since";
-        let since = got(LAW, "closed_since", h.closed_since(At::new(0), bound))?.into_items();
+        let since = got(
+            LAW,
+            "closed_since",
+            h.closed_since(&Filter::default(), At::new(0), bound),
+        )?
+        .into_items();
         for (k, answer) in h.several_with_closers(keys) {
             let with = got(LAW, "several_with_closers", answer)?;
             let listed = since.iter().find(|c| c.digest.key == k);

@@ -23,6 +23,32 @@
       }
     },
     "readOnly": {"const": true},
+    "starts": {
+      "description": "The starts a read-only instance left, from the queue's own file: what each start left, and under change the pull request the cycle would have opened. There when the instance is read-only, as is readOnly, and the queue's own file holds its starts. A row is left out when it cannot be shown.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issue", "how"],
+        "additionalProperties": false,
+        "properties": {
+          "issue": {"type": "integer", "minimum": 1},
+          "how": {"description": "How the start was asked for, in the words of its record.", "type": "string", "minLength": 1, "maxLength": 40},
+          "at": {"description": "When the start was made.", "type": "string", "format": "date-time"},
+          "workspace": {"description": "The workspace the cycle got, by name.", "type": "string", "minLength": 1},
+          "change": {
+            "description": "The pull request the cycle would have opened, as its cycle left the text beside the workspace. There when the workspace holds it.",
+            "type": "object",
+            "required": ["title", "branch", "body"],
+            "additionalProperties": false,
+            "properties": {
+              "title": {"type": "string"},
+              "branch": {"type": "string"},
+              "body": {"description": "The body, at most four thousand characters.", "type": "string", "maxLength": 4000}
+            }
+          }
+        }
+      }
+    },
     "testFeatures": {
       "type": "object",
       "required": ["read", "features"],
@@ -76,9 +102,14 @@
         "properties": {
           "issue": {"type": "integer", "minimum": 1},
           "cycle": {"description": "The cycle id, <issue>-<attempt>: the cycle's line in tehas history has the same. Unique within one store (store in tehas api). With the feature cycle-ids.", "type": "string", "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"},
-          "since": {"type": "string", "format": "date-time"},
+          "since": {"type": ["string", "null"], "format": "date-time"},
           "how": {"description": "How the cycle was asked for, in the words of tehas history. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
           "by": {"description": "Who asked for it; left out for a cycle run by hand. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
+          "status": {"description": "The word the cycle's view reports for it, when it reports one. The word of a cycle still at work says it is not an end.", "type": "string", "minLength": 1},
+          "statusText": {"description": "That word in a line. Left out when the view gives none.", "type": "string"},
+          "updatedAt": {"description": "When the cycle last reported.", "type": "string", "format": "date-time"},
+          "console": {"description": "The file of the cycle's console among the host's live files, by name; tehas console reads it.", "type": "string", "minLength": 1},
+          "attempt": {"description": "The start's attempt, the second number of the cycle id. Left out when the view does not give it.", "type": "integer", "minimum": 1},
           "progress": {
             "description": "Where the cycle's step is, as its driver reports it. Driver-specific and may change in a minor release: a program shows it, and does not decide on it. Left out when nothing of it is known.",
             "type": "object",
@@ -92,6 +123,38 @@
               "roundLimit": {"type": "integer", "minimum": 1},
               "stepSince": {"type": "string", "format": "date-time"}
             }
+          }
+        }
+      }
+    },
+    "last": {
+      "description": "The factory's last start, its ending once the cycle ended, in a running cycle's row shape. Left out when the health file names no last, as the files written before tehas 2.1 did, and when its number cannot be one the contract allows. The field is never null.",
+      "type": "object",
+      "required": ["issue", "since"],
+      "additionalProperties": false,
+      "properties": {
+        "issue": {"type": "integer", "minimum": 1},
+        "cycle": {"description": "The cycle id, <issue>-<attempt>: the cycle's line in tehas history has the same. Unique within one store (store in tehas api). With the feature cycle-ids.", "type": "string", "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"},
+        "since": {"type": ["string", "null"], "format": "date-time"},
+        "how": {"description": "How the cycle was asked for, in the words of tehas history. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
+        "by": {"description": "Who asked for it; left out for a cycle run by hand. With the feature cycle-ids.", "type": "string", "minLength": 1, "maxLength": 40},
+        "status": {"description": "The word the cycle's view reports for it, when it reports one.", "type": "string", "minLength": 1},
+        "statusText": {"description": "That word in a line. Left out when the view gives none.", "type": "string"},
+        "updatedAt": {"description": "When the cycle last reported.", "type": "string", "format": "date-time"},
+        "console": {"description": "The file of the cycle's console among the host's live files, by name; tehas console reads it.", "type": "string", "minLength": 1},
+        "attempt": {"description": "The start's attempt, the second number of the cycle id. Left out when the view does not give it.", "type": "integer", "minimum": 1},
+        "progress": {
+          "description": "Where the cycle's step is, as its driver reports it. Driver-specific and may change in a minor release: a program shows it, and does not decide on it. Left out when nothing of it is known.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "step": {"type": "string"},
+            "stepNumber": {"type": "integer", "minimum": 1},
+            "stepTotal": {"type": "integer", "minimum": 1},
+            "round": {"type": "integer", "minimum": 1},
+            "roundLimit": {"type": "integer", "minimum": 1},
+            "stepSince": {"type": "string", "format": "date-time"}
           }
         }
       }
@@ -157,6 +220,84 @@
         }
       }
     },
+    "queued": {
+      "description": "The issues queued for a cycle, as the queue's own file beside the health file last wrote them: the dashboard's In line. A row is left out when it cannot be shown or followed. Left out entirely when the queue's file is not there, cannot be read, or is not valid JSON, as on a host that never polled.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "awaiting": {
+      "description": "The issues waiting for their merge, as the queue's own file last wrote them: the dashboard's Waiting for your review.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "stopped": {
+      "description": "The open issues waiting for a person, as the queue's own file last wrote them: the dashboard's Stopped.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "completed": {
+      "description": "The issues this factory closed, as the queue's own file last wrote them: the dashboard's Completed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "updatedAt", "closedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "minLength": 1},
+          "url": {"type": "string", "pattern": "^https://"},
+          "updatedAt": {"type": "string", "format": "date-time"},
+          "closedAt": {"type": "string", "format": "date-time"}
+        }
+      }
+    },
+    "links": {
+      "description": "Where the queries behind the four lists and all issues of the repository live on GitHub, beside the lists. Left out when the queue's file gives one of them incompletely.",
+      "type": "object",
+      "required": ["queued", "awaiting", "stopped", "completed", "all"],
+      "additionalProperties": false,
+      "properties": {
+        "queued": {"type": "string", "pattern": "^https://"},
+        "awaiting": {"type": "string", "pattern": "^https://"},
+        "stopped": {"type": "string", "pattern": "^https://"},
+        "completed": {"type": "string", "pattern": "^https://"},
+        "all": {"type": "string", "pattern": "^https://"}
+      }
+    },
+    "noResources": {
+      "description": "True when the last round of the queue found no resources for a cycle. Left out when the queue's file is not there, cannot be read, or is not valid JSON.",
+      "type": "boolean"
+    },
     "room": {
       "description": "Free places as the last poll counted them.",
       "type": ["object", "null"],
@@ -183,7 +324,7 @@
     },
     "versions": {
       "type": "object",
-      "required": ["platform", "rukas"],
+      "required": ["platform", "rukas", "manager"],
       "additionalProperties": false,
       "properties": {
         "platform": {
@@ -199,12 +340,23 @@
         },
         "rukas": {
           "type": "object",
-          "required": ["version", "latest", "behind"],
+          "required": ["image", "version", "latest", "behind"],
           "additionalProperties": false,
           "properties": {
+            "image": {"description": "The name of the image the sandbox runs, as health read it.", "type": ["string", "null"]},
             "version": {"type": ["string", "null"]},
             "latest": {"type": ["string", "null"]},
             "behind": {"type": ["boolean", "null"]}
+          }
+        },
+        "manager": {
+          "description": "The program that manages this factory, as health read it. Each value null when it cannot be read and never left out.",
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": ["string", "null"]},
+            "version": {"type": ["string", "null"]}
           }
         }
       }

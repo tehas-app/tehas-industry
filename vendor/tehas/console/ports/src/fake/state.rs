@@ -188,6 +188,10 @@ pub(crate) struct State {
     /// Issues whose comments the site refuses to give: the read of
     /// them fails, as a refused read of one issue fails.
     pub broken_comments: Vec<u64>,
+    /// Whether a same-item ticket answers its notes as the item's
+    /// comments, as the site that wires both faces of one issue does.
+    /// Off by default: a same-item ticket answers none.
+    pub same_item_notes: bool,
     pub changes: Vec<ChangeRec>,
     pub accounts: Vec<AccountRec>,
     pub targets: Vec<Target>,
@@ -199,6 +203,18 @@ pub(crate) struct State {
     /// Each mark's id by the name the site gives it now. An id is made at
     /// first sight and a rename keeps it, as a site's label ids do.
     pub mark_ids: Vec<(String, MarkId)>,
+    /// The ids the board's answer carries, by name: what [`World::board_id`]
+    /// seeded. A name it does not carry here takes the default id named
+    /// from the label, as every label on a site has one; a name in
+    /// [`State::board_cleared`] is the board answering the label with no
+    /// id at all (#4020, #4050).
+    pub board_ids: Vec<(String, MarkId)>,
+    /// The names the board's answer carries with no id: what
+    /// [`World::unseed_board_id`] cleared. The board's own read refuses
+    /// an item carrying such a mark, as the site's board read refuses an
+    /// answer whose label node has no id; the digest reads take the
+    /// label and hold no id for it (#4050).
+    pub board_cleared: Vec<String>,
     pub commits: Vec<CommitRec>,
     pub branches: Vec<(Branch, CommitId)>,
     pub tags: Vec<Tag>,
@@ -257,18 +273,96 @@ fn link(path: String) -> WebLink {
 
 impl State {
     /// The id of a mark, made at first sight; None for a mark that names
-    /// no word. Not made from the name, so a rename keeps it.
+    /// no word. Made once and kept in the table, so a rename keeps it, and
+    /// the board's answer gives the same id by default (#4050).
     pub(crate) fn mark_id(&mut self, mark: &Mark) -> Option<MarkId> {
         let name = super::site::mark_name(mark);
         if name.is_empty() {
             return None;
         }
-        if let Some((_, id)) = self.mark_ids.iter().find(|(n, _)| *n == name) {
+        if let Some((_, id)) = self
+            .mark_ids
+            .iter()
+            .find(|(n, _)| super::same_label(n, &name))
+        {
             return Some(id.clone());
         }
-        let id = MarkId::new(format!("mark-{}", self.mark_ids.len() + 1));
+        let id = self.default_id(&name);
         self.mark_ids.push((name, id.clone()));
         Some(id)
+    }
+
+    /// The default id of a label, the shape a site's label ids have. A
+    /// tail names it when a renamed label still holds the plain one, so
+    /// a recreated label is a new one, with an id of its own (#4050).
+    fn default_id(&self, name: &str) -> MarkId {
+        let mut id = MarkId::new(format!("LA_{name}"));
+        let mut n = 1;
+        while self.mark_ids.iter().any(|(_, taken)| taken == &id) {
+            n += 1;
+            id = MarkId::new(format!("LA_{name}-{n}"));
+        }
+        id
+    }
+
+    /// Seed the id the board's read gives for a mark, as a test that
+    /// stands it beside the marks read. An empty name seeds nothing; a
+    /// second seeding of the same name replaces the id.
+    pub(crate) fn seed_board_id(&mut self, mark: &Mark, id: MarkId) {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return;
+        }
+        self.board_ids.retain(|(n, _)| !super::same_label(n, &name));
+        self.board_cleared.retain(|n| !super::same_label(n, &name));
+        self.board_ids.push((name, id));
+    }
+
+    /// Clear the id the board's answer carries for a mark: the board
+    /// answers the label with no id, and its own read refuses an item
+    /// carrying it, as the site's board read refuses such an answer; the
+    /// digest reads take the label and hold no id for it (#4050). An
+    /// empty name clears nothing; seeding the name again lifts the clear.
+    pub(crate) fn unseed_board_id(&mut self, mark: &Mark) {
+        let name = super::site::mark_name(mark);
+        if name.is_empty() {
+            return;
+        }
+        self.board_ids.retain(|(n, _)| !super::same_label(n, &name));
+        if !self
+            .board_cleared
+            .iter()
+            .any(|n| super::same_label(n, &name))
+        {
+            self.board_cleared.push(name);
+        }
+    }
+
+    /// The id the board's answer carries for a name: the seeded one, or
+    /// the id the marks read gave the label, or the default named from
+    /// it, as every label on a site carries one. None where the answer
+    /// carries the label with no id (#4050).
+    pub(crate) fn board_id_of(&self, name: &str) -> Option<MarkId> {
+        if name.is_empty()
+            || self
+                .board_cleared
+                .iter()
+                .any(|n| super::same_label(n, name))
+        {
+            return None;
+        }
+        Some(
+            self.board_ids
+                .iter()
+                .find(|(n, _)| super::same_label(n, name))
+                .or_else(|| {
+                    self.mark_ids
+                        .iter()
+                        .find(|(n, _)| super::same_label(n, name))
+                })
+                .map(|(_, id)| id.clone())
+                .unwrap_or_else(|| self.default_id(name)),
+        )
     }
 
     /// The id of the event `what` about to join the history of the item
@@ -290,18 +384,31 @@ impl State {
     pub(crate) fn rename_mark(&mut self, from: &Mark, to: &Mark) {
         let id = self.mark_id(from);
         let (old, new) = (super::site::mark_name(from), super::site::mark_name(to));
-        self.mark_ids.retain(|(n, _)| *n != new && *n != old);
+        self.mark_ids
+            .retain(|(n, _)| !super::same_label(n, &new) && !super::same_label(n, &old));
         if let Some(id) = id {
             self.mark_ids.push((new.clone(), id));
         }
         let rename = |m: &mut Mark| {
-            if m == from {
+            if super::same_mark(m, from) {
                 *m = to.clone();
             }
         };
         for item in &mut self.items {
-            item.marks.iter_mut().for_each(rename);
-            if item.marks.contains(to) {
+            // The site holds a name once: renaming onto a name another of
+            // its marks holds already drops the old one, not leaving two
+            // equal. A rename naming only the case of the mark itself is
+            // that mark, not another: it renames, as a code host does.
+            let onto_other = item
+                .marks
+                .iter()
+                .any(|x| super::same_mark(x, to) && !super::same_mark(x, from));
+            if onto_other {
+                item.marks.retain(|m| !super::same_mark(m, from));
+            } else {
+                item.marks.iter_mut().for_each(rename);
+            }
+            if item.marks.iter().any(|x| super::same_mark(x, to)) {
                 item.labels.retain(|(_, n)| !super::same_label(n, &new));
             }
             for e in &mut item.history {
@@ -314,7 +421,10 @@ impl State {
             c.marks.iter_mut().for_each(rename);
         }
         if let Mark::Project(name) = from {
-            let spec = self.project_marks.iter().position(|m| m.name == *name);
+            let spec = self
+                .project_marks
+                .iter()
+                .position(|m| super::same_label(m.name.as_str(), name.as_str()));
             if let Some(at) = spec {
                 match to {
                     Mark::Project(to) => self.project_marks[at].name = to.clone(),
@@ -341,6 +451,7 @@ impl State {
             items: Vec::new(),
             comments: Vec::new(),
             broken_comments: Vec::new(),
+            same_item_notes: false,
             changes: Vec::new(),
             accounts: Vec::new(),
             targets: Vec::new(),
@@ -349,6 +460,8 @@ impl State {
             prepared_marks: Vec::new(),
             project_marks: Vec::new(),
             mark_ids: Vec::new(),
+            board_ids: Vec::new(),
+            board_cleared: Vec::new(),
             commits: Vec::new(),
             branches: Vec::new(),
             tags: Vec::new(),
@@ -813,6 +926,7 @@ impl State {
 pub(crate) fn account_id(login: &str, realm: Realm) -> crate::AccountId {
     match realm {
         Realm::CodeHost => crate::AccountId::new(format!("id-{login}")),
+        Realm::Issues => crate::AccountId::new(format!("iid-{login}")),
         Realm::Tickets => crate::AccountId::new(format!("tid-{login}")),
     }
 }

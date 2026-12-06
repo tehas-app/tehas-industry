@@ -140,7 +140,9 @@ fn bodies_and_bounds_read_back() {
 #[test]
 fn accounts_read_back() {
     round(Realm::CodeHost);
+    round(Realm::Issues);
     round(Realm::Tickets);
+    assert_eq!(to_node(&Realm::Issues).unwrap(), text("Issues"));
     for kind in [
         AccountKind::Ours,
         AccountKind::Bot,

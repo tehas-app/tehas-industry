@@ -1,0 +1,11 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r13",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "requires": {
+    "tehas": "2.1",
+    "yokoten": "1.0"
+  },
+  "asks": []
+}
