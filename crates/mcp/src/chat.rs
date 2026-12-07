@@ -128,7 +128,12 @@ impl Chat {
         if matches!(status, 401 | 403) {
             return ChatError::Refused(status);
         }
-        match answer["error"].as_str() {
+        // A refusal's sentence is its `title` (#2093); a chat whose
+        // refusals carry only `error` is still read.
+        match answer["title"]
+            .as_str()
+            .or_else(|| answer["error"].as_str())
+        {
             Some(why) => ChatError::Failed(format!("{what}: the chat answered {status}: {why}")),
             None => ChatError::Failed(format!("{what}: the chat answered {status}")),
         }
@@ -228,6 +233,29 @@ mod tests {
         assert!(Chat::new("http://chat.example/?a=b", "k".into()).is_err());
         assert!(Chat::new("http://chat.example", String::new()).is_err());
         assert!(Chat::new("http://chat.example/", "k".into()).is_ok());
+    }
+
+    #[test]
+    fn a_refusal_is_said_in_its_title() {
+        let chat = Chat::new("http://chat.example", "k".into()).unwrap();
+        let said = |body: Value| chat.failure("posting the message", 409, &body).to_string();
+        assert_eq!(
+            said(json!({"title": "Wait.", "status": 409})),
+            "posting the message: the chat answered 409: Wait."
+        );
+        assert_eq!(
+            said(json!({"title": "Wait.", "error": "Older."})),
+            "posting the message: the chat answered 409: Wait."
+        );
+        // A chat that writes no title yet is still read (#2093).
+        assert_eq!(
+            said(json!({"error": "Older."})),
+            "posting the message: the chat answered 409: Older."
+        );
+        assert_eq!(
+            said(Value::Null),
+            "posting the message: the chat answered 409"
+        );
     }
 
     #[test]

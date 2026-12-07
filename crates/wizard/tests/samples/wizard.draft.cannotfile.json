@@ -1,12 +1,15 @@
 {
   "status": 403,
   "headers": {
-    "content-type": "application/json",
+    "content-type": "application/problem+json",
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-content-type-options": "nosniff"
   },
   "body": {
+    "type": "urn:tehas:industry:forbidden",
+    "title": "You can't open issues on acme/app, so a ticket can't be filed from here.",
+    "status": 403,
     "error": "You can't open issues on acme/app, so a ticket can't be filed from here."
   }
 }

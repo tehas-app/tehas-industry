@@ -11,6 +11,7 @@ import {
   NO_TICKET,
   GENERIC,
   NOT_THIS,
+  UNREACHABLE,
   b64url,
   canFile,
   discardAllAsk,
@@ -41,7 +42,7 @@ import {
 // calls with empty objects before taking the module in. bodyOf itself is
 // pure: the document never reaches it.
 globalThis.document ??= { createTreeWalker: () => ({}), createElement: () => ({}) };
-const { bodyOf } = await import("../assets/industry-wizard.wire.js");
+const { bodyOf, call } = await import("../assets/industry-wizard.wire.js");
 
 const NOW = 1_800_000_000;
 const DAY = 86400;
@@ -245,10 +246,26 @@ test("a stream's frame is a line, a version, the end of the draft or of the sess
 });
 
 test("a refusal is said in the service's words, else the generic ones", () => {
-  assert.equal(errorOf({ error: "Wait for the answer first." }), "Wait for the answer first.");
-  for (const b of [{}, { error: "" }, { error: 3 }, null]) assert.equal(errorOf(b), GENERIC);
+  assert.equal(errorOf({ title: "Wait for the answer first.", status: 409 }), "Wait for the answer first.");
+  assert.equal(errorOf({ title: "Sign in to carry on.", sign_in: true }), "Sign in to carry on.");
+  // A refusal is the one error shape (#2093): its sentence is the title.
+  for (const b of [{}, { title: "" }, { title: 3 }, { error: "Older words." }, null]) assert.equal(errorOf(b), GENERIC);
   assert.deepEqual(bodyOf('{"a":1}'), { a: 1 });
   for (const t of ["", "<html>", "3", "null"]) assert.deepEqual(bodyOf(t), {});
+});
+
+test("a press that never reaches the wizard says so by its title", async () => {
+  // fetch rejects as it does when the network is down: the press answers
+  // status 0 with a body the page reads like any refusal.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
+  try {
+    const r = await call("POST", "/api/drafts/7/say", { text: "hi" });
+    assert.equal(r.status, 0);
+    assert.equal(errorOf(r.body), UNREACHABLE);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test("each open question says what it would do", () => {
