@@ -988,8 +988,7 @@ fn every_refusal_a_program_reads_is_a_problem() {
             .find(|c| c.name == rec.name)
             .map(|c| c.path.to_owned())
             .unwrap_or_default();
-        let call = path.starts_with("/api/")
-            || path.split('/').any(|s| s.ends_with(".json"));
+        let call = path.starts_with("/api/") || path.split('/').any(|s| s.ends_with(".json"));
         if kind.starts_with("text/plain") && !call {
             continue;
         }

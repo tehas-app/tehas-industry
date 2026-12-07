@@ -3,7 +3,8 @@ use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use site::{
-    answer, bearer, bearer_value, error, escape, kind_of, not_found, problem, problem_body, segments,
+    answer, bearer, bearer_value, error, escape, kind_of, not_found, problem, problem_body,
+    segments,
 };
 
 #[test]

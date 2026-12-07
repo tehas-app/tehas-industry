@@ -287,7 +287,11 @@ impl App {
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
-                Err(Box::new(replied(r.status, StatusCode::BAD_GATEWAY, &r.body)))
+                Err(Box::new(replied(
+                    r.status,
+                    StatusCode::BAD_GATEWAY,
+                    &r.body,
+                )))
             }
         }
     }
@@ -1650,7 +1654,11 @@ impl App {
             &setup.machine,
             &writers,
         ) {
-            Some(ask) if counts && !answers => Err(Box::new(problem(StatusCode::CONFLICT, ASK_WAITS, json!({ "ask": ask })))),
+            Some(ask) if counts && !answers => Err(Box::new(problem(
+                StatusCode::CONFLICT,
+                ASK_WAITS,
+                json!({ "ask": ask }),
+            ))),
             _ => Ok(()),
         };
         match self

@@ -1732,11 +1732,7 @@ async fn without_person_the_annex_acts_for_no_one() {
     let r = rig_granted(&held).await;
     for (method, rest) in [("POST", "take"), ("GET", "who"), ("POST", "signout")] {
         let (status, body) = r.annex(Some("any"), method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &grant_refused()),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     let f = format!("f/{FACTORY}");
     for (method, rest) in [
@@ -1749,11 +1745,7 @@ async fn without_person_the_annex_acts_for_no_one() {
         ("GET", "tickets"),
     ] {
         let (status, body) = r.annex(Some("any"), method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &grant_refused()),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // The key's own route needs no grant: the recipe asks it.
     let (status, body) = r.annex(None, "GET", "serves").await;
@@ -1773,11 +1765,7 @@ async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
         ("GET", "f/acme-web/events"),
     ] {
         let (status, body) = r.annex(None, method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &grant_refused()),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A wrong key is still the key's refusal: the grants are asked after it.
     let (status, body) = r
@@ -1831,11 +1819,7 @@ async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
         ("GET", "skills"),
     ] {
         let (status, body) = r.annex(None, method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &grant_refused()),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A session header is a person's ask, which the annex may not make.
     let (status, body) = r.annex(Some("any"), "GET", &format!("{f}/tickets")).await;
@@ -1850,11 +1834,7 @@ async fn factory_read_asks_the_route_s_own_grant_too() {
     assert_eq!(status, 200);
     for rest in ["queue", "releases"] {
         let (status, body) = r.annex(None, "GET", &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &grant_refused()),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
 }
 

@@ -4349,7 +4349,11 @@ impl App {
             if r.signed_out {
                 walk.auth.end_login(&person.login);
             }
-            return Err(Box::new(replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body)));
+            return Err(Box::new(replied(
+                r.status,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &r.body,
+            )));
         }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, Age::Now).await;
