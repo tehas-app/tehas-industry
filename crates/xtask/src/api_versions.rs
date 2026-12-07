@@ -49,6 +49,12 @@ const GATEWAY_NOT_OWN: [&str; 4] = ["relayed", "fallthrough", "passthrough", "ga
 /// read from its const the way the surface reads the annex module's.
 const WIZARD: &str = "crates/wizard/src/workshop.rs";
 
+/// The shell's code, whose `CORE_MENU` holds the core's menu numbers (spec
+/// 7.2.1, N2). They are part of the `view-list` record, so they change only
+/// in its major. The table is private to the workshop crate, so it is read
+/// from the source the way the wizard's header is.
+const SHELL: &str = "crates/workshop/src/web.rs";
+
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ApiVersion {
@@ -374,7 +380,10 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         .cloned()
         .collect();
     gateway.extend(gateway_samples(&root.join(GATEWAY_SAMPLES))?);
-    let view_list = schema_lines(&read_json(root, "api/view-list.schema.json")?, "list");
+    let mut view_list = schema_lines(&read_json(root, "api/view-list.schema.json")?, "list");
+    view_list.extend(core_menu_lines(
+        xtask::surface::Code::load(root, &[SHELL])?.file(SHELL)?,
+    )?);
     let a2ui = catalog_lines(&read_json(root, "api/chat-catalog.schema.json")?);
     Ok(BTreeMap::from([
         (settings::view::annex::NAME.to_owned(), obeya),
@@ -382,6 +391,53 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         ("a2ui".to_owned(), a2ui),
         ("gateway".to_owned(), gateway),
     ]))
+}
+
+/// The core's menu numbers in the shell's source `file`: one line
+/// `core-menu <order> <id>` for each item of its `CORE_MENU`, each item's
+/// `id` a string literal and its `order` an integer literal. Anything else
+/// there stops the generator, so a table written another way cannot drop
+/// the numbers from the record without a word.
+fn core_menu_lines(file: &syn::File) -> Result<BTreeSet<String>, String> {
+    let found: Vec<&syn::Expr> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Const(c) if c.ident == "CORE_MENU" => Some(&*c.expr),
+            _ => None,
+        })
+        .collect();
+    let [syn::Expr::Array(table)] = found.as_slice() else {
+        return Err(format!("{SHELL}: no one array const CORE_MENU"));
+    };
+    let mut out = BTreeSet::new();
+    for item in &table.elems {
+        let syn::Expr::Struct(item) = item else {
+            return Err(format!("{SHELL}: an item of CORE_MENU is not a struct"));
+        };
+        let field = |name: &str| {
+            item.fields
+                .iter()
+                .find(|f| matches!(&f.member, syn::Member::Named(m) if m == name))
+                .map(|f| &f.expr)
+        };
+        let (Some(syn::Expr::Lit(id)), Some(syn::Expr::Lit(order))) = (field("id"), field("order"))
+        else {
+            return Err(format!(
+                "{SHELL}: an item of CORE_MENU has no literal id and order"
+            ));
+        };
+        let (syn::Lit::Str(id), syn::Lit::Int(order)) = (&id.lit, &order.lit) else {
+            return Err(format!(
+                "{SHELL}: an item of CORE_MENU has no string id and integer order"
+            ));
+        };
+        let order: u64 = order
+            .base10_parse()
+            .map_err(|e| format!("{SHELL}: CORE_MENU: {e}"))?;
+        out.insert(format!("core-menu {order} {}", id.value()));
+    }
+    Ok(out)
 }
 
 fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
@@ -1099,6 +1155,84 @@ mod tests {
     fn the_served_apis_hold_to_their_records() {
         let problems = api_check(&real());
         assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The core's menu items as the shell numbers them (spec 7.2.1, N2).
+    const CORE: [&str; 5] = [
+        "core-menu 100 industry",
+        "core-menu 200 signin",
+        "core-menu 300 chat",
+        "core-menu 400 factories",
+        "core-menu 500 room",
+    ];
+
+    /// The `view-list` record holds the core's five menu numbers, read from
+    /// the shell's own table (spec 11.1).
+    #[test]
+    fn the_view_list_record_holds_the_core_menu_numbers() {
+        let tree = real();
+        let made: Vec<&str> = tree.made["view-list"]
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("core-menu "))
+            .collect();
+        assert_eq!(made, CORE);
+        let record = &tree.records[&("view-list".to_owned(), tree.current["view-list"])];
+        for line in CORE {
+            assert!(
+                record.lines().any(|l| l == line),
+                "the view-list record has no `{line}`"
+            );
+        }
+    }
+
+    /// Renumbering one of the core's items in the shell, with the spec's
+    /// table edited along with it, still fails the records check: the
+    /// number is in the `view-list` record, so it moves only with its major.
+    #[test]
+    fn a_renumbered_core_menu_item_fails_the_records_check() {
+        let source = std::fs::read_to_string(root().join(SHELL)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(source.matches("order: 300,").count(), 1, "Chat's number");
+        let moved = source.replacen("order: 300,", "order: 350,", 1);
+        let file = syn::parse_file(&moved).unwrap_or_else(|e| panic!("{e}"));
+        let menu = core_menu_lines(&file).unwrap_or_else(|e| panic!("{e}"));
+        assert!(menu.contains("core-menu 350 chat"), "{menu:#?}");
+
+        let mut tree = real();
+        let list = tree.made.get_mut("view-list").expect("view-list made");
+        list.retain(|l| !l.starts_with("core-menu "));
+        list.extend(menu);
+        let problems = api_check(&tree);
+        assert!(
+            says(&problems, "view-list 2.0: the code no longer makes"),
+            "{problems:#?}"
+        );
+        assert!(says(&problems, "`core-menu 300 chat`"), "{problems:#?}");
+    }
+
+    /// A table the reader cannot read stops the generator rather than
+    /// leaving the numbers out of the record.
+    #[test]
+    fn a_core_menu_written_another_way_stops_the_generator() {
+        for source in [
+            "const OTHER: [u8; 0] = [];",
+            "const CORE_MENU: [CoreItem; 1] = [item()];",
+            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: ID, order: 100 }];",
+            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: \"a\", order: N }];",
+            "const CORE_MENU: [CoreItem; 1] = [CoreItem { id: \"a\" }];",
+        ] {
+            let file = syn::parse_file(source).unwrap_or_else(|e| panic!("{e}"));
+            assert!(core_menu_lines(&file).is_err(), "{source}");
+        }
+        let file = syn::parse_file(
+            "const CORE_MENU: [CoreItem; 2] = [\
+             CoreItem { id: \"b\", order: 20, at: X }, CoreItem { id: \"a\", order: 10 }];",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            core_menu_lines(&file),
+            Ok(lines(&["core-menu 10 a", "core-menu 20 b"]))
+        );
     }
 
     /// Each record holds what its API is said to hold: the routes, headers

@@ -2,6 +2,11 @@ closed list .
 closed list .views[]
 closed list .views[].place
 closed list .views[].source
+core-menu 100 industry
+core-menu 200 signin
+core-menu 300 chat
+core-menu 400 factories
+core-menu 500 room
 shape list . object
 shape list .list integer
 shape list .part string
