@@ -247,3 +247,27 @@ fn incus_runs_tehas_start_as_the_factory_s_user() {
     assert_eq!(i.start_args("acme-web", 0), None);
     assert_eq!(i.start_args("acme-web", factory_api::ISSUE_MAX + 1), None);
 }
+
+#[test]
+fn the_gateway_key_reads_from_the_secrets_grammar() {
+    let key = settings::gateway_key_env(settings::MILLWRIGHT);
+    let read = |text: &str| settings::envfile::value_of(text, &key).filter(|v| !v.is_empty());
+    assert_eq!(
+        read(&format!("export {key}=plain\n")).as_deref(),
+        Some("plain")
+    );
+    assert_eq!(
+        read(&format!("{key}=\"double\"\n")).as_deref(),
+        Some("double")
+    );
+    assert_eq!(
+        read(&format!("{key}='single'\n")).as_deref(),
+        Some("single")
+    );
+    assert_eq!(
+        read(&format!("{key}=first\nOTHER=x\nexport {key}='last'\n")).as_deref(),
+        Some("last")
+    );
+    assert_eq!(read(&format!("{key}=set\n{key}=\n")), None);
+    assert_eq!(read("OTHER=x\n"), None);
+}

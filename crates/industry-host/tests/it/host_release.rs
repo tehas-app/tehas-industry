@@ -7,7 +7,7 @@ use std::path::Path;
 
 use industry_host::{PUBLIC_KEY, verify};
 use industry_host::{bootstrap_install_steps as install_steps, init_command};
-use provision::layout::{arch, files, is_key, obeya_files};
+use provision::layout::{arch, files, is_key, obeya_files, tehas_front, tehas_tarball};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -33,6 +33,12 @@ fn files_follow_the_release_names() {
             "industry-v0.2.0-linux-aarch64.tar.gz.minisig",
         ]
     );
+}
+
+#[test]
+fn tehas_s_files_follow_its_release_names() {
+    assert_eq!(tehas_tarball("v2.1.0"), "tehas-v2.1.0-linux-x86_64.tar.gz");
+    assert_eq!(tehas_front("v2.1.0"), "tehas-front-v2.1.0-linux-x86_64");
 }
 
 #[test]
