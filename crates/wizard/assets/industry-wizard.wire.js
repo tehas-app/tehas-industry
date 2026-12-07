@@ -37,7 +37,7 @@ export async function call(method, url, body) {
     return { status: r.status, body: bodyOf(r.data ?? "") };
   } catch (e) {
     if (e instanceof PressError) return { status: e.status, body: e.data && typeof e.data === "object" ? e.data : {} };
-    return { status: 0, body: { error: UNREACHABLE } };
+    return { status: 0, body: { title: UNREACHABLE } };
   }
 }
 
