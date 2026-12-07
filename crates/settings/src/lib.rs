@@ -6411,6 +6411,8 @@ pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
 }
 
 /// The value an `instance.env` gives `name`, without quotes, if it sets it.
+/// The one reader of the files tehas sources as shell, `instance.env` and
+/// `millwright.env`; the secrets grammar is [`envfile`]'s.
 pub fn env_value(text: &str, name: &str) -> Option<String> {
     assignments(text)
         .into_iter()
