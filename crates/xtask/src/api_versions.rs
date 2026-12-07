@@ -283,7 +283,8 @@ pub(crate) fn api_tree(root: &Path, served: &[(&str, &str)]) -> Result<ApiTree, 
 
 /// `cargo xtask api-versions`: writes each API's current record and its
 /// lock line where there is none, or with `rewrite` writes them again (the
-/// alpha line's way, the spec's P6). A record that is there and is not what
+/// way of the alphas and betas, before the first release candidate, the
+/// spec's P6). A record that is there and is not what
 /// the code makes is refused without `rewrite`: the version moves first.
 /// The lines say what was done.
 pub(crate) fn api_write(
@@ -374,10 +375,11 @@ fn write_tree(root: &Path, tree: &ApiTree, rewrite: bool) -> Result<Vec<String>,
     }
 }
 
-/// Each of `rels` that a `v*` tag other than an alpha prerelease carries,
-/// with the first such tag: a record released in a release candidate or a
-/// release (spec 11.2, P6). The crate's version cannot say it, since the
-/// 2.1 line reads its next release candidate while the alphas are cut.
+/// Each of `rels` that a `v*` tag locking the records carries, with the
+/// first such tag: a record released in a release candidate or a release
+/// (spec 11.2, P6, [`locks_records`]). The crate's version cannot say it,
+/// since the 2.1 line reads its next release candidate while the alphas
+/// and betas are cut.
 ///
 /// It fails closed: where git cannot be read, the clone is shallow or no
 /// `v*` tag is here (a checkout that did not fetch the tags), whether a
@@ -417,7 +419,7 @@ fn released(root: &Path, rels: &[&str]) -> Result<Vec<(String, String)>, String>
         return Err(unknown("no v* tag is here".to_owned()));
     }
     let mut held = Vec::new();
-    for tag in tags.lines().filter(|t| !t.is_empty() && !is_alpha(t)) {
+    for tag in tags.lines().filter(|t| !t.is_empty() && locks_records(t)) {
         let tree = format!("refs/tags/{tag}");
         let args: Vec<&str> = ["ls-tree", "--name-only", tree.as_str(), "--"]
             .into_iter()
@@ -432,11 +434,13 @@ fn released(root: &Path, rels: &[&str]) -> Result<Vec<(String, String)>, String>
     Ok(held)
 }
 
-/// Whether `tag` is an alpha prerelease, `v<version>-alpha...`: the one
-/// kind of tag whose records may still be written again.
-fn is_alpha(tag: &str) -> bool {
+/// Whether `tag` locks the records it carries: a release, `v<version>`
+/// with no prerelease part, or a release candidate, `v<version>-rc...`.
+/// The lock starts at the first release candidate (spec 11.2, P6), so an
+/// alpha, a beta or any other prerelease leaves its records writable.
+fn locks_records(tag: &str) -> bool {
     tag.split_once('-')
-        .is_some_and(|(_, pre)| pre.starts_with("alpha"))
+        .is_none_or(|(_, pre)| pre.starts_with("rc"))
 }
 
 fn sorted_entries(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
@@ -1402,12 +1406,19 @@ mod tests {
     }
 
     #[test]
-    fn a_rewrite_on_the_alpha_line_writes_and_a_released_record_is_refused() {
+    fn a_rewrite_before_a_release_candidate_writes_and_a_released_record_is_refused() {
         // The code drops B from Obeya's 2.0 record, which an alpha carries.
         let t = tree("2.0", &[A], &[("2.0", &[A, B])]);
         let dir = repo("released", &t);
         git_in(&dir, &["tag", "v2.1.0-alpha.1"]);
         let rel = format!("{DIR}/{}/2.0.txt", annex::NAME);
+        let wrote = write_tree(&dir, &t, true).unwrap();
+        assert_eq!(wrote, [format!("wrote {rel}")]);
+        assert_eq!(read_back(&dir, &rel), text(&lines(&[A])));
+
+        // A beta carrying the record does not lock it either.
+        git_in(&dir, &["checkout", "--quiet", "--", "."]);
+        git_in(&dir, &["tag", "v2.1.0-beta.1"]);
         let wrote = write_tree(&dir, &t, true).unwrap();
         assert_eq!(wrote, [format!("wrote {rel}")]);
         assert_eq!(read_back(&dir, &rel), text(&lines(&[A])));
@@ -1421,7 +1432,10 @@ mod tests {
         assert!(refused.contains(&rel), "{refused}");
         assert!(refused.contains("v2.1.0-rc.1"), "{refused}");
         assert!(refused.contains("section 11.2"), "{refused}");
-        assert!(!refused.contains("alpha"), "{refused}");
+        assert!(
+            !refused.contains("alpha") && !refused.contains("beta"),
+            "{refused}"
+        );
         assert_eq!(read_back(&dir, &rel), record);
         assert_eq!(read_back(&dir, LOCK), lock);
 
@@ -1446,10 +1460,17 @@ mod tests {
     }
 
     #[test]
-    fn only_an_alpha_prerelease_is_an_alpha_tag() {
-        assert!(is_alpha("v2.1.0-alpha.3"));
-        for tag in ["v2.1.0-rc.1", "v2.0.0-beta.6", "v2.0.0", "v2.0.2", "valpha"] {
-            assert!(!is_alpha(tag), "{tag}");
+    fn only_a_release_candidate_or_a_release_locks_the_records() {
+        for tag in ["v2.1.0-rc.1", "v2.1.0-rc.2", "v2.0.0", "v2.0.2"] {
+            assert!(locks_records(tag), "{tag}");
+        }
+        for tag in [
+            "v2.1.0-alpha.3",
+            "v2.0.0-beta.6",
+            "v2.1.0-beta.1",
+            "v2.1.0-dev.1",
+        ] {
+            assert!(!locks_records(tag), "{tag}");
         }
     }
 }
