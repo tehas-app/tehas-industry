@@ -789,9 +789,9 @@ fn view_list() -> String {
         "part": settings::view::annex::NAME,
         "version": "1.1.0-sample",
         "views": [
-            {"id": "milestones", "title": "Milestones", "place": {"kind": "menu", "order": 10},
+            {"id": "milestones", "title": "Milestones", "place": {"kind": "menu", "order": 450},
              "source": {"kind": "surface", "path": "/factory/acme-web/milestones"}, "for": "signed-in"},
-            {"id": "releases", "title": "Releases", "place": {"kind": "menu", "order": 20},
+            {"id": "releases", "title": "Releases", "place": {"kind": "menu", "order": 460},
              "source": {"kind": "surface", "path": "/factory/acme-web/releases"}, "for": "signed-in"}
         ]
     })
