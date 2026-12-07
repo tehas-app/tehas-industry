@@ -825,3 +825,51 @@ fn a_full_wip_runs_neither_the_held_nor_the_stuck_clock() {
     assert_eq!((s.held, s.stuck_for), (0, 0));
     assert!(d.stuck.is_empty());
 }
+
+/// Every `Why` has both its renderings: the few words `industry status`
+/// carries and the reason the factory shows. Each is its own, and every
+/// reason says it is industry's. The match names every variant, so a new
+/// one fails here until it is in the list.
+#[test]
+fn every_why_has_a_word_and_a_reason() {
+    let all = [
+        Why::Down,
+        Why::Paused,
+        Why::NothingWaiting,
+        Why::AtOwnLimit,
+        Why::WipFull,
+        Why::Given,
+        Why::WaitingLimit,
+        Why::Priority,
+        Why::PoolFull,
+        Why::BudgetSpent,
+        Why::DiskHeld,
+    ];
+    let place = |w: Why| match w {
+        Why::Down => 0,
+        Why::Paused => 1,
+        Why::NothingWaiting => 2,
+        Why::AtOwnLimit => 3,
+        Why::WipFull => 4,
+        Why::Given => 5,
+        Why::WaitingLimit => 6,
+        Why::Priority => 7,
+        Why::PoolFull => 8,
+        Why::BudgetSpent => 9,
+        Why::DiskHeld => 10,
+    };
+    assert!(all.iter().enumerate().all(|(i, w)| place(*w) == i));
+    let words: std::collections::BTreeSet<_> = all.iter().map(|w| w.word()).collect();
+    let reasons: std::collections::BTreeSet<_> = all.iter().map(|w| w.reason()).collect();
+    assert_eq!((words.len(), reasons.len()), (all.len(), all.len()));
+    for w in all {
+        assert!(!w.word().is_empty(), "{w:?}");
+        assert!(w.reason().starts_with("industry: "), "{w:?}");
+        assert!(w.reason().len() > "industry: ".len(), "{w:?}");
+    }
+    assert_eq!(Why::WipFull.word(), "wip full");
+    assert_eq!(
+        Why::WipFull.reason(),
+        "industry: cycles and pull requests awaiting review fill its wip"
+    );
+}

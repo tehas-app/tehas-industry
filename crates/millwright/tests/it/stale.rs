@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use millwright::Said;
 use millwright::{
-    Ask, Item, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, StaleKind, Touch, asks, hours,
-    stale, stale_read,
+    Ask, AskOutcome, Item, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, StaleKind, Touch,
+    asks, hours, stale, stale_read,
 };
 use serde_json::json;
 use tehas_ports::fake::{BoardOp, FakeSite, Fault, Faulty, IdentityOp, Op, World};
@@ -25,13 +25,13 @@ const MW: &str = "to-millwright";
 
 /// Industry's ask for pull request `pr` at `head`, first answered `ago`
 /// seconds before [`NOW`].
-fn ask(pr: u64, head: &str, outcome: &str, ago: i64) -> Ask {
+fn ask(pr: u64, head: &str, outcome: AskOutcome, ago: i64) -> Ask {
     Ask {
         pr,
         head_sha: head.into(),
         since: NOW - ago,
         at: NOW - 60,
-        outcome: outcome.into(),
+        outcome,
         why: None,
     }
 }
@@ -221,7 +221,7 @@ fn takeover_for_a_conflict_the_refresh_did_not_resolve_draft_or_not() {
         (taken, "also=300 closed=no takeover=no"),
     ];
     let asks: Vec<Ask> = (201..=206)
-        .map(|n| ask(n, HEAD, "asked", 12 * HOUR))
+        .map(|n| ask(n, HEAD, AskOutcome::Asked, 12 * HOUR))
         .collect();
     for (p, want) in cases {
         let lines = stale(std::slice::from_ref(&p), &asks, &mw(), 12, NOW);
@@ -237,17 +237,17 @@ fn takeover_reads_industry_s_ask_at_this_head() {
     let p = pull(201, false, true, &[]);
     let old = 12 * HOUR;
     for (asks, want) in [
-        (vec![ask(201, HEAD, "asked", old)], true),
-        (vec![ask(201, HEAD, "declined", old)], true),
+        (vec![ask(201, HEAD, AskOutcome::Asked, old)], true),
+        (vec![ask(201, HEAD, AskOutcome::Declined, old)], true),
         (vec![], false),
-        (vec![ask(201, HEAD, "asked", old - 1)], false),
-        (vec![ask(201, "fff0000", "asked", old)], false),
-        (vec![ask(202, HEAD, "asked", old)], false),
+        (vec![ask(201, HEAD, AskOutcome::Asked, old - 1)], false),
+        (vec![ask(201, "fff0000", AskOutcome::Asked, old)], false),
+        (vec![ask(202, HEAD, AskOutcome::Asked, old)], false),
         // The factory never answered: industry's part is not done.
-        (vec![ask(201, HEAD, "retry", old)], false),
+        (vec![ask(201, HEAD, AskOutcome::Retry, old)], false),
         // Hours of failed asks, then one the factory took just now: its
         // refresh is only queued, and the clock starts at the answer.
-        (vec![ask(201, HEAD, "asked", 0)], false),
+        (vec![ask(201, HEAD, AskOutcome::Asked, 0)], false),
     ] {
         assert_eq!(p.takeover(&asks, 12, NOW), want, "{asks:?}");
     }
@@ -256,7 +256,7 @@ fn takeover_reads_industry_s_ask_at_this_head() {
         head: String::new(),
         ..p.clone()
     };
-    assert!(!headless.takeover(&[ask(201, "", "asked", old)], 12, NOW));
+    assert!(!headless.takeover(&[ask(201, "", AskOutcome::Asked, old)], 12, NOW));
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn asks_come_from_industry_status_json() {
     assert_eq!(asks[0].since, NOW - 100);
     assert!(asks[0].answered());
     let failed = Ask {
-        outcome: "retry".into(),
+        outcome: AskOutcome::Retry,
         ..asks[0].clone()
     };
     assert!(!failed.answered());
@@ -318,7 +318,7 @@ fn hours_are_whole_and_bounded() {
 /// it.
 #[test]
 fn a_pull_request_whose_issue_is_closed_is_no_takeover() {
-    let asks = [ask(201, HEAD, "asked", 12 * HOUR)];
+    let asks = [ask(201, HEAD, AskOutcome::Asked, 12 * HOUR)];
     for (open, want) in [
         (Some(true), "closed=no takeover=yes"),
         (Some(false), "closed=yes takeover=no"),
@@ -471,7 +471,7 @@ async fn read_takes_only_the_factorys_cycle_pull_requests() {
         p.marks
     );
     assert_eq!(p.last(&ignore).unwrap().at, "2026-10-31T12:00:00Z");
-    let asks = [ask(10, head.as_str(), "asked", 12 * HOUR)];
+    let asks = [ask(10, head.as_str(), AskOutcome::Asked, 12 * HOUR)];
     assert!(p.takeover(&asks, 12, NOW));
     let lines = stale(&items, &asks, &ignore, 12, NOW);
     assert!(
@@ -521,7 +521,7 @@ async fn conflict_is_unknown_while_the_host_has_not_worked_it_out() {
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
     let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert!(p.mergeable_unknown && !p.conflicting);
-    let asks = [ask(10, &p.head, "declined", 12 * HOUR)];
+    let asks = [ask(10, &p.head, AskOutcome::Declined, 12 * HOUR)];
     assert!(!p.takeover(&asks, 12, NOW));
     let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
@@ -539,7 +539,7 @@ async fn also_names_the_other_open_pull_requests_of_the_issue() {
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
     let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert_eq!(p.others, [41]);
-    let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
+    let asks = [ask(10, &p.head, AskOutcome::Asked, 12 * HOUR)];
     let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
     assert!(line.contains(" also=41 closed=no takeover=no "), "{line}");
@@ -552,7 +552,7 @@ async fn closed_says_whether_the_closing_issue_is_closed() {
     let (items, ignore) = read(&site(&w), &[]).await.unwrap();
     let p = items.iter().find(|i| i.kind == StaleKind::Pull).unwrap();
     assert_eq!(p.issue_open, Some(false));
-    let asks = [ask(10, &p.head, "asked", 12 * HOUR)];
+    let asks = [ask(10, &p.head, AskOutcome::Asked, 12 * HOUR)];
     let lines = stale(&items, &asks, &ignore, 12, NOW);
     let line = lines.iter().find(|l| l.contains("pull #10")).unwrap();
     assert!(line.contains(" closed=yes takeover=no "), "{line}");

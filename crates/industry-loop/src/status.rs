@@ -15,9 +15,11 @@ pub use wire::{API, Disk, Factory, Pool, SkillRepo, Snapshot, View};
 use crate::control::refresh::{self, Outcome};
 use crate::line;
 use crate::liveness;
-use crate::tick::{Memory, why_text};
+use crate::tick::Memory;
 use crate::usage;
-use wire::refreshes::{Ask as RefreshAsk, Held as RefreshHeld, Hold as RefreshHold, Refreshes};
+use wire::refreshes::{
+    Ask as RefreshAsk, AskOutcome, Held as RefreshHeld, Hold as RefreshHold, Refreshes,
+};
 
 /// The snapshot's file in the loop's state directory.
 pub const STATUS: &str = "status.json";
@@ -57,7 +59,7 @@ pub fn snapshot(settings: &Settings, memory: &Memory, now: Seconds) -> Snapshot 
                         running: memory.saved.running.get(&f.name).copied().unwrap_or(0),
                         cycles: allowed.map(|a| a.cycles),
                         plan: allowed.map(|a| a.plan),
-                        why: allowed.map(|a| why_text(a.why).to_owned()),
+                        why: allowed.map(|a| a.why.word().to_owned()),
                         held: kept.map_or(0, |s| s.held),
                         passed_over: kept.is_some_and(|s| s.passed_over),
                         waiting: reported.map(|r| r.waiting),
@@ -150,16 +152,16 @@ fn refreshes_of(memory: &Memory, name: &str, now: Seconds) -> Refreshes {
         .flatten()
         .map(|(pr, r)| {
             let (outcome, why) = match &r.outcome {
-                Outcome::Asked => ("asked", None),
-                Outcome::Declined { why } => ("declined", Some(why.clone())),
-                Outcome::Retry { why, .. } => ("retry", Some(why.clone())),
+                Outcome::Asked => (AskOutcome::Asked, None),
+                Outcome::Declined { why } => (AskOutcome::Declined, Some(why.clone())),
+                Outcome::Retry { why, .. } => (AskOutcome::Retry, Some(why.clone())),
             };
             RefreshAsk {
                 pr: *pr,
                 head_sha: r.head_sha.clone(),
                 since: r.since(),
                 at: r.at,
-                outcome: outcome.to_owned(),
+                outcome,
                 why,
             }
         })
@@ -192,10 +194,10 @@ pub fn refreshes_line(r: &Refreshes, now: Seconds) -> Option<String> {
             let at = refresh::short(&a.head_sha);
             let ago = ago(now - a.at);
             let why = a.why.as_deref().unwrap_or("");
-            match a.outcome.as_str() {
-                "asked" => format!("asked #{} at {at} {ago} ago", a.pr),
-                "declined" => format!("declined #{} at {at}: {why}", a.pr),
-                _ => format!("ask of #{} at {at} failed: {why}", a.pr),
+            match a.outcome {
+                AskOutcome::Asked => format!("asked #{} at {at} {ago} ago", a.pr),
+                AskOutcome::Declined => format!("declined #{} at {at}: {why}", a.pr),
+                AskOutcome::Retry => format!("ask of #{} at {at} failed: {why}", a.pr),
             }
         })
         .collect();
