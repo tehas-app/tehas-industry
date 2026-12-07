@@ -36,7 +36,7 @@ pub const INDUSTRY_CHAT_QUEUE_RENDER_JS: &str = "/industry-chat-queue.render.853
 /// `industry-chat-talk.js` as the pages name it.
 pub const INDUSTRY_CHAT_TALK_JS: &str = "/industry-chat-talk.d8b254de.js";
 /// `industry-chat-talk.model.js` as the pages name it.
-pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.08980b72.js";
+pub const INDUSTRY_CHAT_TALK_MODEL_JS: &str = "/industry-chat-talk.model.76ff5e0f.js";
 /// `industry-chat-talk.render.js` as the pages name it.
 pub const INDUSTRY_CHAT_TALK_RENDER_JS: &str = "/industry-chat-talk.render.34cb511c.js";
 /// `industry-chat.state.js` as the pages name it.
@@ -44,13 +44,13 @@ pub const INDUSTRY_CHAT_STATE_JS: &str = "/industry-chat.state.253276f8.js";
 /// `industry-chat.wire.js` as the pages name it.
 pub const INDUSTRY_CHAT_WIRE_JS: &str = "/industry-chat.wire.011a5129.js";
 /// `industry-ticket.model.js` as the pages name it.
-pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.81dc5a1c.js";
+pub const INDUSTRY_TICKET_MODEL_JS: &str = "/industry-ticket.model.15611afe.js";
 /// `industry-ticket.render.js` as the pages name it.
 pub const INDUSTRY_TICKET_RENDER_JS: &str = "/industry-ticket.render.a06fe041.js";
 /// `industry-ticket.state.js` as the pages name it.
 pub const INDUSTRY_TICKET_STATE_JS: &str = "/industry-ticket.state.badd7309.js";
 /// `industry-ticket.wire.js` as the pages name it.
-pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.0a01b714.js";
+pub const INDUSTRY_TICKET_WIRE_JS: &str = "/industry-ticket.wire.73d21549.js";
 /// `island.js` as the pages name it.
 pub const ISLAND_JS: &str = "/island.d131794e.js";
 /// `kit.css` as the pages name it.
@@ -62,7 +62,7 @@ pub const LANDING_JS: &str = "/landing.ad217b42.js";
 /// `landing.wire.js` as the pages name it.
 pub const LANDING_WIRE_JS: &str = "/landing.wire.2ba65f41.js";
 /// `milestones.js` as the pages name it.
-pub const MILESTONES_JS: &str = "/milestones.a01a89a8.js";
+pub const MILESTONES_JS: &str = "/milestones.a060120e.js";
 /// `pages.css` as the pages name it.
 pub const PAGES_CSS: &str = "/pages.f1aa6cca.css";
 /// `parts.js` as the pages name it.
