@@ -188,6 +188,21 @@ scenario("the room's stub names Obeya's room, and Room leads to it", async (p, c
   check("it holds nothing of the room", p.all(".room-stub button, .room-stub form, .room-stub textarea").length === 0);
 });
 
+// The bar is one order by number (spec 7.2.1, N2 and N3): the core's
+// items in hundreds, a part's view slotted between them by its own number.
+designed("a part's view at 350 sits between Chat and acme-web", "the fixture's part lists no view at 350: the built bar's order around the core's numbers is held by the workshop's tests of the shell's menu (#2227)", async (p, check) => {
+  await p.goto("/", "part-350");
+  await p.find("main h2", "Pool main");
+  const bar = texts(p, ".shell-nav a");
+  check("the part's view is drawn", bar.includes("Plant view"));
+  check("it stands after Chat and before acme-web", bar.indexOf("Chat") < bar.indexOf("Plant view") && bar.indexOf("Plant view") < bar.indexOf("acme-web"));
+  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Releases, New ticket, Room", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Releases,New ticket,Room");
+  // Today's world, with no view at 350, keeps today's order.
+  await p.goto("/");
+  await p.find("main h2", "Pool main");
+  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Releases,New ticket,Room");
+});
+
 scenario("walk: the landing page, a factory, its milestones, and back", async (p, check) => {
   await p.find("main h2", "Pool main");
   await p.press("td a", "tokens");
