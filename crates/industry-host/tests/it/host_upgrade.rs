@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::Host;
-use industry_host::upgrade::{carry_on, container_left, newer, run};
+use industry_host::upgrade::{carry_on, container_left, run, version};
 use provision::layout::Layout;
 use provision::layout::{Answers, save};
 use provision::{
@@ -188,35 +188,35 @@ fn a_concierge_check_that_cannot_answer_refuses_the_upgrade() {
 
 #[test]
 fn versions_compare_as_numbers() {
-    assert!(newer("0.1.0", "v0.2.0").unwrap());
-    assert!(newer("0.9.0", "v0.10.0").unwrap());
-    assert!(!newer("0.2.0", "v0.1.0").unwrap());
-    assert!(!newer("0.2.0", "v0.2.0").unwrap());
-    assert!(newer("0.2.0", "latest").is_err());
-    assert!(newer("0.2.0", "v0.2.0-rc1").is_err());
+    assert!(version("v0.2.0").unwrap() > version("0.1.0").unwrap());
+    assert!(version("v0.10.0").unwrap() > version("0.9.0").unwrap());
+    assert!(version("v0.1.0").unwrap() <= version("0.2.0").unwrap());
+    assert!(version("v0.2.0").unwrap() <= version("0.2.0").unwrap());
+    assert!(version("latest").is_err());
+    assert!(version("v0.2.0-rc1").is_err());
 }
 
 #[test]
 fn a_release_candidate_comes_before_its_version() {
-    assert!(newer("0.21.0", "v0.22.0-rc.1").unwrap());
-    assert!(newer("0.22.0-rc.1", "v0.22.0-rc.2").unwrap());
-    assert!(newer("0.22.0-rc.9", "v0.22.0-rc.10").unwrap());
-    assert!(newer("0.22.0-rc.2", "v0.22.0").unwrap());
-    assert!(!newer("0.22.0", "v0.22.0-rc.2").unwrap());
-    assert!(!newer("0.22.0-rc.1", "v0.22.0-rc.1").unwrap());
+    assert!(version("v0.22.0-rc.1").unwrap() > version("0.21.0").unwrap());
+    assert!(version("v0.22.0-rc.2").unwrap() > version("0.22.0-rc.1").unwrap());
+    assert!(version("v0.22.0-rc.10").unwrap() > version("0.22.0-rc.9").unwrap());
+    assert!(version("v0.22.0").unwrap() > version("0.22.0-rc.2").unwrap());
+    assert!(version("v0.22.0-rc.2").unwrap() <= version("0.22.0").unwrap());
+    assert!(version("v0.22.0-rc.1").unwrap() <= version("0.22.0-rc.1").unwrap());
 }
 
 #[test]
 fn a_beta_comes_before_a_release_candidate() {
-    assert!(newer("0.37.6", "v1.0.0-beta.1").unwrap());
-    assert!(!newer("1.0.0-beta.1", "v0.37.6").unwrap());
-    assert!(newer("1.0.0-beta.1", "v1.0.0-beta.2").unwrap());
-    assert!(newer("1.0.0-beta.9", "v1.0.0-beta.10").unwrap());
-    assert!(newer("1.0.0-beta.10", "v1.0.0-rc.1").unwrap());
-    assert!(!newer("1.0.0-rc.1", "v1.0.0-beta.10").unwrap());
-    assert!(newer("1.0.0-beta.3", "v1.0.0").unwrap());
-    assert!(!newer("1.0.0-beta.1", "v1.0.0-beta.1").unwrap());
-    assert!(!newer("1.0.0", "v1.0.0-beta.1").unwrap());
+    assert!(version("v1.0.0-beta.1").unwrap() > version("0.37.6").unwrap());
+    assert!(version("v0.37.6").unwrap() <= version("1.0.0-beta.1").unwrap());
+    assert!(version("v1.0.0-beta.2").unwrap() > version("1.0.0-beta.1").unwrap());
+    assert!(version("v1.0.0-beta.10").unwrap() > version("1.0.0-beta.9").unwrap());
+    assert!(version("v1.0.0-rc.1").unwrap() > version("1.0.0-beta.10").unwrap());
+    assert!(version("v1.0.0-beta.10").unwrap() <= version("1.0.0-rc.1").unwrap());
+    assert!(version("v1.0.0").unwrap() > version("1.0.0-beta.3").unwrap());
+    assert!(version("v1.0.0-beta.1").unwrap() <= version("1.0.0-beta.1").unwrap());
+    assert!(version("v1.0.0-beta.1").unwrap() <= version("1.0.0").unwrap());
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn a_prerelease_of_another_shape_is_refused() {
         "v1.0.0+build",
         "v1.0",
     ] {
-        let e = newer("0.37.6", tag).unwrap_err();
+        let e = version(tag).unwrap_err();
         assert!(e.contains("vX.Y.Z-beta.N"), "{tag}: {e}");
     }
 }

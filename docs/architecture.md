@@ -59,7 +59,7 @@ or the wrong one.
 | Press kinds, ticket chat row kinds | queue::ticket::Action, workshop store ChatKind | workshop ticket_chat.rs:320-341,466-479, ticket_parts.rs, assistant.rs (4), obeya.rs (2) |
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
 | Issue number bound 999_999_999 | factory-api/src/lib.rs:1072 (`ISSUE_MAX`) | `issue-max` 0 since slice C9 (8 at the fork, 6 when the concierge went): the wizard, the ticket assistant, the ticket API, the ticket pages and Obeya's notes read `ISSUE_MAX`, and their refusals build the bound's words from it. ticket_chat.rs's `issue_number` still takes at most nine digits, which the bound implies |
-| Release tag shape and order | queue::milestone::Tag | `tag-order` 8 since the lifecycle's `tag_key` delegate went (IND-B67 P1): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order |
+| Release tag shape and order | queue::milestone::Tag | `tag-order` 0 since #1982: each caller takes `Tag`'s parse and order, through `release_tag`, `newest_final` and `version_in` beside it |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
 
@@ -626,7 +626,6 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 25, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
 | Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
-| Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
 | Tests reach past a crate's root (step 1 of R5's plan, D6) | R5 | none above D4's aim: `tests-reach` 100, no crate above 5 (`tests-reach-crates`) since #1985's github-client step | #1985 | 2.1 |
@@ -699,7 +698,7 @@ that number in place of a measure.
 | `settings-root-items` | R5 | 229 |  | 132 |
 | `settings-items` | R5 | 255 |  | 222 |
 | `issue-max` | R1 | 8 |  | 0 |
-| `tag-order` | R1 | 11 |  | 8 |
+| `tag-order` | R1 | 11 |  | 0 |
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 1 |
 | `live-json` | R1 | 8 |  | 7 |
@@ -853,7 +852,6 @@ the departure is named.
 - `bug` and `urgent` written outside the industry labels queue::ticket names, at queue/src/release.rs:482,484. A written departure past 2.0 to 2.1 (D2, #2028): release.rs takes them from their owner. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated: `markers` 2 (9 at the fork by today's check), queue/src/order.rs:188 and its JS copy, both floors. Since I4 the adapter reads and writes every marker (`marker_text`, `marker_write`).
 - The issue bound: `issue-max` 0 since slice C9 (8 at the fork). Each caller reads factory-api's `ISSUE_MAX` (factory-api/src/lib.rs:1072), and the refusals that name it are built from it.
-- Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
 - live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
