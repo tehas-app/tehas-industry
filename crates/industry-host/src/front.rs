@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use provision::create::Runner;
-use provision::layout::Layout;
+use provision::layout::{self, Layout};
 
 /// The command a person types.
 pub const PROGRAM: &str = "tehas";
@@ -58,7 +58,7 @@ pub fn parse(text: &str) -> Result<Pin, String> {
     if !good_tag {
         return Err(format!("the front's pin: {tag:?} is not a tag"));
     }
-    if file != format!("tehas-front-{tag}-linux-x86_64") {
+    if file != layout::tehas_front(&tag) {
         return Err(format!(
             "the front's pin: {file:?} is not the front of {tag}"
         ));
@@ -90,7 +90,7 @@ fn is_ours(text: &Path) -> bool {
         && text
             .file_name()
             .and_then(|f| f.to_str())
-            .is_some_and(|f| f.starts_with("tehas-front-"))
+            .is_some_and(|f| f.starts_with(layout::TEHAS_FRONT))
 }
 
 /// Put the front of `pin` in place, for a host of `arch`. What to say when
@@ -195,7 +195,7 @@ fn remove_others(dir: &Path, keep: &str) {
     for e in entries.flatten() {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("tehas-front-") && name != keep {
+        if name.starts_with(layout::TEHAS_FRONT) && name != keep {
             let _ = std::fs::remove_file(e.path());
         }
     }

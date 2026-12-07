@@ -1445,7 +1445,7 @@ pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
 /// signature, which the installer checks, and the installer with its own
 /// signature, which industry checks.
 pub fn release_files(tag: &str) -> [String; 5] {
-    let tarball = format!("tehas-{tag}-linux-x86_64.tar.gz");
+    let tarball = crate::layout::tehas_tarball(tag);
     [
         tarball.clone(),
         format!("{tarball}.sha256"),

@@ -31,6 +31,21 @@ pub fn files(tag: &str, arch: &str) -> [String; 3] {
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
+/// What every front of tehas's releases is called before its tag.
+pub const TEHAS_FRONT: &str = "tehas-front-";
+
+/// tehas's release tarball of a tag: what industry installs on a factory's
+/// machine and what the vendoring takes its files from.
+pub fn tehas_tarball(tag: &str) -> String {
+    format!("tehas-{tag}-linux-x86_64.tar.gz")
+}
+
+/// tehas's front of a tag: a small `tehas` for a machine that runs no
+/// factory.
+pub fn tehas_front(tag: &str) -> String {
+    format!("{TEHAS_FRONT}{tag}-linux-x86_64")
+}
+
 /// Where Obeya's releases are.
 pub const OBEYA_REPO: &str = "tehas-app/tehas-annex-obeya";
 
