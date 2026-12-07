@@ -79,6 +79,67 @@ fn a_line_that_is_not_a_waits_line_is_no_row() {
     assert_eq!(no_choices.options, Vec::<String>::new());
 }
 
+/// A waits line naming `page` as the page of issue `issue`.
+fn waits_on(issue: u64, page: &str) -> String {
+    format!("- #{issue} {page} Merge it? {CHOICES} Yes | No")
+}
+
+#[test]
+fn a_waits_line_names_the_plain_page_on_github_com_alone() {
+    for page in [
+        "https://github.com/o/r/pull/7/",
+        "https://github.com/o/r/pull/7#issuecomment-1",
+        "https://github.com/o/r/pull/7?x=y",
+        "https://github.com/o/r/Pull/7",
+        "https://GitHub.com/o/r/pull/7",
+        "https://github.com:443/o/r/pull/7",
+        "https://user:token@github.com/o/r/pull/7",
+        "https://github.com//r/pull/7",
+        "https://github.com/o/r`x/pull/7",
+        "(https://github.com/o/r/pull/7)",
+    ] {
+        assert_eq!(parse_waits(&waits_on(7, page)), None, "{page}");
+    }
+    // The tail is at most 256 bytes long.
+    let name = "r".repeat(256 - "o//pull/7".len());
+    let longest = parse_waits(&waits_on(7, &format!("https://github.com/o/{name}/pull/7")))
+        .expect("a tail of 256 bytes");
+    assert_eq!(longest.link, Some(format!("o/{name}/pull/7")));
+    let too_long = waits_on(7, &format!("https://github.com/o/{name}x/pull/7"));
+    assert_eq!(parse_waits(&too_long), None);
+}
+
+/// The owner and the repository are only checked for being there, and the
+/// number for being digits that end the page as the row's own issue; an
+/// owner that starts with `.` or holds a `:` passes the page check and
+/// loses the row on the link's.
+#[test]
+fn a_waits_line_takes_any_owner_its_link_reads_today() {
+    for (page, want) in [
+        ("https://github.com/O/R/issues/7", "O/R/issues/7"),
+        ("https://github.com/o%20x/r/pull/7", "o%20x/r/pull/7"),
+        ("https://github.com/o@x/r/pull/7", "o@x/r/pull/7"),
+    ] {
+        let a = parse_waits(&waits_on(7, page)).unwrap_or_else(|| panic!("{page}"));
+        assert_eq!(a.link.as_deref(), Some(want), "{page}");
+    }
+    let long = parse_waits(&waits_on(
+        12_345_678_901,
+        "https://github.com/o/r/pull/12345678901",
+    ))
+    .expect("a number past nine digits");
+    assert_eq!(long.issue, Some(12_345_678_901));
+    for page in [
+        "https://github.com/../r/pull/7",
+        "https://github.com/.o/r/pull/7",
+        "https://github.com/o:x/r/pull/7",
+        // a leading zero does not end the page as `/7`
+        "https://github.com/o/r/pull/07",
+    ] {
+        assert_eq!(parse_waits(&waits_on(7, page)), None, "{page}");
+    }
+}
+
 #[test]
 fn a_question_holding_the_marker_is_read_up_to_it() {
     // The question is everything up to the first marker, which is where the
