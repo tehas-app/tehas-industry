@@ -1211,8 +1211,8 @@ pub fn cycles_behind<R: Runner>(
         .machines()
         .read(&t, &file)
         .map_err(|e| format!("read {}: {e}", file.as_str()))?
-        .and_then(|b| value_of(&String::from_utf8_lossy(&b), MAX_CYCLES))
-        .and_then(|v| v.trim_matches(['"', '\'']).parse::<u32>().ok());
+        .and_then(|b| settings::env_value(&String::from_utf8_lossy(&b), MAX_CYCLES))
+        .and_then(|v| v.parse::<u32>().ok());
     Ok(have.filter(|n| *n < concurrency).map(|have| {
         format!(
             "it runs {have} cycles at once and its size has {concurrency}: tehas takes them at setup, so they follow at `industry factory create {}`",
@@ -1893,7 +1893,7 @@ pub fn upgrade_files(
     // sets the variable, so the factory's file must not, and the file that
     // would be pushed must set it exactly once, to the size's value
     // (AGENTS.md rule 2).
-    if settings::envfile::value_of(&text, MAX_CYCLES).is_some() {
+    if settings::env_value(&text, MAX_CYCLES).is_some() {
         return Err(format!(
             "{}: {MAX_CYCLES} is set by the factory's size in industry.toml; take it out",
             repo_env.display(),
@@ -1901,7 +1901,7 @@ pub fn upgrade_files(
     }
     let on_disk =
         std::fs::read_to_string(&env_file).map_err(|e| format!("{}: {e}", env_file.display()))?;
-    let got: Vec<(String, String)> = settings::envfile::parse(&on_disk)
+    let got: Vec<(String, String)> = settings::env_assignments(&on_disk)
         .into_iter()
         .filter(|(n, _)| n == MAX_CYCLES)
         .collect();
@@ -3241,7 +3241,8 @@ pub fn factory_settings_check<R: Runner>(
     let asked = "ask tehas for its settings rules";
     let out = m.ask_in(runner, asked, &run(asked, rules_args())?)?;
     let rules = Rules::read(&out).map_err(|e| format!("{asked}: {e}"))?;
-    let values = settings::envfile::parse(pushed);
+    let values: std::collections::BTreeMap<String, String> =
+        settings::env_assignments(pushed).into_iter().collect();
     let mut refused: Vec<String> = rules
         .unset_required(&values)
         .into_iter()

@@ -7,7 +7,7 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-use crate::{Factory, MODELS, Settings, app_id, envfile};
+use crate::{Factory, MODELS, Settings, app_id};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
@@ -154,13 +154,13 @@ pub fn redacted(names: &[String]) -> String {
 pub const MAX_CYCLES: &str = "TEHAS_MAX_CYCLES";
 
 /// The setting of tehas that names the app the factory acts as
-/// ([`acting_app_id`]). Industry writes it and drops any line of the
-/// factory's own copy.
+/// ([`acting_app_id`]). Industry writes it and drops the factory's own
+/// line ([`apps_in_env`]).
 const ACTING_APP: &str = "TEHAS_GITHUB_APP_ID";
 
 /// The setting of tehas that names a second app the factory trusts as its
-/// millwright. Industry writes it and drops any line of the factory's own
-/// copy.
+/// millwright. Industry writes it and drops the factory's own line
+/// ([`apps_in_env`]).
 const MILLWRIGHT_APP: &str = "TEHAS_MILLWRIGHT_APP";
 
 /// What industry adds to a factory's own `instance.env` when it pushes it.
@@ -186,16 +186,18 @@ pub struct Pushed<'a> {
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
 /// `[models]` ([`with_lines`]), then the app it acts as, then the size's
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
-/// Any line of the factory's own for the app or the millwright's app is
-/// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
-/// industry's lines has another to win over. The one place the pushed text
-/// is made: `factory create`, `factory upgrade` and `cargo xtask
-/// config-check --render` all write this.
+/// Any line of the factory's own that sets the app or the millwright's app
+/// and nothing else is dropped, as the shell reads the file (settings'
+/// `env_lines`): a line of a here document stays. The settings refuse any
+/// other assignment of the two ([`apps_in_env`]), and [`MAX_CYCLES`], in its
+/// copy. The one place the pushed text is made:
+/// `factory create`, `factory upgrade` and `cargo xtask config-check
+/// --render` all write this.
 pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
-    let mut out: String = with_lines(text, add.models)
-        .lines()
-        .filter(|l| envfile::sets(l).is_none_or(|n| n != ACTING_APP && n != MILLWRIGHT_APP))
-        .map(|l| format!("{l}\n"))
+    let mut out: String = crate::env_lines(&with_lines(text, add.models))
+        .into_iter()
+        .filter(|(_, names)| !dropped(names))
+        .map(|(l, _)| format!("{}\n", l.lines().next().unwrap_or_default()))
         .collect();
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
@@ -217,6 +219,40 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
         add.concurrency
     ));
     out
+}
+
+/// Whether [`instance_env`] drops a line of the factory's own that sets
+/// `names`: it sets the app or the millwright's app and nothing else.
+fn dropped(names: &[String]) -> bool {
+    !names.is_empty() && names.iter().all(|n| n == ACTING_APP || n == MILLWRIGHT_APP)
+}
+
+/// Why a factory's own `instance.env` would set the app or the millwright's
+/// app past industry's, if it would: [`instance_env`] drops only a line that
+/// sets them and nothing else, so any other assignment of them is refused.
+/// Industry adds no millwright line when the factory has no app of its own,
+/// so a kept one would reach the machine.
+pub(crate) fn apps_in_env(text: &str) -> Vec<String> {
+    let set = crate::env_assignments(text);
+    let lines = crate::env_lines(text);
+    [ACTING_APP, MILLWRIGHT_APP]
+        .into_iter()
+        .filter(|name| {
+            let all = set.iter().filter(|(n, _)| n == name).count();
+            let gone = lines
+                .iter()
+                .filter(|(_, names)| dropped(names))
+                .flat_map(|(_, names)| names)
+                .filter(|n| n == name)
+                .count();
+            all > gone
+        })
+        .map(|name| {
+            format!(
+                "{name} is set by industry, which drops only a line that sets it and nothing else; give it a line of its own or take it out"
+            )
+        })
+        .collect()
 }
 
 /// `text` with `lines` after it, as `instance.env` is pushed: tehas

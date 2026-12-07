@@ -90,9 +90,10 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
-    /// Where `industry obeya create` keeps Obeya's releases, a folder per
-    /// tag: root's alone, for the reason [`Layout::upgrade`] is. Root reads
-    /// the program it unpacks there and installs it in Obeya's container.
+    /// Where `industry annex apply obeya` keeps Obeya's releases, a folder
+    /// per tag: root's alone, for the reason [`Layout::upgrade`] is. Root
+    /// reads the program it unpacks there and installs it in Obeya's
+    /// container.
     pub fn obeya_releases(&self) -> PathBuf {
         self.at("var/lib/industry-obeya")
     }

@@ -807,7 +807,8 @@ as industry's app on the factory's repositories, so `factory create` writes
 beside the factory's own `TEHAS_GITHUB_APP_ID`, and the factory takes the
 millwright's labels and answers from industry's app. Every tehas industry
 manages reads it. A `TEHAS_MILLWRIGHT_APP` line in the
-factory's own copy of `instance.env` is dropped; industry writes it.
+factory's own copy of `instance.env` is dropped; industry writes it. The
+settings refuse one on a line that sets another name too.
 
 To give a factory its own app, one factory at a time:
 
