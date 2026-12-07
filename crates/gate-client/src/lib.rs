@@ -72,6 +72,16 @@ pub const OK: i32 = 0;
 /// command that failed.
 pub const STATUS_FAILING: i32 = 3;
 
+/// Industry's own status, as the gate takes the request: one line, its
+/// words split on single spaces, which `industry::gate::parse` allows and
+/// [`industry_status`] sends.
+pub const STATUS: &str = "status --json";
+
+/// Industry's live token stream, as the gate takes the request: one line,
+/// its words split on single spaces, which `industry::gate::parse` allows
+/// and the workshop's stream sends.
+pub const LIVE: &str = "live --json";
+
 /// What the gate prints for `words`, once. The words are the whole request,
 /// sent as they are: the gate matches the request whole, so each caller
 /// names one of its forms exactly (`gate::parse` in industry). Its exit
@@ -229,7 +239,8 @@ pub async fn factory_api(gate: &Gate, project: &str) -> Result<factory_api::Api,
 
 /// Industry's status, as the gate's `status --json` prints it.
 pub async fn industry_status(gate: &Gate) -> Result<wire::View, String> {
-    let v = ask(gate, &["status", "--json"]).await?;
+    let words: Vec<&str> = STATUS.split(' ').collect();
+    let v = ask(gate, &words).await?;
     v.read()
         .map_err(|_| "the gate's status is not a status the workshop reads".to_owned())
 }

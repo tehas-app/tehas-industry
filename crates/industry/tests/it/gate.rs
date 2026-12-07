@@ -359,24 +359,41 @@ const FORMS: [(&str, &str); 21] = [
 ];
 
 /// The patterns of the arms of `parse`'s match, but its last, from its source:
-/// each from its `[` to the `] =>` after it, with its whitespace made even. An
-/// arm this does not know how to read fails the test, and so does a count of
-/// arms other than the source's. [`fits`] cannot read an arm that joins
-/// patterns with `|` or has an `if`, which fails the test too.
+/// each from its `[` to the `] =>` after it, with its whitespace made even,
+/// and each `_ if command == gate_client::<NAME> =>` as the words of that
+/// request line, quoted. An arm this does not know how to read fails the
+/// test, and so does a count of arms other than the source's. [`fits`] cannot
+/// read an arm that joins patterns with `|` or has another `if`, which fails
+/// the test too.
 fn arms() -> Vec<String> {
     let source = include_str!("../../src/gate.rs");
     let body = source.split_once("pub fn parse(").unwrap().1;
     let body = body.split_once("match words.as_slice() {\n").unwrap().1;
     let body = body.split_once("\n        _ =>").unwrap().0;
     // rustfmt, which the gate checks, puts each arm 8 spaces in.
+    let mut arms = Vec::new();
+    let mut lines = 0;
     for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("        ")
-            && !rest.starts_with([' ', '[', ']', '}'])
+        let Some(rest) = line.strip_prefix("        ") else {
+            continue;
+        };
+        if let Some(name) = rest
+            .strip_prefix("_ if command == gate_client::")
+            .and_then(|r| r.split_once(" =>"))
+            .map(|(name, _)| name)
         {
+            let request = match name {
+                "STATUS" => gate_client::STATUS,
+                "LIVE" => gate_client::LIVE,
+                other => panic!("a request line of gate-client this test does not know: {other}"),
+            };
+            let words: Vec<String> = request.split(' ').map(|w| format!("{w:?}")).collect();
+            arms.push(words.join(", "));
+            lines += 1;
+        } else if !rest.starts_with([' ', '[', ']', '}']) {
             panic!("an arm of parse this test cannot read: {line}");
         }
     }
-    let mut arms = Vec::new();
     let mut rest = format!("\n{body}");
     while let Some((_, after)) = rest.split_once("\n        [") {
         let (arm, next) = after.split_once("] =>").expect("an arm ends in `] =>`");
@@ -387,7 +404,7 @@ fn arms() -> Vec<String> {
     assert!(!arms.is_empty(), "no arm of parse was read");
     assert_eq!(
         arms.len(),
-        body.matches("] =>").count(),
+        body.matches("] =>").count() + lines,
         "an arm of parse was not read"
     );
     arms

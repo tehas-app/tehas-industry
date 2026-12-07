@@ -909,7 +909,7 @@ async fn live_once(app: &dyn Hub, gate: &Gate) -> Result<Option<i32>, String> {
     use tokio::io::AsyncBufReadExt;
     let mut child = tokio::process::Command::new(&gate.program)
         .args(&gate.args)
-        .args(["live", "--json"])
+        .args(gate_client::LIVE.split(' '))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .kill_on_drop(true)
