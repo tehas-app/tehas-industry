@@ -132,12 +132,13 @@ and `factory upgrade`:
 - `TEHAS_PLUGINS_OFF`: the list minus what that factory turns on
   (1.10, part 2, kept by tehas-factory#3313).
 - `TEHAS_PLUGIN_GRANTS_<NAME>`, for each plugin whose grants are on
-  the record: the commit, then the granted words, from the grant and
-  carry records at that commit ("When a pin moves" below). The line
+  the record: the commit, then the words of the grant record in force
+  at that commit ("In force" under "The record" below). The line
   stays while the plugin is off, as in 1.10.
 - `TEHAS_PLUGIN_ORIGINS_<NAME>`, for each plugin with an origin on the
-  record: the origins on the record at the commit the grants line
-  names, space separated (plugin spec v2, 5.1). With no origin record
+  record: the origins of the origin record in force at the commit the
+  grants line names, space separated (plugin spec v2, 5.1). With no
+  origin record
   the line is not written, and the factory's own rule holds: one of our
   plugins has its vetted origins and a third-party plugin has none. For
   an adapter the factory takes only a subset of its vetted origins, so
@@ -178,18 +179,22 @@ and asks each factory again. A narrower commit runs at once, and the
 factory keeps the grants it gave. On a managed factory the record
 carries them, by one rule:
 
-- **No growth: a carry.** For each factory, industry adds one carry
-  record for the new commit for each grant or origin record in force at
-  the old one. Its words are the words of that record that the new
-  commit still asks, never one more, and its `from` names the record it
-  carries. The grants and origins lines then name the new commit and
+- **No growth: a carry.** For each factory, industry adds at the new
+  commit one carry of the grant record in force at the old one and one
+  of the origin record in force there ("In force" below), and nothing
+  else. A carry's words are the words of the record it copies that the
+  new commit still asks, never one more, and its `from` names that
+  record. The grants and origins lines then name the new commit and
   trace to the carry records, so the plugin runs at once with what the
   person gave, narrowed to what is asked.
 - **Growth: no carry yet.** The lines keep naming the old commit, so the
-  factory keeps running it. The admin's grant of what was added or
-  widened is a new grant record at the new commit; then industry adds
-  the carry records for the rest and the lines move to the new commit.
-  The admin declining adds nothing, and the old commit keeps running.
+  factory keeps running it. The admin's yes to what was added or
+  widened is a new grant or origin record at the new commit, and like
+  every such record it holds the whole set: the words of the record in
+  force at the old commit that the new commit still asks, with what the
+  admin gave. For the set the admin's yes does not touch, industry adds
+  the carry, and the lines move to the new commit. The admin declining
+  adds nothing, and the old commit keeps running.
 - **Third-party: the code first.** For a third-party plugin a carry is
   written only after the person's code approval at the new commit,
   because nothing of that commit runs before it.
@@ -227,8 +232,9 @@ from the record it names.
 - Industry never grants on its own and never widens a grant when it
   moves a pin. A grant written for another commit grants nothing, as
   the factory's own rule says, so a pin move carries what was given by
-  a carry record ("When a pin moves"), never by an unrecorded line. A vetted auto-approval is recorded by
-  the list, with its serial and signature, and is not a person's act.
+  a carry record ("When a pin moves"), never by an unrecorded line. A
+  vetted auto-approval is recorded by the list, with its serial and
+  signature, and is not a person's act.
 
 ## The record (#1760)
 
@@ -246,11 +252,23 @@ One store, in industry's own state, only added to. Each record:
 | who | the person's account id, never the login; or the list, with its serial and signature, for a vetted auto-approval; or industry, for a carry |
 | when | the time |
 
-Records are only added: a withdrawal is a new record, and a person's
-approval is never removed (1.10). Every line industry pushes, and
-every approval it hands over, traces to a record, and a line with no
-record is never written. The store is
-internal.
+**In force.** For each factory, plugin and commit the record keeps two
+sets: the grant words and the origins. A grant record holds the whole
+grant set for its commit and an origin record the whole origin set; a
+carry holds the whole set of the kind it carries, the kind of the
+record its `from` names. Of the records that hold one set at one
+commit, the newest, the one with the highest id, is in force, and its
+words are that set; older records at that commit count for nothing,
+and records never add up. This is the only meaning of "in force" in
+this spec. Taking a grant word or an origin back is a newer record of
+the same kind at that commit with fewer words, and a carry copies only
+the record in force, narrowed, so a word the admin took back never
+moves to a new commit.
+
+Records are only added: a withdrawal is a newer record, as "In force"
+says, and a person's approval is never removed (1.10). Every line
+industry pushes, and every approval it hands over, traces to a record,
+and a line with no record is never written. The store is internal.
 
 ## The signed list: industry fetches and pushes
 
@@ -448,8 +466,8 @@ tehas pull`:
    the command is the factory's.
 6. The v2 schemas of `tehas plugin --json` and
    `tehas plugin review --json`, replacing the 1.x ones whole, with
-   each read row and each top object open, and the fields known now for later minors (the run
-   row's work order id) named as optional.
+   each read row and each top object open, and the fields known now
+   for later minors (the run row's work order id) named as optional.
 
 This spec waits on none of them: they gate the build, not the page.
 The factory's operator work (tehas-factory#2633) and tehas#2760 gate
@@ -469,7 +487,7 @@ At the interfaces, on the ports' fakes; each a module of its crate's
 | The approval word hands over the code record and a third-party plugin is not turned on before it | `crates/gate-client` and the factory seam |
 | A factory lacking `plugin-fleet` or `plugin-list` is not managed and gets no push | `crates/factory-api` and the loop |
 | The list: a bad signature changes nothing, a lower serial is discarded, an expired list warns, revocations merge and stay | the list's owner module, on a fetched-list fake |
-| The record: only added, a withdrawal a new record, an account id and never a login | the store's module |
+| The record: only added, the newest record of a set at a commit in force and older ones counting for nothing, a withdrawal a newer record with fewer words, a carry copying only the record in force, an account id and never a login | the store's module |
 | The gate words read the vendored v2 samples whole, and one sample with a field added | `crates/gate-client` and the factory seam |
 | The page: the apart list, a control writes its record and pushes, bytes that miss the approved hash stay pending | `crates/workshop` |
 
