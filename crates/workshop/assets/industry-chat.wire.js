@@ -45,11 +45,11 @@ function json(text) {
 
 /**
  * A post's answer: the status, and the body as JSON, or `{}` when it does
- * not read. What the chat page reads: `error` says in words why it failed
- * (`site::error` and the unreachable case below), `holder` names who has
- * the controls on a 423 and on a taken control, and `order` says the
- * answer carries the queue itself, as `queue_json` writes it.
- * @typedef {{ status: number, answer: { error?: string, holder?: string, order?: unknown } }} Post
+ * not read. What the chat page reads: `title` says in words why it failed
+ * (a refusal's problem, and the unreachable case below), `holder` names
+ * who has the controls on a 423 and on a taken control, and `order` says
+ * the answer carries the queue itself, as `queue_json` writes it.
+ * @typedef {{ status: number, answer: { title?: string, holder?: string, order?: unknown } }} Post
  */
 
 // A press to tab `current`, its body as JSON, an empty one when there is
@@ -67,7 +67,7 @@ export async function post(current, path, body) {
     return { status: r.status, answer: json(r.data) || {} };
   } catch (e) {
     if (e instanceof PressError) return { status: e.status, answer: (typeof e.data === "string" ? null : e.data) || {} };
-    return { status: 0, answer: { error: "The workshop could not be reached." } };
+    return { status: 0, answer: { title: "The workshop could not be reached." } };
   }
 }
 

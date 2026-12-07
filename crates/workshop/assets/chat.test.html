@@ -951,6 +951,21 @@ const tests = {
     check(p.root.querySelector(".presence").textContent.includes("Viewer 3 has control"), p.root.querySelector(".presence").textContent);
   },
 
+  // A message that never reached the workshop says so in the words the
+  // page reads from every refusal: its title (#2093).
+  async unreachable_workshop_is_said() {
+    const p = await page({ routes: { "POST /api/acme-web/say": () => { throw new TypeError("Failed to fetch"); } } });
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    box.value = "hello";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("The workshop could not be reached.")), "notes: " + JSON.stringify(notes));
+    check(box.value === "hello", "the message was lost");
+  },
+
   async take_control_warns_first() {
     const no = await page({ confirm: false });
     at(no, "Viewer 1", "Viewer 2");
