@@ -29,14 +29,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tehas_ports::{
     At, Budget, Failure, Got, Health, HealthState, Holder, HostId, Ledger, LedgerDown, Notice,
-    Notices, Outcome, Passing, Pool, Realm, Sent, SiteId, Whose, keys, next,
+    Notices, Observer, Outcome, Passing, Pool, Realm, Sent, SiteId, Whose, ledger_down, observe,
 };
 
 use crate::HeaderMap;
 use crate::meter::Headers;
-
-/// How many seconds of failed calls the ledger keeps: the check's window.
-pub(crate) const FAILURES_KEPT: u32 = 600;
 
 pub(crate) use super::ledger::Clock;
 
@@ -148,48 +145,30 @@ impl Watch {
         })
     }
 
-    /// Give the answer of an attempt that went out to each state `keys`
-    /// names, say each notice whose swap wins, and keep a failure of the
-    /// supplier.
+    /// Give the answer of an attempt that went out to the ports' one rule
+    /// of what an answer does to the ledger (`tehas_ports::observe`),
+    /// through this watch's notices policy (`Telling`): a notice of a swap
+    /// that won is said, one raised while the ledger is down is said once.
     pub(crate) fn went_out(&self, attempt: Attempt, seen: &Result<(), Outcome>) {
         let now = (self.clock)();
         if let Err(Outcome::Spent { pool, until }) = seen {
             self.remember_spent(&attempt.holder, *pool, *until, now);
         }
-        for whose in keys(&attempt.holder, seen, &attempt.drew) {
-            match self.ledger.health(&self.host, &whose) {
-                Ok(was) => {
-                    lock(&self.said_down).clear();
-                    let (new, notice) = next(&self.host, &whose, self.realm, now, &was, seen);
-                    if new == was {
-                        continue;
-                    }
-                    match self.ledger.swap_health(&self.host, &whose, &was, &new) {
-                        Ok(true) => self.say(notice),
-                        // Another process changed it first, and says its own.
-                        Ok(false) => {}
-                        Err(LedgerDown) => {
-                            self.say_down(&whose, notice);
-                            self.ledger_down(now);
-                        }
-                    }
-                }
-                Err(LedgerDown) => {
-                    let healthy = HealthState::Healthy;
-                    let (_, notice) = next(&self.host, &whose, self.realm, now, &healthy, seen);
-                    self.say_down(&whose, notice);
-                    self.ledger_down(now);
-                }
-            }
-        }
-        if let Err(o) = seen
-            && kept_failure(o, &attempt.holder)
-        {
-            let f = Failure::new(now, self.site.clone(), o.clone());
-            if self.ledger.failed(&self.host, f, FAILURES_KEPT).is_err() {
-                self.ledger_down(now);
-            }
-        }
+        let telling = Telling {
+            watch: self,
+            down: AtomicBool::new(false),
+        };
+        let observer = Observer {
+            ledger: &telling,
+            sink: &telling,
+            told_down: &self.told_down,
+            host: &self.host,
+            holder: &attempt.holder,
+            realm: self.realm,
+            site: &self.site,
+            at: now,
+        };
+        observe(&observer, seen, &attempt.drew);
     }
 
     /// Keep what GitHub's rate-limit headers on an answer say is left of
@@ -223,18 +202,10 @@ impl Watch {
         }
     }
 
-    /// A notice of a swap this process won: always said, since the swap
-    /// already says a change once across processes.
-    fn say(&self, notice: Option<Notice>) {
-        if let Some(n) = notice {
-            self.notices.notice(n);
-        }
-    }
-
     /// A notice raised while the ledger is down, with no swap to say it
     /// once: said unless it is what this watch last said of that state.
-    fn say_down(&self, whose: &Whose, notice: Option<Notice>) {
-        let Some(n) = notice else { return };
+    fn say_down(&self, n: Notice) {
+        let whose = &n.whose;
         {
             let mut said = lock(&self.said_down);
             match said.iter_mut().find(|(w, _)| w == whose) {
@@ -271,16 +242,13 @@ impl Watch {
     /// `Health::LedgerDown`, once for this watch; the sink says it once a
     /// program.
     fn ledger_down(&self, now: At) {
-        if self.told_down.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        self.notices.notice(Notice::new(
-            self.host.clone(),
-            Whose::Host,
+        ledger_down(
+            self.notices.as_ref(),
+            &self.told_down,
+            &self.host,
             self.realm,
-            Health::LedgerDown,
             now,
-        ));
+        );
     }
 }
 
@@ -293,15 +261,80 @@ impl Attempt {
     pub(crate) fn unsent(self) {}
 }
 
-/// A failure of the supplier, kept for the check: an outage, a spent pool,
-/// or the factory's own sign-out. An odd answer, `Unavailable(Broken)` (the
-/// host answered) and another holder's sign-out are not.
-fn kept_failure(o: &Outcome, holder: &Holder) -> bool {
-    match o {
-        Outcome::Unavailable { why, .. } => *why != Passing::Broken,
-        Outcome::Spent { .. } => true,
-        Outcome::SignedOut => matches!(holder, Holder::Ours(_)),
-        _ => false,
+/// One answer's way through the ports' rule: the watch's ledger, read
+/// and written as it is, and its sink, with industry's notices policy
+/// beside it. A notice that follows a read or swap that worked is a swap
+/// this process won and is always said; one that follows a read or swap
+/// the ledger failed has no swap to say it once, so the watch says it
+/// unless it is what it last said of that state (`Watch::say_down`). A
+/// read that works ends that memory. The rule itself stays in the ports.
+struct Telling<'a> {
+    watch: &'a Watch,
+    /// The last read or swap of the ledger failed.
+    down: AtomicBool,
+}
+
+impl Telling<'_> {
+    fn saw<T>(&self, r: Result<T, LedgerDown>) -> Result<T, LedgerDown> {
+        self.down.store(r.is_err(), Ordering::Relaxed);
+        r
+    }
+}
+
+impl Notices for Telling<'_> {
+    fn notice(&self, n: Notice) {
+        if n.what == Health::LedgerDown || !self.down.load(Ordering::Relaxed) {
+            self.watch.notices.notice(n);
+        } else {
+            self.watch.say_down(n);
+        }
+    }
+}
+
+impl Ledger for Telling<'_> {
+    fn budget(
+        &self,
+        host: &HostId,
+        holder: &Holder,
+        pool: Pool,
+    ) -> Result<Option<Budget>, LedgerDown> {
+        self.watch.ledger.budget(host, holder, pool)
+    }
+
+    fn put_budget(
+        &self,
+        host: &HostId,
+        holder: &Holder,
+        pool: Pool,
+        b: Budget,
+    ) -> Result<(), LedgerDown> {
+        self.watch.ledger.put_budget(host, holder, pool, b)
+    }
+
+    fn health(&self, host: &HostId, whose: &Whose) -> Result<HealthState, LedgerDown> {
+        let r = self.saw(self.watch.ledger.health(host, whose));
+        if r.is_ok() {
+            lock(&self.watch.said_down).clear();
+        }
+        r
+    }
+
+    fn swap_health(
+        &self,
+        host: &HostId,
+        whose: &Whose,
+        was: &HealthState,
+        new: &HealthState,
+    ) -> Result<bool, LedgerDown> {
+        self.saw(self.watch.ledger.swap_health(host, whose, was, new))
+    }
+
+    fn failed(&self, host: &HostId, f: Failure, keep: u32) -> Result<(), LedgerDown> {
+        self.watch.ledger.failed(host, f, keep)
+    }
+
+    fn failures(&self, host: &HostId, since: At) -> Result<Vec<Failure>, LedgerDown> {
+        self.watch.ledger.failures(host, since)
     }
 }
 

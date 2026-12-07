@@ -410,3 +410,32 @@ fn the_sites_marker_text_is_the_tables_in_a_setup_and_a_view() {
     }
     assert_eq!(site.marker_text(&Marker::Unknown), "");
 }
+
+/// Health's law of a held read, on the code host's anonymous handle of a
+/// site wired to the ledger: during an outage, a read whose pool the
+/// ledger holds spent answers `Spent` with no request and raises no
+/// `Recovered`.
+#[test]
+fn health_a_held_read_raises_no_recovered() {
+    let (health, ledger, sink) = shared_health();
+    let (site, player) = playing_with(Vec::new(), Some(health));
+    let mut h = site
+        .code_host(&Actor::Anonymous, C)
+        .expect("an anonymous code host handle");
+    let host = tehas_ports::HostId::new("github.com");
+    let requests = || u32::try_from(player.misses().len()).unwrap_or(u32::MAX);
+    let law = tehas_ports::laws::health::a_held_read_raises_no_recovered(
+        h.as_mut(),
+        tehas_ports::laws::health::Wiring {
+            ledger: ledger.as_ref(),
+            sink: sink.as_ref(),
+            host: &host,
+            requests: &requests,
+        },
+        &Holder::Anonymous(tehas_ports::HolderId::new("anonymous")),
+        tehas_ports::Pool::Calls,
+        At::new(net::now()),
+    );
+    assert_eq!(law, Ok(()));
+    assert!(player.misses().is_empty(), "{:?}", player.misses());
+}
