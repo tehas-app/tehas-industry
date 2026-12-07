@@ -56,7 +56,7 @@ import { Kit } from "./kit.js";
         body: JSON.stringify(body),
       });
       const v = await r.json().catch(() => ({}));
-      say(r.ok ? v.said : v.error || "The press failed (" + r.status + ").", !r.ok);
+      say(r.ok ? v.said : v.title || "The press failed (" + r.status + ").", !r.ok);
     } catch (e) {
       say("The press did not reach the server.", true);
     }

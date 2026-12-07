@@ -63,12 +63,14 @@ test("a press's data reads as its body, and one that does not is refused", () =>
   assert.equal(pressBody('{"kind":}'), null);
 });
 
-test("a refused stream is said in the server's words, else by its status", () => {
-  assert.equal(refusal(401, { error: "Sign in with GitHub first." }), "Sign in with GitHub first.");
-  assert.equal(refusal(404, { error: "No ticket #9 here." }), "No ticket #9 here.");
-  assert.equal(refusal(502, { error: "" }), "");
+test("a refused stream is said in the server's words, its problem's title, else by its status", () => {
+  assert.equal(refusal(401, { title: "Sign in with GitHub first." }), "Sign in with GitHub first.");
+  assert.equal(refusal(404, { title: "No ticket #9 here.", status: 404 }), "No ticket #9 here.");
+  assert.equal(refusal(502, { title: "" }), "");
   assert.equal(refusal(502, "Bad gateway"), "The server answered 502.");
-  assert.equal(refusal(400, { error: 7 }), "The server answered 400.");
+  assert.equal(refusal(400, { title: 7 }), "The server answered 400.");
+  // The old member alone is not read (#2093).
+  assert.equal(refusal(409, { error: "Gone." }), "The server answered 409.");
   assert.equal(refusal(503, null), "The server answered 503.");
   assert.equal(refusal(503, ""), "The server answered 503.");
   assert.equal(refusal(500), "The server answered 500.");

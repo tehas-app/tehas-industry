@@ -1,6 +1,9 @@
 {
   "status": 409,
   "body": {
+    "type": "urn:tehas:industry:conflict",
+    "title": "The releases changed since the plan was made. Look at the new plan.",
+    "status": 409,
     "error": "The releases changed since the plan was made. Look at the new plan."
   }
 }

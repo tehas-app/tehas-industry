@@ -340,9 +340,10 @@ async fn queue_command(factory: &str, m: Option<queue::Move>) -> ExitCode {
         println!("{}", String::from_utf8_lossy(&body));
         return ExitCode::SUCCESS;
     }
+    // A refusal says its sentence as its problem's title (#2093).
     let why = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
-        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .and_then(|v| v["title"].as_str().map(str::to_owned))
         .unwrap_or_else(|| format!("the server answered {status}"));
     eprintln!("industry-workshop: {why}");
     ExitCode::from(1)

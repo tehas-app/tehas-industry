@@ -139,32 +139,15 @@ fn answer(status: StatusCode, v: &Value) -> Response<Out> {
     kit(site::json(status, v))
 }
 
-/// A refusal in the one error shape (#2093), named by its status's class.
+/// A refusal in the one error shape (#2093), named by its status's class
+/// from [`site::kind_of`], the one map the workshop names its own by.
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    problem(status, kind_of(status), why, &Beside::default())
+    problem(status, site::kind_of(status), why, &Beside::default())
 }
 
 /// A refusal with the wizard's own members beside the named ones.
 fn refuse(status: StatusCode, why: &str, more: &Beside) -> Response<Out> {
-    problem(status, kind_of(status), why, more)
-}
-
-/// The kind a refusal of `status` is named by when no named kind tells
-/// it apart: its class, as the workshop names its own.
-fn kind_of(status: StatusCode) -> &'static str {
-    match status.as_u16() {
-        400 => "bad-request",
-        401 => "sign-in",
-        403 => "forbidden",
-        404 => "not-found",
-        409 => "conflict",
-        413 => "too-large",
-        429 => "too-many",
-        502 => "bad-gateway",
-        503 => "unavailable",
-        s if s < 500 => "bad-request",
-        _ => "internal",
-    }
+    problem(status, site::kind_of(status), why, more)
 }
 
 /// The members a refusal of the wizard carries beside the named ones,

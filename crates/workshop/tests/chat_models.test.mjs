@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import { barView } from "../assets/industry-chat-bar.model.js";
 import { epicState, issueUrl, moveFor, pullUrl, queueView, stateOf, takes, tokens, waitUrl } from "../assets/industry-chat-queue.model.js";
-import { hashOf, isReader, lineView, presenceView, target, thinkingAfter } from "../assets/industry-chat-talk.model.js";
+import { hashOf, isReader, lineView, presenceView, reasonOf, target, thinkingAfter } from "../assets/industry-chat-talk.model.js";
 
 const item = (issue, title, state) => ({ issue, title, state });
 const queue = (order) => ({
@@ -200,4 +200,13 @@ test("a plugin's phase and a state the page does not know show by their names", 
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #4");
   assert.deepEqual(stateOf("SomethingNew"), { text: "SomethingNew", kind: "quiet" });
   assert.equal(stateOf({ AnotherNew: 3 }).text, "AnotherNew");
+});
+
+test("a refusal is said by its problem's title, else the fallback", () => {
+  assert.equal(reasonOf({ title: "Only labellers act here.", status: 403 }, "No."), "Only labellers act here.");
+  assert.equal(reasonOf({ title: "" }, "No."), "No.");
+  assert.equal(reasonOf({ title: 7 }, "No."), "No.");
+  // The old member alone is not read (#2093).
+  assert.equal(reasonOf({ error: "Gone." }, "No."), "No.");
+  assert.equal(reasonOf({}, "No."), "No.");
 });

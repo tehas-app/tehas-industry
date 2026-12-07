@@ -41,7 +41,7 @@ function fakeServer(routes) {
     const method = (opts.method || "GET").toUpperCase();
     calls.push({ method, url, body: opts.body, opts });
     const answer = routes[method + " " + url];
-    if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    if (!answer) return new Response(JSON.stringify({ status: 404, title: "no route" }), { status: 404 });
     const [status, body] = typeof answer === "function" ? await answer() : answer;
     return new Response(JSON.stringify(body), { status });
   };
@@ -139,7 +139,7 @@ async function page(name, routes, local, stream) {
   stage.replaceChildren();
   const root = main({ factory: "acme-web", issue: "398", login: "jules" });
   stage.append(root);
-  const same = name ? answer(name) : [500, { error: "no view" }];
+  const same = name ? answer(name) : [500, { status: 500, title: "no view" }];
   const server = fakeServer(Object.assign({ ["POST " + BASE + "/act"]: same, ["POST " + BASE + "/say"]: same }, routes || {}));
   const streams = fakeStreams();
   const fetch = (url, opts = {}) => {
@@ -299,7 +299,7 @@ check("a_cancelled_dialog_posts_nothing", async () => {
 });
 
 check("a_refused_post_keeps_the_dialog_and_its_text", async () => {
-  const { root, server } = await page("base", { ["POST " + BASE + "/act"]: [409, { error: "That message is in the logbook already." }] });
+  const { root, server } = await page("base", { ["POST " + BASE + "/act"]: [409, { status: 409, title: "That message is in the logbook already." }] });
   root.querySelector(".tk-log").click();
   await settle();
   const d = dialog();
@@ -361,7 +361,7 @@ check("the_box_is_locked_while_a_message_goes", async () => {
 });
 
 check("a_message_that_fails_stays_in_the_box", async () => {
-  const { root } = await page("base", { ["POST " + BASE + "/say"]: [502, { error: "the model did not answer" }] });
+  const { root } = await page("base", { ["POST " + BASE + "/say"]: [502, { status: 502, title: "the model did not answer" }] });
   const box = root.querySelector(".tk-row textarea");
   box.value = "Try this";
   box.dispatchEvent(new Event("input", { bubbles: true }));
@@ -437,7 +437,7 @@ check("a_file_the_chat_does_not_take_is_refused_before_sending", async () => {
 });
 
 check("files_that_fail_stay_to_send_again", async () => {
-  const { root } = await page("attached", { ["POST " + BASE + "/say"]: [400, { error: "shot.png: could not be read: OCR found no text in the image" }] });
+  const { root } = await page("attached", { ["POST " + BASE + "/say"]: [400, { status: 400, title: "shot.png: could not be read: OCR found no text in the image" }] });
   choose(root, [new File(["\x89PNG"], "shot.png")]);
   root.querySelector(".tk-row button[data-send]").click();
   // As above: the refusal comes after the file is read and sent.
@@ -474,7 +474,7 @@ check("hold_asks_why_first", async () => {
 });
 
 check("a_refused_press_says_why", async () => {
-  const { root } = await page("base", { ["POST " + BASE + "/act"]: [409, { error: "A cycle runs on it." }] });
+  const { root } = await page("base", { ["POST " + BASE + "/act"]: [409, { status: 409, title: "A cycle runs on it." }] });
   root.querySelector('.tk-quick button[data-kind="top"]').click();
   await settle();
   const said = root.querySelector(".tk-chat .tk-said");
@@ -579,7 +579,7 @@ check("a_refused_stream_says_why_and_stops", async () => {
   const clock = fastClock();
   try {
     for (const [answer, said] of [
-      [[401, { error: "sign in first" }], "sign in first"],
+      [[401, { status: 401, title: "sign in first" }], "sign in first"],
       [[404, "Not Found"], "The server answered 404."],
     ]) {
       const { root, server } = await page("base", {}, null, answer);
@@ -597,7 +597,7 @@ check("a_refused_stream_says_why_and_stops", async () => {
 // again, and the view that comes draws over it.
 check("a_server_failure_before_any_view_is_said_and_tried_again", async () => {
   let n = 0;
-  const { root, server } = await page("base", {}, null, () => (n++ === 0 ? [503, { error: "the store is busy" }] : null));
+  const { root, server } = await page("base", {}, null, () => (n++ === 0 ? [503, { status: 503, title: "the store is busy" }] : null));
   assert(await eventually(() => root.querySelector(".tk-error")), "no failure: " + root.textContent);
   assert(root.querySelector(".tk-error").textContent === "the store is busy", root.textContent);
   assert(await eventually(() => root.querySelector(".tk-head h1")), "the view after the failure did not draw");
@@ -908,7 +908,7 @@ check("a_saved_or_locked_change_cannot_be_saved", async () => {
 });
 
 check("a_signed_out_frame_tells_the_wizard", async () => {
-  const f = await framed("walk", {}, [], [401, { error: "sign in first" }]);
+  const f = await framed("walk", {}, [], [401, { status: 401, title: "sign in first" }]);
   await f.post({ session: "s1" });
   assert(f.sent.some((m) => m.data.signed_out === true && m.origin === WIZARD), JSON.stringify(f.sent));
   assert(f.root.textContent === "Signed out. Sign in again in the wizard.", "the sign-out is not what the page says: " + f.root.textContent);

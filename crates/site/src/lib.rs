@@ -17,6 +17,7 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// A reply of `status` and content type `kind`, with no other header.
@@ -42,22 +43,83 @@ pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
     json(status, &json!({ "error": why }))
 }
 
+/// `v` as a reply of `status`: an answer as `application/json`, a refusal
+/// (a status of 400 or more) as `application/problem+json`, the one error
+/// shape, its body a [`Problem`].
+pub fn answer(status: StatusCode, v: &impl Serialize) -> Response<Full<Bytes>> {
+    let text = serde_json::to_string(v).unwrap_or_default();
+    if status.is_client_error() || status.is_server_error() {
+        reply(status, "application/problem+json", text)
+    } else {
+        reply(status, "application/json", text)
+    }
+}
+
 /// The one error shape, RFC 9457: `{"type", "title", "status"}` as
 /// `application/problem+json`. `kind` names the refusal, the type being
 /// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence. The
 /// sentence is kept under `error` too while the readers move to `title`
 /// (#2093); dropping it is the contraction. For a route a program reads:
-/// a page a person reads keeps its own answer. Extension members beside
-/// the named ones, as the wizard's `sign_in` and `version`, come with
-/// their first caller.
+/// a page a person reads keeps its own answer.
 pub fn problem(status: StatusCode, kind: &str, title: &str) -> Response<Full<Bytes>> {
-    let body = json!({
-        "type": format!("urn:tehas:industry:{kind}"),
-        "title": title,
-        "status": status.as_u16(),
-        "error": title,
-    });
-    reply(status, "application/problem+json", body.to_string())
+    answer(status, &problem_body(status, kind, title, &()))
+}
+
+/// The body of a refusal, the one error shape: what [`problem`] sends.
+#[derive(Clone, Debug, Serialize)]
+pub struct Problem {
+    #[serde(rename = "type")]
+    kind: String,
+    title: String,
+    status: u16,
+    error: String,
+    /// The members of the refusal's own, as the millwright's `ask`.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+/// [`problem`]'s body, with the members of `extra` (an object; anything
+/// else adds none) beside the named ones, as the millwright's `ask` or the
+/// chat's `holder`. An extension never renames the problem: a member of
+/// `extra` named `type`, `title`, `status` or `error` is dropped.
+pub fn problem_body(
+    status: StatusCode,
+    kind: &str,
+    title: &str,
+    extra: &impl Serialize,
+) -> Problem {
+    let mut extra = match serde_json::to_value(extra) {
+        Ok(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    for named in ["type", "title", "status", "error"] {
+        extra.remove(named);
+    }
+    Problem {
+        kind: format!("urn:tehas:industry:{kind}"),
+        title: title.to_owned(),
+        status: status.as_u16(),
+        error: title.to_owned(),
+        extra,
+    }
+}
+
+/// The kind a refusal of `status` is named by when no sentence names its
+/// own: one word per status class (#2093). A status no kind names takes
+/// its family's: another 5xx is internal, another 4xx a bad request.
+pub fn kind_of(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "sign-in",
+        403 => "forbidden",
+        404 => "not-found",
+        409 => "conflict",
+        413 => "too-large",
+        429 => "too-many",
+        502 => "bad-gateway",
+        503 => "unavailable",
+        500..=599 => "internal",
+        _ => "bad-request",
+    }
 }
 
 /// A plain 404, for a page or a call alike: a client goes by the status.

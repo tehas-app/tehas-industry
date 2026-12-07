@@ -1,6 +1,9 @@
 {
   "status": 503,
   "body": {
+    "type": "urn:tehas:industry:unavailable",
+    "title": "The millwright's actions have not been read yet.",
+    "status": 503,
     "error": "The millwright's actions have not been read yet."
   }
 }

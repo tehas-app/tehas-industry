@@ -1219,6 +1219,38 @@ async fn queue_cli_posts_move() {
     assert_eq!(printed["next"], json!([2]));
 }
 
+/// A refused move is told in the refusal's title, the one error shape's
+/// sentence (#2093): the subcommand reads no other member.
+#[tokio::test]
+async fn queue_cli_says_a_refusal_s_title() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let _ = s.read(&mut buf).await;
+        let body = r#"{"type":"x:conflict","title":"Held back by its chain.","status":409}"#;
+        let answer = format!(
+            "HTTP/1.1 409 Conflict\r\ncontent-type: application/problem+json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(answer.as_bytes()).await.unwrap();
+    });
+    let home = testing::TestDir::new("workshop-home");
+    let out = tokio::process::Command::from(crate::program::workshop(&home))
+        .args(["queue", FACTORY, &pin9(0).to_string()])
+        .env("INDUSTRY_WORKSHOP_LISTEN", addr.to_string())
+        .output()
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("Held back by its chain."), "{said}");
+}
+
 #[tokio::test]
 async fn queue_cli_fails_closed() {
     let home = testing::TestDir::new("workshop-home");

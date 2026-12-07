@@ -1,6 +1,9 @@
 {
   "status": 409,
   "body": {
+    "type": "urn:tehas:industry:conflict",
+    "title": "That is sent already. The factory acts on it at its next look.",
+    "status": 409,
     "error": "That is sent already. The factory acts on it at its next look."
   }
 }

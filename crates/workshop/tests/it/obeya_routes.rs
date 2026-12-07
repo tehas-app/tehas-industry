@@ -1584,6 +1584,17 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
 /// with, for every annex (#2271).
 const GRANT_REFUSED: &str = "The annex holds no grant for this route.";
 
+/// The refusal a route the grants do not hold answers, in the one error
+/// shape (#2093).
+fn grant_refused() -> Value {
+    json!(site::problem_body(
+        hyper::StatusCode::FORBIDDEN,
+        "grant-refused",
+        GRANT_REFUSED,
+        &(),
+    ))
+}
+
 impl Rig {
     /// `rest` under `/annex/obeya/` with Obeya's key and, when given,
     /// `session`: the annex asking as itself when there is none.
@@ -1624,14 +1635,14 @@ async fn a_route_the_grants_do_not_hold_is_refused_with_the_one_sentence() {
             .annex(Some(&session), method, &format!("{f}/{rest}"))
             .await;
         assert_eq!(status, 403, "{method} {rest}: {body}");
-        assert_eq!(body, json!({"error": GRANT_REFUSED}), "{method} {rest}");
+        assert_eq!(body, grant_refused(), "{method} {rest}");
     }
     // The grant is asked before the factory is: a factory Obeya is not on
     // for answers the same refusal, so it says nothing of the factory.
     let (status, body) = r
         .annex(Some(&session), "GET", &format!("f/{OFF}/queue"))
         .await;
-    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+    assert_eq!((status, &body), (403, &grant_refused()));
 }
 
 #[tokio::test]
@@ -1687,7 +1698,7 @@ async fn each_route_asks_its_own_grant() {
             let (status, body) = r.annex(Some(&session), method, &path).await;
             assert_eq!(
                 (status, &body),
-                (403, &json!({"error": GRANT_REFUSED})),
+                (403, &grant_refused()),
                 "{method} {rest} without {}",
                 missing.word()
             );
@@ -1721,11 +1732,7 @@ async fn without_person_the_annex_acts_for_no_one() {
     let r = rig_granted(&held).await;
     for (method, rest) in [("POST", "take"), ("GET", "who"), ("POST", "signout")] {
         let (status, body) = r.annex(Some("any"), method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     let f = format!("f/{FACTORY}");
     for (method, rest) in [
@@ -1738,11 +1745,7 @@ async fn without_person_the_annex_acts_for_no_one() {
         ("GET", "tickets"),
     ] {
         let (status, body) = r.annex(Some("any"), method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // The key's own route needs no grant: the recipe asks it.
     let (status, body) = r.annex(None, "GET", "serves").await;
@@ -1762,11 +1765,7 @@ async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
         ("GET", "f/acme-web/events"),
     ] {
         let (status, body) = r.annex(None, method, rest).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A wrong key is still the key's refusal: the grants are asked after it.
     let (status, body) = r
@@ -1820,15 +1819,11 @@ async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
         ("GET", "skills"),
     ] {
         let (status, body) = r.annex(None, method, &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
     // A session header is a person's ask, which the annex may not make.
     let (status, body) = r.annex(Some("any"), "GET", &format!("{f}/tickets")).await;
-    assert_eq!((status, &body), (403, &json!({"error": GRANT_REFUSED})));
+    assert_eq!((status, &body), (403, &grant_refused()));
 }
 
 #[tokio::test]
@@ -1839,11 +1834,7 @@ async fn factory_read_asks_the_route_s_own_grant_too() {
     assert_eq!(status, 200);
     for rest in ["queue", "releases"] {
         let (status, body) = r.annex(None, "GET", &format!("{f}/{rest}")).await;
-        assert_eq!(
-            (status, &body),
-            (403, &json!({"error": GRANT_REFUSED})),
-            "{rest}"
-        );
+        assert_eq!((status, &body), (403, &grant_refused()), "{rest}");
     }
 }
 
@@ -4691,6 +4682,61 @@ async fn a_point_with_a_secret_adds_nothing() {
     assert_eq!(person_writes(&r).len(), 1);
 }
 
+/// The wizard API's refusals that Obeya's file and its "Add to the
+/// ticket" pass on are the one error shape too (#2093): a problem, its
+/// title the sentence, its status the answer's and its kind its status's.
+#[tokio::test]
+async fn the_wizard_api_s_refusals_on_obeya_s_routes_are_problems() {
+    let r = rig().await;
+    r.tracker.track("jules");
+    let session = r.session().await;
+    let secret = &redact::secret_samples()[0];
+    let headers = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    for (rest, asked, status, kind) in [
+        (
+            "file",
+            json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+                "subs": [{"title": "PDF", "body": secret.text}]}),
+            422,
+            "bad-request",
+        ),
+        (
+            "ticket/432/text",
+            json!({"append": secret.text}),
+            422,
+            "bad-request",
+        ),
+        (
+            "file",
+            json!({"draft": "p3", "kind": "idea", "title": "T", "body": "B", "epic": 431}),
+            409,
+            "conflict",
+        ),
+    ] {
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let resp = r.request("POST", &path, &headers, Some(asked)).await;
+        assert_eq!(resp.status().as_u16(), status, "{rest}");
+        assert_eq!(
+            resp.headers()[hyper::header::CONTENT_TYPE],
+            "application/problem+json",
+            "{rest}"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let (title, named) = said(&body);
+        assert!(!title.is_empty(), "{rest}: {body}");
+        assert_eq!(body["error"], title, "{rest}");
+        assert_eq!(body["status"], status, "{rest}");
+        assert_eq!(named, kind, "{rest}: {body}");
+    }
+    assert!(posted(&r).is_empty());
+    assert!(person_writes(&r).is_empty());
+}
+
 fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::Act {
     workshop_sync::Act {
         seq,
@@ -6951,6 +6997,18 @@ const FACTORY_ROUTES: [(&str, &str); 24] = [
 /// The four sentences tehas-obeya matches in an answer's "error"
 /// (`workshop_sync::obeya::says`), on every route and status where it reads
 /// them: its industry adapter compares them as they are.
+/// A problem's title and the kind its type names, the word after the
+/// type's last colon (#2093): what Obeya reads of a refusal.
+#[track_caller]
+fn said(body: &Value) -> (&str, &str) {
+    let title = body["title"].as_str().unwrap_or_default();
+    let kind = body["type"]
+        .as_str()
+        .and_then(|t| t.rsplit(':').next())
+        .unwrap_or_default();
+    (title, kind)
+}
+
 #[tokio::test]
 async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER, NOT_ON};
@@ -6979,8 +7037,8 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         ] {
             let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
             assert_eq!(
-                (status, &body["error"]),
-                (401, &json!(KEY_REFUSED)),
+                (status, &body["error"], said(&body)),
+                (401, &json!(KEY_REFUSED), (KEY_REFUSED, "key-refused")),
                 "{method} {path}"
             );
         }
@@ -6995,14 +7053,18 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let path = format!("/annex/obeya/f/{OFF}/{rest}");
         let (status, body) = r.send(method, &path, &person, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"]),
-            (404, &json!(NOT_ON)),
+            (status, &body["error"], said(&body)),
+            (404, &json!(NOT_ON), (NOT_ON, "not-on")),
             "{method} {path}"
         );
     }
     let path = format!("/annex/obeya/who?factory={OFF}");
     let (status, body) = r.send("GET", &path, &person, None).await;
-    assert_eq!((status, &body["error"]), (404, &json!(NOT_ON)), "{path}");
+    assert_eq!(
+        (status, &body["error"], said(&body)),
+        (404, &json!(NOT_ON), (NOT_ON, "not-on")),
+        "{path}"
+    );
     let (status, body) = r
         .send(
             "GET",
@@ -7017,8 +7079,8 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     for (method, rest) in FACTORY_ROUTES {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"]),
-            (403, &json!(NOT_A_READER)),
+            (status, &body["error"], said(&body)),
+            (403, &json!(NOT_A_READER), (NOT_A_READER, "not-a-reader")),
             "{method} {rest}"
         );
     }
@@ -7028,13 +7090,14 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let session = r.session().await;
         let (status, body) = r.obeya(&session, "GET", "releases", None).await;
         assert_eq!(
-            (status, &body["error"]),
-            (404, &json!(NO_RELEASES)),
+            (status, &body["error"], said(&body)),
+            (404, &json!(NO_RELEASES), (NO_RELEASES, "no-releases")),
             "{mode:?}"
         );
         // The words themselves, as Obeya matches them: the constant alone
         // would follow a change to them.
         assert_eq!(body["error"], "This factory plans no releases.", "{mode:?}");
+        assert_eq!(body["title"], "This factory plans no releases.", "{mode:?}");
         if mode == settings::Milestones::None {
             samples::check("releases.unplanned.json", answer(status, body));
         }
