@@ -1,12 +1,15 @@
 {
   "status": 401,
   "headers": {
-    "content-type": "application/json",
+    "content-type": "application/problem+json",
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-content-type-options": "nosniff"
   },
   "body": {
+    "type": "urn:tehas:industry:sign-in",
+    "title": "Sign in to carry on. Your drafts are kept.",
+    "status": 401,
     "error": "Sign in to carry on. Your drafts are kept.",
     "sign_in": true,
     "version": 5

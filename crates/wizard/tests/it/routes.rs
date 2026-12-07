@@ -764,3 +764,69 @@ async fn a_body_the_parser_stops_answers_as_it_does() {
         &w.ask("POST", "/api/acme/drafts", Some(big)).await,
     );
 }
+
+/// The kind each status's refusals are named by, where no named kind
+/// tells it apart (#2093): the class, as the workshop's refusals have it.
+fn class_of(status: u64) -> &'static str {
+    match status {
+        400 => "bad-request",
+        401 => "sign-in",
+        403 => "forbidden",
+        404 => "not-found",
+        409 => "conflict",
+        413 => "too-large",
+        429 => "too-many",
+        502 => "bad-gateway",
+        503 => "unavailable",
+        other => panic!("{other}: no kind for this status yet"),
+    }
+}
+
+/// Every refusal the wizard answers is the one error shape (#2093), RFC
+/// 9457's `application/problem+json`: the sentence is its `title`, its
+/// `status` the answer's, its `type` names a kind (the stale draft's own,
+/// else the status's class); the sentence stays under `error` while the
+/// readers move, and the wizard's own members (`sign_in`, `version`,
+/// `stale`, `count`) stay beside them. A `HEAD` carries no body, only
+/// the type of the one a `GET` gets.
+#[test]
+fn every_refusal_is_the_one_error_shape() {
+    let mut refusals = 0;
+    for name in ALL {
+        let p = std::path::PathBuf::from(DIR).join(name);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let status = v["status"].as_u64().unwrap();
+        if status < 400 {
+            continue;
+        }
+        refusals += 1;
+        assert_eq!(
+            v["headers"]["content-type"], "application/problem+json",
+            "{name}"
+        );
+        let b = &v["body"];
+        if name.starts_with("wizard.head.") {
+            continue;
+        }
+        assert_eq!(b["status"], status, "{name}");
+        let title = b["title"].as_str().unwrap_or_default();
+        assert!(!title.is_empty(), "{name}: no title");
+        assert_eq!(b["error"], title, "{name}: the sentence under error");
+        let kind = b["type"].as_str().and_then(|t| t.rsplit(':').next());
+        let want = if *name == "wizard.say.stale.json" {
+            "stale"
+        } else {
+            class_of(status)
+        };
+        assert_eq!(kind, Some(want), "{name}");
+    }
+    assert_eq!(refusals, 37, "the wizard's refusal samples");
+    let kept = |name: &str| -> Value {
+        let p = std::path::PathBuf::from(DIR).join(name);
+        serde_json::from_str::<Value>(&std::fs::read_to_string(p).unwrap()).unwrap()["body"].clone()
+    };
+    assert_eq!(kept("wizard.file.denied.json")["sign_in"], true);
+    assert!(kept("wizard.file.denied.json")["version"].is_u64());
+    assert_eq!(kept("wizard.say.stale.json")["stale"], true);
+    assert!(kept("wizard.discard.count.json")["count"].is_u64());
+}

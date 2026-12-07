@@ -1,12 +1,15 @@
 {
   "status": 409,
   "headers": {
-    "content-type": "application/json",
+    "content-type": "application/problem+json",
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-content-type-options": "nosniff"
   },
   "body": {
+    "type": "urn:tehas:industry:conflict",
+    "title": "There is no ticket to file yet.",
+    "status": 409,
     "error": "There is no ticket to file yet."
   }
 }

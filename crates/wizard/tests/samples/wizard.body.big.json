@@ -1,12 +1,15 @@
 {
   "status": 413,
   "headers": {
-    "content-type": "application/json",
+    "content-type": "application/problem+json",
     "cache-control": "no-store",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
     "x-content-type-options": "nosniff"
   },
   "body": {
+    "type": "urn:tehas:industry:too-large",
+    "title": "the request is too big",
+    "status": 413,
     "error": "the request is too big"
   }
 }

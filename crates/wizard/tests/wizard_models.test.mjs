@@ -245,8 +245,10 @@ test("a stream's frame is a line, a version, the end of the draft or of the sess
 });
 
 test("a refusal is said in the service's words, else the generic ones", () => {
-  assert.equal(errorOf({ error: "Wait for the answer first." }), "Wait for the answer first.");
-  for (const b of [{}, { error: "" }, { error: 3 }, null]) assert.equal(errorOf(b), GENERIC);
+  assert.equal(errorOf({ title: "Wait for the answer first.", status: 409 }), "Wait for the answer first.");
+  assert.equal(errorOf({ title: "Sign in to carry on.", sign_in: true }), "Sign in to carry on.");
+  // A refusal is the one error shape (#2093): its sentence is the title.
+  for (const b of [{}, { title: "" }, { title: 3 }, { error: "Older words." }, null]) assert.equal(errorOf(b), GENERIC);
   assert.deepEqual(bodyOf('{"a":1}'), { a: 1 });
   for (const t of ["", "<html>", "3", "null"]) assert.deepEqual(bodyOf(t), {});
 });
