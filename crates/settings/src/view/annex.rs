@@ -215,6 +215,12 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
+/// The header each answer of the workshop's annex door carries, refusals
+/// too: the served APIs and their versions, `obeya=2.0,view-list=2.0,...`
+/// (docs/specs/2026-12-01-ui-layer.md, section 11.3, #2226), so an annex
+/// reads what the industry it calls serves.
+pub const APIS_HEADER: &str = "x-industry-apis";
+
 /// The variable in industry's secrets holding the key of the annex named
 /// [NAME]: what [key_env] gives for it. It is the one variable of Obeya's
 /// key, read by the workshop and written for the plant (#2263).

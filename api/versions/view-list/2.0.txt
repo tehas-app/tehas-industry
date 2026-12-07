@@ -1,0 +1,30 @@
+closed list .
+closed list .views[]
+closed list .views[].place
+closed list .views[].source
+shape list . object
+shape list .list integer
+shape list .part string
+shape list .version string
+shape list .views array
+shape list .views[] object
+shape list .views[].for string
+shape list .views[].id string
+shape list .views[].place object
+shape list .views[].place.kind string
+shape list .views[].place.order integer
+shape list .views[].source object
+shape list .views[].source.kind string
+shape list .views[].source.path string
+shape list .views[].title string
+word list .list 1
+word list .views[].for admins
+word list .views[].for repository-readers
+word list .views[].for signed-in
+word list .views[].place.kind factory-tab
+word list .views[].place.kind landing
+word list .views[].place.kind menu
+word list .views[].place.kind ticket
+word list .views[].source.kind core
+word list .views[].source.kind plugin
+word list .views[].source.kind surface

@@ -1500,6 +1500,48 @@ async fn every_route_wants_the_key_then_the_session() {
     assert_eq!(status, 401);
 }
 
+/// Each `/annex/obeya/*` answer says the served APIs and their versions in
+/// `x-industry-apis` (#2226): a refusal at the door, an answer and the
+/// stream alike, from the one table industry says them from.
+#[tokio::test]
+async fn every_answer_says_the_served_apis() {
+    let want = "obeya=2.0,view-list=2.0,a2ui=2.0,gateway=2.0";
+    assert_eq!(
+        wire::SERVED_APIS
+            .iter()
+            .map(|(api, v)| format!("{api}={v}"))
+            .collect::<Vec<_>>()
+            .join(","),
+        want,
+        "api/versions.toml names another set: change this test with it"
+    );
+    let r = rig().await;
+    let session = r.session().await;
+    let key = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
+    let with_session = [key[0], key[1], ("x-industry-session", session.as_str())];
+    for (path, headers, status) in [
+        ("/annex/obeya/who".to_owned(), &[][..], 401),
+        ("/annex/obeya/serves".to_owned(), &key[..], 200),
+        (
+            format!("/annex/obeya/f/{FACTORY}/tickets"),
+            &with_session[..],
+            200,
+        ),
+        (
+            format!("/annex/obeya/f/{FACTORY}/events"),
+            &with_session[..],
+            200,
+        ),
+    ] {
+        let resp = r.request("GET", &path, headers, None).await;
+        assert_eq!(resp.status(), status, "{path}");
+        assert_eq!(resp.headers()["x-industry-apis"], want, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn a_factory_obeya_is_not_on_for_is_refused() {
     let r = rig().await;

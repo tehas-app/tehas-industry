@@ -746,6 +746,7 @@ gateway-status 502
 gateway-status 503
 header x-industry-annex
 header x-industry-annex-key
+header x-industry-apis
 header x-industry-session
 header x-industry-wizard
 label tehas:millwright-escalated

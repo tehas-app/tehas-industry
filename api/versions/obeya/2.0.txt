@@ -1,0 +1,669 @@
+header x-industry-annex
+header x-industry-annex-key
+header x-industry-apis
+header x-industry-session
+obeya-sentence Obeya is not on for that factory
+obeya-sentence Obeya's key is missing or wrong
+obeya-sentence The annex holds no grant for this route.
+obeya-sentence This factory plans no releases.
+obeya-sentence Your account cannot read this factory's repository.
+route GET /annex/obeya/f/<factory>/activity
+route GET /annex/obeya/f/<factory>/events
+route GET /annex/obeya/f/<factory>/queue
+route GET /annex/obeya/f/<factory>/releases
+route GET /annex/obeya/f/<factory>/report
+route GET /annex/obeya/f/<factory>/skills
+route GET /annex/obeya/f/<factory>/ticket/<n>
+route GET /annex/obeya/f/<factory>/ticket/<n>/debug
+route GET /annex/obeya/f/<factory>/ticket/<n>/entry/<id>
+route GET /annex/obeya/f/<factory>/ticket/<n>/session
+route GET /annex/obeya/f/<factory>/tickets
+route GET /annex/obeya/serves
+route GET /annex/obeya/who
+route POST /annex/obeya/f/<factory>/file
+route POST /annex/obeya/f/<factory>/queue
+route POST /annex/obeya/f/<factory>/releases/apply
+route POST /annex/obeya/f/<factory>/releases/move
+route POST /annex/obeya/f/<factory>/releases/plan
+route POST /annex/obeya/f/<factory>/releases/prepare
+route POST /annex/obeya/f/<factory>/releases/release
+route POST /annex/obeya/f/<factory>/report
+route POST /annex/obeya/f/<factory>/ticket/<n>/act
+route POST /annex/obeya/f/<factory>/ticket/<n>/change
+route POST /annex/obeya/f/<factory>/ticket/<n>/comment
+route POST /annex/obeya/f/<factory>/ticket/<n>/text
+route POST /annex/obeya/f/<factory>/ticket/<n>/withdraw
+route POST /annex/obeya/signout
+route POST /annex/obeya/take
+shape act 200 . object
+shape act 200 .actions array
+shape act 200 .actions[] object
+shape act 200 .actions[].enabled boolean
+shape act 200 .actions[].kind string
+shape act 200 .actions[].reasons array optional
+shape act 200 .actions[].reasons[] string
+shape act 200 .actions[].text string
+shape act 200 .actions[].why null|string
+shape act 200 .assistant object
+shape act 200 .assistant.on boolean
+shape act 200 .assistant.thinking boolean
+shape act 200 .changes_unread boolean
+shape act 200 .chat array
+shape act 200 .chat[] object
+shape act 200 .chat[].at integer
+shape act 200 .chat[].id integer
+shape act 200 .chat[].kind string
+shape act 200 .chat[].logged null|string
+shape act 200 .chat[].text string
+shape act 200 .chat[].who string
+shape act 200 .factory string
+shape act 200 .issue integer
+shape act 200 .lock null
+shape act 200 .logbook array
+shape act 200 .logbook[] object
+shape act 200 .logbook[].at integer
+shape act 200 .logbook[].html string
+shape act 200 .logbook[].id string
+shape act 200 .logbook[].kind string
+shape act 200 .logbook[].more integer
+shape act 200 .logbook[].text string
+shape act 200 .logbook[].url string
+shape act 200 .logbook[].who string
+shape act 200 .managed boolean
+shape act 200 .millwright object
+shape act 200 .millwright.acts array
+shape act 200 .millwright.ask null
+shape act 200 .pending null|object
+shape act 200 .pending.at integer
+shape act 200 .pending.by string
+shape act 200 .pending.choice null|string
+shape act 200 .pending.kind string
+shape act 200 .pending.stale boolean
+shape act 200 .preview null|object
+shape act 200 .preview.state string
+shape act 200 .preview.url string
+shape act 200 .progress object
+shape act 200 .progress.detail object
+shape act 200 .progress.detail.ask boolean
+shape act 200 .progress.detail.at integer
+shape act 200 .progress.detail.rows array
+shape act 200 .progress.detail.rows[] array
+shape act 200 .progress.detail.rows[][] object
+shape act 200 .progress.detail.rows[][].kind string
+shape act 200 .progress.detail.rows[][].post string optional
+shape act 200 .progress.detail.rows[][].pre string optional
+shape act 200 .progress.detail.rows[][].text string optional
+shape act 200 .progress.detail.rows[][].value string optional
+shape act 200 .progress.detail.ticks null
+shape act 200 .progress.detail.tone string
+shape act 200 .progress.stages array
+shape act 200 .progress.stages[] object
+shape act 200 .progress.stages[].fact object
+shape act 200 .progress.stages[].fact.text string
+shape act 200 .progress.stages[].key string
+shape act 200 .progress.stages[].mark string
+shape act 200 .progress.stages[].name string
+shape act 200 .question null|object
+shape act 200 .question.answers array
+shape act 200 .question.answers[] object
+shape act 200 .question.answers[].choice string
+shape act 200 .question.answers[].label string
+shape act 200 .question.why null
+shape act 200 .said string optional
+shape act 200 .state object
+shape act 200 .state.kind string
+shape act 200 .state.says string
+shape act 200 .state.tone string
+shape act 200 .stop null
+shape act 200 .text string
+shape act 200 .title string
+shape act 200 .url string
+shape act 200 .waits null
+shape act 200 .walk object
+shape act 200 .walk.may_change boolean
+shape act 200 .walk.may_withdraw boolean
+shape act 200 .you string
+shape act 403 . object
+shape act 403 .error string
+shape act 409 . object
+shape act 409 .error string
+shape activity 200 . array
+shape activity 200 .[] object
+shape activity 200 .[].at integer
+shape activity 200 .[].detail string
+shape activity 200 .[].issue integer
+shape activity 200 .[].verb string
+shape activity 503 . object
+shape activity 503 .error string
+shape apply 200 . object
+shape apply 200 .moved integer
+shape apply 200 .ok boolean
+shape apply 200 .said string
+shape apply 409 . object
+shape apply 409 .error string
+shape change 200 . object
+shape change 200 .changed boolean
+shape change 200 .number integer
+shape comment 200 . object
+shape comment 200 .url string
+shape comment 409 . object
+shape comment 409 .ask object
+shape comment 409 .ask.options array
+shape comment 409 .ask.options[] string
+shape comment 409 .ask.question string
+shape comment 409 .error string
+shape debug 200 . object
+shape debug 200 .api integer
+shape debug 200 .capped boolean
+shape debug 200 .events array
+shape debug 200 .events[] object
+shape debug 200 .events[].action string optional
+shape debug 200 .events[].at string
+shape debug 200 .events[].body string optional
+shape debug 200 .events[].by_bot boolean optional
+shape debug 200 .events[].choice null optional
+shape debug 200 .events[].ended null|string optional
+shape debug 200 .events[].from string optional
+shape debug 200 .events[].id integer optional
+shape debug 200 .events[].input null|string optional
+shape debug 200 .events[].kind string
+shape debug 200 .events[].label string optional
+shape debug 200 .events[].plan_line object optional
+shape debug 200 .events[].plan_line.endedAt string optional
+shape debug 200 .events[].plan_line.id string
+shape debug 200 .events[].plan_line.input string optional
+shape debug 200 .events[].plan_line.issue integer
+shape debug 200 .events[].plan_line.kind string
+shape debug 200 .events[].plan_line.outcome string optional
+shape debug 200 .events[].plan_line.startedAt string
+shape debug 200 .events[].plan_line.turn integer
+shape debug 200 .events[].press_kind null optional
+shape debug 200 .events[].read_from string optional
+shape debug 200 .events[].refused null optional
+shape debug 200 .events[].says string optional
+shape debug 200 .events[].started string optional
+shape debug 200 .events[].to string optional
+shape debug 200 .events[].turn integer optional
+shape debug 200 .events[].url string optional
+shape debug 200 .events[].who null|string
+shape debug 200 .events[].words string optional
+shape debug 200 .events[].wrote object optional
+shape debug 200 .events[].wrote.url string
+shape debug 200 .events[].wrote.what string
+shape debug 200 .issue integer
+shape debug 200 .unread array
+shape error 401 . object
+shape error 401 .error string
+shape error 403 . object
+shape error 403 .error string
+shape error 404 . object
+shape error 404 .error string
+shape events cycle.ended . object
+shape events cycle.ended .api integer
+shape events cycle.ended .at string
+shape events cycle.ended .data object
+shape events cycle.ended .data.blueprint integer
+shape events cycle.ended .data.cycle string
+shape events cycle.ended .data.end string
+shape events cycle.ended .data.ended string
+shape events cycle.ended .data.outcome string
+shape events cycle.ended .data.parked boolean
+shape events cycle.ended .data.started string
+shape events cycle.ended .data.status integer
+shape events cycle.ended .event string
+shape events cycle.ended .key string
+shape events cycle.ended .source string
+shape events cycle.ended .when string
+shape events cycle.parked . object
+shape events cycle.parked .api integer
+shape events cycle.parked .at string
+shape events cycle.parked .data object
+shape events cycle.parked .data.at string
+shape events cycle.parked .data.blueprint integer
+shape events cycle.parked .data.cap string
+shape events cycle.parked .data.cycle string
+shape events cycle.parked .data.end string
+shape events cycle.parked .data.failureCause string
+shape events cycle.parked .data.failureKind string
+shape events cycle.parked .data.provider boolean
+shape events cycle.parked .data.step string
+shape events cycle.parked .event string
+shape events cycle.parked .key string
+shape events cycle.parked .source string
+shape events cycle.parked .when string
+shape events cycle.started . object
+shape events cycle.started .api integer
+shape events cycle.started .at string
+shape events cycle.started .data object
+shape events cycle.started .data.blueprint integer
+shape events cycle.started .data.cycle string
+shape events cycle.started .data.how string
+shape events cycle.started .data.started string
+shape events cycle.started .event string
+shape events cycle.started .key string
+shape events cycle.started .source string
+shape events cycle.started .when string
+shape events factory.limit-changed . object
+shape events factory.limit-changed .api integer
+shape events factory.limit-changed .at string
+shape events factory.limit-changed .data object
+shape events factory.limit-changed .data.cycles integer optional
+shape events factory.limit-changed .data.observed string optional
+shape events factory.limit-changed .data.plan boolean optional
+shape events factory.limit-changed .data.reason string optional
+shape events factory.limit-changed .data.set string optional
+shape events factory.limit-changed .data.state string
+shape events factory.limit-changed .data.until string optional
+shape events factory.limit-changed .event string
+shape events factory.limit-changed .key string
+shape events factory.limit-changed .source string
+shape events factory.limit-changed .when string
+shape events queue . object
+shape events queue .age integer
+shape events queue .generatedAt string
+shape events queue .held object
+shape events queue .next array
+shape events queue .next[] integer
+shape events queue .order object
+shape events queue .order.epics array
+shape events queue .order.epics[] integer
+shape events queue .order.loose array
+shape events queue .order.loose[] integer
+shape events queue .order.priority array
+shape events queue .paused null
+shape events queue .view object
+shape events queue .view.epics object
+shape events queue .view.epics.<n> object
+shape events queue .view.epics.<n>.epic integer
+shape events queue .view.epics.<n>.parts array
+shape events queue .view.epics.<n>.parts[] object
+shape events queue .view.epics.<n>.parts[].issue integer
+shape events queue .view.epics.<n>.parts[].state string
+shape events queue .view.epics.<n>.parts[].title string
+shape events queue .view.epics.<n>.title string
+shape events queue .view.loose object
+shape events queue .view.loose.<n> object
+shape events queue .view.loose.<n>.issue integer
+shape events queue .view.loose.<n>.state string
+shape events queue .view.loose.<n>.title string
+shape events queue .view.releases object
+shape events queue .view.releases.<n> object
+shape events queue .view.releases.<n>.major integer
+shape events queue .view.releases.<n>.minor integer
+shape events queue .view.releases.<n>.patch integer
+shape events refill . object
+shape events refill .release string
+shape events refill .tickets array
+shape events refill .tickets[] integer
+shape events releases . object
+shape events signed_out . object
+shape events signed_out .error string
+shape events ticket . object
+shape events ticket .issue integer
+shape events tickets . object
+shape file 200 . object
+shape file 200 .epic integer|null
+shape file 200 .number integer
+shape file 200 .release object
+shape file 200 .release.slot string
+shape file 200 .release.title string
+shape file 200 .subs array
+shape file 200 .subs[] object
+shape file 200 .subs[].number integer
+shape file 200 .subs[].url string
+shape file 200 .url string
+shape move 200 . object
+shape move 200 .ok boolean
+shape move 200 .said string
+shape plan 200 . object
+shape plan 200 .moved integer
+shape plan 200 .plan object
+shape plan 200 .plan.basis string
+shape plan 200 .plan.board object
+shape plan 200 .plan.board.backlog array
+shape plan 200 .plan.board.current array
+shape plan 200 .plan.board.current[] object
+shape plan 200 .plan.board.current[].pin object
+shape plan 200 .plan.board.current[].pin.issue integer
+shape plan 200 .plan.board.current[].tickets array
+shape plan 200 .plan.board.current[].tickets[] object
+shape plan 200 .plan.board.current[].tickets[].issue integer
+shape plan 200 .plan.board.current[].tickets[].stage string
+shape plan 200 .plan.board.current[].tickets[].urgent boolean
+shape plan 200 .plan.board.next array
+shape plan 200 .plan.board.next[] object
+shape plan 200 .plan.board.next[].pin object
+shape plan 200 .plan.board.next[].pin.epic integer optional
+shape plan 200 .plan.board.next[].pin.issue integer optional
+shape plan 200 .plan.board.next[].tickets array
+shape plan 200 .plan.board.next[].tickets[] object
+shape plan 200 .plan.board.next[].tickets[].issue integer
+shape plan 200 .plan.board.next[].tickets[].stage string
+shape plan 200 .plan.board.next[].tickets[].urgent boolean
+shape plan 200 .plan.moves array
+shape plan 200 .plan.moves[] object
+shape plan 200 .plan.moves[].from string
+shape plan 200 .plan.moves[].pin object
+shape plan 200 .plan.moves[].pin.issue integer
+shape plan 200 .plan.moves[].tickets integer
+shape plan 200 .plan.moves[].to string
+shape plan 200 .plan.moves[].urgent boolean
+shape plan 200 .urgent integer
+shape prepare 200 . object
+shape prepare 200 .ok boolean
+shape prepare 200 .pull object
+shape prepare 200 .pull.number integer
+shape prepare 200 .pull.url string
+shape prepare 200 .said string
+shape prepare 200 .version string
+shape prepare 409 . object
+shape prepare 409 .error string
+shape queue 200 . object
+shape queue 200 .age integer
+shape queue 200 .generatedAt string
+shape queue 200 .held object
+shape queue 200 .next array
+shape queue 200 .next[] integer
+shape queue 200 .order object
+shape queue 200 .order.epics array
+shape queue 200 .order.epics[] integer
+shape queue 200 .order.loose array
+shape queue 200 .order.loose[] integer
+shape queue 200 .order.priority array
+shape queue 200 .paused null
+shape queue 200 .view object
+shape queue 200 .view.epics object
+shape queue 200 .view.epics.<n> object
+shape queue 200 .view.epics.<n>.epic integer
+shape queue 200 .view.epics.<n>.parts array
+shape queue 200 .view.epics.<n>.parts[] object
+shape queue 200 .view.epics.<n>.parts[].issue integer
+shape queue 200 .view.epics.<n>.parts[].state string
+shape queue 200 .view.epics.<n>.parts[].title string
+shape queue 200 .view.epics.<n>.title string
+shape queue 200 .view.loose object
+shape queue 200 .view.loose.<n> object
+shape queue 200 .view.loose.<n>.issue integer
+shape queue 200 .view.loose.<n>.state string
+shape queue 200 .view.loose.<n>.title string
+shape queue 200 .view.releases object
+shape queue 200 .view.releases.<n> object
+shape queue 200 .view.releases.<n>.major integer
+shape queue 200 .view.releases.<n>.minor integer
+shape queue 200 .view.releases.<n>.patch integer
+shape release 200 . object
+shape release 200 .ok boolean
+shape release 200 .pull object
+shape release 200 .pull.number integer
+shape release 200 .pull.url string
+shape release 200 .said string
+shape release 200 .version string
+shape release 409 . object
+shape release 409 .error string
+shape releases 200 . object
+shape releases 200 .basis string optional
+shape releases 200 .error string optional
+shape releases 200 .generatedAt string optional
+shape releases 200 .left_out array optional
+shape releases 200 .left_out[] object
+shape releases 200 .left_out[].issue integer
+shape releases 200 .left_out[].why string
+shape releases 200 .release object optional
+shape releases 200 .release.minor object
+shape releases 200 .release.minor.changes array
+shape releases 200 .release.minor.changes[] object
+shape releases 200 .release.minor.changes[].issue integer
+shape releases 200 .release.minor.changes[].kind string
+shape releases 200 .release.minor.changes[].title string
+shape releases 200 .release.minor.notes null
+shape releases 200 .release.minor.prepare object
+shape releases 200 .release.minor.prepare.can boolean
+shape releases 200 .release.minor.prepare.why null|string
+shape releases 200 .release.minor.pull null|object
+shape releases 200 .release.minor.pull.number integer
+shape releases 200 .release.minor.pull.url string
+shape releases 200 .release.minor.release object
+shape releases 200 .release.minor.release.can boolean
+shape releases 200 .release.minor.release.why null|string
+shape releases 200 .release.minor.roll object
+shape releases 200 .release.minor.roll.at null|string
+shape releases 200 .release.minor.roll.auto boolean
+shape releases 200 .release.minor.roll.mode string
+shape releases 200 .release.minor.roll.state string
+shape releases 200 .release.minor.roll.why string
+shape releases 200 .release.minor.state string
+shape releases 200 .release.minor.uat null|object
+shape releases 200 .release.minor.uat.state string
+shape releases 200 .release.minor.uat.url null
+shape releases 200 .release.minor.version string
+shape releases 200 .release.patch object
+shape releases 200 .release.patch.changes array
+shape releases 200 .release.patch.notes null
+shape releases 200 .release.patch.prepare object
+shape releases 200 .release.patch.prepare.can boolean
+shape releases 200 .release.patch.prepare.why null|string
+shape releases 200 .release.patch.pull null
+shape releases 200 .release.patch.release object
+shape releases 200 .release.patch.release.can boolean
+shape releases 200 .release.patch.release.why string
+shape releases 200 .release.patch.roll object
+shape releases 200 .release.patch.roll.at null
+shape releases 200 .release.patch.roll.auto boolean
+shape releases 200 .release.patch.roll.mode string
+shape releases 200 .release.patch.roll.state string
+shape releases 200 .release.patch.roll.why string
+shape releases 200 .release.patch.state string
+shape releases 200 .release.patch.uat null
+shape releases 200 .release.patch.version string
+shape releases 200 .slots array optional
+shape releases 200 .slots[] object
+shape releases 200 .slots[].cap integer|null
+shape releases 200 .slots[].number integer
+shape releases 200 .slots[].open integer
+shape releases 200 .slots[].slot string
+shape releases 200 .slots[].title string
+shape releases 200 .slots[].units array
+shape releases 200 .slots[].units[] object
+shape releases 200 .slots[].units[].fixed boolean
+shape releases 200 .slots[].units[].frozen boolean
+shape releases 200 .slots[].units[].pin object
+shape releases 200 .slots[].units[].pin.epic integer optional
+shape releases 200 .slots[].units[].pin.issue integer optional
+shape releases 200 .slots[].units[].pinned boolean
+shape releases 200 .slots[].units[].tickets array
+shape releases 200 .slots[].units[].tickets[] object
+shape releases 200 .slots[].units[].tickets[].chosen boolean
+shape releases 200 .slots[].units[].tickets[].issue integer
+shape releases 200 .slots[].units[].tickets[].stage string
+shape releases 200 .slots[].units[].tickets[].title string
+shape releases 200 .slots[].units[].tickets[].urgent boolean
+shape releases 200 .slots[].units[].title string
+shape releases 200 .slots[].units[].urgent boolean
+shape releases 200 .slots[].version string
+shape releases 404 . object
+shape releases 404 .error string
+shape report 200 . object
+shape report 200 .can boolean optional
+shape report 200 .number integer optional
+shape report 200 .private boolean
+shape report 200 .repo string
+shape report 200 .url string optional
+shape report 403 . object
+shape report 403 .error string
+shape serves 200 . object
+shape serves 200 .factories array
+shape serves 200 .factories[] string
+shape session 200 . object
+shape session 200 .live boolean
+shape session 200 .next integer
+shape session 200 .offset integer
+shape session 200 .run string
+shape session 200 .size integer
+shape session 200 .text string
+shape signout 200 . object
+shape signout 200 .signed_out boolean
+shape skills 200 . object
+shape skills 200 .api integer
+shape skills 200 .chat string
+shape skills 200 .skills array
+shape skills 200 .skills[] object
+shape skills 200 .skills[].about string
+shape skills 200 .skills[].chats array
+shape skills 200 .skills[].chats[] string
+shape skills 200 .skills[].commit string
+shape skills 200 .skills[].id string
+shape skills 200 .skills[].label string
+shape skills 200 .skills[].plugin string
+shape skills 200 .skills[].sha256 string
+shape skills 200 .skills[].text string
+shape skills 404 . object
+shape skills 404 .error string
+shape take 200 . object
+shape take 200 .session string
+shape take 401 . object
+shape take 401 .error string
+shape text 200 . object
+shape text 200 .ok boolean
+shape text 200 .url string
+shape text 409 . object
+shape text 409 .error string
+shape ticket 200 . object
+shape ticket 200 .actions array
+shape ticket 200 .actions[] object
+shape ticket 200 .actions[].enabled boolean
+shape ticket 200 .actions[].kind string
+shape ticket 200 .actions[].reasons array optional
+shape ticket 200 .actions[].reasons[] string
+shape ticket 200 .actions[].text string
+shape ticket 200 .actions[].why null|string
+shape ticket 200 .assistant object
+shape ticket 200 .assistant.on boolean
+shape ticket 200 .assistant.thinking boolean
+shape ticket 200 .changes_unread boolean
+shape ticket 200 .chat array
+shape ticket 200 .factory string
+shape ticket 200 .issue integer
+shape ticket 200 .lock null|string
+shape ticket 200 .logbook array
+shape ticket 200 .logbook[] object
+shape ticket 200 .logbook[].at integer
+shape ticket 200 .logbook[].html string
+shape ticket 200 .logbook[].id string
+shape ticket 200 .logbook[].kind string
+shape ticket 200 .logbook[].more integer
+shape ticket 200 .logbook[].text string
+shape ticket 200 .logbook[].url string
+shape ticket 200 .logbook[].who string
+shape ticket 200 .managed boolean
+shape ticket 200 .millwright object
+shape ticket 200 .millwright.acts array
+shape ticket 200 .millwright.acts[] object
+shape ticket 200 .millwright.acts[].at integer
+shape ticket 200 .millwright.acts[].what string
+shape ticket 200 .millwright.ask null|object
+shape ticket 200 .millwright.ask.answers boolean
+shape ticket 200 .millwright.ask.options array
+shape ticket 200 .millwright.ask.options[] string
+shape ticket 200 .millwright.ask.question string
+shape ticket 200 .pending null
+shape ticket 200 .preview null|object
+shape ticket 200 .preview.state string
+shape ticket 200 .preview.url string
+shape ticket 200 .progress object
+shape ticket 200 .progress.detail object
+shape ticket 200 .progress.detail.ask boolean
+shape ticket 200 .progress.detail.at integer
+shape ticket 200 .progress.detail.rows array
+shape ticket 200 .progress.detail.rows[] array
+shape ticket 200 .progress.detail.rows[][] object
+shape ticket 200 .progress.detail.rows[][].href string optional
+shape ticket 200 .progress.detail.rows[][].kind string
+shape ticket 200 .progress.detail.rows[][].post string optional
+shape ticket 200 .progress.detail.rows[][].pre string optional
+shape ticket 200 .progress.detail.rows[][].text string optional
+shape ticket 200 .progress.detail.rows[][].value string optional
+shape ticket 200 .progress.detail.ticks null
+shape ticket 200 .progress.detail.tone string
+shape ticket 200 .progress.stages array
+shape ticket 200 .progress.stages[] object
+shape ticket 200 .progress.stages[].fact object
+shape ticket 200 .progress.stages[].fact.text string
+shape ticket 200 .progress.stages[].key string
+shape ticket 200 .progress.stages[].mark string
+shape ticket 200 .progress.stages[].name string
+shape ticket 200 .question null
+shape ticket 200 .state object
+shape ticket 200 .state.kind string
+shape ticket 200 .state.phase string optional
+shape ticket 200 .state.says string
+shape ticket 200 .state.tone string
+shape ticket 200 .stop null|object
+shape ticket 200 .stop.answers array
+shape ticket 200 .stop.answers[] object
+shape ticket 200 .stop.answers[].choice string
+shape ticket 200 .stop.answers[].label string
+shape ticket 200 .stop.why null|string
+shape ticket 200 .text string
+shape ticket 200 .title string
+shape ticket 200 .url string
+shape ticket 200 .waits null
+shape ticket 200 .walk object
+shape ticket 200 .walk.may_change boolean
+shape ticket 200 .walk.may_withdraw boolean
+shape ticket 200 .you string
+shape ticket 404 . object
+shape ticket 404 .error string
+shape tickets 200 . object
+shape tickets 200 .age integer|null
+shape tickets 200 .factory string
+shape tickets 200 .generatedAt null|string
+shape tickets 200 .left_out array optional
+shape tickets 200 .left_out[] object
+shape tickets 200 .left_out[].issue integer
+shape tickets 200 .left_out[].why string
+shape tickets 200 .managed boolean
+shape tickets 200 .tickets array
+shape tickets 200 .tickets[] object
+shape tickets 200 .tickets[].asked boolean
+shape tickets 200 .tickets[].author string
+shape tickets 200 .tickets[].createdAt integer
+shape tickets 200 .tickets[].epic null|object
+shape tickets 200 .tickets[].epic.epic integer
+shape tickets 200 .tickets[].epic.part integer
+shape tickets 200 .tickets[].hold null
+shape tickets 200 .tickets[].isEpic boolean
+shape tickets 200 .tickets[].issue integer
+shape tickets 200 .tickets[].labels array
+shape tickets 200 .tickets[].labels[] string
+shape tickets 200 .tickets[].parts array
+shape tickets 200 .tickets[].parts[] integer
+shape tickets 200 .tickets[].pinned boolean
+shape tickets 200 .tickets[].place integer|null
+shape tickets 200 .tickets[].preview null|object
+shape tickets 200 .tickets[].preview.state string
+shape tickets 200 .tickets[].preview.url string
+shape tickets 200 .tickets[].pulls array
+shape tickets 200 .tickets[].pulls[] integer
+shape tickets 200 .tickets[].queue null|object|string
+shape tickets 200 .tickets[].queue.Phase string
+shape tickets 200 .tickets[].release null|string
+shape tickets 200 .tickets[].state object
+shape tickets 200 .tickets[].state.kind string
+shape tickets 200 .tickets[].state.phase string optional
+shape tickets 200 .tickets[].state.says string
+shape tickets 200 .tickets[].state.tone string
+shape tickets 200 .tickets[].title string
+shape tickets 200 .tickets[].urgent boolean
+shape tickets 200 .tickets[].url string
+shape tickets 200 .tickets[].waits array
+shape who 200 . object
+shape who 200 .allowed boolean optional
+shape who 200 .can_file boolean optional
+shape who 200 .can_read boolean optional
+shape who 200 .login string
+shape who 200 .visibility string optional
+shape who 404 . object
+shape who 404 .error string
+shape withdraw 200 . object
+shape withdraw 200 .closed boolean
+shape withdraw 200 .number integer

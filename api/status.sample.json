@@ -1,5 +1,6 @@
 {
   "api": 2,
+  "apis": {"obeya": "2.0", "view-list": "2.0", "a2ui": "2.0", "gateway": "2.0"},
   "at": 1793280000,
   "pools": [
     {

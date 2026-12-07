@@ -2912,6 +2912,7 @@ dependencies = [
  "proc-macro2",
  "provision",
  "queue",
+ "serde",
  "serde_json",
  "settings",
  "sha2",
