@@ -4682,6 +4682,61 @@ async fn a_point_with_a_secret_adds_nothing() {
     assert_eq!(person_writes(&r).len(), 1);
 }
 
+/// The wizard API's refusals that Obeya's file and its "Add to the
+/// ticket" pass on are the one error shape too (#2093): a problem, its
+/// title the sentence, its status the answer's and its kind its status's.
+#[tokio::test]
+async fn the_wizard_api_s_refusals_on_obeya_s_routes_are_problems() {
+    let r = rig().await;
+    r.tracker.track("jules");
+    let session = r.session().await;
+    let secret = &redact::secret_samples()[0];
+    let headers = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+        ("x-industry-session", session.as_str()),
+    ];
+    for (rest, asked, status, kind) in [
+        (
+            "file",
+            json!({"draft": "d1", "kind": "idea", "title": "Export", "body": "Export the list.",
+                "subs": [{"title": "PDF", "body": secret.text}]}),
+            422,
+            "bad-request",
+        ),
+        (
+            "ticket/432/text",
+            json!({"append": secret.text}),
+            422,
+            "bad-request",
+        ),
+        (
+            "file",
+            json!({"draft": "p3", "kind": "idea", "title": "T", "body": "B", "epic": 431}),
+            409,
+            "conflict",
+        ),
+    ] {
+        let path = format!("/annex/obeya/f/{FACTORY}/{rest}");
+        let resp = r.request("POST", &path, &headers, Some(asked)).await;
+        assert_eq!(resp.status().as_u16(), status, "{rest}");
+        assert_eq!(
+            resp.headers()[hyper::header::CONTENT_TYPE],
+            "application/problem+json",
+            "{rest}"
+        );
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let (title, named) = said(&body);
+        assert!(!title.is_empty(), "{rest}: {body}");
+        assert_eq!(body["error"], title, "{rest}");
+        assert_eq!(body["status"], status, "{rest}");
+        assert_eq!(named, kind, "{rest}: {body}");
+    }
+    assert!(posted(&r).is_empty());
+    assert!(person_writes(&r).is_empty());
+}
+
 fn act(seq: i64, at: i64, factory: &str, issue: u64, verb: &str) -> workshop_sync::Act {
     workshop_sync::Act {
         seq,
