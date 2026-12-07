@@ -312,9 +312,9 @@ export function frameOf(f) {
   return null;
 }
 
-/** The service's own words for a refusal, else the generic ones. */
+/** The service's own words for a refusal, its title (#2093), else the generic ones. */
 export function errorOf(body) {
-  return body && typeof body.error === "string" && body.error ? body.error : GENERIC;
+  return body && typeof body.title === "string" && body.title ? body.title : GENERIC;
 }
 
 // ---- signing in ----

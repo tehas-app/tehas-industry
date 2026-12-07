@@ -57,11 +57,12 @@ import {
 
 // The shape a call to the wizard's API answers with, as the service builds
 // it (crates/wizard/src/web.rs: list, draft_json and show, and the
-// refusals). A reply carries some of these fields: an error carries
-// `error`, and a refusal may add `version`, `stale` or `busy`. The draft
+// refusals). A reply carries some of these fields: a refusal is the one
+// error shape (#2093), its sentence the `title`, and may add `version`,
+// `stale` or `busy`. The draft
 // and its lines are the store's shapes (industry-wizard.state.js).
 /**
- * @typedef {{ error?: string, sign_in?: boolean, stale?: boolean, busy?: boolean,
+ * @typedef {{ title?: string, sign_in?: boolean, stale?: boolean, busy?: boolean,
  *   version?: number, step?: number, superseded?: number, card_cleared?: boolean,
  *   session?: string, id?: number, number?: number, url?: string,
  *   count?: number, discarded?: boolean | number, filing?: number, kept?: boolean,
@@ -121,7 +122,7 @@ export const mount = view((props) => {
   /** @returns {Promise<{ status: number, body: Reply }>} */
   async function post(method, path, body, sign) {
     const r = await pressing(method, path, body, sign);
-    if (r.status === 401) signedOut(r.body.error);
+    if (r.status === 401) signedOut(r.body.title);
     return r;
   }
 
@@ -130,8 +131,8 @@ export const mount = view((props) => {
   /** @returns {Promise<{ status: number, body: Reply }>} */
   async function get(path) {
     const a = await ask(api + path, GET);
-    const r = a.ok ? { status: a.status, body: a.data } : { status: 0, body: { error: UNREACHABLE } };
-    if (r.status === 401) signedOut(r.body.error);
+    const r = a.ok ? { status: a.status, body: a.data } : { status: 0, body: { title: UNREACHABLE } };
+    if (r.status === 401) signedOut(r.body.title);
     return r;
   }
 
@@ -333,9 +334,9 @@ export const mount = view((props) => {
     if (n !== loads) return "dropped";
     if (r.status !== 200 || !r.body.draft) {
       if (r.status === 404) {
-        tell(r.body.error || GENERIC);
+        tell(errorOf(r.body));
         await openList();
-      } else if (r.status !== 401) tell(r.body.error || GENERIC);
+      } else if (r.status !== 401) tell(errorOf(r.body));
       return "failed";
     }
     A.loaded(loaded(S.draft, S.last, r.body));
@@ -532,7 +533,7 @@ export const mount = view((props) => {
           () => live.error(),
           (e) => {
             const status = e && /** @type {{ status?: number }} */ (e).status;
-            if (status === 401) signedOut(/** @type {{ data?: { error?: string } }} */ (e).data?.error);
+            if (status === 401) signedOut(/** @type {{ data?: { title?: string } }} */ (e).data?.title);
             else if (status === 404) gone();
           },
         );

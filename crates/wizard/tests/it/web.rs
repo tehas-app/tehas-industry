@@ -488,6 +488,28 @@ async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, 
     (status, headers, bytes)
 }
 
+/// A refusal's body read as JSON (#2093): its `type` is checked to name
+/// `kind` and taken out, so a pin reads the sentence and the members
+/// without the type's namespace.
+fn problem_body(b: &[u8], kind: &str) -> Value {
+    let mut v: Value = serde_json::from_slice(b).unwrap();
+    let t = v.as_object_mut().and_then(|o| o.remove("type"));
+    assert_eq!(
+        t.as_ref()
+            .and_then(Value::as_str)
+            .and_then(|t| t.rsplit(':').next()),
+        Some(kind),
+        "{v}"
+    );
+    v
+}
+
+/// What a call with no session answers, its type aside.
+fn signed_out_body() -> Value {
+    let why = "Sign in to carry on. Your drafts are kept.";
+    json!({"title": why, "status": 401, "error": why, "sign_in": true})
+}
+
 /// The fallback carries what the catch-all arm carried, and with it
 /// the security line of the move (#2091): an api-shaped call no arm
 /// answers still meets the session check before anything else, with
@@ -503,10 +525,7 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     let w = world(Vec::new());
     let (s, gh, b) = ask_nosession(&w, "GET", "/api/acme/such-nothing").await;
     assert_eq!(s, 401);
-    assert_eq!(
-        b.as_ref(),
-        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
-    );
+    assert_eq!(problem_body(&b, "sign-in"), signed_out_body());
     let (hs, hh, hb) = ask_nosession(&w, "HEAD", "/api/acme/such-nothing").await;
     assert_eq!(hs, 401);
     assert!(hb.is_empty());
@@ -520,7 +539,10 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     );
     let (s, pg, b) = ask_nosession(&w, "GET", "/no/such/page").await;
     assert_eq!(s, 404);
-    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    assert_eq!(
+        problem_body(&b, "not-found"),
+        json!({"title": "There is no such page.", "status": 404, "error": "There is no such page."})
+    );
     let (hs, hp, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
     assert_eq!(hs, 404);
     assert!(hb.is_empty());
@@ -558,8 +580,8 @@ async fn without_a_session_the_per_draft_arms_refuse_and_ask_nothing() {
         assert_eq!(res.status(), 401, "{method} {path}");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(
-            bytes.as_ref(),
-            br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#,
+            problem_body(&bytes, "sign-in"),
+            signed_out_body(),
             "{method} {path}"
         );
     }
@@ -615,13 +637,13 @@ async fn the_served_socket_answers_from_the_table() {
     }
     let (s, _, b) = get("/api/acme/drafts".into(), "GET").await;
     assert_eq!(s, 401);
-    assert_eq!(
-        b.as_ref(),
-        br#"{"error":"Sign in to carry on. Your drafts are kept.","sign_in":true}"#
-    );
+    assert_eq!(problem_body(&b, "sign-in"), signed_out_body());
     let (s, gh, b) = get("/no/such/page".into(), "GET").await;
     assert_eq!(s, 404);
-    assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
+    assert_eq!(
+        problem_body(&b, "not-found"),
+        json!({"title": "There is no such page.", "status": 404, "error": "There is no such page."})
+    );
     let (s, hh, hb) = get("/no/such/page".into(), "HEAD").await;
     assert_eq!(s, 404);
     assert!(hb.is_empty());
@@ -1503,6 +1525,17 @@ async fn the_typed_reads_answer_the_bytes_the_fakes_answer() {
     };
     assert_eq!(a.error(), Some("the body is not a JSON object"));
     assert_eq!(a.standing(), None);
+    // A problem's sentence is its title (#2093), whatever else it carries.
+    let a = Answer {
+        status: 409,
+        body: json!({"title": "the draft was filed", "status": 409}),
+    };
+    assert_eq!(a.error(), Some("the draft was filed"));
+    let a = Answer {
+        status: 409,
+        body: json!({"title": "the draft was filed", "error": "older words"}),
+    };
+    assert_eq!(a.error(), Some("the draft was filed"));
 }
 
 /// A body that is no answer is refused typed, and the loose bytes are
@@ -1707,10 +1740,13 @@ async fn a_filing_that_may_have_been_made_stays_counted() {
 #[tokio::test]
 async fn an_api_path_without_a_factory_answers_the_no_wizard_404() {
     let w = world(vec![]);
-    let want = json!({"error": "There is no wizard here."});
-    let (s, a) = w.ask("GET", "/api/", None).await;
-    assert_eq!(s, 404, "GET /api/: {a}");
-    assert_eq!(a, want, "GET /api/");
+    let (s, want) = w.ask("GET", "/api/", None).await;
+    assert_eq!(s, 404, "GET /api/: {want}");
+    assert_eq!(
+        problem_body(want.to_string().as_bytes(), "not-found"),
+        json!({"title": "There is no wizard here.", "status": 404, "error": "There is no wizard here."}),
+        "GET /api/"
+    );
     let (s, a, h) = w.ask_full("HEAD", "/api/", None).await;
     assert_eq!(s, 404, "HEAD /api/: {a}");
     let cl = h

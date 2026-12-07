@@ -139,8 +139,80 @@ fn answer(status: StatusCode, v: &Value) -> Response<Out> {
     kit(site::json(status, v))
 }
 
+/// A refusal in the one error shape (#2093), named by its status's class.
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    kit(site::error(status, why))
+    problem(status, kind_of(status), why, &Beside::default())
+}
+
+/// A refusal with the wizard's own members beside the named ones.
+fn refuse(status: StatusCode, why: &str, more: &Beside) -> Response<Out> {
+    problem(status, kind_of(status), why, more)
+}
+
+/// The kind a refusal of `status` is named by when no named kind tells
+/// it apart: its class, as the workshop names its own.
+fn kind_of(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        400 => "bad-request",
+        401 => "sign-in",
+        403 => "forbidden",
+        404 => "not-found",
+        409 => "conflict",
+        413 => "too-large",
+        429 => "too-many",
+        502 => "bad-gateway",
+        503 => "unavailable",
+        s if s < 500 => "bad-request",
+        _ => "internal",
+    }
+}
+
+/// The members a refusal of the wizard carries beside the named ones,
+/// what its page reads; each is written only when set.
+#[derive(Default, serde::Serialize)]
+struct Beside {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    busy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<u64>,
+    /// The draft's version. `Some(None)` writes it as null: a refusal
+    /// before the draft's version was read says so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<Option<u32>>,
+}
+
+/// The one error shape, RFC 9457 (#2093): [`site::problem`]'s `type`,
+/// `title` and `status`, the sentence kept under `error` while the
+/// readers move, and the members of `more` the wizard's page reads
+/// beside them (`sign_in`, `version`, `stale`, `count`, `busy`). A member
+/// of `more` never takes the place of a named one.
+fn problem(status: StatusCode, kind: &str, why: &str, more: &Beside) -> Response<Out> {
+    let r = site::problem(status, kind, why);
+    let more = serde_json::to_value(more).unwrap_or_else(|_| json!({}));
+    let Some(more) = more.as_object().filter(|m| !m.is_empty()) else {
+        return kit(r);
+    };
+    let (parts, mut body) = r.into_parts();
+    // A `Full` holds its one frame ready: the first poll gives it.
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let bytes = match Pin::new(&mut body).poll_frame(&mut cx) {
+        Poll::Ready(Some(Ok(frame))) => frame.into_data().unwrap_or_default(),
+        _ => Bytes::new(),
+    };
+    let mut v: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+    if let Some(o) = v.as_object_mut() {
+        for (k, x) in more {
+            o.entry(k.clone()).or_insert_with(|| x.clone());
+        }
+    }
+    kit(Response::from_parts(
+        parts,
+        http_body_util::Full::new(Bytes::from(v.to_string())),
+    ))
 }
 
 /// One accept of a serve listener: Ok carries the new connection.
@@ -964,9 +1036,13 @@ impl<M: Model + 'static> App<M> {
         c: &Call<'_>,
     ) -> Result<(Person, String), Box<Response<Out>>> {
         let Some(session) = c.session else {
-            return Err(Box::new(answer(
+            return Err(Box::new(refuse(
                 StatusCode::UNAUTHORIZED,
-                &json!({"error": SIGN_IN, "sign_in": true}),
+                SIGN_IN,
+                &Beside {
+                    sign_in: Some(true),
+                    ..Beside::default()
+                },
             )));
         };
         let person = self.who(session, c.factory).await?;
@@ -1073,9 +1149,13 @@ impl<M: Model + 'static> App<M> {
                 Some(s) => answer(StatusCode::OK, &json!({"session": s})),
                 None => error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN),
             },
-            Ok(a) if a.status == 401 => answer(
+            Ok(a) if a.status == 401 => refuse(
                 StatusCode::UNAUTHORIZED,
-                &json!({"error": "That sign-in did not work. Sign in again.", "sign_in": true}),
+                "That sign-in did not work. Sign in again.",
+                &Beside {
+                    sign_in: Some(true),
+                    ..Beside::default()
+                },
             ),
             _ => error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN),
         }
@@ -1092,9 +1172,13 @@ impl<M: Model + 'static> App<M> {
         match a.status {
             200 => {}
             401 => {
-                return Err(Box::new(answer(
+                return Err(Box::new(refuse(
                     StatusCode::UNAUTHORIZED,
-                    &json!({"error": SIGN_IN, "sign_in": true}),
+                    SIGN_IN,
+                    &Beside {
+                        sign_in: Some(true),
+                        ..Beside::default()
+                    },
                 )));
             }
             _ => return Err(Box::new(error(StatusCode::BAD_GATEWAY, WORKSHOP_DOWN))),
@@ -1167,9 +1251,13 @@ impl<M: Model + 'static> App<M> {
         };
         let have = ids.len() as u64;
         if c.body["count"].as_u64() != Some(have) {
-            return answer(
+            return refuse(
                 StatusCode::CONFLICT,
-                &json!({"error": COUNT_CHANGED, "count": have}),
+                COUNT_CHANGED,
+                &Beside {
+                    count: Some(have),
+                    ..Beside::default()
+                },
             );
         }
         // A draft a press is filing is left to it: it may be on GitHub by
@@ -1497,9 +1585,14 @@ impl<M: Model + 'static> App<M> {
         }
         // A turn may change the ticket the person reviewed.
         if self.running().contains(&row.id) {
-            return answer(
+            return refuse(
                 StatusCode::CONFLICT,
-                &json!({"error": BUSY_FILE, "busy": true, "version": row.version}),
+                BUSY_FILE,
+                &Beside {
+                    busy: Some(true),
+                    version: Some(Some(row.version)),
+                    ..Beside::default()
+                },
             );
         }
         let (Some(title), Some(body)) = (&row.title, &row.body) else {
@@ -1540,9 +1633,13 @@ impl<M: Model + 'static> App<M> {
             Ok(a) => a,
             // The workshop may still file, so the press stays counted.
             Err(_) => {
-                return answer(
+                return refuse(
                     StatusCode::BAD_GATEWAY,
-                    &json!({"error": WORKSHOP_DOWN, "version": version}),
+                    WORKSHOP_DOWN,
+                    &Beside {
+                        version: Some(Some(version)),
+                        ..Beside::default()
+                    },
                 );
             }
         };
@@ -1560,9 +1657,14 @@ impl<M: Model + 'static> App<M> {
             }
             (401, _) => {
                 self.unfiled(press, now);
-                answer(
+                refuse(
                     StatusCode::UNAUTHORIZED,
-                    &json!({"error": SIGN_IN, "sign_in": true, "version": version}),
+                    SIGN_IN,
+                    &Beside {
+                        sign_in: Some(true),
+                        version: Some(Some(version)),
+                        ..Beside::default()
+                    },
                 )
             }
             // The workshop's words as they are: a 409 says an earlier press may
@@ -1576,7 +1678,14 @@ impl<M: Model + 'static> App<M> {
                     .filter(|s| s.is_client_error())
                     .unwrap_or(StatusCode::BAD_GATEWAY);
                 let why = a.error().unwrap_or(WORKSHOP_DOWN);
-                answer(status, &json!({"error": why, "version": version}))
+                refuse(
+                    status,
+                    why,
+                    &Beside {
+                        version: Some(Some(version)),
+                        ..Beside::default()
+                    },
+                )
             }
         }
     }
@@ -1594,9 +1703,13 @@ fn nothing_filed(status: u16) -> bool {
 /// person and no text, so they may be logged.
 fn uncounted(e: &str, version: u32) -> Response<Out> {
     eprintln!("industry-wizard: a use not counted, so refused: {e}");
-    answer(
+    refuse(
         StatusCode::SERVICE_UNAVAILABLE,
-        &json!({"error": UNCOUNTED, "version": version}),
+        UNCOUNTED,
+        &Beside {
+            version: Some(Some(version)),
+            ..Beside::default()
+        },
     )
 }
 
@@ -1643,14 +1756,27 @@ fn refused(why: Refusal, version: Option<u32>) -> Response<Out> {
         Refusal::Rest => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::TOO_MANY_REQUESTS,
     };
-    answer(status, &json!({"error": why.text(), "version": version}))
+    refuse(
+        status,
+        why.text(),
+        &Beside {
+            version: Some(version),
+            ..Beside::default()
+        },
+    )
 }
 
 fn stale_answer(stale: &Stale, version: u32) -> Response<Out> {
     match stale {
-        Stale::Changed => answer(
+        Stale::Changed => problem(
             StatusCode::CONFLICT,
-            &json!({"error": STALE, "stale": true, "version": version}),
+            "stale",
+            STALE,
+            &Beside {
+                stale: Some(true),
+                version: Some(Some(version)),
+                ..Beside::default()
+            },
         ),
         Stale::Failed(e) => broken(e),
     }
@@ -1797,5 +1923,49 @@ mod table_cache {
             weak_a.upgrade().is_none(),
             "the ended table came back to life: the call reused it"
         );
+    }
+}
+
+#[cfg(test)]
+mod one_error_shape {
+    use super::*;
+
+    /// A refusal's own members are written beside the named ones only
+    /// when set, a version not read yet as null; the stale draft's kind
+    /// is its own and a 500's is `internal` (#2093).
+    #[tokio::test]
+    async fn the_wizard_s_members_sit_beside_the_named_ones() {
+        let r = problem(
+            StatusCode::CONFLICT,
+            "stale",
+            "Look again.",
+            &Beside {
+                stale: Some(true),
+                version: Some(None),
+                ..Beside::default()
+            },
+        );
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let b = r.into_body().collect().await.unwrap().to_bytes();
+        let b: Value = serde_json::from_slice(&b).unwrap();
+        let keys: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["type", "title", "status", "error", "stale", "version"]
+        );
+        assert_eq!(b["title"], "Look again.");
+        assert_eq!(b["error"], "Look again.");
+        assert_eq!(b["status"], 409);
+        assert_eq!(b["stale"], true);
+        assert!(b["version"].is_null());
+        assert!(b["type"].as_str().unwrap().ends_with(":stale"));
+        let r = error(StatusCode::INTERNAL_SERVER_ERROR, "Broken.");
+        let b = r.into_body().collect().await.unwrap().to_bytes();
+        let b: Value = serde_json::from_slice(&b).unwrap();
+        assert!(b["type"].as_str().unwrap().ends_with(":internal"), "{b}");
+        assert_eq!(b.as_object().unwrap().len(), 4, "{b}");
     }
 }
