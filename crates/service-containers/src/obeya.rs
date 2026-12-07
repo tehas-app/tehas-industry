@@ -173,8 +173,13 @@ pub fn page(o: &Obeya, factory: &str) -> String {
 /// `[annex.obeya.release]`, which is industry's. Each factory's dashboard is the
 /// one origin that may frame its pages. The workshop is reached through Caddy
 /// on the bridge, as the landing site. `industry_version` is the release
-/// industry runs, the binary's, passed in.
-pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
+/// industry runs, the binary's, passed in, and `apis` the served APIs and
+/// their versions (`industry::SERVED_APIS`), written as `industry_apis`.
+pub fn config_json(
+    o: &Obeya,
+    industry_version: &str,
+    apis: &[(&str, &str)],
+) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
     let f = o.workshop.as_ref().ok_or_else(|| {
         setting(&format!(
@@ -214,6 +219,11 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
         json!({"url": format!("http://{bridge}"), "landing": landing}),
     );
     object.insert("industry_version".to_owned(), json!(industry_version));
+    let apis: serde_json::Map<String, serde_json::Value> = apis
+        .iter()
+        .map(|(api, v)| ((*api).to_owned(), json!(v)))
+        .collect();
+    object.insert("industry_apis".to_owned(), json!(apis));
     object.insert("factories".to_owned(), json!(factories));
     let v = serde_json::Value::Object(object);
     let mut text =
@@ -618,10 +628,13 @@ fn ask_served<R: Runner>(
 /// (`industry::COMPATIBLE_OBEYA`): a `[annex.obeya.release]` tag other than it
 /// stops the command as a setting (tehas-industry#2105). `vipune` is the
 /// vipune release and model that Obeya release reads ([`VIPUNE_PIN`]),
-/// installed only when Obeya's `memory` is `"vipune"`.
+/// installed only when Obeya's `memory` is `"vipune"`. `apis` is the
+/// served APIs and their versions (`industry::SERVED_APIS`), which go into
+/// `config.json` as `industry_apis`.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
     pub industry_version: &'a str,
+    pub apis: &'a [(&'a str, &'a str)],
     pub obeya_pin: &'a str,
     pub vipune: &'a VipunePin<'a>,
 }
@@ -648,7 +661,7 @@ pub fn create<R: Runner>(
     // before any machine and any download.
     let container = match &obeya {
         Some(o) if !o.factories.is_empty() => {
-            let config = config_json(o, pair.industry_version)?;
+            let config = config_json(o, pair.industry_version, pair.apis)?;
             let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(o, &suffix);

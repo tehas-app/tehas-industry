@@ -29,6 +29,7 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>, Vec<wire::view_list::Entry
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
+    o.remove("apis");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
     let lists = serde_json::from_value(o.remove("view_lists").unwrap()).unwrap();
     o.remove("annexes");
@@ -236,7 +237,14 @@ fn the_records_bytes_read_up_to_a_snapshot() {
         serde_json::from_slice(RECORDS.as_bytes()).expect("the records bytes read as a snapshot");
     let mut kept = json(RECORDS);
     let o = kept.as_object_mut().unwrap();
-    for outside in ["api", "skill_repos", "view_lists", "annexes", "usage"] {
+    for outside in [
+        "api",
+        "apis",
+        "skill_repos",
+        "view_lists",
+        "annexes",
+        "usage",
+    ] {
         assert!(o.remove(outside).is_some(), "the records carry {outside}");
     }
     assert_eq!(serde_json::to_value(&snapshot).unwrap(), kept);

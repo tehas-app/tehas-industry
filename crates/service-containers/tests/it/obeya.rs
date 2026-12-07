@@ -41,6 +41,14 @@ const ADDRESS: &str = "192.0.2.252";
 const TAG: &str = "v1.1.0-beta.1";
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
+/// The served APIs the pair is given, as `industry::SERVED_APIS` has them
+/// at 2.1's first: the samples carry these.
+const APIS: &[(&str, &str)] = &[
+    ("obeya", "2.0"),
+    ("view-list", "2.0"),
+    ("a2ui", "2.0"),
+    ("gateway", "2.0"),
+];
 /// The program in the release's tarball.
 const PROGRAM: &str = "the program";
 
@@ -207,6 +215,7 @@ fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
         &w.secrets,
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
+            apis: APIS,
             obeya_pin,
             vipune: vipune_pin(),
         },
@@ -785,6 +794,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
         &w.secrets,
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
+            apis: APIS,
             obeya_pin: TAG,
             vipune: vipune_pin(),
         },
@@ -947,7 +957,8 @@ fn no_secret_is_on_a_command_line() {
 fn the_config_has_the_specs_names_and_no_more() {
     let w = world();
     // A version that is no crate's: the config has the one it is given.
-    let text = obeya::config_json(&w.obeya(), "9.8.7").unwrap_or_else(|e| panic!("{e:?}"));
+    let text = obeya::config_json(&w.obeya(), "9.8.7", &[("obeya", "9.1")])
+        .unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         v,
@@ -965,6 +976,8 @@ fn the_config_has_the_specs_names_and_no_more() {
             // The workshop through Caddy on the bridge, as the landing site.
             "workshop": {"url": "http://192.0.2.1", "landing": "http://industry.tehas"},
             "industry_version": "9.8.7",
+            // The served APIs it is given, by name (#2226).
+            "industry_apis": {"obeya": "9.1"},
             // acme-api turns Obeya off for itself.
             "factories": {"acme-web": {"dashboard": "http://acme-web.tehas"}},
         })
@@ -983,6 +996,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         &w.secrets,
         obeya::Pair {
             industry_version: "9.8.7",
+            apis: &[("obeya", "9.1")],
             obeya_pin: TAG,
             vipune: vipune_pin(),
         },
@@ -1277,7 +1291,8 @@ fn sample(name: &str, text: &str) {
 #[test]
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
-    let text = obeya::config_json(&w.obeya(), INDUSTRY_VERSION).unwrap_or_else(|e| panic!("{e:?}"));
+    let text =
+        obeya::config_json(&w.obeya(), INDUSTRY_VERSION, APIS).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["industry_version"] = json!("0.0.0");
     sample(

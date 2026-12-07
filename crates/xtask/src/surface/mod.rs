@@ -952,11 +952,11 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
         "header {}",
         code.str_const(settings::ANNEX, "ANNEX_KEY_HEADER")?
     ));
-    // The door's name header (#2261) is the annex module's const too.
-    all.insert(format!(
-        "header {}",
-        code.str_const(settings::ANNEX, "ANNEX_HEADER")?
-    ));
+    // The door's name header (#2261) is the annex module's const too, and
+    // so is the header each of its answers says the served APIs in (#2226).
+    for name in ["ANNEX_HEADER", "APIS_HEADER"] {
+        all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
+    }
     Ok(())
 }
 
