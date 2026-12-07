@@ -500,7 +500,7 @@ pub async fn run(
             continue;
         }
         let what = format!("{}#{}", f.repo, d.issue);
-        let body = comment::render(&d, &f.repo, model.name(), &before.approved_by);
+        let body = comment::render(&d, model.name(), &before.approved_by);
         let markers = comment::markers(&d)
             .ok_or_else(|| format!("{what}: no marker can hold the decision"))?;
         let key = key(d.issue)?;

@@ -207,11 +207,11 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
 /// its decision marker first, then the words, then the script's question's
 /// mark when it asked one, as the adapter's writer places them (1.0's
 /// places).
-pub fn written(d: &millwright::check::Decision, repo: &str, model: &str, by: &str) -> String {
+pub fn written(d: &millwright::check::Decision, model: &str, by: &str) -> String {
     let mut text = format!(
         "{}\n{}",
         line(d.issue, d.action),
-        millwright::render(d, repo, model, by)
+        millwright::render(d, model, by)
     );
     if let Some(key) = d.asked {
         text.push_str(&format!("\n<!-- tehas:millwright asked={key} -->"));

@@ -41,10 +41,11 @@ fn quoted(text: &str) -> String {
         .join("\n")
 }
 
-/// The comment for `d` on an issue of `repo`, read by `model`. A start is
+/// The comment for `d`, read by `model`. A precedent shows as `#<issue>`,
+/// with or without a comment of it: millwright builds no address. A start is
 /// the factory's `tehas start`, on the approval of `approved_by`: the
 /// comment names the person whose act it carries out.
-pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> String {
+pub fn render(d: &Decision, model: &str, approved_by: &str) -> String {
     let mut out = vec![
         format!(
             "_Millwright, read by the model `{model}`. A model decided this from the earlier cycles of this issue and past tickets; a person can overrule it._"
@@ -89,13 +90,7 @@ pub fn render(d: &Decision, repo: &str, model: &str, approved_by: &str) -> Strin
         let refs: Vec<String> = d
             .precedent
             .iter()
-            .map(|p| match &p.comment {
-                None => format!("#{}", p.issue),
-                Some(c) => format!(
-                    "https://github.com/{repo}/issues/{}#issuecomment-{c}",
-                    p.issue
-                ),
-            })
+            .map(|p| format!("#{}", p.issue))
             .collect();
         out.push(format!("**Precedent:** {}", refs.join(", ")));
         out.push(String::new());
