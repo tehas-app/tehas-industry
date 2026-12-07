@@ -138,11 +138,10 @@ and `factory upgrade`:
 - `TEHAS_PLUGIN_ORIGINS_<NAME>`, for each plugin with an origin on the
   record: the origins of the origin record in force at the commit the
   grants line names, space separated (plugin spec v2, 5.1). With no
-  origin record
-  the line is not written, and the factory's own rule holds: one of our
-  plugins has its vetted origins and a third-party plugin has none. For
-  an adapter the factory takes only a subset of its vetted origins, so
-  the page offers only those.
+  origin record the line is not written, and the factory's own rule
+  holds: one of our plugins has its vetted origins and a third-party
+  plugin has none. For an adapter the factory takes only a subset of
+  its vetted origins, so the page offers only those.
 
 A code approval is not a line: the factory keeps it in its own store
 (plugin spec v2, part 3). Industry hands each one over with the gate's
@@ -255,15 +254,22 @@ One store, in industry's own state, only added to. Each record:
 **In force.** For each factory, plugin and commit the record keeps two
 sets: the grant words and the origins. A grant record holds the whole
 grant set for its commit and an origin record the whole origin set; a
-carry holds the whole set of the kind it carries, the kind of the
-record its `from` names. Of the records that hold one set at one
-commit, the newest, the one with the highest id, is in force, and its
-words are that set; older records at that commit count for nothing,
-and records never add up. This is the only meaning of "in force" in
-this spec. Taking a grant word or an origin back is a newer record of
-the same kind at that commit with fewer words, and a carry copies only
-the record in force, narrowed, so a word the admin took back never
-moves to a new commit.
+carry holds the whole set of one kind, found by following its `from`
+back, through any carries it names, to the first grant or origin
+record. Of the records that hold one set at one commit, the newest,
+the one with the highest id, is in force, and its words are that set;
+older records at that commit count for nothing, and records never add
+up. This is the only meaning of "in force" in this spec. Taking a
+grant word or an origin back is a newer record of the same kind at
+that commit with fewer words, and a carry copies only the record in
+force, narrowed, so a word the admin took back never moves to a new
+commit. While a move waits (the admin's yes record sits at the new
+commit and the lines still name the old one, "When a pin moves"),
+taking a word back is written as a newer record at both commits, the
+set in force at each less that word, so the newest record at a commit
+stays the one rule and the yes never brings the word back when the
+lines move; a set with no record at the new commit yet gets none
+there, and its carry later copies the old commit's newer record.
 
 Records are only added: a withdrawal is a newer record, as "In force"
 says, and a person's approval is never removed (1.10). Every line
@@ -483,11 +489,11 @@ At the interfaces, on the ports' fakes; each a module of its crate's
 | The list's rules; a malformed entry stops every command | `crates/settings`, unit tests |
 | The check: the cap, the ceiling, a revoked pin, a missing approval, a hand-written line refused | `crates/settings`, the check's tests |
 | The push: lines made from list and record, a grants line kept while off, an origins line only from origin records, nothing else changed | `crates/settings`, beside `view/push.rs` |
-| A pin move: no growth writes carry records narrowed to what is asked and moves the lines; growth keeps the old commit until the admin's grant; a third-party carry waits for the code approval | the store's module and the push's tests |
+| A pin move: no growth writes a grant carry and an origin carry, each narrowed to what is asked, and moves the lines; growth keeps the old commit until the admin's yes; a word taken back while a move waits is written at both commits and never comes back; a third-party carry waits for the code approval | the store's module and the push's tests |
 | The approval word hands over the code record and a third-party plugin is not turned on before it | `crates/gate-client` and the factory seam |
 | A factory lacking `plugin-fleet` or `plugin-list` is not managed and gets no push | `crates/factory-api` and the loop |
 | The list: a bad signature changes nothing, a lower serial is discarded, an expired list warns, revocations merge and stay | the list's owner module, on a fetched-list fake |
-| The record: only added, the newest record of a set at a commit in force and older ones counting for nothing, a withdrawal a newer record with fewer words, a carry copying only the record in force, an account id and never a login | the store's module |
+| The record: only added, the newest record of a set at a commit in force and older ones counting for nothing, a withdrawal a newer record with fewer words, a carry copying only the record in force and tracing through a carry of a carry to the first grant or origin record, an account id and never a login | the store's module |
 | The gate words read the vendored v2 samples whole, and one sample with a field added | `crates/gate-client` and the factory seam |
 | The page: the apart list, a control writes its record and pushes, bytes that miss the approved hash stay pending | `crates/workshop` |
 
