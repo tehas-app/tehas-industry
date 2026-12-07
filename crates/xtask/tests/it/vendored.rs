@@ -127,6 +127,13 @@ fn only_release_tags_go_into_a_url() {
 }
 
 #[test]
+fn a_number_with_a_leading_zero_goes_into_a_url_today() {
+    for tag in ["v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3-rc.01"] {
+        assert!(check_tag(tag).is_ok(), "{tag}");
+    }
+}
+
+#[test]
 fn the_step_takes_only_the_files_it_names() {
     for take in [
         "host/labels.tsv",

@@ -1095,6 +1095,18 @@ mod tests {
     }
 
     #[test]
+    fn a_title_version_is_the_first_v_and_three_numbers_today() {
+        assert_eq!(version_in("xv1.2.3.4 then v2.0.0"), Some("v1.2.3"));
+        assert_eq!(version_in("v1.2. then v1.2.3"), Some("v1.2.3"));
+        assert_eq!(version_in("v01.2.3"), Some("v01.2.3"));
+        assert_eq!(version_in("1.2.3 only"), None);
+        assert_eq!(kind_of("tag v1.2.3-rc.1"), Kind::Patch);
+        assert_eq!(kind_of("v01.0.0"), Kind::Major);
+        assert!(is_version("v01.2.3"));
+        assert!(!is_version("1.2.3"));
+    }
+
+    #[test]
     fn parts_are_the_first_number_of_checklist_lines_in_parts_only() {
         let body = "## Parts\n\n- [ ] #1 needs #9\n  * [x] two #2\n3. [X] #3\n- not a box #4\n- [ ] #1 again\n\n## Moved out\n\n- #5: later\n- [ ] #6\n";
         assert_eq!(parts_of(body), [1, 2, 3]);

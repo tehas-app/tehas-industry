@@ -155,6 +155,12 @@ fn the_newest_release_tag_is_by_version_not_by_text() {
 }
 
 #[test]
+fn the_newest_release_tag_wants_the_v_and_takes_a_leading_zero_today() {
+    assert_eq!(newest_tag(["1.0.0", "v0.9.0"]), Some("v0.9.0"));
+    assert_eq!(newest_tag(["v01.0.0", "v0.9.0"]), Some("v01.0.0"));
+}
+
+#[test]
 fn the_repo_is_read_from_a_github_remote_only() {
     for url in [
         "https://github.com/acme/app.git",
