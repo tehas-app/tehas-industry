@@ -1285,18 +1285,14 @@ name = "mcp"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "chrono",
  "factory-api",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
  "net",
- "queue",
- "rusqlite",
  "serde",
  "serde_json",
- "settings",
  "testing",
  "tokio",
  "tower-service",
@@ -1329,9 +1325,14 @@ name = "millwright"
 version = "0.1.0"
 dependencies = [
  "bounded",
+ "bytes",
  "chrono",
  "factory-api",
  "github-client",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "mcp",
  "model-client",
  "net",
  "queue",

@@ -30,6 +30,9 @@ pub mod mem;
 mod overlap;
 mod pseudonym;
 mod pulls;
+// The `millwright-decisions` and `millwright-inbox` records of `industry-mcp`,
+// read from this crate's own tickets index (#1952).
+pub mod records;
 mod release;
 mod reserved;
 mod run;

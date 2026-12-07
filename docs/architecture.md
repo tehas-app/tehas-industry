@@ -136,7 +136,7 @@ or the wrong one.
 | Gateway records file and rotation name | gateway/src/records.rs | industry-loop usage_db.rs:612-633 and usage.rs:86-98 re-derive the name |
 | Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
-| SQLite stores (tickets index, memory, chat.db) | millwright tickets.rs and mem/db.rs, workshop store.rs | `foreign-sql` 12 (17 before 2.0 removed mcp/src/scores.rs's 4 with the engineer, and the inbox's unread count with #1813): mcp/src/main.rs 10, millwright/src/mem/stats.rs 1, workshop-sync/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
+| SQLite stores (tickets index, memory, chat.db) | millwright tickets.rs and mem/db.rs, workshop store.rs | `foreign-sql` 2 (12 before #1952 moved `industry-mcp` and its two millwright verbs' reads of the tickets index into millwright, the index's own crate, as typed reads in millwright/src/records/store.rs; 17 before 2.0 removed mcp/src/scores.rs's 4 with the engineer, and the inbox's unread count with #1813): millwright/src/mem/stats.rs 1, workshop-sync/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
 | pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 8: workshop-sessions/src/session.rs |
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 14 (40 before the model port took typed messages and tools, 51 until the concierge went, 53 before I8's first part) on role, choices, tool_calls, tool_call_id and type function: wizard tools.rs 6 (the offer tool's own `choices`), factory-api src/tests/question.rs 5 (tehas question's `choices`, quoted from its schema and samples), workshop-sessions rpc.rs 2 (pi's records carry a role), wizard store.rs 1 (a reply's buttons column). What the port left are the fields tehas and the wizard name, not the gateway's wire. Tests outside model-client and the gateway 25 (`tests-chat-wire`, 32 before the model port, 48 until the concierge went in 2.0, 56 until the engineer went): wizard turn.rs 7 and common/mod.rs 1, workshop-sessions rpc.rs 7, factory-api src/tests/question.rs 5, session.rs 2, gate-client gate.rs 1, workshop serve.rs and ticket_page.rs 1 each |
 | The sentences Obeya matches in an answer's error | workshop_sync::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
@@ -324,7 +324,7 @@ fork, with the changes since named. Lines of `src/` in brackets.
 - github-client (53,226 since G10 slice S4, 25,917 of them its tests in src/tests and src/ports/tests; 3,142 at I7): files, net, queue, redact (redact since G10 slice S4, for GitHub's token prefixes; queue since slice 5b, for the names of industry's own markers; github-app folded in as `app` at I7; web-kit before I7 step 3)
 - gate-client (134): factory-api, wire (since I8's second part)
 - model-client (400): net, redact (since G10 N8-2/N8-3, for `Secret`) (web-kit before I7 step 3)
-- mcp (3,385 since `industry-mcp failing-scores` went with the engineer in 2.0; 3,904 before it, 4,809 before industry's own MCP server went in I12): factory-api, net, queue, settings (site until I12, for the server's bearer; web-kit until I7 step 5; it also holds a CLI)
+- mcp (3,385 since `industry-mcp failing-scores` went with the engineer in 2.0; 3,904 before it, 4,809 before industry's own MCP server went in I12): factory-api, net (queue and settings until #1952, which moved `industry-mcp` and its records into millwright; site until I12, for the server's bearer; web-kit until I7 step 5)
 - gateway (2,250): net, redact (since G10 N8-2/N8-3, for `Secret`), settings, site (web-kit until I7 step 5)
 
 **Shell and features:**
@@ -616,7 +616,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | The stranger's reader, `github_client::anonymous::Anonymous` | R2, R4 | the wizard's reads; `untyped-signatures` 7 | #1767 | 2.1 |
 | `github_client::ports::text`'s items public for the tests' fixtures, named through `ports` since #1985 | R2 | the readers the tests alone use (`read`, `blocked`, `write`) | #1953 | 2.1 |
 | github.com web addresses built outside the adapter | R1 | `github-web-urls` 12 of 16 | #1950 | 2.1 |
-| Other crates' SQLite tables queried | R1 | `foreign-sql` 12 | #1952 | 2.1 |
+| Other crates' SQLite tables queried | R1 | `foreign-sql` 2 | #1952 | 2.1 |
 | settings is shallow | R5 | `settings-root-items` 132, `settings-items` 222 | #1951 | 2.1 |
 | No plan and apply split in the install (D5) | R3 | provision/src/create.rs:2829-3057, `install` | #1927 | 2.1 |
 | The wizard's calls of the workshop's own routes, and the workshop's branching on their status | R2, R6 | `github-calls` 5, `github-statuses` 5 | #1975 | 2.1 |
@@ -630,7 +630,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
 | Tests reach past a crate's root (step 1 of R5's plan, D6) | R5 | none above D4's aim: `tests-reach` 100, no crate above 5 (`tests-reach-crates`) since #1985's github-client step | #1985 | 2.1 |
-| gateway and mcp depend on settings | R8 | `adapters-inward` 2 | #1986 | 2.1 |
+| gateway depends on settings (mcp too until #1952) | R8 | `adapters-inward` 1 | #1986 | 2.1 |
 | millwright's GAP reads of a factory's files over ssh (AGENTS.md hard rule 1) | R2 | the dispatcher's log, refresh.log, a parked run's workspace, `docker images` (kinds b to e) | #2027 | 2.1 |
 | Words industry restates beside their owner | R1 | the gate's request words, refresh outcome words, `decision::Why` twice, `bug` and `urgent` | #2028 | 2.1 |
 | File grammars and names spelled twice | R1 | three env-file readers, the `MW_*` grammar in bash, release asset names (gh's config.yml and hosts.yml went in the rc.1 batch) | #2029 | 2.1 |
@@ -857,7 +857,7 @@ the departure is named.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
 - Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
 - live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
-- Foreign SQL (`foreign-sql` 12; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): mcp/src/main.rs:872-1133, workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
+- Foreign SQL (`foreign-sql` 2; 12 before #1952 moved `industry-mcp`'s reads of the tickets index into millwright, the crate that creates it; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
 - pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs. A written departure past 2.0 to 2.1 (D2, #1981): read them in rpc.rs, pi's wire module.
 - x-industry headers as literals (`industry-headers` 12, by line in Floors: four floors, eight open). The eight are a written departure past 2.0 to 2.1 (D2, #1980).
 - instance.env keys with no constant (`instance-env-keys` 23, settings allowed, by line in Floors: factory-api's test samples 16 a floor, seven reads outside settings open). The seven are a written departure past 2.0 to 2.1 (D2, #1980).
@@ -979,8 +979,8 @@ as `String` below, #2032.
 
 See "R8 breaks in the graph" under "Crate graph" (`core-inward` 1 until
 I7 step 11, control's factory-api; queue's settings went in I3). Since I7's
-first pull request two more edge checks hold the graph: `adapters-inward` 2
-(gateway and mcp name settings) and `shared-inward` 1 (web-kit named
+first pull request two more edge checks hold the graph: `adapters-inward` 1
+(gateway names settings; mcp did until #1952) and `shared-inward` 1 (web-kit named
 settings), 0 since step 3 (net). The target graph, with its layers, is under
 "Crate graph", "The target (I7)".
 

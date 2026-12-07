@@ -7,7 +7,9 @@ revision 2025-11-25. It serves no MCP endpoint of its own.
 
 ## The client
 
-`crates/mcp` holds the client and the command built on it.
+`crates/mcp` holds the client. The command built on it, `industry-mcp`,
+is built by `crates/millwright`, whose tickets index its two millwright
+verbs read.
 
 - `mcp::Client` shakes hands, lists the factory's tools and calls them. The
   factory's reads are named methods beside it (`crates/mcp/src/reads.rs`):
@@ -20,9 +22,10 @@ revision 2025-11-25. It serves no MCP endpoint of its own.
   the factory's URL from `MW_MCP_URL` and its key from the file
   `MW_MCP_KEY_FILE`, never from the command line (AGENTS.md rule 5). Its
   usage lists its verbs.
-- `mcp::records` shapes millwright's own records for the
-  `millwright-decisions` and `millwright-inbox` verbs. They read
-  millwright's tickets index and ask no factory.
+- `millwright::records` shapes millwright's own records for the
+  `millwright-decisions` and `millwright-inbox` verbs, and its `Store`
+  reads them from millwright's tickets index as typed reads. They ask no
+  factory.
 
 ## The keys
 

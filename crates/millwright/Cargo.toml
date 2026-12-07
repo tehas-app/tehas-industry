@@ -10,6 +10,12 @@ publish.workspace = true
 name = "industry-millwright"
 path = "src/main.rs"
 
+# Calls a factory's read-only MCP server, and answers millwright's two
+# verbs from this crate's own tickets index.
+[[bin]]
+name = "industry-mcp"
+path = "src/bin/industry_mcp.rs"
+
 [dependencies]
 bounded = { path = "../bounded" }
 chrono.workspace = true
@@ -26,9 +32,15 @@ sha2.workspace = true
 tehas-ports.workspace = true
 tokio.workspace = true
 github-client = { path = "../github-client" }
+mcp = { path = "../mcp" }
 wire = { path = "../wire" }
 
 [dev-dependencies]
+# The fake chat that industry-mcp's `chat-send` tests post to.
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 testing = { path = "../testing", features = ["fakes"] }
 
 [lints]

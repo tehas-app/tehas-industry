@@ -1,7 +1,7 @@
 //! The shaping of millwright's records: the decisions verb's lines, the
 //! inbox's, and the precedent rule that decides which of them a caller sees.
 
-use mcp::records::{self, Citation, Decision, Left, Said};
+use millwright::records::{self, Citation, Decision, Left, Said};
 use serde_json::json;
 
 fn cited(project: &str, issue: u64) -> Citation {
