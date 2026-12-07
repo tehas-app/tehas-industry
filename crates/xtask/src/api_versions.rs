@@ -43,8 +43,10 @@ const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples-routes";
 /// body the test writes as a digest.
 const GATEWAY_NOT_OWN: [&str; 4] = ["relayed", "fallthrough", "passthrough", "gateway.head."];
 
-/// The headers of the surface that are not Obeya's: the wizard's.
-const NOT_OBEYA_HEADERS: [&str; 1] = ["header x-industry-wizard"];
+/// The wizard's own code, whose key header is in the surface and is not
+/// Obeya's. The wizard's module is private to its crate, so the header is
+/// read from its const the way the surface reads the annex module's.
+const WIZARD: &str = "crates/wizard/src/workshop.rs";
 
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -353,11 +355,13 @@ fn file_name(path: &Path) -> String {
 /// names), the recorded samples and the schemas.
 fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let surface = crate::surface::generate(root)?.names;
+    let wizard = crate::surface::Code::load(root, &[WIZARD])?.str_const(WIZARD, "KEY_HEADER")?;
+    let not_obeya = format!("header {wizard}");
     let mut obeya: BTreeSet<String> = surface
         .iter()
         .filter(|n| {
             (n.starts_with("route ") && n.contains(" /annex/obeya/"))
-                || (n.starts_with("header ") && !NOT_OBEYA_HEADERS.contains(&n.as_str()))
+                || (n.starts_with("header ") && **n != not_obeya)
                 || n.starts_with("obeya-sentence ")
         })
         .cloned()
@@ -372,7 +376,7 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let view_list = schema_lines(&read_json(root, "api/view-list.schema.json")?, "list");
     let a2ui = catalog_lines(&read_json(root, "api/chat-catalog.schema.json")?);
     Ok(BTreeMap::from([
-        ("obeya".to_owned(), obeya),
+        (settings::view::annex::NAME.to_owned(), obeya),
         ("view-list".to_owned(), view_list),
         ("a2ui".to_owned(), a2ui),
         ("gateway".to_owned(), gateway),
