@@ -85,8 +85,14 @@ const drafts = {
   },
 };
 
-function json(status, body) {
-  return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
+function json(status, body, type) {
+  return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": type || "application/json" } }));
+}
+
+// A refusal, as web.rs answers it: an RFC 9457 problem whose title is the
+// sentence, kept under error too, with the members the page reads beside.
+function problem(status, title, more) {
+  return json(status, { title, status, error: title, ...more }, "application/problem+json");
 }
 
 // The API, as web.rs answers it, for the one person "ann" on "acme".
@@ -105,7 +111,7 @@ window.fetch = function (url, init) {
   const session = init.headers && init.headers["X-Industry-Session"];
   calls.push({ method, path, body, session, headers: Object.keys(init.headers || {}), credentials: init.credentials, cache: init.cache });
   if (path === "session") return json(200, { session: "frame-session-1" });
-  if (!session) return json(401, { error: "Sign in to carry on. Your drafts are kept.", sign_in: true });
+  if (!session) return problem(401, "Sign in to carry on. Your drafts are kept.", { sign_in: true });
   const can_file = state !== "cannot";
   if (path === "drafts" && method === "GET") {
     const list = ["drafts", "discard-all", "review", "filed", "handoff", "busy", "behind"].includes(state) ? lists.three : [];
@@ -115,9 +121,9 @@ window.fetch = function (url, init) {
   }
   if (path === "drafts" && method === "POST") return json(201, { id: 7, version: 1 });
   const m = path.match(/^drafts\/(\d+)(\/[a-z-]+)?(\?after=\d+)?$/);
-  if (!m) return json(404, { error: "There is no such call." });
+  if (!m) return problem(404, "There is no such call.");
   const d = drafts[m[1]];
-  if (!d) return json(404, { error: "There is no such draft." });
+  if (!d) return problem(404, "There is no such draft.");
   if (m[3] && streamAnswer) {
     const answer = streamAnswer(path);
     if (answer) return answer;
@@ -137,16 +143,16 @@ window.fetch = function (url, init) {
   if (!m[2] && method === "GET") {
     reads++;
     // The draft changes, and reading it again fails.
-    if (state === "behind" && reads > 1) return json(500, { error: "Something went wrong. Your draft is kept." });
+    if (state === "behind" && reads > 1) return problem(500, "Something went wrong. Your draft is kept.");
     return json(200, d);
   }
   if (m[2] === "/say") {
-    if (state === "busy") return json(409, { error: "Wait for the answer first." });
+    if (state === "busy") return problem(409, "Wait for the answer first.");
     return json(202, { version: d.draft.version + 1, step: 3 });
   }
   if (m[2] === "/file") return json(200, { number: 470, url: "https://github.com/acme/app/issues/470" });
   if (m[2] === "/keep") return json(200, { kept: true });
-  return json(404, { error: "There is no such call." });
+  return problem(404, "There is no such call.");
 };
 
 const popup = document.getElementById("popup");
@@ -382,8 +388,8 @@ const drive = {
     let n = 0;
     streamAnswer = () => {
       n++;
-      if (n === 2) return json(503, { error: "down" });
-      if (n === 4) return json(401, { error: "Sign in again, please.", sign_in: true });
+      if (n === 2) return problem(503, "down");
+      if (n === 4) return problem(401, "Sign in again, please.", { sign_in: true });
       return null;
     };
     await this.talking();
@@ -400,7 +406,7 @@ const drive = {
   },
   // A draft gone from the stream goes back to the list and says why.
   async gone() {
-    streamAnswer = () => json(404, { error: "There is no such draft." });
+    streamAnswer = () => problem(404, "There is no such draft.");
     await this.opening();
     await press("Something new or better");
     await until("the word", () => shows("This draft is no longer here."));
