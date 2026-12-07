@@ -702,7 +702,7 @@ that number in place of a measure.
 | `pull-structs` | R1 | 8 |  | 0 |
 | `beat-type` | R1 | 2 |  | 0 |
 | `live-json` | R1 | 8 |  | 7 |
-| `foreign-sql` | R1 | 14 | 15 | 12 |
+| `foreign-sql` | R1 | 14 | 15 | 2 |
 | `pi-wire` | R1 | 23 |  | 0 |
 | `chat-wire` | R2 | 52 |  | 14 |
 | `exit-literals` | R1 | 87 |  | 0 |
