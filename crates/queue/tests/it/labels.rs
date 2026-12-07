@@ -45,6 +45,8 @@ fn industry_labels_are_project_marks() {
         ticket::FROM_MILLWRIGHT,
         ticket::UNTRIAGED,
         ticket::SECURITY,
+        ticket::BUG,
+        ticket::URGENT,
     ]
     .into_iter()
     .chain([
