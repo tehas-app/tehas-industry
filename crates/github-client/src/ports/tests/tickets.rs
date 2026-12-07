@@ -10,10 +10,9 @@ use tehas_ports::{
     Sent, State, TargetId, TicketKey, TicketState, Tickets, Unread, Window,
 };
 
-use super::super::issue_reads::{Var, of_item, of_items};
+use super::super::issue_reads::{of_item, of_items};
 use super::super::tickets::{
-    MARKS, TARGETS, closed_fields, history_question, list_question, narrow, several_question,
-    ticket_question,
+    MARKS, TARGETS, history_question, list_question, narrow, several_question, ticket_question,
 };
 use super::super::wire::Fault;
 use super::super::words::mark_name;
@@ -751,41 +750,6 @@ fn several_with_closers_lists_the_merged_changes_of_this_project() {
     assert_eq!(merged_nos(&got[0].1.as_ref().unwrap().merged), [21]);
     // An open ticket lists none, whatever GitHub nests.
     assert!(got[1].1.as_ref().unwrap().merged.is_empty());
-}
-
-/// The question `closed_since` asks of the closed issues since `since`,
-/// after `after`.
-fn closed_since_ask(since: tehas_ports::At, after: Option<&str>) -> String {
-    let which = super::super::board::Which::ClosedSince(super::super::board::stamp(since).unwrap());
-    let vars = vec![
-        ("owner", Var::Text(OWNER.to_owned())),
-        ("name", Var::Text(NAME.to_owned())),
-        (
-            "after",
-            after.map_or(Var::Null, |a| Var::Text(a.to_owned())),
-        ),
-        (
-            "since",
-            Var::Text(super::super::board::stamp(since).unwrap()),
-        ),
-    ];
-    body(
-        &super::super::board::list_question(&which, &closed_fields(), false),
-        &vars,
-    )
-}
-
-/// One page of `closed_since`'s list: each issue with its closers.
-fn closed_page(issues: &[(&Issue, Vec<String>)]) -> String {
-    let nodes: Vec<String> = issues
-        .iter()
-        .map(|(i, closers)| i.json_with_closers(closers))
-        .collect();
-    let keys: Vec<String> = issues
-        .iter()
-        .map(|(i, _)| super::board::key_node(i, None))
-        .collect();
-    super::board::list_page(issues.len() as u64, None, &nodes, &keys)
 }
 
 /// T1 in seconds.
