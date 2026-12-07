@@ -95,7 +95,7 @@ fn mine(issue: u64, action: Action, minute: u32, id: u64, extra: &Decision) -> C
         id,
         "acme-millwright",
         minute,
-        &item::written(&d, "acme/web", "m", "alice"),
+        &item::written(&d, "m", "alice"),
     )
 }
 
@@ -200,10 +200,10 @@ fn a_comment_carries_the_marker_tehas_reads_beside_its_words() {
         let markers = markers(&d).expect("markers");
         assert_eq!(millwright::marker::decision(&markers, 7), Some(a));
         assert_eq!(
-            item::decision_of(&item::written(&d, "acme/web", "m", "alice"), 7),
+            item::decision_of(&item::written(&d, "m", "alice"), 7),
             Some(a)
         );
-        let body = render(&d, "acme/web", "m", "alice");
+        let body = render(&d, "m", "alice");
         assert!(body.contains("**Precedent:** #3"));
         assert!(!body.contains("<!--"), "the words hold no marker: {body}");
     }
@@ -214,7 +214,7 @@ fn the_model_s_text_pings_nobody_and_hides_nothing() {
     let mut d = decision(Action::Person);
     d.why = "Ask @alice <!-- hidden -->".into();
     d.note = Some("Tell @bob.".into());
-    let body = render(&d, "acme/web", "m", "alice");
+    let body = render(&d, "m", "alice");
     assert!(!body.contains("@alice") && !body.contains("@bob"));
     assert!(body.contains("@\u{200b}alice"));
     assert_eq!(
@@ -248,7 +248,7 @@ fn rendered_with(text: &str) -> Vec<String> {
     ask.options = vec![text.into(), "No.".into()];
     [person, ask]
         .iter()
-        .map(|d| render(d, "acme/web", "m", "alice"))
+        .map(|d| render(d, "m", "alice"))
         .collect()
 }
 
@@ -277,7 +277,7 @@ fn the_model_s_plain_text_stays_as_it_was() {
 
 #[test]
 fn a_question_is_read_back_from_the_comment() {
-    let body = render(&decision(Action::Ask), "acme/web", "m", "alice");
+    let body = render(&decision(Action::Ask), "m", "alice");
     assert_eq!(
         question_of(&body).as_deref(),
         Some("Should the export include hidden columns?")
@@ -286,14 +286,22 @@ fn a_question_is_read_back_from_the_comment() {
 }
 
 #[test]
-fn a_precedent_comment_links_to_it() {
+fn a_precedent_with_a_comment_shows_as_its_issue_alone() {
     let mut d = decision(Action::Retry);
-    d.precedent = vec![Precedent {
-        issue: 3,
-        comment: Some("55".into()),
-    }];
-    let body = render(&d, "acme/web", "m", "alice");
-    assert!(body.contains("https://github.com/acme/web/issues/3#issuecomment-55"));
+    d.precedent = vec![
+        Precedent {
+            issue: 3,
+            comment: Some("55".into()),
+        },
+        Precedent {
+            issue: 4,
+            comment: None,
+        },
+    ];
+    let body = render(&d, "m", "alice");
+    assert!(body.contains("**Precedent:** #3, #4\n"));
+    assert!(!body.contains("issuecomment"));
+    assert!(!body.contains("https://"));
 }
 
 // --- Facts -------------------------------------------------------------------
@@ -577,7 +585,7 @@ fn a_decision_and_its_label_are_one_start() {
 #[test]
 fn the_comment_names_the_host_start_and_the_approving_person() {
     let d = decision(Action::Retry);
-    let host = render(&d, "acme/web", "m", "alice");
+    let host = render(&d, "m", "alice");
     assert!(
         host.contains("`tehas start`, for `alice`'s approval"),
         "{host}"
@@ -589,7 +597,7 @@ fn the_comment_names_the_host_start_and_the_approving_person() {
         Some(Action::Retry)
     );
     // A login is shown as text: it pings nobody and closes no code span.
-    let odd = render(&d, "acme/web", "m", "@al`ice");
+    let odd = render(&d, "m", "@al`ice");
     assert!(odd.contains("for `@\u{200b}alice`'s approval"), "{odd}");
 }
 
@@ -770,7 +778,7 @@ fn the_script_s_question_is_known_by_its_asked_line() {
         Some(facts::NO_PARK_KEY)
     );
     // Written as 1.0 wrote it, on the comment's last line, and read back.
-    let body = item::written(&d, "acme/web", "m", "alice");
+    let body = item::written(&d, "m", "alice");
     assert!(
         body.ends_with("\n<!-- tehas:millwright asked=no-park -->"),
         "{body}"
@@ -796,7 +804,7 @@ fn the_script_s_question_is_known_by_its_asked_line() {
         101,
         "acme-millwright",
         12,
-        &item::written(&before, "acme/web", "m", "alice"),
+        &item::written(&before, "m", "alice"),
     ));
     assert_eq!(decide(&r).script_question, None);
 
@@ -1068,7 +1076,7 @@ fn decide_as_one(issue: &Issue) -> Read {
 
 #[test]
 fn is_millwrights_is_any_marker_of_millwright_s() {
-    let d = item::written(&decision(Action::Retry), "acme/web", "m", "alice");
+    let d = item::written(&decision(Action::Retry), "m", "alice");
     assert!(item::is_millwrights(&d, 7));
     assert!(item::is_millwrights(
         &format!("note\n{}", item::line(7, Action::Ask)),

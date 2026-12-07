@@ -481,7 +481,7 @@ fn asked_and_answered_on(w: World, who: &str) -> World {
     };
     let s = FakeSite::new(&w);
     w.set_now(At::new(T0 + 720));
-    let text = millwright::render(&ask, "acme/web", "m", "alice");
+    let text = millwright::render(&ask, "m", "alice");
     let markers = millwright::markers(&ask).unwrap();
     s.ticket_writes(&millwright::BATCH, tehas_ports::Caller::new("test"))
         .unwrap()
@@ -809,7 +809,7 @@ async fn a_bot_on_the_allowlist_never_answers() {
         .unwrap()
         .note(
             &key(7),
-            &millwright::render(&ask, "acme/web", "m", "alice"),
+            &millwright::render(&ask, "m", "alice"),
             &millwright::markers(&ask).unwrap(),
         )
         .unwrap();
