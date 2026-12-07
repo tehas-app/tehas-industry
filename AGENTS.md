@@ -1,7 +1,7 @@
 # AGENTS.md
 
-This repository follows tehas-standard v3 (`.tehas/tehas.toml`):
-https://github.com/tehas-app/tehas-standard/tree/v3/v3
+This repository follows tehas-standard std4 (`.tehas/tehas.toml`):
+https://github.com/tehas-app/tehas-standard/tree/std4/std4
 
 Rules for agents working in this repository.
 
