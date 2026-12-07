@@ -1112,21 +1112,95 @@ pub(crate) fn shell_ticket_path(f: &str, n: &str) -> String {
     P_SHELL_TICKET.replace("{name}", f).replace("{n}", n)
 }
 
+/// The part the core's own menu items sort as in a tie (spec 7.2.1, N3):
+/// the program's own name, compared like any part's, so a part's view at
+/// a core item's number sorts before the core's item or after it by its
+/// part's name alone, never by a rule only the core has.
+pub(crate) const CORE_PART: &str = "industry";
+
+/// When a core menu item is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoreShown {
+    /// On every page.
+    Always,
+    /// While no one is signed in.
+    SignedOut,
+    /// Once someone is signed in, one entry per factory, all at the
+    /// item's number in the order given.
+    EachFactory,
+}
+
+/// One of the core's menu items: its id (the tie's second key), the name
+/// spec 7.2.1 lists it by, its number, its path on the landing site
+/// (`{name}` a factory's) and when it is drawn.
+pub(crate) struct CoreItem {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) order: u64,
+    pub(crate) at: &'static str,
+    pub(crate) shown: CoreShown,
+}
+
+/// The core's own menu items and their numbers (spec 7.2.1, N2): the
+/// hundreds, so a part slots between them. Spec 7.2.1 lists the same
+/// numbers, a test holds the two equal, and they change only in the
+/// `view-list` API's major.
+pub(crate) const CORE_MENU: [CoreItem; 5] = [
+    CoreItem {
+        id: "industry",
+        name: "Industry",
+        order: 100,
+        at: P_LANDING,
+        shown: CoreShown::Always,
+    },
+    CoreItem {
+        id: "signin",
+        name: "Sign in",
+        order: 200,
+        at: P_SIGNIN,
+        shown: CoreShown::SignedOut,
+    },
+    CoreItem {
+        id: "chat",
+        name: "Chat",
+        order: 300,
+        at: P_CHAT,
+        shown: CoreShown::Always,
+    },
+    CoreItem {
+        id: "factories",
+        name: "The factories",
+        order: 400,
+        at: P_FACTORY_PAGE,
+        shown: CoreShown::EachFactory,
+    },
+    CoreItem {
+        id: "room",
+        name: "Room",
+        order: 500,
+        at: P_ROOM,
+        shown: CoreShown::Always,
+    },
+];
+
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
-/// order it is drawn: Industry, Sign in while no one is signed in, Chat,
-/// each factory once someone is signed in, the kept lists' menu views in
-/// their order, and the room's entry where spec 7.2's list names it, plain and not
-/// available until #2103. `path` is the page's own path on its site, and
+/// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
+/// while no one is signed in, Chat, each factory once someone is signed
+/// in, and the room's entry, plain and not available until #2103) and the
+/// kept lists' menu views, as one run by number. `path` is the page's own path on its site, and
 /// an entry is marked current where its path is that one (Chat for every
 /// tab under it). `prefix` is empty on the landing site and the landing's
 /// origin on the chat's and a factory's host, where the menu's pages live
 /// on the landing site; every entry carries it.
 ///
 /// `kept` is every part's kept views, each with the part whose list names
-/// it. The views of all the parts are drawn as one run, by `order`, a tie
-/// by part and then id, compared as plain text in byte order (spec 7.2.1,
-/// N3), so the run is the same on every reload and every host; the title
-/// is not part of the order.
+/// it. The core's items and the views of all the parts are sorted once,
+/// by `order`, a tie by part ([`CORE_PART`] for the core's) and then id,
+/// compared as plain text in byte order (spec 7.2.1, N3), so the run is
+/// the same on every reload and every host; the title is not part of the
+/// order. A part never moves a core item (spec 7.2.1 rule 1): a view whose
+/// label and link equal a core entry's is left out wherever it would sort,
+/// and of two equal views the first in the run is drawn.
 ///
 /// A kept view is drawn only where a person is signed in and the page is
 /// not the sign-in's: every audience a list names (`for`) is a signed-in
@@ -1141,57 +1215,77 @@ fn shell_entries<'a>(
     factories: impl IntoIterator<Item = &'a str>,
     kept: &[(String, wire::view_list::View)],
 ) -> Vec<pages::MenuEntry> {
-    let mut entries: Vec<pages::MenuEntry> = Vec::new();
-    let mut push = |label: &str, at: &str| {
-        let href = format!("{prefix}{at}");
-        if entries.iter().any(|e| e.label == label && e.href == href) {
-            return;
-        }
-        let current = path == at || (at == P_CHAT && path.starts_with("/chat/"));
-        entries.push(pages::MenuEntry {
-            label: label.to_owned(),
-            href,
-            current,
-        });
-    };
-    push("Industry", P_LANDING);
-    if login.is_none() {
-        push("Sign in", P_SIGNIN);
-    }
-    push("Chat", P_CHAT);
     let factories: Vec<&str> = factories.into_iter().collect();
-    // The factories are signed-in content: a signed-out page, the gate's
-    // sign-in among them, names none of them.
-    if login.is_some() {
-        for f in &factories {
-            push(f, &format!("/factory/{f}"));
+    // Every entry the bar may draw, keyed for the one sort: order, part,
+    // id, then the label and the path on the landing site.
+    let mut run: Vec<(u64, &str, &str, String, String)> = Vec::new();
+    for item in &CORE_MENU {
+        let key = (item.order, CORE_PART, item.id);
+        match item.shown {
+            CoreShown::Always => {}
+            CoreShown::SignedOut if login.is_none() => {}
+            CoreShown::SignedOut => continue,
+            // The factories are signed-in content: a signed-out page, the
+            // gate's sign-in among them, names none of them.
+            CoreShown::EachFactory => {
+                if login.is_some() {
+                    for f in &factories {
+                        run.push((
+                            key.0,
+                            key.1,
+                            key.2,
+                            (*f).to_owned(),
+                            item.at.replace("{name}", f),
+                        ));
+                    }
+                }
+                continue;
+            }
         }
+        run.push((
+            key.0,
+            key.1,
+            key.2,
+            item.name.to_owned(),
+            item.at.to_owned(),
+        ));
     }
+    let core = run.len();
     if login.is_some() && path != P_SIGNIN {
-        let mut views: Vec<&(String, wire::view_list::View)> = kept
-            .iter()
-            .filter(|(_, v)| v.place.kind == wire::view_list::PlaceKind::Menu)
-            .filter(|(_, v)| v.source.kind == wire::view_list::SourceKind::Surface)
-            .collect();
-        views.sort_by(|(pa, a), (pb, b)| {
-            (a.place.order, pa.as_bytes(), a.id.as_bytes()).cmp(&(
-                b.place.order,
-                pb.as_bytes(),
-                b.id.as_bytes(),
-            ))
-        });
-        for (_, v) in views {
+        for (part, v) in kept {
+            if v.place.kind != wire::view_list::PlaceKind::Menu
+                || v.source.kind != wire::view_list::SourceKind::Surface
+            {
+                continue;
+            }
             let at = match (v.source.path.contains("{factory}"), factories.first()) {
                 (false, _) => v.source.path.clone(),
                 (true, Some(f)) => v.source.path.replace("{factory}", f),
                 (true, None) => continue,
             };
-            if same_site_path(&at) {
-                push(&v.title, &at);
+            if !same_site_path(&at) || run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
+                continue;
             }
+            run.push((v.place.order, part, &v.id, v.title.clone(), at));
         }
     }
-    push("Room", P_ROOM);
+    // Stable, so the factories keep the order given within their run.
+    run.sort_by(|a, b| {
+        (a.0, a.1.as_bytes(), a.2.as_bytes()).cmp(&(b.0, b.1.as_bytes(), b.2.as_bytes()))
+    });
+    let mut entries: Vec<pages::MenuEntry> = Vec::new();
+    for (_, _, _, label, at) in run {
+        let href = format!("{prefix}{at}");
+        if entries.iter().any(|e| e.label == label && e.href == href) {
+            continue;
+        }
+        let current = path == at || (at == P_CHAT && path.starts_with("/chat/"));
+        entries.push(pages::MenuEntry {
+            label,
+            href,
+            current,
+        });
+    }
     entries
 }
 
@@ -6793,18 +6887,18 @@ mod tests {
             menu_view(
                 "rel",
                 "Releases",
-                20,
+                420,
                 "surface",
                 "/factory/{factory}/releases",
             ),
             menu_view(
                 "ms",
                 "Milestones",
-                10,
+                410,
                 "surface",
                 "/factory/acme-web/milestones",
             ),
-            menu_view("b", "Board", 10, "surface", "/factory/acme-web/board"),
+            menu_view("b", "Board", 410, "surface", "/factory/acme-web/board"),
             menu_view("again", "acme-web", 5, "surface", "/factory/acme-web"),
             serde_json::from_value(serde_json::json!({
                 "id": "tab",
@@ -6846,19 +6940,19 @@ mod tests {
     #[test]
     fn the_shell_bar_draws_every_parts_kept_list_in_one_order() {
         let mut kept = one_part(&[
-            menu_view("zz", "A first by title", 20, "surface", "/plant-a/zz"),
-            menu_view("aa", "Plant aa", 20, "surface", "/plant-a/aa"),
-            menu_view("lone", "Plant lone", 5, "surface", "/plant-a/lone"),
+            menu_view("zz", "A first by title", 420, "surface", "/plant-a/zz"),
+            menu_view("aa", "Plant aa", 420, "surface", "/plant-a/aa"),
+            menu_view("lone", "Plant lone", 405, "surface", "/plant-a/lone"),
         ]);
         for v in [
-            menu_view("aa", "Other aa", 20, "surface", "/plant-b/aa"),
-            menu_view("mid", "Other mid", 10, "surface", "/plant-b/mid"),
+            menu_view("aa", "Other aa", 420, "surface", "/plant-b/aa"),
+            menu_view("mid", "Other mid", 410, "surface", "/plant-b/mid"),
         ] {
             kept.push(("plant-b".to_owned(), v));
         }
         kept.push((
             "Zed".to_owned(),
-            menu_view("x", "Upper part", 20, "surface", "/zed/x"),
+            menu_view("x", "Upper part", 420, "surface", "/zed/x"),
         ));
         let got = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
         assert_eq!(
@@ -6881,6 +6975,108 @@ mod tests {
         kept.reverse();
         let again = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
         assert_eq!(drawn(&again), drawn(&got));
+    }
+
+    /// The core's items and the parts' views are one run by number (spec
+    /// 7.2.1, N2): a part's view at 350 stands between Chat (300) and the
+    /// factories (400), one at 50 before Industry (100), one at 1000
+    /// after Room (500).
+    #[test]
+    fn the_shell_bar_slots_a_parts_view_between_the_cores_numbers() {
+        let kept = one_part(&[
+            menu_view("mid", "Plant mid", 350, "surface", "/plant-a/mid"),
+            menu_view("first", "Plant first", 50, "surface", "/plant-a/first"),
+            menu_view("last", "Plant last", 1000, "surface", "/plant-a/last"),
+        ]);
+        let got = shell_entries("/", Some("jules"), "", ["acme-api", "acme-web"], &kept);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Plant first", "/plant-a/first", false),
+                ("Industry", "/", true),
+                ("Chat", "/chat", false),
+                ("Plant mid", "/plant-a/mid", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Room", "/room", false),
+                ("Plant last", "/plant-a/last", false),
+            ]
+        );
+    }
+
+    /// A part's view at 400 ties the factories' run: the tie is drawn by
+    /// part and then id in byte order (spec 7.2.1, N3), the core sorting
+    /// as the part `industry`, so `acme` stands before the whole run and
+    /// `plant-a` after it, and within one part the id decides.
+    #[test]
+    fn the_shell_bar_draws_a_tie_with_the_factories_by_part_then_id() {
+        let mut kept = one_part(&[
+            menu_view("b", "Plant b", 400, "surface", "/plant-a/b"),
+            menu_view("a", "Plant a", 400, "surface", "/plant-a/a"),
+        ]);
+        kept.push((
+            "acme".to_owned(),
+            menu_view("z", "Acme z", 400, "surface", "/acme/z"),
+        ));
+        let got = shell_entries("/", Some("jules"), "", ["acme-api", "acme-web"], &kept);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", true),
+                ("Chat", "/chat", false),
+                ("Acme z", "/acme/z", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Plant a", "/plant-a/a", false),
+                ("Plant b", "/plant-a/b", false),
+                ("Room", "/room", false),
+            ]
+        );
+    }
+
+    /// A part's view that copies a core item, label and link, never takes
+    /// its place: Chat stays at 300 and is drawn once, though the copy's
+    /// number would put it first; a copy of a factory's entry likewise.
+    #[test]
+    fn the_shell_bar_keeps_a_core_item_where_a_part_copies_it() {
+        let kept = one_part(&[
+            menu_view("chat", "Chat", 50, "surface", "/chat"),
+            menu_view("web", "acme-web", 10, "surface", "/factory/acme-web"),
+        ]);
+        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &kept);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", true),
+                ("acme-web", "/factory/acme-web", false),
+                ("Room", "/room", false),
+            ]
+        );
+    }
+
+    /// Spec 7.2.1 lists the core's menu numbers as the shell is built
+    /// (N2): its table is the one `CORE_MENU` makes, row for row, so the
+    /// two cannot drift apart unseen.
+    #[test]
+    fn the_specs_core_menu_numbers_are_the_shells() {
+        const SPEC: &str = include_str!("../../../docs/specs/2026-12-01-ui-layer.md");
+        let mut table = String::from("| Order | Item | Id |\n| --- | --- | --- |\n");
+        for item in &CORE_MENU {
+            table.push_str(&format!(
+                "| `{}` | {} | `{}` |\n",
+                item.order, item.name, item.id
+            ));
+        }
+        // The table stands in a list item, so its lines are indented.
+        let spec: String = SPEC.lines().map(|l| format!("{}\n", l.trim())).collect();
+        assert!(
+            spec.contains(&table),
+            "spec 7.2.1 should list the core's menu as\n{table}"
+        );
+        // The hundreds, in the order drawn, so a part has a gap at each.
+        let orders: Vec<u64> = CORE_MENU.iter().map(|i| i.order).collect();
+        assert_eq!(orders, [100, 200, 300, 400, 500]);
     }
 
     /// The kept list's views are signed-in views: a signed-out page, and

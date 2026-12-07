@@ -25,7 +25,7 @@
      own foot is the shell's here: they all say the same.
 
      A sample world is chosen with ?sample=<name>, read in one place
-     ("Samples"): default, signed-out, empty-chat, unread. -->
+     ("Samples"): default, signed-out, empty-chat, unread, part-350. -->
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style id="css-shell">
 /* Obeya's tokens and base. The tokens are beesknees26's, as the views'. */
@@ -1448,7 +1448,7 @@ textarea:focus-visible {
 const NOW = 1793280000;
 const VERSION = "2.0.0-rc.1";
 const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html";
-const SAMPLES = ["default", "signed-out", "empty-chat", "unread"];
+const SAMPLES = ["default", "signed-out", "empty-chat", "unread", "part-350"];
 const SAMPLE = (() => {
   const m = /[?&]sample=([^&#]*)/.exec(location.search);
   let name = "default";
@@ -1587,6 +1587,12 @@ function world(sample) {
         buttons: { patch: "0.9.2", minor: "0.10.0" },
       },
     },
+    // The parts' kept menu views, as the bar has them: Obeya's two, at the
+    // numbers its fixture list names (#2227).
+    views: [
+      { order: 450, part: "obeya", id: "milestones", label: "Milestones", href: "/factory/acme-web/milestones", view: "milestones" },
+      { order: 460, part: "obeya", id: "releases", label: "Releases", href: "/factory/acme-web/releases", view: "releases" },
+    ],
     // The wizard: who is signed in, what they may do, their drafts.
     wizard: { can_file: true, drafts: [{ id: 7, title: "Dark mode for the dashboard", kind: "feature", touched: NOW - 2 * 86400, expiry: { state: "soon", days_left: 3 } }] },
   };
@@ -1597,6 +1603,10 @@ function world(sample) {
     w.lines = { "acme-web": [], "acme-api": [] };
     w.waits = { "acme-web": [], "acme-api": [] };
     w.tokens = {};
+  }
+  if (sample === "part-350") {
+    // A second part's view at 350, between the core's Chat and the factories.
+    w.views.push({ order: 350, part: "plant-a", id: "plant", label: "Plant view", href: "/plant-a/plant", view: "plant" });
   }
   if (sample === "unread") {
     w.status = null;
@@ -2475,13 +2485,18 @@ function hrefRoute(r) {
   }
 }
 function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") ? location.hash.slice(1) : "/"); }
-// The views a person reaches from the shell's top bar, and the sheets each
-// view's template links (beside the theme, always on).
+// The core's items of the shell's top bar, each with its number (spec
+// 7.2.1, N2): the hundreds, the factories as one run at 400, and the core
+// sorting as the part "industry" in a tie. New ticket is drawn here ahead
+// of the build, which has no entry for it yet (#2104): it keeps its place
+// before the room until its number is decided. The sheets each view's
+// template links follow (beside the theme, always on).
+const CORE = "industry";
 const NAV = [
-  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"],
-  ["acme-web", "/factory/acme-web", "factory"], ["Milestones", "/factory/acme-web/milestones", "milestones"], ["Releases", "/factory/acme-web/releases", "releases"],
-  ["New ticket", "/wizard/acme-web", "wizard"], ["Room", "/room", "room"],
-];
+  [100, "industry", "Industry", "/", "landing"], [200, "signin", "Sign in", "/signin", "signin"], [300, "chat", "Chat", "/chat", "chat"],
+  [400, "factories", "acme-web", "/factory/acme-web", "factory"],
+  [470, "new-ticket", "New ticket", "/wizard/acme-web", "wizard"], [500, "room", "Room", "/room", "room"],
+].map(([order, id, label, href, view]) => ({ order, part: CORE, id, label, href, view }));
 const SHEETS = {
   landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
   ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
@@ -2496,17 +2511,21 @@ function go(href) {
 }
 // The parts' views the bar draws from their kept lists: signed-in views,
 // not drawn signed out or on the sign-in's page; Sign in is offered only
-// to a person not signed in (#2098).
-const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
+// to a person not signed in (#2098). The core's items and the parts' views
+// are one run, sorted once: by number, a tie by part and then id in byte
+// order (spec 7.2.1, N3). A part's view equal to a core item, label and
+// link, is not drawn twice: the core's stays where its number puts it.
+const byOrder = (a, b) => a.order - b.order || (a.part < b.part ? -1 : a.part > b.part ? 1 : 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 function drawShell(r) {
   // The Releases view is the dashboard's frame: a frame draws no bar.
   document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
   const nav = $("shell-nav");
   // The factories are signed-in content: signed out, the bar names none.
-  const shown = NAV.filter(([label, , view]) =>
-    !(label === "Sign in" && W.login) && !(view === "factory" && !W.login) &&
-    !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
-  nav.replaceChildren(...shown.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  const core = NAV.filter((e) => !(e.id === "signin" && W.login) && !(e.view === "factory" && !W.login));
+  const parts = !W.login || r.view === "signin" ? [] :
+    W.views.filter((v) => !core.some((e) => e.label === v.label && e.href === v.href));
+  const shown = [...core, ...parts].sort(byOrder);
+  nav.replaceChildren(...shown.map(({ label, href, view }) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
   for (const s of document.querySelectorAll("style[id^=css-]")) {
