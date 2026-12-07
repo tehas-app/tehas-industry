@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use serde_json::Value;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 /// The records' folder, from the repository's root.
 const DIR: &str = "api/versions";
@@ -383,7 +383,7 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     ]))
 }
 
-fn read_json(root: &Path, rel: &str) -> Result<Value, String> {
+fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
     let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("{rel}: {e}"))
 }
@@ -400,9 +400,9 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
         if base.ends_with(".sse") {
             for (event, data) in sse_events(&read()?) {
                 let shapes = answers.entry(format!("events {event}")).or_default();
-                match serde_json::from_str::<Value>(&data) {
+                match serde_json::from_str::<Json>(&data) {
                     Ok(v) => shapes.add(&v),
-                    Err(_) => shapes.add(&Value::String(data)),
+                    Err(_) => shapes.add(&Json::String(data)),
                 }
             }
             continue;
@@ -410,7 +410,7 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
         if !base.ends_with(".json") {
             continue;
         }
-        let v: Value = serde_json::from_str(&read()?).map_err(|e| format!("{base}: {e}"))?;
+        let v: Json = serde_json::from_str(&read()?).map_err(|e| format!("{base}: {e}"))?;
         let Some((status, body)) = status_and_body(&v) else {
             continue;
         };
@@ -436,13 +436,13 @@ fn gateway_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
         }
         let text =
             std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{base}: {e}"))?;
+        let v: Json = serde_json::from_str(&text).map_err(|e| format!("{base}: {e}"))?;
         let Some((status, body)) = status_and_body(&v) else {
             continue;
         };
         let kind = v
             .pointer("/headers/content-type")
-            .and_then(Value::as_str)
+            .and_then(Json::as_str)
             .unwrap_or("none");
         answers
             .entry(format!("{status} {kind}"))
@@ -455,7 +455,7 @@ fn gateway_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
-fn status_and_body(v: &Value) -> Option<(u64, &Value)> {
+fn status_and_body(v: &Json) -> Option<(u64, &Json)> {
     Some((v.get("status")?.as_u64()?, v.get("body")?))
 }
 
@@ -475,19 +475,6 @@ fn sse_events(text: &str) -> Vec<(String, String)> {
             Some((event?, data.join("\n")))
         })
         .collect()
-}
-
-/// A JSON value's type as a record names it.
-fn type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(n) if n.is_f64() => "number",
-        Value::Number(_) => "integer",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    }
 }
 
 /// A key as a path names it: a number, as the maps keyed by issue
@@ -510,17 +497,17 @@ struct Shapes {
 }
 
 impl Shapes {
-    fn add(&mut self, v: &Value) {
+    fn add(&mut self, v: &Json) {
         self.walk(v, ".");
     }
 
-    fn walk(&mut self, v: &Value, path: &str) {
+    fn walk(&mut self, v: &Json, path: &str) {
         self.types
             .entry(path.to_owned())
             .or_default()
-            .insert(type_name(v));
+            .insert(v.type_name());
         match v {
-            Value::Object(map) => {
+            Json::Object(map) => {
                 *self.objects.entry(path.to_owned()).or_default() += 1;
                 let mut seen = BTreeSet::new();
                 for (k, child) in map {
@@ -538,7 +525,7 @@ impl Shapes {
                     self.walk(child, &at);
                 }
             }
-            Value::Array(items) => {
+            Json::Array(items) => {
                 let at = if path == "." {
                     ".[]".to_owned()
                 } else {
@@ -573,7 +560,7 @@ impl Shapes {
 /// A JSON Schema's lines under `answer`: each path's types (a reference
 /// outside the document by its address), whether a field is optional, the
 /// words of each `enum` and `const`, and each closed object.
-fn schema_lines(doc: &Value, answer: &str) -> BTreeSet<String> {
+fn schema_lines(doc: &Json, answer: &str) -> BTreeSet<String> {
     let mut acc = Acc::default();
     acc.walk(doc, doc, ".", true, &mut Vec::new());
     acc.lines(answer)
@@ -582,15 +569,15 @@ fn schema_lines(doc: &Value, answer: &str) -> BTreeSet<String> {
 /// The chat catalog's lines: its address and protocol, each component
 /// with its parents, children and shape, and each function with its
 /// rules and shape.
-fn catalog_lines(doc: &Value) -> BTreeSet<String> {
+fn catalog_lines(doc: &Json) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for key in ["catalogId", "protocolVersion"] {
-        if let Some(v) = doc.get(key).and_then(Value::as_str) {
+        if let Some(v) = doc.get(key).and_then(Json::as_str) {
             out.insert(format!("catalog {key} {v}"));
         }
     }
     for (kind, key) in [("component", "components"), ("function", "functions")] {
-        let Some(all) = doc.get(key).and_then(Value::as_object) else {
+        let Some(Json::Object(all)) = doc.get(key) else {
             continue;
         };
         for (name, schema) in all {
@@ -598,16 +585,16 @@ fn catalog_lines(doc: &Value) -> BTreeSet<String> {
             for rel in ["allowedParents", "allowedChildren"] {
                 for other in schema
                     .get(rel)
-                    .and_then(Value::as_array)
+                    .and_then(Json::as_array)
                     .into_iter()
                     .flatten()
                 {
-                    out.insert(format!("{kind} {name} {rel} {}", word(other)));
+                    out.insert(format!("{kind} {name} {rel} {}", other.word()));
                 }
             }
             for rule in ["returnType", "allowedCallers", "requiresUserActivation"] {
                 if let Some(v) = schema.get(rule) {
-                    out.insert(format!("{kind} {name} {rule} {}", word(v)));
+                    out.insert(format!("{kind} {name} {rule} {}", v.word()));
                 }
             }
             out.extend(schema_lines_of(doc, schema, name));
@@ -616,17 +603,10 @@ fn catalog_lines(doc: &Value) -> BTreeSet<String> {
     out
 }
 
-fn schema_lines_of(doc: &Value, schema: &Value, answer: &str) -> BTreeSet<String> {
+fn schema_lines_of(doc: &Json, schema: &Json, answer: &str) -> BTreeSet<String> {
     let mut acc = Acc::default();
     acc.walk(doc, schema, ".", true, &mut Vec::new());
     acc.lines(answer)
-}
-
-fn word(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
 }
 
 /// What a schema says at each path.
@@ -641,14 +621,14 @@ struct Acc {
 impl Acc {
     fn walk(
         &mut self,
-        doc: &Value,
-        node: &Value,
+        doc: &Json,
+        node: &Json,
         path: &str,
         required: bool,
         refs: &mut Vec<String>,
     ) {
         *self.required.entry(path.to_owned()).or_default() |= required;
-        if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+        if let Some(r) = node.get("$ref").and_then(Json::as_str) {
             let local = r.strip_prefix('#').and_then(|p| doc.pointer(p));
             match local {
                 Some(target) if !refs.iter().any(|seen| seen == r) => {
@@ -667,29 +647,24 @@ impl Acc {
         }
         let types = self.types.entry(path.to_owned()).or_default();
         match node.get("type") {
-            Some(Value::String(t)) => {
+            Some(Json::String(t)) => {
                 types.insert(t.clone());
             }
-            Some(Value::Array(ts)) => types.extend(ts.iter().map(word)),
+            Some(Json::Array(ts)) => types.extend(ts.iter().map(Json::word)),
             _ => {}
         }
         if let Some(c) = node.get("const") {
-            types.insert(type_name(c).to_owned());
-            self.words.insert((path.to_owned(), word(c)));
+            types.insert(c.type_name().to_owned());
+            self.words.insert((path.to_owned(), c.word()));
         }
-        if let Some(Value::Array(values)) = node.get("enum") {
+        if let Some(Json::Array(values)) = node.get("enum") {
             for v in values {
-                types.insert(type_name(v).to_owned());
-                self.words.insert((path.to_owned(), word(v)));
+                types.insert(v.type_name().to_owned());
+                self.words.insert((path.to_owned(), v.word()));
             }
         }
         for key in ["oneOf", "anyOf", "allOf"] {
-            for alt in node
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            for alt in node.get(key).and_then(Json::as_array).into_iter().flatten() {
                 self.walk(doc, alt, path, required, refs);
             }
         }
@@ -700,18 +675,18 @@ impl Acc {
                 self.walk(doc, branch, path, false, refs);
             }
         }
-        let closed = |k: &str| matches!(node.get(k), Some(Value::Bool(false)));
+        let closed = |k: &str| matches!(node.get(k), Some(Json::Bool(false)));
         if closed("additionalProperties") || closed("unevaluatedProperties") {
             self.closed.insert(path.to_owned());
         }
         let needed: BTreeSet<&str> = node
             .get("required")
-            .and_then(Value::as_array)
+            .and_then(Json::as_array)
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
+            .filter_map(Json::as_str)
             .collect();
-        if let Some(Value::Object(props)) = node.get("properties") {
+        if let Some(Json::Object(props)) = node.get("properties") {
             for (k, child) in props {
                 let at = if path == "." {
                     format!(".{k}")
@@ -721,7 +696,7 @@ impl Acc {
                 self.walk(doc, child, &at, needed.contains(k.as_str()), refs);
             }
         }
-        if let Some(items) = node.get("items").filter(|i| i.is_object()) {
+        if let Some(items @ Json::Object(_)) = node.get("items") {
             let at = if path == "." {
                 ".[]".to_owned()
             } else {
@@ -753,5 +728,173 @@ impl Acc {
             out.insert(format!("closed {answer} {path}"));
         }
         out
+    }
+}
+
+/// A JSON document as the records read it: a sample's body, a schema or
+/// the catalog. Objects keep their keys in the order written, a key given
+/// twice holding its last value where it first stood, as serde_json reads
+/// them here.
+enum Json {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    /// The type as a record names it.
+    fn type_name(&self) -> &'static str {
+        match self {
+            Json::Null => "null",
+            Json::Bool(_) => "boolean",
+            Json::Number(n) if n.is_f64() => "number",
+            Json::Number(_) => "integer",
+            Json::String(_) => "string",
+            Json::Array(_) => "array",
+            Json::Object(_) => "object",
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Json::Number(n) => n.as_u64(),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&Vec<Json>> {
+        match self {
+            Json::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// The value at a JSON Pointer (RFC 6901), `""` the whole document.
+    fn pointer(&self, pointer: &str) -> Option<&Json> {
+        if pointer.is_empty() {
+            return Some(self);
+        }
+        let mut at = self;
+        for token in pointer.strip_prefix('/')?.split('/') {
+            let token = token.replace("~1", "/").replace("~0", "~");
+            at = match at {
+                Json::Object(_) => at.get(&token)?,
+                Json::Array(items) if token == "0" || !token.starts_with(['0', '+']) => {
+                    items.get(token.parse::<usize>().ok()?)?
+                }
+                _ => return None,
+            };
+        }
+        Some(at)
+    }
+
+    /// A word as a record writes it: a string as it is, anything else as
+    /// its compact JSON text.
+    fn word(&self) -> String {
+        match self {
+            Json::String(s) => s.clone(),
+            other => other.text(),
+        }
+    }
+
+    fn text(&self) -> String {
+        let quoted = |s: &str| serde_json::to_string(s).unwrap_or_default();
+        match self {
+            Json::Null => "null".to_owned(),
+            Json::Bool(b) => b.to_string(),
+            Json::Number(n) => n.to_string(),
+            Json::String(s) => quoted(s),
+            Json::Array(items) => {
+                let items: Vec<String> = items.iter().map(Json::text).collect();
+                format!("[{}]", items.join(","))
+            }
+            Json::Object(fields) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{}:{}", quoted(k), v.text()))
+                    .collect();
+                format!("{{{}}}", fields.join(","))
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Json, D::Error> {
+        d.deserialize_any(JsonVisitor)
+    }
+}
+
+struct JsonVisitor;
+
+impl<'de> Visitor<'de> for JsonVisitor {
+    type Value = Json;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON document")
+    }
+
+    fn visit_unit<E>(self) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Json, E> {
+        Ok(Json::Bool(b))
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Json, E> {
+        Ok(Json::Number(n.into()))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Json, E> {
+        Ok(Json::Number(n.into()))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Json, E> {
+        Ok(serde_json::Number::from_f64(n).map_or(Json::Null, Json::Number))
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Json, E> {
+        Ok(Json::String(s.to_owned()))
+    }
+
+    fn visit_string<E>(self, s: String) -> Result<Json, E> {
+        Ok(Json::String(s))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Json::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, Json>()? {
+            match fields.iter_mut().find(|(k, _)| *k == key) {
+                Some(field) => field.1 = value,
+                None => fields.push((key, value)),
+            }
+        }
+        Ok(Json::Object(fields))
     }
 }
