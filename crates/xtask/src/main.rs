@@ -26,7 +26,7 @@
 //! `cargo xtask api-versions` writes the record of each served API's
 //! current version, `api/versions/<api>/<major>.<minor>.txt`, from the
 //! code, the samples and the schemas, with its line in
-//! `api/versions.lock`, when it has none ([`xtask::api_write`]). A record
+//! `api/versions.lock`, when it has none (`api_versions::api_write`). A record
 //! is never written again: when the code makes other lines, the API's
 //! version in `api/versions.toml` moves first. `--rewrite` writes the
 //! current record and its lock line again, for the alpha line alone
@@ -61,6 +61,10 @@ mod oracle;
 /// The 2.0 program on the states of the guide from 2.0: a gate step of
 /// `scripts/verify.sh`, binary-only like the oracle's fixture.
 mod hop;
+
+/// The served APIs' records: `api-versions` and its check, binary-only
+/// like the two above, so the records add nothing to xtask's library.
+mod api_versions;
 
 use xtask::{
     Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
@@ -361,7 +365,7 @@ fn surface(check: bool) -> Result<(), String> {
 /// Writes each served API's current record and its lock line where there
 /// is none, or with `rewrite` writes them again (the alpha line's way).
 fn api_versions(rewrite: bool) -> Result<(), String> {
-    for line in xtask::api_write(&root(), wire::SERVED_APIS, rewrite)? {
+    for line in api_versions::api_write(&root(), wire::SERVED_APIS, rewrite)? {
         println!("{line}");
     }
     Ok(())
@@ -369,7 +373,7 @@ fn api_versions(rewrite: bool) -> Result<(), String> {
 
 /// Each problem of the served APIs' records, as the xtask's tests find them.
 fn api_versions_check() -> Result<(), String> {
-    let problems = xtask::api_check(&xtask::api_tree(&root(), wire::SERVED_APIS)?);
+    let problems = api_versions::api_check(&api_versions::api_tree(&root(), wire::SERVED_APIS)?);
     if problems.is_empty() {
         println!("the served APIs' records hold");
         Ok(())

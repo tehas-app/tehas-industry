@@ -3,7 +3,6 @@
 //! dependency in it again.
 
 mod a2ui;
-mod api_versions;
 mod config_check;
 mod guides;
 mod openapi;

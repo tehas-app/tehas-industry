@@ -33,14 +33,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-mod api_versions;
 mod config_check;
 pub mod quick;
 pub mod surface;
 pub mod types;
 pub mod web;
 
-pub use api_versions::{ApiTree, ApiVersion, api_check, api_tree, api_write};
 pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
 use provision::layout::{tehas_front, tehas_tarball};
