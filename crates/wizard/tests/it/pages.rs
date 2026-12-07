@@ -401,35 +401,27 @@ async fn an_issue_to_go_to_is_a_link_not_words() {
 }
 
 #[test]
-fn an_issue_opens_in_the_shell_else_on_github() {
+fn an_issue_opens_in_the_shell_or_not_at_all() {
     use wizard::web::issue_link;
     // The ticket's page in the shell, on the landing site, whatever the
     // landing site is named, and not the factory site's old address, which
     // only redirects there (#2098).
     assert_eq!(
-        issue_link("acme", "acme/app", LANDING),
+        issue_link("acme", LANDING),
         "http://industry.example.org/f/acme/t/{n}"
     );
     assert_eq!(
-        issue_link("acme", "acme/app", "https://industry.example.org:8443/"),
+        issue_link("acme", "https://industry.example.org:8443/"),
         "https://industry.example.org:8443/f/acme/t/{n}"
     );
     assert_eq!(
-        issue_link("acme", "acme/app", "http://landing.example.org"),
+        issue_link("acme", "http://landing.example.org"),
         "http://landing.example.org/f/acme/t/{n}"
     );
     // No landing origin, or a factory name that is no path segment of
-    // the shell's: GitHub.
+    // the shell's: no link at all.
     for (factory, landing) in [("acme", ""), ("acme", "not an origin"), ("Acme/x", LANDING)] {
-        assert_eq!(
-            issue_link(factory, "acme/app", landing),
-            "https://github.com/acme/app/issues/{n}",
-            "{factory} {landing}"
-        );
-    }
-    // Nowhere safe: no link at all.
-    for repo in ["evil.com/x", "acme/..", "acme"] {
-        assert_eq!(issue_link("acme", repo, ""), "", "{repo}");
+        assert_eq!(issue_link(factory, landing), "", "{factory} {landing}");
     }
 }
 

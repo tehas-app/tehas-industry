@@ -402,8 +402,10 @@ async fn landing_opens_with_the_last_turn_and_the_pools() {
     assert!(turn < pools, "{html}");
     assert!(pools < tokens, "{html}");
     assert!(tokens < activity, "{html}");
+    // No sign-in is set up here, so no landing origin: the number stands
+    // alone, as a ticket's address on its own site is the ports' link.
     assert!(
-        html.contains("href=\"https://github.com/acme/acme-web/issues/42\""),
+        html.contains("<span class=\"act-ticket\">#42</span>"),
         "{html}"
     );
     assert!(
@@ -1439,9 +1441,10 @@ async fn the_achievements_panel_sits_after_the_activity_and_before_the_endpoints
     }
     assert!(html.contains("<h2>Achievements</h2>"), "{html}");
     assert!(html.contains("Rework the footer"), "{html}");
-    // The card's title links to its issue in its own repository.
+    // No sign-in is set up here, so no landing origin: the card's number
+    // stands alone.
     assert!(
-        html.contains("https://github.com/acme/acme-web/issues/31"),
+        html.contains("<span class=\"ach-issue\">#31</span>"),
         "{html}"
     );
 }
