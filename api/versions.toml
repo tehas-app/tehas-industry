@@ -1,0 +1,9 @@
+# The version each served API is at, major.minor
+# (docs/specs/2026-12-01-ui-layer.md, section 11). Within a major an API only
+# adds; a removal or a changed shape moves the major. Compiled into
+# wire::SERVED_APIS; each version's record is api/versions/<api>/<version>.txt,
+# written by cargo xtask api-versions.
+obeya = "2.0"
+view-list = "2.0"
+a2ui = "2.0"
+gateway = "2.0"
