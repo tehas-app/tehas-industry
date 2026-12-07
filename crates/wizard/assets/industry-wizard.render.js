@@ -533,7 +533,7 @@ export const mount = view((props) => {
           () => live.error(),
           (e) => {
             const status = e && /** @type {{ status?: number }} */ (e).status;
-            if (status === 401) signedOut(/** @type {{ data?: { error?: string } }} */ (e).data?.error);
+            if (status === 401) signedOut(/** @type {{ data?: { title?: string } }} */ (e).data?.title);
             else if (status === 404) gone();
           },
         );
