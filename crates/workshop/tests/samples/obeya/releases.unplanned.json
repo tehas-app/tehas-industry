@@ -1,6 +1,9 @@
 {
   "status": 404,
   "body": {
+    "type": "urn:tehas:industry:no-releases",
+    "title": "This factory plans no releases.",
+    "status": 404,
     "error": "This factory plans no releases."
   }
 }

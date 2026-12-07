@@ -1484,9 +1484,11 @@ fn a_body_that_is_no_answer_is_refused_typed_and_answered_loose_as_before() {
         // did not change them.
         assert_eq!(reply.body, bad);
     }
-    // The sentence of a refusal, typed like the wizard reads it.
+    // The sentence of a refusal, its problem's title (#2093), typed like
+    // the wizard reads it; the old member alone is not read.
     let why = "the body is not a JSON object";
-    let reply = answered(400, json!({"error": why}));
+    let reply = answered(400, json!({"title": why, "status": 400}));
     assert_eq!(reply.error(), Some(why));
     assert_eq!(reply.login(), None);
+    assert_eq!(answered(400, json!({"error": why})).error(), None);
 }

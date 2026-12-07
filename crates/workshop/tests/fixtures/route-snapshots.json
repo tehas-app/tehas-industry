@@ -139,7 +139,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -150,7 +150,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "chat ticket act",
@@ -158,7 +158,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -169,7 +169,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "chat ticket withdraw",
@@ -177,7 +177,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -188,7 +188,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "chat ticket change",
@@ -196,7 +196,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -207,7 +207,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "chat post messages",
@@ -234,7 +234,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -245,7 +245,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"a sender's key is needed\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"a sender's key is needed\",\"status\":401,\"error\":\"a sender's key is needed\"}"
  },
  {
   "name": "chat post messages other factory",
@@ -253,7 +253,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -264,7 +264,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"this sender may not message this factory\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"this sender may not message this factory\",\"status\":403,\"error\":\"this sender may not message this factory\"}"
  },
  {
   "name": "chat message answer no key",
@@ -272,7 +272,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -283,7 +283,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"a sender's key is needed\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"a sender's key is needed\",\"status\":401,\"error\":\"a sender's key is needed\"}"
  },
  {
   "name": "chat message answer keyed",
@@ -329,7 +329,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -340,7 +340,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"viewer is missing or not a viewer id\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"viewer is missing or not a viewer id\",\"status\":400,\"error\":\"viewer is missing or not a viewer id\"}"
  },
  {
   "name": "chat queue",
@@ -386,7 +386,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -397,7 +397,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403,\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
  },
  {
   "name": "chat press waits",
@@ -405,7 +405,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -416,7 +416,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403,\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
  },
  {
   "name": "chat move queue",
@@ -424,7 +424,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -435,7 +435,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body is not a queue move\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400,\"error\":\"the body is not a queue move\"}"
  },
  {
   "name": "chat control",
@@ -443,7 +443,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -454,7 +454,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\",\"status\":403,\"error\":\"Only the factory's allowed labellers may act in its chat. Add the GitHub login to TEHAS_ALLOWED_LABELERS in the factory's instance.env.\"}"
  },
  {
   "name": "chat not found",
@@ -481,7 +481,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -492,7 +492,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body is not a queue move\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400,\"error\":\"the body is not a queue move\"}"
  },
  {
   "name": "chat ticket page framed no cookie",
@@ -527,7 +527,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -538,7 +538,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"a message is at most 8192 bytes\"}"
+  "body": "{\"type\":\"urn:tehas:industry:too-large\",\"title\":\"a message is at most 8192 bytes\",\"status\":413,\"error\":\"a message is at most 8192 bytes\"}"
  },
  {
   "name": "health on chat",
@@ -845,7 +845,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -856,7 +856,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the issue number is not a number from 1 to 999999999\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the issue number is not a number from 1 to 999999999\",\"status\":400,\"error\":\"the issue number is not a number from 1 to 999999999\"}"
  },
  {
   "name": "shell ticket page unknown factory",
@@ -902,7 +902,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -913,7 +913,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "shell ticket press from another site",
@@ -921,7 +921,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -932,7 +932,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "factory usage.json gate",
@@ -940,7 +940,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -951,7 +951,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "landing page gate",
@@ -986,7 +986,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -997,7 +997,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "landing live gate",
@@ -1005,7 +1005,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1016,7 +1016,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "factory milestones gate",
@@ -1051,7 +1051,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1062,7 +1062,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "factory releases gate",
@@ -1089,7 +1089,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1100,7 +1100,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "factory page empty name gate",
@@ -1280,7 +1280,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1291,7 +1291,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"press from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"press from the site itself\",\"status\":403,\"error\":\"press from the site itself\"}"
  },
  {
   "name": "factory unknown",
@@ -1468,7 +1468,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1479,7 +1479,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the hand-off is not one this browser asked for, or it took too long\",\"status\":400,\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
  },
  {
   "name": "chat take",
@@ -1568,7 +1568,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1579,7 +1579,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the hand-off is not one a site of ours started, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the hand-off is not one a site of ours started, or it took too long\",\"status\":400,\"error\":\"the hand-off is not one a site of ours started, or it took too long\"}"
  },
  {
   "name": "landing callback bad",
@@ -1587,7 +1587,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1598,7 +1598,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the sign-in is not one this browser started, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the sign-in is not one this browser started, or it took too long\",\"status\":400,\"error\":\"the sign-in is not one this browser started, or it took too long\"}"
  },
  {
   "name": "auth frame bad origin",
@@ -1606,7 +1606,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1617,7 +1617,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the origin is not the wizard's or Obeya's\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the origin is not the wizard's or Obeya's\",\"status\":400,\"error\":\"the origin is not the wizard's or Obeya's\"}"
  },
  {
   "name": "auth frame bad challenge",
@@ -1625,7 +1625,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1636,7 +1636,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the challenge is not one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the challenge is not one\",\"status\":400,\"error\":\"the challenge is not one\"}"
  },
  {
   "name": "auth frame no session",
@@ -1817,7 +1817,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1828,7 +1828,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the wizard's key is missing or wrong\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"the wizard's key is missing or wrong\",\"status\":401,\"error\":\"the wizard's key is missing or wrong\"}"
  },
  {
   "name": "wizard serves",
@@ -1855,7 +1855,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1866,7 +1866,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
+  "body": "{\"type\":\"urn:tehas:industry:unavailable\",\"title\":\"the factory's skills could not be read: the factory is not read here\",\"status\":503,\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
  },
  {
   "name": "wizard skills bad chat",
@@ -1874,7 +1874,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1885,7 +1885,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"chat is wizard or assistant\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"chat is wizard or assistant\",\"status\":400,\"error\":\"chat is wizard or assistant\"}"
  },
  {
   "name": "wizard skills not served",
@@ -1893,7 +1893,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1904,7 +1904,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the wizard is not on for that factory\"}"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"the wizard is not on for that factory\",\"status\":404,\"error\":\"the wizard is not on for that factory\"}"
  },
  {
   "name": "wizard take bad body",
@@ -1912,7 +1912,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1923,7 +1923,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"the code is not one the workshop gave for this verifier, or it took too long\",\"status\":401,\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
  },
  {
   "name": "wizard take",
@@ -1988,7 +1988,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -1999,7 +1999,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "wizard file",
@@ -2007,7 +2007,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2018,7 +2018,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body needs a factory, a draft, a title and a body\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs a factory, a draft, a title and a body\",\"status\":400,\"error\":\"the body needs a factory, a draft, a title and a body\"}"
  },
  {
   "name": "wizard withdraw",
@@ -2026,7 +2026,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2037,7 +2037,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body needs the issue's number\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs the issue's number\",\"status\":400,\"error\":\"the body needs the issue's number\"}"
  },
  {
   "name": "wizard change",
@@ -2045,7 +2045,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2056,7 +2056,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body needs a title and a body\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs a title and a body\",\"status\":400,\"error\":\"the body needs a title and a body\"}"
  },
  {
   "name": "wizard unknown",
@@ -2083,7 +2083,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2094,7 +2094,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"Obeya's key is missing or wrong\"}"
+  "body": "{\"type\":\"urn:tehas:industry:key-refused\",\"title\":\"Obeya's key is missing or wrong\",\"status\":401,\"error\":\"Obeya's key is missing or wrong\"}"
  },
  {
   "name": "obeya serves",
@@ -2121,7 +2121,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2132,7 +2132,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"the code is not one the workshop gave for this verifier, or it took too long\",\"status\":401,\"error\":\"the code is not one the workshop gave for this verifier, or it took too long\"}"
  },
  {
   "name": "obeya take",
@@ -2178,7 +2178,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2189,7 +2189,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign in first\"}"
+  "body": "{\"type\":\"urn:tehas:industry:sign-in\",\"title\":\"sign in first\",\"status\":401,\"error\":\"sign in first\"}"
  },
  {
   "name": "obeya f GET tickets",
@@ -2235,7 +2235,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2246,7 +2246,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body is not a queue move\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a queue move\",\"status\":400,\"error\":\"the body is not a queue move\"}"
  },
  {
   "name": "obeya f GET releases",
@@ -2273,7 +2273,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2284,7 +2284,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
+  "body": "{\"type\":\"urn:tehas:industry:unavailable\",\"title\":\"the factory's skills could not be read: the factory is not read here\",\"status\":503,\"error\":\"the factory's skills could not be read: the factory is not read here\"}"
  },
  {
   "name": "obeya f POST releases/prepare",
@@ -2292,7 +2292,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2303,7 +2303,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press names no kind of release.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press names no kind of release.\",\"status\":400,\"error\":\"The press names no kind of release.\"}"
  },
  {
   "name": "obeya f POST releases/release",
@@ -2311,7 +2311,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2322,7 +2322,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press names no kind of release.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press names no kind of release.\",\"status\":400,\"error\":\"The press names no kind of release.\"}"
  },
  {
   "name": "obeya f POST releases/plan",
@@ -2330,7 +2330,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2341,7 +2341,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The next release and the backlog are not both made yet.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:conflict\",\"title\":\"The next release and the backlog are not both made yet.\",\"status\":409,\"error\":\"The next release and the backlog are not both made yet.\"}"
  },
  {
   "name": "obeya f POST releases/apply",
@@ -2349,7 +2349,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2360,7 +2360,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press names no plan.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press names no plan.\",\"status\":400,\"error\":\"The press names no plan.\"}"
  },
  {
   "name": "obeya f POST releases/move",
@@ -2368,7 +2368,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2379,7 +2379,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press needs a ticket and a release to move it to.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press needs a ticket and a release to move it to.\",\"status\":400,\"error\":\"The press needs a ticket and a release to move it to.\"}"
  },
  {
   "name": "obeya f GET ticket/1",
@@ -2406,7 +2406,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2417,7 +2417,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"There is no such entry.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is no such entry.\",\"status\":404,\"error\":\"There is no such entry.\"}"
  },
  {
   "name": "obeya f GET ticket/1/debug",
@@ -2463,7 +2463,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2474,7 +2474,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The title must be one line of 1 to 200 characters.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The title must be one line of 1 to 200 characters.\",\"status\":400,\"error\":\"The title must be one line of 1 to 200 characters.\"}"
  },
  {
   "name": "obeya f GET ticket/1/session",
@@ -2482,7 +2482,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2493,7 +2493,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The console could not be read.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:unavailable\",\"title\":\"The console could not be read.\",\"status\":503,\"error\":\"The console could not be read.\"}"
  },
  {
   "name": "obeya f POST ticket/1/act",
@@ -2501,7 +2501,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2512,7 +2512,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body is not a press\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a press\",\"status\":400,\"error\":\"the body is not a press\"}"
  },
  {
   "name": "obeya f POST ticket/1/comment",
@@ -2520,7 +2520,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2531,7 +2531,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press holds no comment.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press holds no comment.\",\"status\":400,\"error\":\"The press holds no comment.\"}"
  },
  {
   "name": "obeya f POST ticket/1/withdraw",
@@ -2539,7 +2539,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2550,7 +2550,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"only the person who filed it, or someone who may close issues, can withdraw it\",\"status\":403,\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
  },
  {
   "name": "obeya f POST ticket/1/change",
@@ -2558,7 +2558,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2569,7 +2569,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body needs a title and a body\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body needs a title and a body\",\"status\":400,\"error\":\"the body needs a title and a body\"}"
  },
  {
   "name": "obeya f POST ticket/1/text",
@@ -2577,7 +2577,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2588,7 +2588,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The press holds nothing to add.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The press holds nothing to add.\",\"status\":400,\"error\":\"The press holds nothing to add.\"}"
  },
  {
   "name": "obeya f GET activity",
@@ -2596,7 +2596,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2607,7 +2607,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The ticket is not a number.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The ticket is not a number.\",\"status\":400,\"error\":\"The ticket is not a number.\"}"
  },
  {
   "name": "obeya f POST file",
@@ -2615,7 +2615,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2626,7 +2626,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"The draft is not a draft id.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"The draft is not a draft id.\",\"status\":400,\"error\":\"The draft is not a draft id.\"}"
  },
  {
   "name": "obeya f GET events",
@@ -2649,7 +2649,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2660,7 +2660,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"There is nothing here by that name.\"}"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "obeya f not served",
@@ -2668,7 +2668,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -2679,7 +2679,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"Obeya is not on for that factory\"}"
+  "body": "{\"type\":\"urn:tehas:industry:not-on\",\"title\":\"Obeya is not on for that factory\",\"status\":404,\"error\":\"Obeya is not on for that factory\"}"
  },
  {
   "name": "obeya signout",
@@ -3022,7 +3022,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3033,7 +3033,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "factory releases empty name",
@@ -3060,7 +3060,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3071,7 +3071,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "chat ticket percent digits",
@@ -3117,7 +3117,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3128,7 +3128,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "chat api api ticket",
@@ -3136,7 +3136,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3147,7 +3147,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "chat api messages get",
@@ -3155,7 +3155,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3166,7 +3166,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "host gate ask",
@@ -3285,7 +3285,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3296,7 +3296,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the message has no text\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the message has no text\",\"status\":400,\"error\":\"the message has no text\"}"
  },
  {
   "name": "host ticket act",
@@ -3304,7 +3304,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3315,7 +3315,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the body is not a press\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the body is not a press\",\"status\":400,\"error\":\"the body is not a press\"}"
  },
  {
   "name": "host ticket withdraw",
@@ -3323,7 +3323,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3334,7 +3334,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"only the person who filed it, or someone who may close issues, can withdraw it\",\"status\":403,\"error\":\"only the person who filed it, or someone who may close issues, can withdraw it\"}"
  },
  {
   "name": "host ticket change",
@@ -3342,7 +3342,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3353,7 +3353,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the press names no proposed change\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the press names no proposed change\",\"status\":400,\"error\":\"the press names no proposed change\"}"
  },
  {
   "name": "host auth take bad",
@@ -3361,7 +3361,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3372,7 +3372,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the hand-off is not one this browser asked for, or it took too long\",\"status\":400,\"error\":\"the hand-off is not one this browser asked for, or it took too long\"}"
  },
  {
   "name": "host take",
@@ -3411,7 +3411,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3422,7 +3422,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"sign out from the site itself\"}"
+  "body": "{\"type\":\"urn:tehas:industry:forbidden\",\"title\":\"sign out from the site itself\",\"status\":403,\"error\":\"sign out from the site itself\"}"
  },
  {
   "name": "host signout",
@@ -3552,7 +3552,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3563,7 +3563,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "trailing slash on api",
@@ -3571,7 +3571,7 @@
   "headers": [
    [
     "content-type",
-    "text/plain; charset=utf-8"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3582,7 +3582,7 @@
     "nosniff"
    ]
   ],
-  "body": "Not found.\n"
+  "body": "{\"type\":\"urn:tehas:industry:not-found\",\"title\":\"There is nothing here by that name.\",\"status\":404,\"error\":\"There is nothing here by that name.\"}"
  },
  {
   "name": "dot dot",
@@ -3590,7 +3590,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3601,7 +3601,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the path is not a plain one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the path is not a plain one\",\"status\":400,\"error\":\"the path is not a plain one\"}"
  },
  {
   "name": "dot",
@@ -3609,7 +3609,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3620,7 +3620,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the path is not a plain one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the path is not a plain one\",\"status\":400,\"error\":\"the path is not a plain one\"}"
  },
  {
   "name": "percent slash",
@@ -3628,7 +3628,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3639,7 +3639,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the path is not a plain one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the path is not a plain one\",\"status\":400,\"error\":\"the path is not a plain one\"}"
  },
  {
   "name": "percent dot",
@@ -3647,7 +3647,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3658,7 +3658,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the path is not a plain one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the path is not a plain one\",\"status\":400,\"error\":\"the path is not a plain one\"}"
  },
  {
   "name": "percent percent",
@@ -3666,7 +3666,7 @@
   "headers": [
    [
     "content-type",
-    "application/json"
+    "application/problem+json"
    ],
    [
     "cache-control",
@@ -3677,7 +3677,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"error\":\"the path is not a plain one\"}"
+  "body": "{\"type\":\"urn:tehas:industry:bad-request\",\"title\":\"the path is not a plain one\",\"status\":400,\"error\":\"the path is not a plain one\"}"
  },
  {
   "name": "unknown host",

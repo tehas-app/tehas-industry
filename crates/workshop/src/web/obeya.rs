@@ -80,19 +80,6 @@ fn refusal(status: StatusCode, why: &str) -> Refusal {
     (status, why.to_owned())
 }
 
-/// The workshop's plain 404 page, as Obeya's routes answer it: a sentence.
-fn as_json(r: Response<Out>) -> Response<Out> {
-    let plain = r
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|t| t.starts_with("text/plain"));
-    if r.status() == StatusCode::NOT_FOUND && plain {
-        return error(StatusCode::NOT_FOUND, "There is nothing here by that name.");
-    }
-    r
-}
-
 /// When the sync read what it shows, and how long ago, as the queue says.
 fn read_of(read_at: Option<i64>) -> (Value, Value) {
     let generated = read_at.and_then(|t| {
@@ -234,7 +221,7 @@ impl App {
             }
             _ => not_found(),
         };
-        as_json(r)
+        as_problem(r)
     }
 
     /// `/annex/obeya/f/<factory>/<rest>` asked by the annex as itself, with
@@ -270,7 +257,7 @@ impl App {
             (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
             _ => not_found(),
         };
-        as_json(r)
+        as_problem(r)
     }
 
     /// Refused unless the person may read `f`'s repository, as `/annex/obeya/who`
@@ -300,10 +287,7 @@ impl App {
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
-                Err(Box::new(json_answer(
-                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::BAD_GATEWAY),
-                    &r.body,
-                )))
+                Err(Box::new(replied(r.status, StatusCode::BAD_GATEWAY, &r.body)))
             }
         }
     }
@@ -1622,10 +1606,7 @@ impl App {
                 && !answers
                 && let Some(ask) = rules::item_open_ask(&issue, number, &setup.machine, &writers)
             {
-                return json_answer(
-                    StatusCode::CONFLICT,
-                    &json!({ "error": ASK_WAITS, "ask": ask }),
-                );
+                return problem(StatusCode::CONFLICT, ASK_WAITS, json!({ "ask": ask }));
             }
             // The press's own walls, asked before any claim like the
             // ask's guard above: a press they refuse leaves no key behind.
@@ -1669,10 +1650,7 @@ impl App {
             &setup.machine,
             &writers,
         ) {
-            Some(ask) if counts && !answers => Err(Box::new(json_answer(
-                StatusCode::CONFLICT,
-                &json!({ "error": ASK_WAITS, "ask": ask }),
-            ))),
+            Some(ask) if counts && !answers => Err(Box::new(problem(StatusCode::CONFLICT, ASK_WAITS, json!({ "ask": ask })))),
             _ => Ok(()),
         };
         match self
@@ -1806,10 +1784,7 @@ impl App {
         };
         // Checked before anything is asked, as each ticket of a filing is.
         if let Some(r) = wizard_api::point_refused(raw, &point) {
-            return json_answer(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &r.body,
-            );
+            return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
         let (t, setup, number) = match self.ticket_of(f, n) {
             Ok(x) => x,
@@ -1836,10 +1811,7 @@ impl App {
             if r.signed_out {
                 auth.end_login(&person.login);
             }
-            return json_answer(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &r.body,
-            );
+            return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
         // The tracker changed: the ticket and every stream of it read it
         // afresh.
@@ -2079,10 +2051,7 @@ impl App {
             .iter()
             .find_map(|(_, t, b)| wizard_api::secret_refused(t.trim(), b))
         {
-            return json_answer(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &r.body,
-            );
+            return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
         }
         for (sub, t, b) in issues {
             let one = json!({
@@ -2097,13 +2066,10 @@ impl App {
                     auth.end_login(&person.login);
                 }
                 // Only the wizard's wait is reworded: it gives a time.
-                if r.status == 409 && r.body["error"] == wizard_api::PRESS_WAITS {
-                    r.body = json!({ "error": FILING_UNDER_WAY });
+                if r.status == 409 && r.error() == Some(wizard_api::PRESS_WAITS) {
+                    r.body = problem_body(StatusCode::CONFLICT, FILING_UNDER_WAY, Value::Null);
                 }
-                return json_answer(
-                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    &r.body,
-                );
+                return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
             }
             filed.push(r.body);
         }

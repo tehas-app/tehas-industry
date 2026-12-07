@@ -244,6 +244,7 @@ export function presenceView(presence, current) {
   return { reader, text: here + " · " + who, placeholder };
 }
 
+// A refusal's sentence, its problem's title (#2093), else `fallback`.
 export function reasonOf(answer, fallback) {
-  return typeof answer.error === "string" && answer.error ? answer.error : fallback;
+  return typeof answer.title === "string" && answer.title ? answer.title : fallback;
 }

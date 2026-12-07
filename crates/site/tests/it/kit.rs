@@ -1,8 +1,10 @@
 use http_body_util::BodyExt;
 use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
-use serde_json::Value;
-use site::{bearer, bearer_value, error, escape, not_found, problem, segments};
+use serde_json::{Value, json};
+use site::{
+    answer, bearer, bearer_value, error, escape, kind_of, not_found, problem, problem_body, segments,
+};
 
 #[test]
 fn bearer_takes_a_trimmed_key_and_refuses_an_empty_one() {
@@ -67,6 +69,58 @@ async fn problem_is_the_one_error_shape() {
     assert_eq!(body["status"], 404);
     // The sentence stays under error while the readers move (#2093).
     assert_eq!(body["error"], "not a pool's /v1 path");
+}
+
+#[test]
+fn a_problem_keeps_its_extensions_and_never_lets_them_rename_it() {
+    let body = problem_body(
+        StatusCode::CONFLICT,
+        "conflict",
+        "The millwright waits.",
+        json!({ "ask": { "id": 7 }, "type": "x", "title": "y", "status": 1, "error": "z" }),
+    );
+    assert_eq!(body["ask"], json!({ "id": 7 }));
+    assert_eq!(body["type"], "urn:tehas:industry:conflict");
+    assert_eq!(body["title"], "The millwright waits.");
+    assert_eq!(body["status"], 409);
+    assert_eq!(body["error"], "The millwright waits.");
+    // No extension at all is the plain problem.
+    let plain = problem_body(StatusCode::NOT_FOUND, "not-found", "gone", Value::Null);
+    let keys: Vec<&String> = plain.as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 4, "{plain}");
+}
+
+#[test]
+fn each_refused_status_has_its_kind() {
+    for (status, kind) in [
+        (StatusCode::BAD_REQUEST, "bad-request"),
+        (StatusCode::UNPROCESSABLE_ENTITY, "bad-request"),
+        (StatusCode::LOCKED, "conflict"),
+        (StatusCode::UNAUTHORIZED, "sign-in"),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        (StatusCode::NOT_FOUND, "not-found"),
+        (StatusCode::CONFLICT, "conflict"),
+        (StatusCode::PAYLOAD_TOO_LARGE, "too-large"),
+        (StatusCode::TOO_MANY_REQUESTS, "too-many"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "unavailable"),
+        (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        (StatusCode::BAD_GATEWAY, "bad-gateway"),
+        (StatusCode::GATEWAY_TIMEOUT, "bad-gateway"),
+    ] {
+        assert_eq!(kind_of(status), kind, "{status}");
+    }
+}
+
+#[test]
+fn an_answer_is_a_problem_only_when_it_refuses() {
+    let ok = answer(StatusCode::OK, &json!({ "ok": true }));
+    assert_eq!(ok.headers()[header::CONTENT_TYPE], "application/json");
+    let no = answer(StatusCode::CONFLICT, &json!({ "title": "no" }));
+    assert_eq!(no.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        no.headers()[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
 }
 
 #[test]

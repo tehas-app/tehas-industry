@@ -964,6 +964,55 @@ async fn every_route_answers_as_recorded() {
     }
 }
 
+/// The one error shape (#2093): every refusal a program reads is
+/// `application/problem+json`, its title the sentence the route said
+/// before, its status the answer's, its type a named kind. The sentence
+/// stays under `error` while the readers move. A page, a host that names
+/// no site and a HEAD keep their plain "Not found."; a call path's 404 is
+/// a problem too.
+#[test]
+fn every_refusal_a_program_reads_is_a_problem() {
+    let mut problems = 0;
+    for rec in recorded() {
+        if rec.status < 400 {
+            continue;
+        }
+        let kind = rec
+            .headers
+            .iter()
+            .find(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_default();
+        let path = cases()
+            .into_iter()
+            .find(|c| c.name == rec.name)
+            .map(|c| c.path.to_owned())
+            .unwrap_or_default();
+        let call = path.starts_with("/api/")
+            || path.split('/').any(|s| s.ends_with(".json"));
+        if kind.starts_with("text/plain") && !call {
+            continue;
+        }
+        assert_eq!(kind, "application/problem+json", "the case {}", rec.name);
+        let body: Value = serde_json::from_str(&rec.body)
+            .unwrap_or_else(|e| panic!("the case {}: {e}", rec.name));
+        assert_eq!(body["status"], rec.status, "the case {}", rec.name);
+        let title = body["title"].as_str().unwrap_or_default();
+        assert!(!title.is_empty(), "the case {} has no title", rec.name);
+        assert_eq!(body["error"], title, "the case {}", rec.name);
+        let named = body["type"].as_str().unwrap_or_default();
+        let word = named.rsplit(':').next().unwrap_or_default();
+        assert!(
+            !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            "the case {}: {named}",
+            rec.name
+        );
+        problems += 1;
+    }
+    // 69 JSON refusals and 8 call paths' 404s when this was written.
+    assert!(problems >= 77, "{problems} problems");
+}
+
 /// Prints one JSON line per case, the shape of the fixture. Run with
 /// `SNAP_DUMP=1 cargo test -p workshop route_snapshots -- --ignored --nocapture`
 /// and keep the `{`-lines as `tests/fixtures/route-snapshots.json`, a JSON

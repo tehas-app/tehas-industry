@@ -807,8 +807,57 @@ fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
     kit(site::json(status, v))
 }
 
+/// A refusal in the one error shape, RFC 9457 (#2093): `why` is its
+/// title, and its kind the one Obeya's sentence names, else its status's.
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    kit(site::error(status, why))
+    problem(status, why, Value::Null)
+}
+
+/// [`error`] with the extension members of `extra` beside the named ones.
+fn problem(status: StatusCode, why: &str, extra: Value) -> Response<Out> {
+    answered(status, &problem_body(status, why, extra))
+}
+
+/// The body of [`problem`], for an answer built before it is sent.
+fn problem_body(status: StatusCode, why: &str, extra: Value) -> Value {
+    let kind = workshop_sync::obeya::refusal_kind(why).unwrap_or_else(|| site::kind_of(status));
+    site::problem_body(status, kind, why, extra)
+}
+
+/// `v` as an answer of `status`: a refusal's body, a problem, goes as the
+/// one error shape's content type.
+fn answered(status: StatusCode, v: &Value) -> Response<Out> {
+    kit(site::answer(status, v))
+}
+
+/// An answer of the wizard's API, by its status: a status that is not one
+/// answers `or`.
+fn replied(status: u16, or: StatusCode, v: &Value) -> Response<Out> {
+    answered(StatusCode::from_u16(status).unwrap_or(or), v)
+}
+
+/// What a call path, and each of Obeya's routes, answers for a path that
+/// names nothing.
+const NOTHING_HERE: &str = "There is nothing here by that name.";
+
+/// The plain 404 as a route a program calls answers it: a problem that
+/// says [`NOTHING_HERE`] (#2093). A page keeps its plain "Not found.".
+fn as_problem(r: Response<Out>) -> Response<Out> {
+    let plain = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("text/plain"));
+    if r.status() == StatusCode::NOT_FOUND && plain {
+        return error(StatusCode::NOT_FOUND, NOTHING_HERE);
+    }
+    r
+}
+
+/// Whether a program calls `path`: one under `/api/`, or one that names a
+/// `.json` file. Every other path is a page's.
+fn call_path(path: &str) -> bool {
+    path.starts_with("/api/") || path.split('/').any(|s| s.ends_with(".json"))
 }
 
 /// `error`, boxed: what a helper returns when it refuses the request.
@@ -816,8 +865,9 @@ fn refuse(status: StatusCode, why: &str) -> Box<Response<Out>> {
     Box::new(error(status, why))
 }
 
-/// A refused answer as an event's data: its status, and its error, or what
-/// the status says when the answer holds none.
+/// A refused answer as an event's data: its status, and its problem's
+/// title under `error`, or what the status says when the answer holds
+/// none.
 async fn refusal(r: Response<Out>) -> Value {
     let status = r.status().as_u16();
     let body = r
@@ -828,7 +878,7 @@ async fn refusal(r: Response<Out>) -> Value {
         .unwrap_or_default();
     let error = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .and_then(|v| v["title"].as_str().map(str::to_owned))
         .unwrap_or_else(|| format!("The server answered {status}."));
     json!({ "status": status, "error": error })
 }
@@ -1318,7 +1368,7 @@ async fn gate_layer(State(app): State<Arc<App>>, req: AxumRequest, next: Next) -
 /// The door's fallback: the dispatcher, asked only after the gate's
 /// layer, the sign-in's arms and their fallbacks have had their turn.
 async fn h_dispatch(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
-    app.dispatch(req).await
+    app.fallback(req).await
 }
 
 /// What the sign-in's arms and the tail read of a request, once each
@@ -1337,7 +1387,7 @@ struct GateCtx {
 /// gate's two arms answered it. Another site falls to the tail.
 async fn h_take(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if !matches!(ctx.site, Site::Chat | Site::Host(_)) {
         return app.gate_after_arms(&ctx, req).await;
@@ -1378,7 +1428,7 @@ async fn h_take(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> 
 /// falls to the tail, which has none of this.
 async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if matches!(ctx.site, Site::Factory(_)) {
         return app.gate_after_arms(&ctx, req).await;
@@ -1414,7 +1464,7 @@ async fn h_signout(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Ou
 /// site, as the old gate did.
 async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if ctx.site != Site::Industry {
         return app.gate_after_arms(&ctx, req).await;
@@ -1430,7 +1480,7 @@ async fn h_frame(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out>
 /// the old gate's arm answered it.
 async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if ctx.site != Site::Industry {
         return app.gate_after_arms(&ctx, req).await;
@@ -1459,7 +1509,7 @@ async fn h_pass(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> 
 /// This arm waits on GitHub.
 async fn h_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if !matches!(ctx.site, Site::Industry | Site::Chat) {
         return app.gate_after_arms(&ctx, req).await;
@@ -1481,7 +1531,7 @@ async fn h_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out
 /// it. This arm waits on GitHub.
 async fn h_callback(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let Some(ctx) = app.gate_ctx(&req) else {
-        return app.dispatch(req).await;
+        return app.fallback(req).await;
     };
     if !matches!(ctx.site, Site::Industry | Site::Chat) {
         return app.gate_after_arms(&ctx, req).await;
@@ -1519,7 +1569,7 @@ async fn h_callback(State(app): State<Arc<App>>, req: AxumRequest) -> Response<O
 async fn h_auth_other(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     match app.gate_ctx(&req) {
         Some(ctx) => app.gate_after_arms(&ctx, req).await,
-        None => app.dispatch(req).await,
+        None => app.fallback(req).await,
     }
 }
 
@@ -2481,10 +2531,7 @@ impl App {
                 if r.signed_out {
                     auth.end_login(&person.login);
                 }
-                json_answer(
-                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    &r.body,
-                )
+                replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body)
             }
             None => not_found(),
         }
@@ -2596,10 +2643,7 @@ impl App {
                 {
                     r.body["allowed"] = json!(self.allowed(f, &person.login));
                 }
-                json_answer(
-                    StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                    &r.body,
-                )
+                replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body)
             }
             _ => not_found(),
         }
@@ -2797,7 +2841,7 @@ impl App {
     async fn gate_after_arms(self: Arc<Self>, ctx: &GateCtx, req: AxumRequest) -> Response<Out> {
         match self.gate_tail(&ctx.auth, &ctx.site, &ctx.path, req.headers()) {
             Some(r) => r,
-            None => self.dispatch(req).await,
+            None => self.fallback(req).await,
         }
     }
 
@@ -3217,13 +3261,27 @@ impl App {
         }
     }
 
+    /// What the gate's layer, the sign-in's arms and the tables do not
+    /// answer: the door (`ask_door`) asks it as its fallback (#2090). It is
+    /// [`App::dispatch`]'s answer, a call path's plain 404 said as a
+    /// problem (#2093); a host that names no site keeps the plain one.
+    async fn fallback(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let call = self.site_of(host).is_some() && call_path(req.uri().path());
+        let r = self.dispatch(req).await;
+        if call { as_problem(r) } else { r }
+    }
+
     /// The dispatcher: what the gate's layer, the sign-in's arms and the
-    /// tables do not answer. The door (`ask_door`) asks it as its fallback
-    /// (#2090); the sign-in's table merged in front of it holds the
-    /// `/auth/` routes, and the gate's layer ran over both. The site's
-    /// and the path's two first checks keep their place here, answering
-    /// before every table and every exemption, as they answered before
-    /// the old gate.
+    /// tables do not answer, asked through [`App::fallback`]. The sign-in's
+    /// table merged in front of the door holds the `/auth/` routes, and the
+    /// gate's layer ran over both. The site's and the path's two first
+    /// checks keep their place here, answering before every table and
+    /// every exemption, as they answered before the old gate.
     async fn dispatch(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
         let host = req
             .headers()
@@ -4291,10 +4349,7 @@ impl App {
             if r.signed_out {
                 walk.auth.end_login(&person.login);
             }
-            return Err(Box::new(json_answer(
-                StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &r.body,
-            )));
+            return Err(Box::new(replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body)));
         }
         // GitHub changed: the page and every stream of it read it afresh.
         let _ = self.read_issue(t, setup, n, Age::Now).await;
@@ -5882,12 +5937,10 @@ impl App {
             (act, p.name(viewer).unwrap_or_default())
         };
         match act {
-            Act::Locked { holder } => Err(Box::new(json_answer(
+            Act::Locked { holder } => Err(Box::new(problem(
                 StatusCode::LOCKED,
-                &json!({
-                    "error": format!("{holder} has control of this chat."),
-                    "holder": holder,
-                }),
+                &format!("{holder} has control of this chat."),
+                json!({ "holder": holder }),
             ))),
             Act::Ok { took } => {
                 if took {
@@ -6524,6 +6577,26 @@ fn sign_in_said(o: &tehas_ports::Outcome) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refusal bridge reads a refused answer's title, the one error
+    /// shape's sentence (#2093), and keeps `error` in the event's data.
+    #[tokio::test]
+    async fn a_refusal_as_an_event_says_its_title() {
+        let r = kit(site::reply(
+            StatusCode::FORBIDDEN,
+            "application/problem+json",
+            r#"{"title":"Not yours to read.","status":403}"#,
+        ));
+        assert_eq!(
+            refusal(r).await,
+            json!({ "status": 403, "error": "Not yours to read." })
+        );
+        let r = kit(site::reply(StatusCode::BAD_GATEWAY, "text/plain", "x"));
+        assert_eq!(
+            refusal(r).await,
+            json!({ "status": 502, "error": "The server answered 502." })
+        );
+    }
 
     /// A ticket the page's ask cannot read whole is read again with less,
     /// never blank: a note too large is read cut, and more open changes

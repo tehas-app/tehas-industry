@@ -42,22 +42,62 @@ pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
     json(status, &json!({ "error": why }))
 }
 
+/// `v` as a reply of `status`: an answer as `application/json`, a refusal
+/// (a status of 400 or more) as `application/problem+json`, the one error
+/// shape, its body made by [`problem_body`].
+pub fn answer(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
+    if status.is_client_error() || status.is_server_error() {
+        reply(status, "application/problem+json", v.to_string())
+    } else {
+        json(status, v)
+    }
+}
+
 /// The one error shape, RFC 9457: `{"type", "title", "status"}` as
 /// `application/problem+json`. `kind` names the refusal, the type being
 /// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence. The
 /// sentence is kept under `error` too while the readers move to `title`
 /// (#2093); dropping it is the contraction. For a route a program reads:
-/// a page a person reads keeps its own answer. Extension members beside
-/// the named ones, as the wizard's `sign_in` and `version`, come with
-/// their first caller.
+/// a page a person reads keeps its own answer.
 pub fn problem(status: StatusCode, kind: &str, title: &str) -> Response<Full<Bytes>> {
-    let body = json!({
+    answer(status, &problem_body(status, kind, title, Value::Null))
+}
+
+/// The body [`problem`] sends, with the extension members of `extra` (an
+/// object; anything else adds none) beside the named ones, as the
+/// millwright's `ask` or the chat's `holder`. An extension never renames
+/// the problem: `type`, `title`, `status` and `error` are written over it.
+pub fn problem_body(status: StatusCode, kind: &str, title: &str, extra: Value) -> Value {
+    let mut body = json!({
         "type": format!("urn:tehas:industry:{kind}"),
         "title": title,
         "status": status.as_u16(),
         "error": title,
     });
-    reply(status, "application/problem+json", body.to_string())
+    if let (Some(named), Value::Object(more)) = (body.as_object_mut(), extra) {
+        for (k, v) in more {
+            named.entry(k).or_insert(v);
+        }
+    }
+    body
+}
+
+/// The kind a refusal of `status` is named by when no sentence names its
+/// own: one word per status class (#2093). A status of no class of its
+/// own takes its family's: another 4xx is a bad request, a 423 a
+/// conflict, a 504 a bad gateway and another 5xx unavailable.
+pub fn kind_of(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "sign-in",
+        403 => "forbidden",
+        404 => "not-found",
+        409 | 423 => "conflict",
+        413 => "too-large",
+        429 => "too-many",
+        502 | 504 => "bad-gateway",
+        500..=599 => "unavailable",
+        _ => "bad-request",
+    }
 }
 
 /// A plain 404, for a page or a call alike: a client goes by the status.

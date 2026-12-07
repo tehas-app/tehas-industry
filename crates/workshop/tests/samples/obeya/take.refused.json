@@ -1,6 +1,9 @@
 {
   "status": 401,
   "body": {
+    "type": "urn:tehas:industry:sign-in",
+    "title": "the code is not one the workshop gave for this verifier, or it took too long",
+    "status": 401,
     "error": "the code is not one the workshop gave for this verifier, or it took too long"
   }
 }
