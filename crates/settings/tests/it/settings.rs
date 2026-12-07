@@ -1188,6 +1188,23 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
     assert!(!without.contains("TEHAS_SLICE_CONTAINERS"), "{without}");
 }
 
+/// The factory's own line for the app goes from the pushed copy, as the
+/// shell reads the file: a line of a here document that looks like one sets
+/// nothing, and stays as it was.
+#[test]
+fn the_pushed_env_keeps_a_here_document_line_that_looks_like_the_app() {
+    let own = "TEHAS_REPO=a/b\nTEHAS_GITHUB_APP_ID=9\n\
+               cat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n";
+    let with = pushed(own, &[], 5, None, 4);
+    assert!(
+        with.starts_with(
+            "TEHAS_REPO=a/b\ncat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n\
+             # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n"
+        ),
+        "{with}"
+    );
+}
+
 #[test]
 fn a_key_in_models_json_is_refused() {
     let repo = Repo::new();

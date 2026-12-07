@@ -7,7 +7,7 @@
 //! gateway ([`models`]), and the app the factory acts as
 //! ([`acting_app_id`]).
 
-use crate::{Factory, MODELS, Settings, app_id, envfile};
+use crate::{Factory, MODELS, Settings, app_id};
 
 /// Industry's `models.json` for a factory in `pool`: every provider at the
 /// gateway's endpoint for the pool, its key the one tehas reads for that
@@ -186,16 +186,20 @@ pub struct Pushed<'a> {
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
 /// `[models]` ([`with_lines`]), then the app it acts as, then the size's
 /// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
-/// Any line of the factory's own for the app or the millwright's app is
-/// dropped, and the settings refuse [`MAX_CYCLES`] in its copy, so none of
-/// industry's lines has another to win over. The one place the pushed text
-/// is made: `factory create`, `factory upgrade` and `cargo xtask
-/// config-check --render` all write this.
+/// Any line of the factory's own that sets the app or the millwright's app
+/// and nothing else is dropped, as the shell reads the file (settings'
+/// `env_lines`): a line of a here document stays, and a line that sets
+/// another name too stays before industry's, which wins. The settings refuse
+/// [`MAX_CYCLES`] in its copy. The one place the pushed text is made:
+/// `factory create`, `factory upgrade` and `cargo xtask config-check
+/// --render` all write this.
 pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
-    let mut out: String = with_lines(text, add.models)
-        .lines()
-        .filter(|l| envfile::sets(l).is_none_or(|n| n != ACTING_APP && n != MILLWRIGHT_APP))
-        .map(|l| format!("{l}\n"))
+    let mut out: String = crate::env_lines(&with_lines(text, add.models))
+        .into_iter()
+        .filter(|(_, names)| {
+            names.is_empty() || names.iter().any(|n| n != ACTING_APP && n != MILLWRIGHT_APP)
+        })
+        .map(|(l, _)| format!("{}\n", l.lines().next().unwrap_or_default()))
         .collect();
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",

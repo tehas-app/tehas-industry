@@ -6435,6 +6435,57 @@ pub fn env_assignments(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Each line of `text`, a file the shell sources, with the names it sets
+/// when it is a command of its own made of assignments alone, `export`
+/// before them or not. A line inside a here document or a quote, one that
+/// runs anything, and one that goes on to the next line set nothing here,
+/// so a caller that drops the lines setting a name keeps the file whole.
+pub(crate) fn env_lines(text: &str) -> Vec<(&str, Vec<String>)> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let names = assignment_line(line)
+                .filter(|_| command_starts(&text[..start]))
+                .unwrap_or_default();
+            start += line.len();
+            (line, names)
+        })
+        .collect()
+}
+
+/// The names `line` sets when, read alone, it is assignments and nothing
+/// else.
+fn assignment_line(line: &str) -> Option<Vec<String>> {
+    let body = line.strip_suffix('\n').unwrap_or(line);
+    if body.ends_with('\\') {
+        return None;
+    }
+    let (tokens, whole) = shell_tokens(line);
+    if !whole {
+        return None;
+    }
+    let mut names = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::End => {}
+            Token::Document(_) => return None,
+            Token::Word(w) if i == 0 && w == "export" => {}
+            Token::Word(w) => names.push(assignment(w)?.0.to_owned()),
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Whether a command starts after `before`: every quote and here document in
+/// it ended, and its last line does not go on.
+fn command_starts(before: &str) -> bool {
+    if before.ends_with("\\\n") {
+        return false;
+    }
+    let (tokens, whole) = shell_tokens(before);
+    whole && !matches!(tokens.last(), Some(Token::Word(_)))
+}
+
 /// Why a factory's `instance.env` cannot be served by the front proxy at
 /// `domain`, if it cannot.
 pub(crate) fn front_env_problems(text: &str, project: &str, domain: &str) -> Vec<String> {

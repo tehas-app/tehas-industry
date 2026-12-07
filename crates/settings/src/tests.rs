@@ -626,3 +626,32 @@ fn roll_of_takes_the_rolls_words_with_its_own_error() {
         );
     }
 }
+
+/// The lines a caller may drop by the names they set: a line of assignments
+/// alone, `export` or not, names them; a line of a here document, a quote
+/// over lines, a command, and a line that goes on name none.
+#[test]
+fn each_line_names_what_it_sets_only_as_a_command_of_assignments() {
+    let text = "export A=1\nB=2 C=3\ncat <<EOF\nD=4\nEOF\nE=\"x\nF=5\"\nG=6 run\nH=7 \\\nI=8\n# J=9\nK=(a b)\n";
+    let got: Vec<(&str, Vec<String>)> = env_lines(text);
+    let names: Vec<(&str, Vec<&str>)> = got
+        .iter()
+        .map(|(l, n)| (*l, n.iter().map(String::as_str).collect()))
+        .collect();
+    let want: Vec<(&str, Vec<&str>)> = vec![
+        ("export A=1\n", vec!["A"]),
+        ("B=2 C=3\n", vec!["B", "C"]),
+        ("cat <<EOF\n", vec![]),
+        ("D=4\n", vec![]),
+        ("EOF\n", vec![]),
+        ("E=\"x\n", vec![]),
+        ("F=5\"\n", vec![]),
+        ("G=6 run\n", vec![]),
+        ("H=7 \\\n", vec![]),
+        ("I=8\n", vec![]),
+        ("# J=9\n", vec![]),
+        ("K=(a b)\n", vec![]),
+    ];
+    assert_eq!(names, want);
+    assert_eq!(got.iter().map(|(l, _)| *l).collect::<String>(), text);
+}
