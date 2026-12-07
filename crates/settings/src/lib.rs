@@ -948,7 +948,7 @@ pub struct Sender {
 }
 
 /// The variable in the workshop's secrets that holds a sender's key.
-pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
+pub(crate) const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 
 /// The variable that holds the key of the sender `name`. A sender's name
 /// has no `_`, so two names never share a variable.
