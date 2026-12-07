@@ -65,8 +65,8 @@ pub use factory::read::{
     mark_words, part_line, references, refused as read_refused, status_lines,
 };
 pub use factory::{
-    Chain, Env, Next, Park, ParkReads, Sites, SweepReads, chain, park, park_evidence, queued,
-    run as factory_run, stops, sweep,
+    Chain, Env, MCP_STATUS_JSON, Next, Park, ParkReads, Sites, SweepReads, chain, park,
+    park_evidence, queued, run as factory_run, stops, sweep,
 };
 pub use file_issue::{
     BAD_USAGE, Finding, GH_FAILED, IN_AUDIT, MARKER, Places as FileIssuePlaces, SETTINGS,

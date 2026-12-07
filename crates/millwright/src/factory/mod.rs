@@ -156,6 +156,11 @@ MCP server refused the request (401, 403, 405, or 502 from its proxy), and
 for status the health page did not answer either."
 );
 
+/// `industry-mcp status --json`: industry-mcp's own verb for the whole
+/// status object, its words split on single spaces, which its parser takes
+/// and `status --json` over MCP sends.
+pub const MCP_STATUS_JSON: &str = "status --json";
+
 const VERBS: &[&str] = &[
     "status",
     "decisions",
@@ -791,7 +796,9 @@ impl<'a> Tehas<'a> {
             "status" => match arg {
                 "--sweep" => self.mcp_sweep(),
                 "" => exit(inherit(&mut self.mcp(&["status"]))),
-                "--json" => exit(inherit(&mut self.mcp(&["status", "--json"]))),
+                "--json" => exit(inherit(
+                    &mut self.mcp(&MCP_STATUS_JSON.split(' ').collect::<Vec<_>>()),
+                )),
                 other => {
                     say(format!("status: unknown argument: {other}"));
                     exit(64)

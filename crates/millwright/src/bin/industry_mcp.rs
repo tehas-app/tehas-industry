@@ -233,7 +233,14 @@ fn parse(args: &[String]) -> Result<Command, String> {
             })
         }
         [verb] if verb == "status" => Ok(Command::Status { json: false }),
-        [verb, flag] if verb == "status" && flag == "--json" => Ok(Command::Status { json: true }),
+        words
+            if words
+                .iter()
+                .map(String::as_str)
+                .eq(millwright::MCP_STATUS_JSON.split(' ')) =>
+        {
+            Ok(Command::Status { json: true })
+        }
         [verb] if verb == "status-sweep" => Ok(Command::StatusSweep),
         [verb, rest @ ..] if verb == "refused" && !rest.is_empty() => {
             if rest.len() > REFUSED_MAX {
