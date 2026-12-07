@@ -5,7 +5,9 @@
 #                        (rustfmt), the lints (clippy, every warning an
 #                        error), every test of the workspace, the
 #                        millwright scripts' cases
-#                        (skills/millwright/scripts/test.sh) and the
+#                        (skills/millwright/scripts/test.sh), the served
+#                        APIs held to their records under api/versions/
+#                        (cargo xtask api-versions check) and the
 #                        signed v2.0.0 release on the settings of
 #                        deploy/README.md, "Obeya from 2.0"
 #                        (cargo xtask hop)
@@ -46,6 +48,10 @@ target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
 step "millwright scripts (skills/millwright/scripts/test.sh)" \
   env INDUSTRY_MILLWRIGHT="$target/debug/industry-millwright" \
   skills/millwright/scripts/test.sh
+# The served APIs' records (#2226): the tests hold them too; this names the
+# step, and its lines say which API and line moved.
+step "the served APIs' records (cargo xtask api-versions check)" \
+  cargo run -q -p xtask --locked -- api-versions check
 # A host on 2.0 follows the guide with 2.0's program: it must read each
 # state before the upgrade and refuse the one in 2.1's names (#2335).
 step "the 2.0 release on the guide from 2.0 (cargo xtask hop)" \
