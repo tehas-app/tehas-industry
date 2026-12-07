@@ -33,20 +33,6 @@ use provision::{Backend, Incus, Output};
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
 
-/// The value `tokens` gives `name`, without quotes.
-pub fn token(tokens: &str, name: &str) -> Option<String> {
-    tokens
-        .lines()
-        .filter_map(|l| {
-            let l = l.trim_start();
-            let l = l.strip_prefix("export ").unwrap_or(l);
-            let (n, v) = l.split_once('=')?;
-            (n.trim() == name).then(|| v.trim().trim_matches(['"', '\'']).to_owned())
-        })
-        .next_back()
-        .filter(|v| !v.is_empty())
-}
-
 /// Why the run could not start: a setting or token is missing or wrong (78),
 /// or GitHub could not be asked (1).
 #[derive(Debug)]
@@ -182,7 +168,8 @@ pub async fn once(
         .ok_or_else(|| Stop::Settings("industry.toml has no [gateway]".into()))?;
     let own = create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
     let key_env = settings::gateway_key_env(settings::MILLWRIGHT);
-    let key = token(&own, &key_env)
+    let key = settings::envfile::value_of(&own, &key_env)
+        .filter(|v| !v.is_empty())
         .ok_or_else(|| Stop::Settings(format!("{key_env} is not in industry's secrets")))?;
     let app = settings::app_id(s)
         .and_then(|id| App::from(id, &settings::app_key(&own)?))
