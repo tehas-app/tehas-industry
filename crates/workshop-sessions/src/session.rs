@@ -25,6 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
+use wire::Beat;
 
 use crate::ask::Waits;
 use crate::leftovers;
@@ -472,21 +473,6 @@ struct Keeper {
     run_since: Option<i64>,
     /// That run was told to end for its age.
     run_ended: bool,
-}
-
-/// The liveness file of one factory's session, `liveness/<factory>.json`
-/// in the state directory (spec `2026-11-06-liveness.md`). The loop reads it
-/// through Incus. Each time is in seconds since the epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Beat {
-    /// When the first session since the last pass started: a pass's age
-    /// counts from here until a pass ends. A restart keeps it.
-    pub started: i64,
-    /// When the last pass settled, whatever it found. A restart keeps it.
-    pub pass: Option<i64>,
-    /// Since when an administrator's message has waited for pi's answer.
-    /// A restart keeps it.
-    pub waiting: Option<i64>,
 }
 
 /// The liveness file at `path`, or `None` when it is missing or does not
@@ -1044,10 +1030,11 @@ impl Keeper {
         if let Some(t) = self.tool_size(&raw) {
             self.feed(Input::Tool(t)).await;
         }
-        if took(&raw) {
+        let answer = rpc::response(&raw);
+        if answer.is_some_and(|a| a.took()) {
             self.heard = true;
         }
-        if refused(&raw) {
+        if answer.is_some_and(|a| a.refused()) {
             if self.first_back().await {
                 return;
             }
@@ -1060,10 +1047,10 @@ impl Keeper {
             self.turn_refused = false;
             return;
         }
-        if answers_steer(&raw) {
+        if answer.is_some_and(|a| a.answers_steer()) {
             // pi answers steers in the order they came.
             let at = self.steers.iter().position(|(_, answered)| !answered);
-            if steer_refused(&raw) {
+            if answer.is_some_and(|a| a.steer_refused()) {
                 // pi did not queue it, so no run will read it, and it is
                 // not sent again: the administrator is asked to.
                 if let Some(at) = at {
@@ -1084,7 +1071,7 @@ impl Keeper {
             }
             return;
         }
-        if handled(&raw) {
+        if answer.is_some_and(|a| a.handled_prompt()) {
             if self.first_back().await {
                 return;
             }
@@ -1367,8 +1354,10 @@ impl Keeper {
         self.raw(&v.to_string());
     }
 
+    /// pi's records as they stream are not written down: while one streams,
+    /// a secret can stand cut short, which no match can find.
     fn raw(&mut self, line: &str) {
-        if streaming(line) {
+        if rpc::streaming(line) {
             return;
         }
         let line = self.spec.scrub.clean(line);
@@ -1400,64 +1389,6 @@ fn short(m: &str) -> String {
     } else {
         first.to_string()
     }
-}
-
-/// A record of what pi has so far, which the record at the end holds whole.
-/// While it streams, a secret can stand cut short, which no match can find,
-/// so these are not written down.
-fn streaming(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    matches!(
-        v["type"].as_str(),
-        Some("message_update" | "tool_execution_update")
-    )
-}
-
-/// pi took a prompt or a steer: its preflight passed, or it queued the steer.
-fn took(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v["type"] == "response"
-        && matches!(v["command"].as_str(), Some("prompt" | "steer"))
-        && v["success"] == true
-}
-
-/// pi answered a prompt with a failure: no run started for it.
-fn refused(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v["type"] == "response" && v["command"] == "prompt" && v["success"] == false
-}
-
-/// pi answered a steer with a failure: it did not queue it.
-fn steer_refused(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v["type"] == "response" && v["command"] == "steer" && v["success"] == false
-}
-
-/// pi's answer to a steer, whether it queued it or not.
-fn answers_steer(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v["type"] == "response" && v["command"] == "steer"
-}
-
-/// An extension took the prompt: no run started for it.
-fn handled(raw: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
-        return false;
-    };
-    v["type"] == "response"
-        && v["command"] == "prompt"
-        && v["success"] == true
-        && v["data"]["disposition"] == "handled"
 }
 
 /// What a new pi is told of `lines`, the factory's last lines oldest first,

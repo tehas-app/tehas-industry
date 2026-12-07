@@ -40,9 +40,9 @@ pub use scratch::{
     MEMORY_TMP, Reading, TMP_WARN, Watch, clear_stale, dir, empty, human, make, root, size,
 };
 pub use session::{
-    Beat, Keep, KeptEnv, Passed, RECENT, RESUME_CUT, RESUME_HEAD, RESUME_LINE_MAX, RESUME_MAX,
-    Reach, SYSTEM, Session, Sink, Spec, app_logins, beat_path, carried, day, pi_args, pi_env,
-    pi_settings, read_beat, resume, skills_dir,
+    Keep, KeptEnv, Passed, RECENT, RESUME_CUT, RESUME_HEAD, RESUME_LINE_MAX, RESUME_MAX, Reach,
+    SYSTEM, Session, Sink, Spec, app_logins, beat_path, carried, day, pi_args, pi_env, pi_settings,
+    read_beat, resume, skills_dir,
 };
 pub use shell::{BOUND_ENV, PiShell, bound, leads_group, run, stopped};
 pub use shift::{

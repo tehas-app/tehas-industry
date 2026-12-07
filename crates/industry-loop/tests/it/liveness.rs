@@ -7,11 +7,12 @@ use std::sync::Mutex;
 
 use factory_api::factory::Output;
 use industry_loop::{
-    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, LivenessReading, Probe, RESTART_WINDOW,
-    RESTARTS, Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show,
-    step, verdicts,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LivenessReading, Probe, RESTART_WINDOW, RESTARTS,
+    Restarts, Service, State, Verdict, factory_alerts, liveness_gather, parts, read_show, step,
+    verdicts,
 };
 use testing::TestDir;
+use wire::Beat;
 
 /// What workshop's session writes; `crates/workshop/tests` checks the writer
 /// against the same file.
@@ -277,6 +278,17 @@ impl Probe for Fake {
                 ..Output::default()
             }),
         }
+    }
+
+    /// The words provision's systemctl owner writes for a verb over units;
+    /// the industry binary's probe asks it, and its own tests pin them.
+    fn systemctl(&self, verb: &str, flags: &[&str], units: &[&str]) -> Vec<String> {
+        ["systemctl", verb]
+            .iter()
+            .chain(flags)
+            .chain(units)
+            .map(|w| (*w).to_owned())
+            .collect()
     }
 }
 

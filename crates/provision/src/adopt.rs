@@ -21,6 +21,7 @@ use crate::create::{
     CLEAN_TIMER, Ids, Machine, Runner, Step, as_user, as_user_fed, as_user_line, ids, run_steps,
     tehas_cmd,
 };
+use crate::systemd;
 
 /// Whether `from` is `user@host`, with nothing in either that ssh or a shell
 /// could read as more: letters, digits, `.`, `_` and `-`, and not a leading
@@ -58,7 +59,7 @@ pub fn adopt_steps(
         ids,
         &home,
         "stop the factory's timers and paths",
-        &[&["systemctl", "--user", "stop"], &STOPPED[..]].concat(),
+        &systemd::user_argv("stop", &[], &STOPPED),
     )?;
     let pack = on_source_line(&factory_api::factory::state_pack_args(rehearse));
     let feed = format!("ssh -o BatchMode=yes -- {} {}", quote(from), quote(&pack));
@@ -180,11 +181,8 @@ pub fn after_steps(
     // A source nobody enabled the cleaner on had no store backup; here it
     // gets one.
     let cleaner = (!units.iter().any(|u| u == CLEAN_TIMER)).then_some(CLEAN_TIMER);
-    let enable: Vec<&str> = ["systemctl", "--user", "enable"]
-        .into_iter()
-        .chain(units.iter().map(String::as_str))
-        .chain(cleaner)
-        .collect();
+    let enabled: Vec<&str> = units.iter().map(String::as_str).chain(cleaner).collect();
+    let enable = systemd::user_argv("enable", &[], &enabled);
     Ok(vec![
         // The clone of pi-rukas came over; what is built from it did not.
         as_user(

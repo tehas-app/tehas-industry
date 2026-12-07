@@ -78,12 +78,12 @@ pub fn unlock_on_host(r: &dyn Runner, industry: &str, force: bool) -> Result<Ans
 pub fn status(r: &dyn Runner, industry: &str) -> Result<Answer, String> {
     let held = remote(r, industry, &["status", industry])?;
     let unit = crate::unit::unit_name(industry);
-    let a = vec![
-        checked(industry)?.to_owned(),
-        "systemctl".to_owned(),
-        "is-active".to_owned(),
-        unit.clone(),
-    ];
+    // The host's name, then the systemctl words their owner writes.
+    let a: Vec<String> = [checked(industry)?]
+        .into_iter()
+        .chain(provision::systemd_argv("is-active", &[], &unit))
+        .map(str::to_owned)
+        .collect();
     // `is-active` exits non-zero for a unit that is not running, and says
     // which state it is in; only no answer at all is a failure.
     let out = r.ask("ssh", &a).map_err(|e| format!("ssh: {e}"))?;

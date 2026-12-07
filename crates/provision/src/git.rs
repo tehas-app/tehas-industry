@@ -2,9 +2,8 @@
 //!
 //! A caller that runs git asks this to write the words: the program, then
 //! the arguments. Callers that do not use it yet are named in the
-//! `git-argv` check's `why` in .tehas/architecture.toml: those that hand the
-//! program to a `Runner` helper on its own, the four crates with no path
-//! to provision, and xtask.
+//! `git-argv` check's `why` in .tehas/architecture.toml: the three crates
+//! with no path to provision (millwright, remanufacture, wizard).
 
 /// `git <args>`: the words of a git command, the program first, so a
 /// caller writes none of it. The parameters follow the emitted order,
@@ -62,6 +61,58 @@ mod tests {
                 "url",
                 "HEAD"
             ],
+        );
+    }
+
+    // Each caller's words, pinned byte for byte to what it spelled before
+    // it asked this module (#1978): xtask's reads of a checkout and of the
+    // vendored repository, its quick run's questions, and the workshop's
+    // read of the settings clone's origin.
+
+    #[test]
+    fn xtask_words_keep_their_order() {
+        assert_eq!(
+            argv(&[
+                "-C",
+                "d",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "HEAD^{commit}"
+            ]),
+            [
+                "git",
+                "-C",
+                "d",
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "HEAD^{commit}"
+            ],
+        );
+        assert_eq!(
+            argv(&["ls-remote", "u", "refs/tags/v1", "refs/tags/v1^{}"]),
+            ["git", "ls-remote", "u", "refs/tags/v1", "refs/tags/v1^{}"],
+        );
+        assert_eq!(
+            argv(&["init", "-q", "--bare", "s"]),
+            ["git", "init", "-q", "--bare", "s"]
+        );
+        assert_eq!(
+            argv(&["-C", "s", "cat-file", "-e", "c^{commit}"]),
+            ["git", "-C", "s", "cat-file", "-e", "c^{commit}"],
+        );
+        assert_eq!(
+            argv(&["diff", "--name-only", "base"]),
+            ["git", "diff", "--name-only", "base"]
+        );
+    }
+
+    #[test]
+    fn the_settings_origin_keeps_its_words() {
+        assert_eq!(
+            argv(&["-C", "/s", "remote", "get-url", "origin"]),
+            ["git", "-C", "/s", "remote", "get-url", "origin"],
         );
     }
 }

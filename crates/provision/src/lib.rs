@@ -100,10 +100,15 @@ pub use machines::{
     Version, Who,
 };
 /// The systemctl argv owner's fns, named here for their callers outside
-/// the crate: service-containers builds a unit verb's words with
-/// `systemd_argv`, industry-host a verb with no unit's with
-/// `systemd_argv_no_unit`. The module stays private and these re-exports
+/// the crate: a unit verb's words with `systemd_argv` (service-containers,
+/// industry-host, fleet's ssh line), a verb with no unit's with
+/// `systemd_argv_no_unit`, a verb over several units with
+/// `systemd_argv_units` (the industry binary, for the loop's liveness
+/// probe) and the user manager's verbs with `systemd_user_argv`. The module stays private and these re-exports
 /// carry them, so the tests-reach check holds: the module holds the fns
 /// and their unit tests, and no integration test names a public module
 /// for them.
-pub use systemd::{argv as systemd_argv, argv_no_unit as systemd_argv_no_unit};
+pub use systemd::{
+    argv as systemd_argv, argv_no_unit as systemd_argv_no_unit, argv_units as systemd_argv_units,
+    user_argv as systemd_user_argv,
+};

@@ -2850,6 +2850,7 @@ dependencies = [
  "settings",
  "testing",
  "tokio",
+ "wire",
 ]
 
 [[package]]

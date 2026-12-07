@@ -563,3 +563,50 @@ fn a_refused_merge_or_a_result_that_quotes_a_hold_is_not_one() {
         "command held (not a merge) tool_execution_end"
     ));
 }
+
+#[test]
+fn responses_read_as_the_session_reads_them() {
+    use workshop_sessions::rpc::{Command, Response, response, streaming};
+
+    let took = response(r#"{"type":"response","command":"prompt","success":true}"#).unwrap();
+    assert_eq!(
+        took,
+        Response {
+            command: Command::Prompt,
+            success: Some(true),
+            handled: false
+        }
+    );
+    assert!(took.took() && !took.refused() && !took.handled_prompt());
+
+    let refused = response(r#"{"type":"response","command":"prompt","success":false}"#).unwrap();
+    assert!(refused.refused() && !refused.took() && !refused.answers_steer());
+
+    let queued = response(r#"{"type":"response","command":"steer","success":true}"#).unwrap();
+    assert!(queued.took() && queued.answers_steer() && !queued.steer_refused());
+
+    let dropped = response(r#"{"type":"response","command":"steer","success":false}"#).unwrap();
+    assert!(dropped.answers_steer() && dropped.steer_refused() && !dropped.took());
+
+    let handled = response(
+        r#"{"type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}"#,
+    )
+    .unwrap();
+    assert!(handled.handled_prompt() && handled.took());
+
+    // A response that says no success is neither taken nor refused.
+    let silent = response(r#"{"type":"response","command":"prompt"}"#).unwrap();
+    assert!(!silent.took() && !silent.refused());
+
+    let other = response(r#"{"type":"response","command":"abort","success":true}"#).unwrap();
+    assert_eq!(other.command, Command::Other);
+    assert!(!other.took() && !other.answers_steer());
+
+    assert_eq!(response(r#"{"type":"agent_settled"}"#), None);
+    assert_eq!(response("not json"), None);
+
+    assert!(streaming(r#"{"type":"message_update"}"#));
+    assert!(streaming(r#"{"type":"tool_execution_update"}"#));
+    assert!(!streaming(r#"{"type":"message_end"}"#));
+    assert!(!streaming("not json"));
+}

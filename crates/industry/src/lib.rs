@@ -49,6 +49,13 @@ impl industry_loop::Probe for WorkshopProbe<'_> {
             .exec_in(service_containers::workshop::CONTAINER, args)
             .await
     }
+
+    fn systemctl(&self, verb: &str, flags: &[&str], units: &[&str]) -> Vec<String> {
+        provision::systemd_argv_units(verb, flags, units)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 /// A `--project` value, checked as `[backend] project` is: a name
