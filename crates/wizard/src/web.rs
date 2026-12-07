@@ -243,19 +243,15 @@ struct Page<'a> {
 /// `<landing origin>/f/<factory>/t/<n>` (#2098, spec
 /// `docs/specs/2026-12-01-ui-layer.md`), as the workshop's pages link a
 /// ticket, and not the factory site's `/host/ticket/<n>`, which only
-/// redirects there; or, when the landing site is no origin or the factory's
-/// name no part of that address, the issue on GitHub. Empty when neither is a
-/// safe address, and the page then offers no link.
-pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
+/// redirects there. Empty when the landing site is no origin or the
+/// factory's name no part of that address, and the page then offers no
+/// link: a ticket's address on its own site is the ports' link (#1950).
+pub fn issue_link(factory: &str, landing: &str) -> String {
     let landing = landing.trim_end_matches('/');
-    let shell = settings::is_name(factory) && settings::is_origin(landing);
-    match shell.then_some(landing) {
-        Some(origin) => format!("{origin}/f/{factory}/t/{{n}}"),
-        // A dot in a segment could walk the link off GitHub's repository.
-        None if queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
-            format!("https://github.com/{repo}/issues/{{n}}")
-        }
-        None => String::new(),
+    if settings::is_name(factory) && settings::is_origin(landing) {
+        format!("{landing}/f/{factory}/t/{{n}}")
+    } else {
+        String::new()
     }
 }
 
@@ -266,7 +262,7 @@ pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
 /// filing, and where an existing issue opens, and nothing else.
 fn page(factory: &str, site: &Site, landing: &str) -> Response<Out> {
     let dashboard = site.dashboard.as_deref();
-    let issue = issue_link(factory, &site.tools.repo, landing);
+    let issue = issue_link(factory, landing);
     let ancestors = dashboard.unwrap_or("'none'");
     let tickets = settings::dashboard_origin(landing, settings::CHAT_NAME)
         .filter(|t| settings::is_origin(t))

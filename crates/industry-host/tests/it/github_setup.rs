@@ -560,6 +560,80 @@ fn repos_takes_the_settings_repository_from_the_ssh_github_com_forms() {
     }
 }
 
+/// The repositories `repos` adds for settings remote `url`, beyond the ones
+/// it reaches with no settings remote at all.
+fn settings_repos(url: &str) -> Vec<String> {
+    let (_root, l) = host();
+    let loaded = industry_host::load(&l, &l.settings()).unwrap();
+    let s = &loaded.settings;
+    let without = github_setup::repos(s, &l.settings(), "");
+    github_setup::repos(s, &l.settings(), url)
+        .into_iter()
+        .filter(|r| !without.contains(r))
+        .collect()
+}
+
+#[test]
+fn repos_takes_the_settings_repository_from_every_github_remote_form() {
+    for url in [
+        "https://github.com/example-org/settings",
+        "https://github.com/example-org/settings.git",
+        "https://github.com/example-org/settings/",
+        "https://github.com/example-org/settings.git/",
+        "https://github.com/example-org/settings//",
+        "git@github.com:example-org/settings",
+        "git@github.com:example-org/settings.git",
+        "ssh://git@github.com/example-org/settings",
+        "ssh://git@github.com/example-org/settings.git",
+        "ssh://git@ssh.github.com:443/example-org/settings/",
+    ] {
+        assert_eq!(settings_repos(url), ["example-org/settings"], "{url}");
+    }
+    // The case is kept as written, and one `.git` is stripped, not two.
+    assert_eq!(
+        settings_repos("https://github.com/Example-Org/Settings"),
+        ["Example-Org/Settings"]
+    );
+    assert_eq!(
+        settings_repos("https://github.com/example-org/settings.git.git"),
+        ["example-org/settings.git"]
+    );
+    for url in [
+        "",
+        "http://github.com/example-org/settings.git",
+        "https://user:token@github.com/example-org/settings.git",
+        "https://GitHub.com/example-org/settings.git",
+        "https://github.com:443/example-org/settings.git",
+        "ssh://git@github.com:22/example-org/settings.git",
+        "ssh://github.com/example-org/settings.git",
+        "git@ssh.github.com:example-org/settings.git",
+        "https://gitlab.com/example-org/settings.git",
+        "https://ghe.example.com/example-org/settings.git",
+        "https://github.com.evil.example/example-org/settings.git",
+        "https://github.com/example-org",
+        "https://github.com/example-org/settings/tree/main",
+        "https://github.com/../settings",
+        "https://github.com//example-org/settings.git",
+        "/srv/git/settings.git",
+    ] {
+        assert_eq!(settings_repos(url), Vec::<String>::new(), "{url}");
+    }
+}
+
+/// The settings remote is read as it was given: a remote with whitespace
+/// around it names no repository here, where the workshop's readers trim it.
+#[test]
+fn repos_takes_no_settings_repository_from_a_padded_remote_today() {
+    for url in [
+        " https://github.com/example-org/settings.git",
+        "https://github.com/example-org/settings.git ",
+        "https://github.com/example-org/settings.git\n",
+        "git@github.com:example-org/settings.git\n",
+    ] {
+        assert_eq!(settings_repos(url), Vec::<String>::new(), "{url:?}");
+    }
+}
+
 /// `industry github check` of the example, with other-org/releases added
 /// (any TEHAS_*_REPO serves), when GitHub answers its installation look-up
 /// with `status` (0 is a 200), `stdout` and `stderr`; every other

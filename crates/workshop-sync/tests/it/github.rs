@@ -2632,3 +2632,48 @@ fn repo_of_remote_takes_every_form_of_a_github_remote() {
         assert_eq!(github::repo_of_remote(remote), None, "{remote}");
     }
 }
+
+#[test]
+fn repo_of_remote_keeps_the_case_and_one_git_and_refuses_other_hosts() {
+    for (remote, repo) in [
+        ("ssh://git@github.com/acme/app", "acme/app"),
+        ("https://github.com/Acme/App", "Acme/App"),
+        ("https://github.com/acme/app.git.git", "acme/app.git"),
+        ("\thttps://github.com/acme/app.git\n", "acme/app"),
+        ("git@github.com:acme/app.git\n", "acme/app"),
+    ] {
+        assert_eq!(
+            github::repo_of_remote(remote).as_deref(),
+            Some(repo),
+            "{remote:?}"
+        );
+    }
+    for remote in [
+        "",
+        "http://github.com/acme/app.git",
+        "https://user:token@github.com/acme/app.git",
+        "https://GitHub.com/acme/app.git",
+        "https://github.com:443/acme/app.git",
+        "https://gitlab.com/acme/app.git",
+        "https://ghe.example.com/acme/app.git",
+        "https://github.com/acme/app/tree/main",
+    ] {
+        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
+    }
+}
+
+/// `repo_of_remote` trims no slash off the end, so a remote written with
+/// one names no repository here, where the other remote readers take it.
+#[test]
+fn repo_of_remote_refuses_a_trailing_slash_today() {
+    for remote in [
+        "https://github.com/acme/app/",
+        "https://github.com/acme/app//",
+        "git@github.com:acme/app/",
+        "ssh://git@github.com/acme/app/",
+        "ssh://git@ssh.github.com:443/acme/app/",
+        "ssh://git@ssh.github.com/acme/app.git/",
+    ] {
+        assert_eq!(github::repo_of_remote(remote), None, "{remote}");
+    }
+}

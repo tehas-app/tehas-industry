@@ -300,12 +300,19 @@ pub(crate) fn item_fields(ask: &BoardAsk, closers: Closers) -> String {
         }
     }
     if let Closers::Nested { first, closed } = closers {
-        fields.push_str(&format!(
-            " repository {{ databaseId }} closers: closedByPullRequestsReferences(first: {first}, includeClosedPrs: {closed}) {{ totalCount nodes {{ {} repository {{ databaseId }} }} }}",
-            pull_fields()
-        ));
+        fields.push_str(&closers_fields(first, closed));
     }
     fields
+}
+
+/// The pull requests that close an issue, nested in its node as
+/// `nested_closers` reads them: `first` of them, open alone or of every
+/// state, each by slice 4's mapping with its repository.
+pub(crate) fn closers_fields(first: usize, closed: bool) -> String {
+    format!(
+        " repository {{ databaseId }} closers: closedByPullRequestsReferences(first: {first}, includeClosedPrs: {closed}) {{ totalCount nodes {{ {} repository {{ databaseId }} }} }}",
+        pull_fields()
+    )
 }
 
 /// Which list a Board read pages.
@@ -796,7 +803,12 @@ impl Items {
     /// reads its first page again after more than one, since an issue
     /// updated meanwhile moves there. Past `LIST_PAGES_MAX` pages,
     /// `Unread(Cut)`.
-    fn work_pages(&mut self, which: &Which, fields: &str, counted: bool) -> Got<Vec<Listed>> {
+    pub(crate) fn work_pages(
+        &mut self,
+        which: &Which,
+        fields: &str,
+        counted: bool,
+    ) -> Got<Vec<Listed>> {
         let question = list_question(which, fields, counted);
         let with_cursor = question.contains("$cursor: String");
         let vars_at = |me: &Items, after: Option<String>| {
@@ -956,7 +968,11 @@ impl Items {
     /// of another repository that closes the issue is left out, as the
     /// read apart leaves it out: a `ChangeDigest` is this project's change,
     /// and its number names another one here.
-    fn nested_closers(&self, node: &Typed, states: ChangeStates) -> Got<Vec<ChangeDigest>> {
+    pub(crate) fn nested_closers(
+        &self,
+        node: &Typed,
+        states: ChangeStates,
+    ) -> Got<Vec<ChangeDigest>> {
         let here: WithRepo = from_node(node)?;
         let nested: NestedClosers = from_node(node)?;
         let repos: NestedRepos = from_node(node)?;

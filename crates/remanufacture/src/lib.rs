@@ -142,27 +142,6 @@ pub fn module_of(path: &str, depth: u8) -> &str {
     }
 }
 
-/// The newest release tag, `vX.Y.Z`, among `tags`. Anything else, a
-/// pre-release among them, is not a release.
-pub fn newest_tag<'a>(tags: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    tags.into_iter()
-        .filter_map(|t| version(t).map(|v| (v, t)))
-        .max()
-        .map(|(_, t)| t)
-}
-
-fn version(tag: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = tag.strip_prefix('v')?.split('.');
-    let mut next = || {
-        let p = parts.next()?;
-        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| p.parse().ok())
-            .flatten()
-    };
-    let v = (next()?, next()?, next()?);
-    parts.next().is_none().then_some(v)
-}
-
 /// `owner/name` of a GitHub remote URL: https, ssh, or scp-like.
 pub fn repo_of_url(url: &str) -> Option<String> {
     let rest = url

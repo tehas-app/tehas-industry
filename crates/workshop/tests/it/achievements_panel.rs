@@ -148,7 +148,7 @@ fn landing(cards: &Cards, kept: &Kept) -> String {
         cards,
         kept,
         links: TicketLinks {
-            landing: None,
+            landing: Some("https://industry.example.org"),
             repos: &repos,
         },
         factories: &[WEB.to_owned(), API.to_owned()],
@@ -563,7 +563,9 @@ fn an_epic_names_its_parts_done_of_all_its_parts() {
 fn the_title_links_to_the_issue_only_when_the_settings_name_the_repository() {
     let html = landing(&fixture_cards(), &fixture_kept());
     assert!(
-        html.contains("<a class=\"ach-issue\" href=\"https://github.com/acme/web/issues/21\""),
+        html.contains(
+            "<a class=\"ach-issue\" href=\"https://industry.example.org/f/acme-web/t/21\""
+        ),
         "{html}"
     );
     // acme-api has no repository in the settings: the number stands alone.
@@ -1542,54 +1544,6 @@ fn a_long_failure_reason_is_cut_and_the_page_stays_a_page() {
         "the note is {} long",
         note.chars().count()
     );
-}
-
-#[test]
-fn a_repository_the_settings_got_wrong_draws_no_link() {
-    // The settings narrow the character class, but a value that passes
-    // `queue::login::is_repo` can still be host-shaped or carry a `..` segment,
-    // each of which would walk a card's link off a GitHub repository. Such a
-    // value draws the bare number, as a factory with no repository does.
-    for bad in [
-        "evil.com/x",
-        "acme/../../etc",
-        ".acme/web",
-        "acme/a..b",
-        "acme/.",
-        "acme/",
-        "/web",
-        "no-slash",
-    ] {
-        let html = landed_with_repo(bad);
-        assert!(
-            html.contains("<span class=\"ach-issue\">#1</span>"),
-            "{bad:?} drew a link: {html}"
-        );
-        assert!(!html.contains(bad), "{bad:?} reached the page: {html}");
-    }
-    // And a good one still links.
-    let html = landed_with_repo("acme/web");
-    assert!(
-        html.contains("href=\"https://github.com/acme/web/issues/1\""),
-        "{html}"
-    );
-}
-
-/// The landing panel of one card of WEB with `repo` as its repository.
-fn landed_with_repo(repo: &str) -> String {
-    let cards = cards_of(vec![card(1, WEB)]);
-    let repos = BTreeMap::from([(WEB.to_owned(), repo.to_owned())]);
-    workshop::achievements_section(&AchievementsPanel::Read {
-        cards: &cards,
-        kept: &Kept::default(),
-        links: TicketLinks {
-            landing: None,
-            repos: &repos,
-        },
-        factories: &[WEB.to_owned()],
-        tabs: false,
-        now: now(),
-    })
 }
 
 #[test]
