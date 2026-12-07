@@ -1237,7 +1237,7 @@ impl<'a> Tehas<'a> {
         };
         match verb {
             "stale" => {
-                own.extend(["--hours", hours("MW_STALE_HOURS", "12")]);
+                own.extend(["--hours", hours("MW_STALE_HOURS", crate::mem::STALE_HOURS)]);
                 let mw = self.env.get("MW_MILLWRIGHT_LOGIN");
                 if !mw.is_empty() {
                     own.extend(["--ignore", mw]);

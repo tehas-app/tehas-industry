@@ -19,6 +19,7 @@ mod mcp_client;
 mod mcp_records;
 mod mcp_verbs;
 mod mem;
+mod mw_env;
 mod overlap;
 mod pseudonym;
 mod pulls;
