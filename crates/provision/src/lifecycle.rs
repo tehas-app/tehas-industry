@@ -481,7 +481,7 @@ fn bump_tag<R: Runner>(
 /// then moves it to the file's tag, so a rollback or a release candidate in
 /// the file is not undone. A factory that cannot say stops the upgrade
 /// before the machine is touched, and the stop says to pass `--tag`.
-async fn newest_release<B: Backend>(
+async fn status_latest<B: Backend>(
     backend: &B,
     name: &str,
     file_tag: &str,
@@ -513,21 +513,6 @@ async fn newest_release<B: Backend>(
         _ => Err(fail(
             "the factory does not say whether a newer release is out".to_owned(),
         )),
-    }
-}
-
-/// Whether release tag `a` comes after `b`. A tag that does not parse is
-/// never newer, so a lookup cannot move a factory to a value it cannot read.
-/// A prerelease comes before its release, alpha before beta before rc, and
-/// a higher number of a stage is newer.
-pub fn newer(a: &str, b: &str) -> bool {
-    match (
-        queue::milestone::Tag::parse(a),
-        queue::milestone::Tag::parse(b),
-    ) {
-        (Some(a), Some(b)) => a > b,
-        (Some(_), None) => true,
-        _ => false,
     }
 }
 
@@ -699,7 +684,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
                 ..
             },
         ) => {
-            newest = newest_release(backend, name, &f.tag).await?;
+            newest = status_latest(backend, name, &f.tag).await?;
             match &newest {
                 Some(newest) => {
                     say(&format!("the factory says {newest} is the newest release"));

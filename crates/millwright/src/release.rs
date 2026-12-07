@@ -181,45 +181,26 @@ fn digits(s: &str) -> &str {
     &s[..end]
 }
 
-/// `vX.Y.Z` at the start of `s`, as its three numbers' text.
-fn version_at(s: &str) -> Option<(&str, &str, &str, usize)> {
-    let rest = s.strip_prefix('v')?;
-    let ma = digits(rest);
-    let rest = rest[ma.len()..].strip_prefix('.')?;
-    let mi = digits(rest);
-    let rest = rest[mi.len()..].strip_prefix('.')?;
-    let pa = digits(rest);
-    if ma.is_empty() || mi.is_empty() || pa.is_empty() {
-        return None;
-    }
-    Some((ma, mi, pa, 3 + ma.len() + mi.len() + pa.len()))
-}
-
-/// The first `vX.Y.Z` in `title`.
-pub fn version_in(title: &str) -> Option<&str> {
-    title
-        .match_indices('v')
-        .find_map(|(i, _)| version_at(&title[i..]).map(|(.., len)| &title[i..i + len]))
-}
-
-/// Whether `s` is exactly `vX.Y.Z`.
-pub fn is_version(s: &str) -> bool {
-    version_at(s).is_some_and(|(.., len)| len == s.len())
-}
-
-/// Patch, minor or major from the first `vX.Y.Z` in the tracker's title: a
-/// patch number above 0 is a patch, a minor above 0 or a major of 0 a minor.
+/// Patch, minor or major from the first `vX.Y.Z` in the tracker's title
+/// (`queue::milestone::version_in`): a patch number above 0 is a patch, a
+/// minor above 0 or a major of 0 a minor.
 pub fn kind_of(title: &str) -> Kind {
-    let Some((ma, mi, pa, _)) = version_in(title).and_then(version_at) else {
+    let Some((_, v)) = queue::milestone::version_in(title) else {
         return Kind::None;
     };
-    if pa != "0" {
+    if v.patch != 0 {
         Kind::Patch
-    } else if mi != "0" || ma == "0" {
+    } else if v.minor != 0 || v.major == 0 {
         Kind::Minor
     } else {
         Kind::Major
     }
+}
+
+/// Whether `s` is exactly a final release tag, `vX.Y.Z`
+/// (`queue::milestone::release_tag`).
+fn is_final(s: &str) -> bool {
+    queue::milestone::release_tag(s).is_some_and(|t| t.pre.is_none())
 }
 
 /// The body's lines, as the script's `<<<"$body"` gave them to awk.
@@ -1041,7 +1022,7 @@ fn shipped(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &m
     let (Some(tag), Some(next)) = (rest.first(), rest.get(1)) else {
         return usage(io);
     };
-    if !is_version(tag) || !is_version(next) {
+    if !is_final(tag) || !is_final(next) {
         return usage(io);
     }
     let wrote = rewrite(gh, tracker, io, |text, io| {
@@ -1055,7 +1036,7 @@ fn shipped(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &m
             Ok(d) => d,
             Err(f) => return Plan::Stop(failed(io, &f.line())),
         };
-        let old = version_in(&text.title).unwrap_or_default();
+        let old = queue::milestone::version_in(&text.title).map_or("", |(written, _)| written);
         Plan::Write {
             title: Some(text.title.replacen(old, next, 1)),
             body: Some(shipped_body(&tick_body(&text.body, &done), tag)),
@@ -1081,6 +1062,11 @@ fn shipped(tracker: u64, rest: &[String], gh: &Tracker, mem: &dyn Memory, io: &m
 mod tests {
     use super::*;
 
+    /// The first version in a title, as it is written there.
+    fn written_version(title: &str) -> Option<&str> {
+        queue::milestone::version_in(title).map(|(written, _)| written)
+    }
+
     #[test]
     fn the_kind_comes_from_the_first_version_in_the_title() {
         assert_eq!(kind_of("v1.2.1 fixes"), Kind::Patch);
@@ -1088,10 +1074,23 @@ mod tests {
         assert_eq!(kind_of("v0.0.0"), Kind::Minor);
         assert_eq!(kind_of("v2.0.0 the big one"), Kind::Major);
         assert_eq!(kind_of("vnext and v1.2"), Kind::None);
-        assert_eq!(version_in("ship v10.20.30-rc"), Some("v10.20.30"));
-        assert!(is_version("v1.2.3"));
-        assert!(!is_version("v1.2"));
-        assert!(!is_version("v1.2.3x"));
+        assert_eq!(written_version("ship v10.20.30-rc"), Some("v10.20.30"));
+        assert!(is_final("v1.2.3"));
+        assert!(!is_final("v1.2"));
+        assert!(!is_final("v1.2.3x"));
+    }
+
+    #[test]
+    fn a_title_version_is_the_first_v_and_three_numbers() {
+        assert_eq!(written_version("xv1.2.3.4 then v2.0.0"), Some("v1.2.3"));
+        assert_eq!(written_version("v1.2. then v1.2.3"), Some("v1.2.3"));
+        // A number with a leading zero is no version (`Version::parse`).
+        assert_eq!(written_version("v01.2.3"), None);
+        assert_eq!(written_version("1.2.3 only"), None);
+        assert_eq!(kind_of("tag v1.2.3-rc.1"), Kind::Patch);
+        assert_eq!(kind_of("v01.0.0"), Kind::None);
+        assert!(!is_final("v01.2.3"));
+        assert!(!is_final("1.2.3"));
     }
 
     #[test]

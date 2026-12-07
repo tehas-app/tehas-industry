@@ -278,9 +278,10 @@ pub(crate) fn when(at: i64, now: i64) -> String {
 /// the ticket's page in the shell, `<landing origin>/f/<factory>/t/<n>`
 /// (#2098, spec `docs/specs/2026-12-01-ui-layer.md`), which links on to
 /// GitHub; not the factory site's `/host/ticket/<n>`, which only redirects
-/// there. Without one, as when no sign-in is set up, the issue on GitHub.
-/// Only a factory with a repository in `repos` is in `[workshop]` and so has
-/// ticket pages; any other has no link.
+/// there. Without one, as when no sign-in is set up, no link: a ticket's
+/// address on its own site is the ports' link (#1950). Only a factory with
+/// a repository in `repos` is in `[workshop]` and so has ticket pages; any
+/// other has no link.
 #[derive(Clone, Copy, Debug)]
 pub struct TicketLinks<'a> {
     /// The landing site's origin, as `auth::Sites::site(false)` gives it.
@@ -292,23 +293,13 @@ pub struct TicketLinks<'a> {
 impl TicketLinks<'_> {
     /// The address of `factory`'s ticket `issue`, if it has one.
     pub fn href(&self, factory: &str, issue: u64) -> Option<String> {
-        let repo = self.repos.get(factory)?;
-        match self.landing {
-            Some(landing) => settings::is_name(factory).then(|| {
-                let path = crate::web::shell_ticket_path(factory, &issue.to_string());
-                format!("{}{path}", landing.trim_end_matches('/'))
-            }),
-            None => linkable(repo).then(|| format!("https://github.com/{repo}/issues/{issue}")),
-        }
+        self.repos.get(factory)?;
+        let landing = self.landing?;
+        settings::is_name(factory).then(|| {
+            let path = crate::web::shell_ticket_path(factory, &issue.to_string());
+            format!("{}{path}", landing.trim_end_matches('/'))
+        })
     }
-}
-
-/// Whether `repo` may stand in a GitHub URL: `owner/name` as the settings check
-/// it, and neither segment carrying a dot. `queue::login::is_repo` lets a dot into
-/// a segment, so it accepts a host-shaped owner such as `evil.com/x` and a `..`
-/// segment; both would walk a link off a GitHub repository.
-pub(crate) fn linkable(repo: &str) -> bool {
-    queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.'))
 }
 
 /// An issue number, linked to `href` when there is one. `class` is the class
