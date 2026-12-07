@@ -101,17 +101,19 @@ fn each_refused_status_has_its_kind() {
     for (status, kind) in [
         (StatusCode::BAD_REQUEST, "bad-request"),
         (StatusCode::UNPROCESSABLE_ENTITY, "bad-request"),
-        (StatusCode::LOCKED, "conflict"),
+        (StatusCode::LOCKED, "bad-request"),
+        (StatusCode::IM_A_TEAPOT, "bad-request"),
         (StatusCode::UNAUTHORIZED, "sign-in"),
         (StatusCode::FORBIDDEN, "forbidden"),
         (StatusCode::NOT_FOUND, "not-found"),
         (StatusCode::CONFLICT, "conflict"),
         (StatusCode::PAYLOAD_TOO_LARGE, "too-large"),
         (StatusCode::TOO_MANY_REQUESTS, "too-many"),
-        (StatusCode::INTERNAL_SERVER_ERROR, "unavailable"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        (StatusCode::NOT_IMPLEMENTED, "internal"),
         (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         (StatusCode::BAD_GATEWAY, "bad-gateway"),
-        (StatusCode::GATEWAY_TIMEOUT, "bad-gateway"),
+        (StatusCode::GATEWAY_TIMEOUT, "internal"),
     ] {
         assert_eq!(kind_of(status), kind, "{status}");
     }

@@ -350,9 +350,10 @@ workshop's other call paths, is the same problem: its `title` (and
 text may change in any 2.x minor release. What a program reads of such
 a refusal is its status, and the kind its `type` names, one per status
 class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
-`forbidden` (403), `not-found` (404), `conflict` (409, 423), `too-large`
-(413), `too-many` (429), `bad-gateway` (502, 504) and `unavailable` (500,
-503); the annex grant's refusal is `grant-refused`. For example 401 sign
+`forbidden` (403), `not-found` (404), `conflict` (409), `too-large`
+(413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
+`internal` (500 and another 5xx); the annex grant's refusal is
+`grant-refused`. For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
 not, 502 the code host failed, 503 the factory cannot be reached. Within
 one kind the refusals are not told apart for programs: a 409 is a running

@@ -105,19 +105,19 @@ pub fn problem_body(
 }
 
 /// The kind a refusal of `status` is named by when no sentence names its
-/// own: one word per status class (#2093). A status of no class of its
-/// own takes its family's: another 4xx is a bad request, a 423 a
-/// conflict, a 504 a bad gateway and another 5xx unavailable.
+/// own: one word per status class (#2093). A status no kind names takes
+/// its family's: another 5xx is internal, another 4xx a bad request.
 pub fn kind_of(status: StatusCode) -> &'static str {
     match status.as_u16() {
         401 => "sign-in",
         403 => "forbidden",
         404 => "not-found",
-        409 | 423 => "conflict",
+        409 => "conflict",
         413 => "too-large",
         429 => "too-many",
-        502 | 504 => "bad-gateway",
-        500..=599 => "unavailable",
+        502 => "bad-gateway",
+        503 => "unavailable",
+        500..=599 => "internal",
         _ => "bad-request",
     }
 }
