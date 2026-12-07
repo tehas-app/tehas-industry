@@ -351,7 +351,7 @@ impl Settings {
             read_from.push(format!("{key}={v} ({from})"));
             now.push(format!("{key}={v}"));
         }
-        let hours = set("MW_STALE_HOURS").unwrap_or_else(|| "12".into());
+        let hours = set("MW_STALE_HOURS").unwrap_or_else(|| STALE_HOURS.into());
         if !stale_hours_ok(&hours) {
             return Err(Stop::setting(format!(
                 "MW_STALE_HOURS is whole hours, 1 to 720, not {hours}"
@@ -416,8 +416,12 @@ impl Settings {
     }
 }
 
+/// The hours a ticket goes untouched before it is abandoned when
+/// `MW_STALE_HOURS` is unset, as `mw_load` defaults it.
+pub const STALE_HOURS: &str = "12";
+
 /// `mw_load`'s rule: 1 to 720, no leading zero.
-fn stale_hours_ok(h: &str) -> bool {
+pub fn stale_hours_ok(h: &str) -> bool {
     !h.starts_with('0')
         && (1..=3).contains(&h.len())
         && h.bytes().all(|b| b.is_ascii_digit())

@@ -10,9 +10,9 @@ use testing::TestDir;
 use xtask::{
     Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin,
     RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, differences,
-    from_release, from_source, front_file, front_pin, kit_pin_refused, on_branch, pin_refused,
-    pull_kit, read_folder, root, sha256_hex, tag_commit, take_commit, untar, verify_front,
-    verify_release, with_kit, without_kit,
+    from_release, from_source, front_pin, kit_pin_refused, on_branch, pin_refused, pull_kit,
+    read_folder, root, sha256_hex, tag_commit, take_commit, untar, verify_front, verify_release,
+    with_kit, without_kit,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -583,7 +583,10 @@ fn the_kit_is_taken_at_the_commit_named_and_not_at_head() {
 
 #[test]
 fn the_front_pin_names_the_front_of_its_tag_and_its_hash() {
-    assert_eq!(front_file("v1.2.0"), "tehas-front-v1.2.0-linux-x86_64");
+    assert_eq!(
+        provision::layout::tehas_front("v1.2.0"),
+        "tehas-front-v1.2.0-linux-x86_64"
+    );
     let pin = front_pin("v1.2.0", b"front");
     let lines: Vec<&str> = pin.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(

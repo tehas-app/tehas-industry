@@ -41,6 +41,7 @@ pub mod web;
 
 pub use config_check::{Checked, config_check};
 use minisign_verify::{PublicKey, Signature};
+use provision::layout::{tehas_front, tehas_tarball};
 use sha2::{Digest, Sha256};
 
 // Where the factory's releases and source are: the settings' default, so
@@ -150,11 +151,6 @@ impl std::fmt::Display for Commit {
     }
 }
 
-/// The release tarball of a tag.
-pub fn tarball(tag: &str) -> String {
-    format!("tehas-{tag}-linux-x86_64.tar.gz")
-}
-
 /// A path inside the release tarball, below its top folder, is one to take.
 pub fn from_release(path: &str) -> bool {
     RELEASE_FILES.contains(&path)
@@ -218,7 +214,7 @@ pub fn verify_release(
     sha256_line: &str,
     tag: &str,
 ) -> Result<(), String> {
-    let file = tarball(tag);
+    let file = tehas_tarball(tag);
     let named = sha256_line.split_whitespace().next().unwrap_or("");
     if named != sha256_hex(data) {
         return Err(format!(
@@ -256,14 +252,9 @@ fn verify_signed(
 /// release whose other files industry does not take yet.
 pub const FRONT_PIN: &str = "vendor/tehas-front.pin";
 
-/// The front of a tag: a small `tehas` for a machine that runs no factory.
-pub fn front_file(tag: &str) -> String {
-    format!("tehas-front-{tag}-linux-x86_64")
-}
-
 /// `data` is the front of `tag`, signed with `key`.
 pub fn verify_front(key: &str, data: &[u8], signature: &str, tag: &str) -> Result<(), String> {
-    verify_signed(key, data, signature, tag, &front_file(tag))
+    verify_signed(key, data, signature, tag, &tehas_front(tag))
 }
 
 /// The pin's text: the tag, and the front's hash and name, which the host
@@ -277,14 +268,14 @@ pub fn front_pin(tag: &str, data: &[u8]) -> String {
          tag {tag}\n\
          file {} {}\n",
         sha256_hex(data),
-        front_file(tag)
+        tehas_front(tag)
     )
 }
 
 /// Take the front of `tag`, trusting `key` alone, and give its pin.
 pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
     queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
-    let file = front_file(tag);
+    let file = tehas_front(tag);
     let base = release_url(tag, &file);
     let data = fetch(&base)?;
     let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)
@@ -400,7 +391,7 @@ impl Manifest {
                 );
                 let _ = writeln!(out, "tag {tag}");
                 let _ = writeln!(out, "commit {}", self.commit);
-                let _ = writeln!(out, "release {} {release}", tarball(tag));
+                let _ = writeln!(out, "release {} {release}", tehas_tarball(tag));
                 if let Some(kit) = kit {
                     let _ = writeln!(out, "kit {kit}");
                 }
@@ -848,7 +839,7 @@ fn take_tag_source(source: &[u8], tag: &str) -> Result<BTreeMap<String, Vec<u8>>
 /// taken from the download.
 pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
     queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
-    let file = tarball(tag);
+    let file = tehas_tarball(tag);
     let base = release_url(tag, &file);
     let data = fetch(&base)?;
     let sig = String::from_utf8(fetch(&format!("{base}.minisig"))?)

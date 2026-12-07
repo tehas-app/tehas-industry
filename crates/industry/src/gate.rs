@@ -175,9 +175,9 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
         }
     };
     match words.as_slice() {
-        ["status", "--json"] => Ok(Gated::Status),
+        _ if command == gate_client::STATUS => Ok(Gated::Status),
         ["usage", "--json", p] => factory(p).map(Gated::Usage),
-        ["live", "--json"] => Ok(Gated::Live),
+        _ if command == gate_client::LIVE => Ok(Gated::Live),
         ["factory", "drain", p] => factory(p).map(Gated::Drain),
         ["factory", "undrain", p] => factory(p).map(Gated::Undrain),
         ["factory", "hold", p] => factory(p).map(Gated::Hold),
