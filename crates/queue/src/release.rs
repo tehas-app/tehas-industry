@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::milestone::{self, Version, fnv};
-use crate::ticket::Ticket as Now;
+use crate::ticket::{BUG, Ticket as Now, URGENT};
 use crate::{Order, Pin, State, View, reconcile};
 
 /// The most open tickets the next release takes.
@@ -478,10 +478,9 @@ pub fn urgent(now: &Now, state: &State, labels: &BTreeSet<&str>, issue_type: Opt
     if *now == Now::Done {
         return false;
     }
-    let problem =
-        labels.contains("bug") || issue_type.is_some_and(|t| t.eq_ignore_ascii_case("bug"));
+    let problem = labels.contains(BUG) || issue_type.is_some_and(|t| t.eq_ignore_ascii_case(BUG));
     problem
-        || labels.contains("urgent")
+        || labels.contains(URGENT)
         || matches!(now, Now::Question | Now::NeedsPerson | Now::Held(_))
         || matches!(state, State::Stuck(_))
 }

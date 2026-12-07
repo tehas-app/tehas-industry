@@ -18,6 +18,14 @@ use serde::{Deserialize, Serialize};
 /// Unix time, or a duration, in seconds.
 pub type Seconds = i64;
 
+/// How long an ask the factory wrote or declined holds while nothing it
+/// read changes. The factory's reasons hang on more than the head (a cycle
+/// that starts, a second pull request, GitHub still computing), and the
+/// scan industry replaced looked again every 10 minutes. The loop asks a
+/// refresh again after it, and the snapshot counts an ask as asked for
+/// twice it: both read it here.
+pub const RECHECK: Seconds = 600;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
     Low,
@@ -176,6 +184,42 @@ pub enum Why {
     /// The host's disk is over the guard's hold line: a limit of 0, and
     /// what runs keeps running.
     DiskHeld,
+}
+
+impl Why {
+    /// Why in a few words: what `industry status` and the log say.
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Down => "down",
+            Why::Paused => "paused",
+            Why::NothingWaiting => "nothing waiting",
+            Why::AtOwnLimit => "at its own limits",
+            Why::WipFull => "wip full",
+            Why::Given => "given",
+            Why::WaitingLimit => "given after the waiting limit",
+            Why::Priority => "held for priority",
+            Why::PoolFull => "the pool is full",
+            Why::BudgetSpent => "token budget spent",
+            Why::DiskHeld => "held by the disk guard",
+        }
+    }
+
+    /// Why as the hold reason the factory shows, from the industry's side.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Why::Down => "industry: no fresh status from this factory",
+            Why::Paused => "industry: paused",
+            Why::NothingWaiting => "industry: nothing waiting",
+            Why::AtOwnLimit => "industry: at its own limits",
+            Why::WipFull => "industry: cycles and pull requests awaiting review fill its wip",
+            Why::Given => "industry: room given",
+            Why::WaitingLimit => "industry: room given after the waiting limit",
+            Why::Priority => "industry: held for a higher-priority project",
+            Why::PoolFull => "industry: the pool is full",
+            Why::BudgetSpent => "industry: token budget spent",
+            Why::DiskHeld => "industry: the host's disk is over its hold line",
+        }
+    }
 }
 
 /// Decide the allowances of one pool's factories at `now`.

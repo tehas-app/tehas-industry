@@ -35,10 +35,8 @@ pub const RETRIES: u32 = 3;
 pub const RETRY_AFTER: Seconds = 3_600;
 
 /// How long an ask the factory wrote or declined holds while nothing it
-/// read changes. The factory's reasons hang on more than the head (a cycle
-/// that starts, a second pull request, GitHub still computing), and the
-/// scan industry replaced looked again every 10 minutes.
-pub const RECHECK: Seconds = 600;
+/// read changes: decision's, which the snapshot's count of an ask reads too.
+pub use decision::RECHECK;
 
 /// How long the factory's `demand.refreshHold` may say something before
 /// `industry status` warns of it: a hold that lasts is a refresh nobody
