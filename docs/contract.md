@@ -318,14 +318,19 @@ and the wizard's model test of a line of an unknown kind hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
 `obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
-so a change of a character is a change of the contract:
+so a change of a character is a change of the contract. From 2.1 each is
+the `title` of its refusal, an `application/problem+json` problem (RFC
+9457) whose `type` ends, after its last colon, in the kind below and
+whose `status` is the answer's; the sentence stays under `error` too
+until the readers have moved to `title` (#2093, #2187). The kinds are in
+the `obeya` API's record as open words:
 
-| Sentence | Status | Where |
-| --- | --- | --- |
-| `Obeya's key is missing or wrong` | 401 | every `/annex/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
-| `Your account cannot read this factory's repository.` | 403 | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
-| `This factory plans no releases.` | 404 | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
-| `Obeya is not on for that factory` | 404 | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
+| Sentence | Status | Kind | Where |
+| --- | --- | --- | --- |
+| `Obeya's key is missing or wrong` | 401 | `key-refused` | every `/annex/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
+| `Your account cannot read this factory's repository.` | 403 | `not-a-reader` | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
+| `This factory plans no releases.` | 404 | `no-releases` | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
+| `Obeya is not on for that factory` | 404 | `not-on` | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
 
 `crates/workshop/tests/it/obeya_routes.rs`
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
@@ -339,16 +344,27 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 milestones `none` and `hand`.
 
 **Every other refusal's words.** Only these four are compared as they
-are. Every other refusal's `error`, on any `/annex/obeya/*` route, is a
-sentence for a person, not a key: its text may change in any 2.x minor
-release. What a program reads of such a refusal is its status, which
-says the class: for example 401 sign in, 403 not allowed, 404 not there,
-409 not now, 422 the code host would not, 502 the code host failed, 503
-the factory cannot be reached. Within one status the kinds are not told
-apart for programs: a 409 is a running cycle, a stale plan or a release
-not prepared, among others. A later 2.x may add keys beside `error` on a
-refusal, which a reader that does not know them ignores ("Readers",
-under "The rules").
+are. Every other refusal, on any `/annex/obeya/*` route and on the
+workshop's other call paths, is the same problem: its `title` (and
+`error`, until #2187) is a sentence for a person, not a key, and its
+text may change in any 2.x minor release. What a program reads of such
+a refusal is its status, and the kind its `type` names, one per status
+class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
+`forbidden` (403), `not-found` (404), `conflict` (409), `too-large`
+(413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
+`internal` (500 and another 5xx); the annex grant's refusal is
+`grant-refused`. For example 401 sign
+in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
+not, 502 the code host failed, 503 the factory cannot be reached. Within
+one kind the refusals are not told apart for programs: a 409 is a running
+cycle, a stale plan or a release not prepared, among others. A refusal
+may carry members of its own beside these (the millwright's `ask` on a
+409 of `comment`), and a later 2.x may add more, which a reader that does
+not know them ignores ("Readers", under "The rules"); a reader takes a
+kind it does not know as unknown. A path a program calls that names
+nothing (under `/api/`, or a `.json` file) answers the problem `There is
+nothing here by that name.` with kind `not-found`; a page's 404 and a
+host that names no site keep their plain `Not found.`.
 
 **The stream's events.** From 2.0.0 the stream of `/annex/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
@@ -390,33 +406,36 @@ of the answer press below
 (`act.answer.*.json`) are public from 2.0.0, agreed in
 tehas-obeya#61, and Obeya pins them when it moves to the press. The directory's `README.md` is no sample. The table
 lists the top-level fields; the nested ones are as the sample holds them.
+A refusal's fields from 2.1 are the problem's, `type`, `title` and
+`status`, with `error` beside them until #2187 ("Every other refusal's
+words"); `releases.unread.json` is a 200 and keeps its `error`.
 
 | Sample | Status | Top-level fields of the body | Standing |
 | --- | --- | --- | --- |
-| `act.answer.not-allowed.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
-| `act.answer.not-yours.json` | 403 | `error` | public from 2.0.0 (tehas-obeya#61) |
-| `act.answer.nothing-waits.json` | 409 | `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.not-allowed.json` | 409 | `type`, `title`, `status`, `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.not-yours.json` | 403 | `type`, `title`, `status`, `error` | public from 2.0.0 (tehas-obeya#61) |
+| `act.answer.nothing-waits.json` | 409 | `type`, `title`, `status`, `error` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.recorded.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
 | `act.answer.words.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public from 2.0.0 (tehas-obeya#61) |
 | `act.close.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | public, in the MANIFEST |
-| `act.close.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.close.refused.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `act.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
-| `act.pending.refused.json` | 409 | `error` | recorded only: not in Obeya's MANIFEST |
-| `act.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `act.pending.refused.json` | 409 | `type`, `title`, `status`, `error` | recorded only: not in Obeya's MANIFEST |
+| `act.refused.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `act.reply.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview`, `said` | recorded only: not in Obeya's MANIFEST |
 | `activity.json` | 200 | list | public, in the MANIFEST |
-| `activity.unread.json` | 503 | `error` | public, in the MANIFEST |
+| `activity.unread.json` | 503 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `apply.json` | 200 | `ok`, `said`, `moved` | public, in the MANIFEST |
-| `apply.stale.json` | 409 | `error` | public, in the MANIFEST |
+| `apply.stale.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `change.json` | 200 | `number`, `changed` | public, in the MANIFEST |
-| `comment.ask.json` | 409 | `error`, `ask` | public, in the MANIFEST |
+| `comment.ask.json` | 409 | `type`, `title`, `status`, `error`, `ask` | public, in the MANIFEST |
 | `comment.json` | 200 | `url` | public, in the MANIFEST |
 | `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public, in the MANIFEST |
 | `debug.json` | 200 | `api`, `issue`, `events`, `capped`, `unread` | recorded only: the debug output, which Obeya shows only with `[obeya] experimental` |
-| `error.key.json` | 401 | `error` | public, in the MANIFEST |
-| `error.not-on.json` | 404 | `error` | public, in the MANIFEST |
-| `error.reader.json` | 403 | `error` | public, in the MANIFEST |
-| `error.session.json` | 401 | `error` | public, in the MANIFEST |
+| `error.key.json` | 401 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
+| `error.not-on.json` | 404 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
+| `error.reader.json` | 403 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
+| `error.session.json` | 401 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `events.envelopes.sse` | stream | event kinds: `queue`, `cycle.started`, `cycle.parked`, `cycle.ended`, `factory.limit-changed`; each envelope's `api`, `source`, `when`, `key`, `at`, `event`, `data` | public from 2.0.0 (tehas-obeya#102) |
 | `events.sse` | stream | event kinds: `queue`, `tickets`, `releases`, `ticket`, `refill` | public, in the MANIFEST |
 | `file.json` | 200 | `number`, `url`, `subs`, `epic`, `release` | public, in the MANIFEST |
@@ -426,33 +445,33 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `move.json` | 200 | `ok`, `said` | public, in the MANIFEST |
 | `plan.json` | 200 | `plan`, `moved`, `urgent` | public, in the MANIFEST |
 | `prepare.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
-| `prepare.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `prepare.refused.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `queue.json` | 200 | `order`, `view`, `next`, `held`, `paused`, `generatedAt`, `age` | public, in the MANIFEST |
-| `release.gained.json` | 409 | `error` | public, in the MANIFEST |
+| `release.gained.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `release.json` | 200 | `ok`, `said`, `version`, `pull` | public, in the MANIFEST |
-| `release.refused.json` | 409 | `error` | public, in the MANIFEST |
+| `release.refused.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `releases.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.left-out.json` | 200 | `slots`, `basis`, `left_out`, `generatedAt`, `release` | recorded only: two open tickets the last sync could not read, in `left_out` with why ("What an answer left out") |
 | `releases.prepared.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
 | `releases.rolling.json` | 200 | `slots`, `basis`, `generatedAt`, `release` | public, in the MANIFEST |
-| `releases.unplanned.json` | 404 | `error` | public, recorded by this change |
+| `releases.unplanned.json` | 404 | `type`, `title`, `status`, `error` | public, recorded by this change |
 | `releases.unread.json` | 200 | `error` | public, in the MANIFEST |
 | `report.can.false.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
 | `report.can.json` | 200 | `can`, `repo`, `private` | public, recorded by this change |
 | `report.json` | 200 | `url`, `number`, `repo`, `private` | public, recorded by this change |
-| `report.refused.json` | 403 | `error` | public, recorded by this change |
+| `report.refused.json` | 403 | `type`, `title`, `status`, `error` | public, recorded by this change |
 | `serves.json` | 200 | `factories` | public, in the MANIFEST |
 | `session.json` | 200 | `run`, `live`, `offset`, `next`, `size`, `text` | public, in the MANIFEST |
 | `signout.json` | 200 | `signed_out` | public, in the MANIFEST |
 | `skills.json` | 200 | `api`, `chat`, `skills` | public, in the MANIFEST |
-| `skills.missing.json` | 404 | `error` | public, recorded by this change |
+| `skills.missing.json` | 404 | `type`, `title`, `status`, `error` | public, recorded by this change |
 | `take.json` | 200 | `session` | public, in the MANIFEST |
-| `take.refused.json` | 401 | `error` | public, in the MANIFEST |
-| `text.frozen.json` | 409 | `error` | public, in the MANIFEST |
+| `take.refused.json` | 401 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
+| `text.frozen.json` | 409 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `text.json` | 200 | `ok`, `url` | public, in the MANIFEST |
 | `ticket.changes-unread.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: more open pull requests close the ticket than the view reads, none drawn, `changes_unread` true |
 | `ticket.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
-| `ticket.missing.json` | 404 | `error` | public, in the MANIFEST |
+| `ticket.missing.json` | 404 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `ticket.ready.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.running.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | public, in the MANIFEST |
 | `ticket.phase.json` | 200 | `factory`, `issue`, `title`, `url`, `you`, `managed`, `state`, `lock`, `waits`, `question`, `stop`, `actions`, `chat`, `assistant`, `logbook`, `pending`, `progress`, `walk`, `text`, `millwright`, `preview` | recorded only: a ticket in a plugin's phase, kind `phase` and its label's name in `state.phase` (tehas-obeya#124) |
@@ -463,7 +482,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 | `tickets.unread.json` | 200 | `factory`, `managed`, `generatedAt`, `age`, `tickets` | public, in the MANIFEST |
 | `who.factory.json` | 200 | `login`, `can_read`, `can_file`, `visibility`, `allowed` | public, in the MANIFEST |
 | `who.json` | 200 | `login` | public, in the MANIFEST |
-| `who.not-on.json` | 404 | `error` | public, in the MANIFEST |
+| `who.not-on.json` | 404 | `type`, `title`, `status`, `error` | public, in the MANIFEST |
 | `withdraw.json` | 200 | `number`, `closed` | public, in the MANIFEST |
 
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the

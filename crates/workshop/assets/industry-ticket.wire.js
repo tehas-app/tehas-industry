@@ -48,7 +48,7 @@ export async function call(url, frame, session, body, ended) {
       throw SIGNED_OUT;
     }
     const v = e.data;
-    throw new Error((v && v.error) || "The server answered " + e.status + ".");
+    throw new Error((v && v.title) || "The server answered " + e.status + ".");
   }
   try {
     return JSON.parse(r.data);

@@ -8,11 +8,11 @@ export const SEND = "Send";
 export const WITHDRAW = "Withdraw";
 
 // What the page says when the workshop refuses its stream: the server's
-// own words from the answer's JSON (the kit's StreamError carries it as
-// `data`), else its status.
+// own words, the title of the answer's problem (#2093; the kit's
+// StreamError carries it as `data`), else its status.
 /** @param {number} status @param {unknown} [data] */
 export function refusal(status, data) {
-  const said = data && typeof data === "object" ? /** @type {{ error?: unknown }} */ (data).error : undefined;
+  const said = data && typeof data === "object" ? /** @type {{ title?: unknown }} */ (data).title : undefined;
   if (typeof said === "string") return said;
   return "The server answered " + status + ".";
 }

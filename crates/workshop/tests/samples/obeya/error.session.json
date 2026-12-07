@@ -1,6 +1,9 @@
 {
   "status": 401,
   "body": {
+    "type": "urn:tehas:industry:sign-in",
+    "title": "sign in first",
+    "status": 401,
     "error": "sign in first"
   }
 }

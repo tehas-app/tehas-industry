@@ -35,7 +35,7 @@ function fakeServer(routes) {
     calls.push(call);
     const key = method + " " + url.split("?")[0];
     const answer = routes[key];
-    if (!answer) return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    if (!answer) return new Response(JSON.stringify({ status: 404, title: "no route" }), { status: 404 });
     const [status, body] = typeof answer === "function" ? answer(call) : answer;
     return new Response(JSON.stringify(body), { status });
   };
@@ -800,7 +800,7 @@ const tests = {
   },
 
   async refused_move_is_a_note() {
-    const p = await page({ routes: { "POST /api/acme-web/queue": [409, { error: "#10 is not open, or the factory does not have it." }] } });
+    const p = await page({ routes: { "POST /api/acme-web/queue": [409, { status: 409, title: "#10 is not open, or the factory does not have it." }] } });
     at(p, null);
     p.stream().send("queue", queue());
     await settle();
@@ -939,7 +939,7 @@ const tests = {
   },
 
   async locked_answer_makes_a_reader() {
-    const p = await page({ routes: { "POST /api/acme-web/say": [423, { error: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
+    const p = await page({ routes: { "POST /api/acme-web/say": [423, { status: 423, title: "Viewer 3 has control of this chat.", holder: "Viewer 3" }] } });
     at(p, null);
     await settle();
     const box = p.root.querySelector(".compose textarea");
@@ -949,6 +949,21 @@ const tests = {
     check(box.disabled, "the page is not a reader after a 423");
     check(box.value === "hello", "the message was lost");
     check(p.root.querySelector(".presence").textContent.includes("Viewer 3 has control"), p.root.querySelector(".presence").textContent);
+  },
+
+  // A message that never reached the workshop says so in the words the
+  // page reads from every refusal: its title (#2093).
+  async unreachable_workshop_is_said() {
+    const p = await page({ routes: { "POST /api/acme-web/say": () => { throw new TypeError("Failed to fetch"); } } });
+    at(p, null);
+    await settle();
+    const box = p.root.querySelector(".compose textarea");
+    box.value = "hello";
+    p.root.querySelector(".compose").requestSubmit();
+    await settle();
+    const notes = [...p.root.querySelectorAll(".stream .note")].map((n) => n.textContent);
+    check(notes.some((n) => n.includes("The workshop could not be reached.")), "notes: " + JSON.stringify(notes));
+    check(box.value === "hello", "the message was lost");
   },
 
   async take_control_warns_first() {
@@ -1001,7 +1016,7 @@ const tests = {
         await page({
           events: (url) => {
             asked.push(url.split("?")[0]);
-            return new Response(JSON.stringify({ error: "no" }), { status, headers: { "Content-Type": type } });
+            return new Response(JSON.stringify({ status, title: "no" }), { status, headers: { "Content-Type": type } });
           },
         });
         // Past the EventSource's 3 s, and many times past the kit's 1 s.
@@ -1129,7 +1144,7 @@ const tests = {
         // has taken it away.
         "POST /api/acme-web/say": () => {
           p.stream().send("waits", []);
-          return [500, { error: "The model is down." }];
+          return [500, { status: 500, title: "The model is down." }];
         },
         "GET /api/acme-web/waits": [200, [row]],
       },

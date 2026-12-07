@@ -1,6 +1,9 @@
 {
   "status": 409,
   "body": {
+    "type": "urn:tehas:industry:conflict",
+    "title": "Prepare the release first.",
+    "status": 409,
     "error": "Prepare the release first."
   }
 }

@@ -1000,7 +1000,13 @@ async fn a_name_outside_the_settings_is_not_found_even_with_rows() {
     ] {
         let a = s.get(path, "industry.example.org").await;
         assert_eq!(a.status, 404, "{path}");
-        assert_eq!(a.text(), "Not found.\n", "{path}");
+        // A page's 404 is plain; a call path's is a problem (#2093).
+        if path.ends_with(".json") {
+            let v: Value = serde_json::from_str(&a.text()).unwrap();
+            assert_eq!(v["title"], "There is nothing here by that name.", "{path}");
+        } else {
+            assert_eq!(a.text(), "Not found.\n", "{path}");
+        }
     }
 }
 

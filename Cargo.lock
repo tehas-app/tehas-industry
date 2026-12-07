@@ -2071,6 +2071,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "ring",
+ "serde",
  "serde_json",
  "tokio",
 ]
