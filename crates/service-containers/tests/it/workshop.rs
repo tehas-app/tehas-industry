@@ -1642,6 +1642,69 @@ fn github_https_takes_the_ssh_github_com_forms() {
 }
 
 #[test]
+fn github_https_names_the_clone_url_of_every_github_remote_form() {
+    for remote in [
+        "https://github.com/acme/app",
+        "https://github.com/acme/app/",
+        "https://github.com/acme/app.git/",
+        "https://github.com/acme/app//",
+        "git@github.com:acme/app",
+        "git@github.com:acme/app.git/",
+        "ssh://git@github.com/acme/app",
+        "ssh://git@github.com/acme/app/",
+    ] {
+        assert_eq!(
+            workshop::github_https(remote).as_deref(),
+            Some("https://github.com/acme/app.git"),
+            "{remote}"
+        );
+    }
+    // The case is kept as written, and one `.git` is stripped, not two.
+    assert_eq!(
+        workshop::github_https("https://github.com/Acme/App").as_deref(),
+        Some("https://github.com/Acme/App.git")
+    );
+    assert_eq!(
+        workshop::github_https("https://github.com/acme/app.git.git").as_deref(),
+        Some("https://github.com/acme/app.git.git")
+    );
+    for remote in [
+        "",
+        "http://github.com/acme/app.git",
+        "https://user:token@github.com/acme/app.git",
+        "https://GitHub.com/acme/app.git",
+        "https://github.com:443/acme/app.git",
+        "ssh://git@github.com:22/acme/app.git",
+        "https://gitlab.com/acme/app.git",
+        "https://ghe.example.com/acme/app.git",
+        "https://github.com.evil.example/acme/app.git",
+        "https://github.com/acme/app/tree/main",
+        "https://github.com/../app",
+        "https://github.com//acme/app.git",
+        "/srv/git/settings.git",
+    ] {
+        assert_eq!(workshop::github_https(remote), None, "{remote}");
+    }
+}
+
+/// `github_https` trims the whitespace around the remote itself, where
+/// `repo_of_url` and the settings remote of `industry github` do not.
+#[test]
+fn github_https_trims_a_padded_remote_today() {
+    for remote in [
+        " https://github.com/acme/app.git",
+        "https://github.com/acme/app.git\n",
+        "\tgit@github.com:acme/app.git \n",
+    ] {
+        assert_eq!(
+            workshop::github_https(remote).as_deref(),
+            Some("https://github.com/acme/app.git"),
+            "{remote:?}"
+        );
+    }
+}
+
+#[test]
 fn the_settings_origin_on_ssh_github_com_clones_over_https() {
     let w = full_world();
     let f = fake();
@@ -1682,6 +1745,43 @@ fn a_settings_origin_that_mimics_ssh_github_com_is_78() {
     );
     assert!(matches!(run(&f, &w), Err(Stop::Settings(_))));
     assert!(f.ran().is_empty());
+}
+
+/// The clone's token is minted for the repository the setup reads back out
+/// of the clone URL it made, whatever form the settings origin was in: the
+/// code host here knows the settings repository alone.
+#[test]
+fn the_settings_token_is_minted_for_the_repository_of_each_origin_form() {
+    for origin in [
+        "https://github.com/example-org/industry-settings\n",
+        "https://github.com/example-org/industry-settings/\n",
+        "https://github.com/example-org/industry-settings.git/\n",
+        "ssh://git@github.com/example-org/industry-settings\n",
+        "ssh://git@ssh.github.com/example-org/industry-settings.git\n",
+    ] {
+        let w = full_world();
+        let f = fake();
+        fresh(&f);
+        fix_repo_answers(&f, &w);
+        f.answer(
+            &[&format!(
+                "git -C {} -c safe.directory=* remote get-url origin",
+                w.repo.display()
+            )],
+            0,
+            origin,
+        );
+        run(&f, &w).unwrap_or_else(|e| panic!("{origin:?}: {e:?}"));
+        assert_eq!(f.code().sent(), 1, "{origin:?}: one mint for the clone");
+        let ran = f.ran();
+        let clone = &ran[position(&ran, "industry-settings.git")];
+        assert!(
+            clone.contains(
+                "https://github.com/example-org/industry-settings.git /var/lib/industry-workshop/settings"
+            ),
+            "{origin:?}: {clone}"
+        );
+    }
 }
 
 #[test]

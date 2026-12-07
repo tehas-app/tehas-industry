@@ -353,6 +353,74 @@ fn a_link_is_only_a_github_issue_or_pull() {
 }
 
 #[test]
+fn a_link_is_the_plain_page_on_github_com_alone() {
+    for no in [
+        "https://github.com/o/r/pull/9/",
+        "https://github.com/o/r/pull/9/files",
+        "https://github.com/o/r/pull/9#issuecomment-1",
+        "https://github.com/o/r/Pull/9",
+        "https://github.com/o/r/Issues/9",
+        "https://GitHub.com/o/r/pull/9",
+        "https://github.com:443/o/r/pull/9",
+        "https://user:token@github.com/o/r/pull/9",
+        "https://ghe.example.com/o/r/pull/9",
+        "https://github.com//r/pull/9",
+        "https://github.com/o//pull/9",
+        "https://github.com/o/r`x/pull/9",
+        "https://github.com/o/r\\x/pull/9",
+        "https://github.com/o/r/pull/-9",
+        "https://github.com/o/r/pull/18446744073709551616",
+    ] {
+        assert_eq!(link(no, None), None, "{no}");
+    }
+    // The tail is at most 256 bytes long.
+    let name = "r".repeat(256 - "o//pull/9".len());
+    let longest = format!("o/{name}/pull/9");
+    assert_eq!(
+        link(&format!("https://github.com/{longest}"), None),
+        Some(longest)
+    );
+    let too_long = format!("https://github.com/o/{name}x/pull/9");
+    assert_eq!(link(&too_long, None), None);
+    // With no own issue, the last page named is the link.
+    assert_eq!(
+        link(
+            "https://github.com/o/r/pull/1 then https://github.com/o/r/issues/2",
+            None
+        ),
+        Some("o/r/issues/2".into())
+    );
+}
+
+/// The owner and the repository are only checked for being there, and the
+/// number is any run of digits that fits in 64 bits, leading zeros kept as
+/// written, where the history's pull request reader and the remote readers
+/// are stricter.
+#[test]
+fn a_link_takes_any_owner_and_any_digits_today() {
+    for (text, want) in [
+        ("https://github.com/o/r/pull/09", "o/r/pull/09"),
+        ("https://github.com/o/r/pull/0", "o/r/pull/0"),
+        (
+            "https://github.com/o/r/pull/18446744073709551615",
+            "o/r/pull/18446744073709551615",
+        ),
+        ("https://github.com/O/R/pull/9", "O/R/pull/9"),
+        ("https://github.com/../r/pull/9", "../r/pull/9"),
+        ("https://github.com/o%20x/r/pull/9", "o%20x/r/pull/9"),
+        ("https://github.com/o@x/r/pull/9", "o@x/r/pull/9"),
+        ("https://github.com/o:x/r/pull/9", "o:x/r/pull/9"),
+    ] {
+        assert_eq!(link(text, None), Some(want.into()), "{text}");
+    }
+    // A leading zero is the same number as the ask's own.
+    assert_eq!(
+        link("https://github.com/o/r/pull/09", Some(9)),
+        Some("o/r/pull/09".into())
+    );
+}
+
+#[test]
 fn a_link_joined_to_punctuation_still_opens_its_page() {
     // "merge https://github.com/o/r/pull/1260, then close it" is how an ask
     // is written, and a row with no link is worse for the reader than one

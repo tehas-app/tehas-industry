@@ -178,6 +178,54 @@ fn the_repo_is_read_from_a_github_remote_only() {
 }
 
 #[test]
+fn the_repo_of_a_github_remote_keeps_its_case_and_one_git() {
+    for (url, repo) in [
+        ("https://github.com/acme/app.git/", "acme/app"),
+        ("https://github.com/acme/app//", "acme/app"),
+        ("git@github.com:acme/app", "acme/app"),
+        ("git@github.com:acme/app/", "acme/app"),
+        ("ssh://git@github.com/acme/app", "acme/app"),
+        ("ssh://git@github.com/acme/app.git/", "acme/app"),
+        ("https://github.com/Acme/App", "Acme/App"),
+        ("https://github.com/acme/app.git.git", "acme/app.git"),
+    ] {
+        assert_eq!(repo_of_url(url).as_deref(), Some(repo), "{url}");
+    }
+    for url in [
+        "",
+        "http://github.com/acme/app.git",
+        "https://GitHub.com/acme/app.git",
+        "https://github.com:443/acme/app.git",
+        "ssh://git@github.com:22/acme/app.git",
+        "ssh://github.com/acme/app.git",
+        "git@ssh.github.com:acme/app.git",
+        "https://gitlab.com/acme/app.git",
+        "https://github.com.evil.example/acme/app.git",
+        "https://github.com//acme/app.git",
+        "https://github.com/acme/app/tree/main",
+    ] {
+        assert_eq!(repo_of_url(url), None, "{url}");
+    }
+}
+
+/// `repo_of_url` has its own three prefixes, so an origin on GitHub's SSH
+/// over HTTPS host is no GitHub remote to it; and it trims no whitespace,
+/// which its caller does before it asks.
+#[test]
+fn the_repo_is_not_read_from_ssh_github_com_or_a_padded_remote_today() {
+    for url in [
+        "ssh://git@ssh.github.com:443/acme/app.git",
+        "ssh://git@ssh.github.com/acme/app.git",
+        "ssh://git@ssh.github.com/acme/app",
+        " https://github.com/acme/app.git",
+        "https://github.com/acme/app.git\n",
+        "git@github.com:acme/app.git ",
+    ] {
+        assert_eq!(repo_of_url(url), None, "{url:?}");
+    }
+}
+
+#[test]
 fn the_log_is_read_commit_by_commit() {
     let out = b"\x011700000200\0\na/x.rs\0b/y.rs\0\x011700000100\0\x011700000000\0\nc.rs\0";
     assert_eq!(
