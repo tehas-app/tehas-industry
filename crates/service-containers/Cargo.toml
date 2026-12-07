@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Systemctl's and git's words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 # Obeya's release tarball, with tar: read in-process, so each entry is
 # checked before its one file is written.
 flate2.workspace = true

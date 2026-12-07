@@ -4,6 +4,7 @@
 //! or cannot be read whole, stops the count.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,7 +63,7 @@ impl Product {
     /// GitHub's `repo`, at its newest release tag or, with none, at the
     /// branch `origin/HEAD` names.
     pub fn open(dir: &Path, repo: &str) -> Result<Self, Stop> {
-        Self::open_with(dir, repo, "git", GIT_BOUND)
+        Self::open_with(dir, repo, argv_owners::GIT_PROGRAM, GIT_BOUND)
     }
 
     /// [`Product::open`] with another git program, each of whose reads may
@@ -314,8 +315,11 @@ impl Product {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(&self.git);
-        c.arg("-C").arg(&self.dir).args(args);
+        let mut rest = vec![OsStr::new("-C"), self.dir.as_os_str()];
+        rest.extend(args.iter().map(OsStr::new));
+        let words = argv_owners::git_with_program(OsStr::new(&self.git), &rest);
+        let mut c = Command::new(words[0]);
+        c.args(&words[1..]);
         // Reading takes no lock and writes no index.
         c.env("GIT_OPTIONAL_LOCKS", "0");
         c.env("GIT_TERMINAL_PROMPT", "0");

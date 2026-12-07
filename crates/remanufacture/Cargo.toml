@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# A clone's git words, after the program its setting names, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 queue = { path = "../queue" }

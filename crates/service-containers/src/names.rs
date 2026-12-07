@@ -336,20 +336,20 @@ pub fn apply<R: Runner>(
     if unit {
         steps.push(systemctl_step(
             "systemd: read Caddy's drop-in",
-            &provision::systemd_argv_no_unit("daemon-reload", &[]),
+            &argv_owners::systemd_argv_no_unit("daemon-reload", &[]),
         ));
     }
     if file || unit {
         steps.push(systemctl_step(
             "Caddy: the factories' names",
-            &provision::systemd_argv("restart", &[], "caddy"),
+            &argv_owners::systemd_argv("restart", &[], "caddy"),
         ));
     }
-    let enabled = provision::systemd_argv("is-enabled", &["--quiet"], "caddy");
+    let enabled = argv_owners::systemd_argv("is-enabled", &["--quiet"], "caddy");
     steps.push(
         systemctl_step(
             "start Caddy",
-            &provision::systemd_argv("enable", &["--now"], "caddy"),
+            &argv_owners::systemd_argv("enable", &["--now"], "caddy"),
         )
         .unless_cmd(enabled[0], &enabled[1..]),
     );

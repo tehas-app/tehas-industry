@@ -11,7 +11,6 @@ use crate::machines::{
     BridgeSpec, Force, GUEST_KILL_AFTER, GuestFile, GuestPath, HostCommand, HostPath, Kind,
     MachineSpec, NameSuffix, Nic, Note, Owner, ProgramName, PutFile, Reach, Run, Size, Who,
 };
-use crate::systemd;
 
 /// The one spelling of the program.
 pub(crate) const PROGRAM: &str = "incus";
@@ -261,7 +260,7 @@ pub(crate) fn boot(p: &Project, n: &str) -> Line {
             words(
                 &[
                     &[BOOT_KILL, BOOT_ASK, PROGRAM, "exec", n, "--"][..],
-                    &systemd::argv_no_unit("is-system-running", &[]),
+                    &argv_owners::systemd_argv_no_unit("is-system-running", &[]),
                 ]
                 .concat(),
             ),

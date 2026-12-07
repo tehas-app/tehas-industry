@@ -40,7 +40,6 @@ use crate::machines::{
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
     Refusal, Run, Secret, Size, Target, UserName, Who,
 };
-use crate::systemd;
 use settings::envfile::{sets, value_of};
 use settings::view::{MAX_CYCLES, MCP_KEYS, mcp_readers, providers};
 
@@ -971,7 +970,7 @@ pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
 /// a machine given more memory while it runs keeps the old ceiling until a
 /// reload. A reload stops nothing.
 fn reload_step(name: &str) -> Result<Step, String> {
-    let reload = systemd::argv_no_unit("daemon-reload", &[]);
+    let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
     root_run(
         "let systemd see the machine's size",
         name,
@@ -1024,7 +1023,7 @@ pub const SLICE_MEMORY_MAX: [&str; 5] = ["show", "tehas.slice", "-p", "MemoryMax
 
 /// Ask the machine for its slice and check it, see [`slice_check`].
 pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
-    let ask = systemd::argv_no_unit(SLICE_MEMORY_MAX[0], &SLICE_MEMORY_MAX[1..]);
+    let ask = argv_owners::systemd_argv_no_unit(SLICE_MEMORY_MAX[0], &SLICE_MEMORY_MAX[1..]);
     let ran = m
         .ask_root(runner, ask[0], &ask[1..])
         .map_err(|e| format!("read tehas.slice: {e}"))?;
@@ -1418,11 +1417,15 @@ pub fn machine_extra_steps(
                 "close the keys file",
                 &["chmod", "600", "--", &authorized],
             )?,
-            root_step(m, "offer SSH", &systemd::argv("enable", &["--now"], "ssh"))?,
+            root_step(
+                m,
+                "offer SSH",
+                &argv_owners::systemd_argv("enable", &["--now"], "ssh"),
+            )?,
             root_step(
                 m,
                 "start sshd with its rules",
-                &systemd::argv("restart", &[], "ssh"),
+                &argv_owners::systemd_argv("restart", &[], "ssh"),
             )?,
         ]);
     }
@@ -2058,7 +2061,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     let enable_cleaner = user(
         &home,
         "enable the cleaner's timer",
-        &systemd::user_argv("enable", &[], &[CLEAN_TIMER]),
+        &argv_owners::systemd_user_argv("enable", &[], &[CLEAN_TIMER]),
     )?;
     // tehas never starts the router, and it is what serves the previews
     // (tehas host/docs/edge.md). Their timer says it is wanted.
@@ -2173,12 +2176,12 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             user(
                 &home,
                 "switch the MCP server on",
-                &systemd::user_argv("enable", &[], &[unit]),
+                &argv_owners::systemd_user_argv("enable", &[], &[unit]),
             )?,
             user(
                 &home,
                 "start the MCP server with the key",
-                &systemd::user_argv("restart", &[], &[unit]),
+                &argv_owners::systemd_user_argv("restart", &[], &[unit]),
             )?,
         ]);
     } else {
@@ -3103,7 +3106,7 @@ pub fn install<R: Runner>(
             let checkout = work.0.join("platform");
             say(&format!("clone the platform at {}", f.tag));
             let checkout_text = checkout.display().to_string();
-            let words = crate::git::argv(&[
+            let words = argv_owners::git_argv(&[
                 "clone",
                 "--quiet",
                 "--branch",

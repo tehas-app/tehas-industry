@@ -753,7 +753,7 @@ pub fn check_folder(dir: &Path) -> Result<Manifest, String> {
 
 /// A git command whose words git's argv owner writes, run as [`run`] runs.
 fn git(args: &[&str]) -> Result<Vec<u8>, String> {
-    let words = provision::git_argv(args);
+    let words = argv_owners::git_argv(args);
     run(words[0], &words[1..])
 }
 
@@ -919,7 +919,7 @@ pub fn on_branch(
     .map_err(|e| format!("{remote}: no branch {branch}: {e}"))?;
     // A commit the branch does not reach is not fetched, so either fails it.
     let git_ok = |args: &[&str]| {
-        let words = provision::git_argv(&[&["-C", &*dir][..], args].concat());
+        let words = argv_owners::git_argv(&[&["-C", &*dir][..], args].concat());
         Command::new(words[0])
             .args(&words[1..])
             .output()

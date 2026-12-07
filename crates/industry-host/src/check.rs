@@ -156,7 +156,7 @@ fn millwright<R: Runner>(
             path.display()
         )),
     }
-    let show = provision::systemd_argv("show", &["--property=Result", "--value"], MILLWRIGHT);
+    let show = argv_owners::systemd_argv("show", &["--property=Result", "--value"], MILLWRIGHT);
     let result = r.ask(show[0], &v(&show[1..]));
     let problem = match result {
         Ok(o) if o.ok() => {
@@ -369,7 +369,7 @@ fn check<R: HostRunner>(
 ) -> Result<(), Vec<String>> {
     let mut failed = Vec::new();
     for u in running(s) {
-        let active = provision::systemd_argv("is-active", &["--quiet"], u);
+        let active = argv_owners::systemd_argv("is-active", &["--quiet"], u);
         if !ok(r, active[0], &v(&active[1..])) {
             failed.push(format!("{u} is not running (journalctl -u {u})"));
         }
@@ -388,7 +388,7 @@ fn check<R: HostRunner>(
         .ok()
         .flatten()
         .and_then(|a| a.names);
-    let caddy = provision::systemd_argv("is-active", &["--quiet"], "caddy");
+    let caddy = argv_owners::systemd_argv("is-active", &["--quiet"], "caddy");
     if names.is_some() && !ok(r, caddy[0], &v(&caddy[1..])) {
         failed.push("caddy, the front of the factories' names, is not running".to_owned());
     }

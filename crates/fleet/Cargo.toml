@@ -12,6 +12,8 @@ name = "industry-fleet"
 path = "src/main.rs"
 
 [dependencies]
+# The ssh line's systemctl words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 # The host's layout.
 provision = { path = "../provision" }
 ring.workspace = true

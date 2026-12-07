@@ -99,7 +99,7 @@ pub fn units_only<R: Runner>(r: &R, l: &Layout, say: &mut impl FnMut(&str)) -> R
     front(r, l, say);
     take_away_left_behind(l, &listed, say);
     if changed {
-        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
+        let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
@@ -198,7 +198,7 @@ pub fn run<R: HostRunner, P: Prompt>(
         && machine::write_units(l, &dir, millwright.as_deref()).map_err(Stop::Failed)?
     {
         changed = true;
-        let reload = provision::systemd_argv_no_unit("daemon-reload", &[]);
+        let reload = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
         run_steps(
             r,
             &[Step::new(
@@ -231,7 +231,7 @@ pub fn run<R: HostRunner, P: Prompt>(
     let shared = creds::readers(&creds::layer(None));
     let mut start = Vec::new();
     for u in check::running(s) {
-        let on = provision::systemd_argv("enable", &["--now"], u);
+        let on = argv_owners::systemd_argv("enable", &["--now"], u);
         start.push(
             Step::new(&format!("start {u}"), on[0], strs(&on[1..]))
                 // Enabled is not enough: a unit that stopped is started again.
@@ -246,14 +246,14 @@ pub fn run<R: HostRunner, P: Prompt>(
                 ),
         );
         if changed {
-            let again = provision::systemd_argv("try-restart", &[], u);
+            let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new unit"),
                 again[0],
                 strs(&again[1..]),
             ));
         } else if (new_keys && shared.contains(&u)) || (loop_new && u == LOOP) {
-            let again = provision::systemd_argv("try-restart", &[], u);
+            let again = argv_owners::systemd_argv("try-restart", &[], u);
             start.push(Step::new(
                 &format!("restart {u} for its new keys"),
                 again[0],

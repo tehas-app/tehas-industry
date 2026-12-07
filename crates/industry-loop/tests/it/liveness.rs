@@ -279,17 +279,6 @@ impl Probe for Fake {
             }),
         }
     }
-
-    /// The words provision's systemctl owner writes for a verb over units;
-    /// the industry binary's probe asks it, and its own tests pin them.
-    fn systemctl(&self, verb: &str, flags: &[&str], units: &[&str]) -> Vec<String> {
-        ["systemctl", verb]
-            .iter()
-            .chain(flags)
-            .chain(units)
-            .map(|w| (*w).to_owned())
-            .collect()
-    }
 }
 
 fn out(status: i32, stdout: &str) -> io::Result<Output> {

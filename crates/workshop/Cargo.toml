@@ -12,6 +12,8 @@ name = "industry-workshop"
 path = "src/main.rs"
 
 [dependencies]
+# The settings clone's git words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 askama.workspace = true
 # The route table answers the site arms (web.rs, #2090); the dependency
 # entry is the workspace's (#2091).

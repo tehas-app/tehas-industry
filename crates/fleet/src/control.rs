@@ -81,7 +81,7 @@ pub fn status(r: &dyn Runner, industry: &str) -> Result<Answer, String> {
     // The host's name, then the systemctl words their owner writes.
     let a: Vec<String> = [checked(industry)?]
         .into_iter()
-        .chain(provision::systemd_argv("is-active", &[], &unit))
+        .chain(argv_owners::systemd_argv("is-active", &[], &unit))
         .map(str::to_owned)
         .collect();
     // `is-active` exits non-zero for a unit that is not running, and says

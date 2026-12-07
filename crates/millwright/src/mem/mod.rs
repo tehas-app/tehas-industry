@@ -25,6 +25,7 @@ pub(crate) mod triage;
 // the memory.
 pub use subject::{Is, Read, SiteSubjects, Subject, Subjects};
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -398,10 +399,14 @@ impl Settings {
         let Some(dir) = &self.scripts_dir else {
             return String::new();
         };
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["rev-parse", "HEAD"])
+        let words = argv_owners::git_argv(&[
+            OsStr::new("-C"),
+            dir.as_os_str(),
+            OsStr::new("rev-parse"),
+            OsStr::new("HEAD"),
+        ]);
+        std::process::Command::new(words[0])
+            .args(&words[1..])
             .stderr(std::process::Stdio::null())
             .output()
             .ok()

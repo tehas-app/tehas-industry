@@ -11,6 +11,8 @@ name = "industry-millwright"
 path = "src/main.rs"
 
 [dependencies]
+# The skills commit's git words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
