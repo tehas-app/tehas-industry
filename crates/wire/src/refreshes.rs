@@ -26,10 +26,10 @@ pub struct Refreshes {
 }
 
 /// How long after the loop asked for a refresh the workshop counts it as
-/// asked: twice the loop's `control::refresh::RECHECK`, which asks again
+/// asked: twice [`decision::RECHECK`], after which the loop asks again
 /// while the pull request still conflicts. An ask the factory dropped
 /// stops holding after it.
-pub const ASKED_HOLDS: Seconds = 1_200;
+pub const ASKED_HOLDS: Seconds = 2 * decision::RECHECK;
 
 /// A refresh the loop holds for the overlap hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

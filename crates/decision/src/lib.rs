@@ -18,6 +18,14 @@ use serde::{Deserialize, Serialize};
 /// Unix time, or a duration, in seconds.
 pub type Seconds = i64;
 
+/// How long an ask the factory wrote or declined holds while nothing it
+/// read changes. The factory's reasons hang on more than the head (a cycle
+/// that starts, a second pull request, GitHub still computing), and the
+/// scan industry replaced looked again every 10 minutes. The loop asks a
+/// refresh again after it, and the snapshot counts an ask as asked for
+/// twice it: both read it here.
+pub const RECHECK: Seconds = 600;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Priority {
     Low,
