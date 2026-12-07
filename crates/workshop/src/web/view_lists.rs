@@ -29,9 +29,6 @@ use super::ask::{self, Asker};
 use super::*;
 use crate::view_list;
 
-/// The annex whose kept list the shell's bar draws its menu from.
-pub(crate) const PART: &str = settings::view::annex::NAME;
-
 /// One annex the list poll asks: its registered name, and the origin its
 /// `[annex.<name>] url` gives, None when nothing registers one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,8 +115,9 @@ impl Kept {
     /// gone and said, as [`crate::fragment`] ages a kept fragment. The
     /// check and the drop are one taking of the lock, so a `get` cannot
     /// drop what the poll just refreshed.
-    /// The kept list of `part`, if one is held and young: read by the
-    /// shell that draws the menu (#2098, spec 7.2's draw clause).
+    /// The kept list of `part`, if one is held and young: the tests' look
+    /// at one part, where the shell's bar reads them all ([`Kept::fresh`]).
+    #[cfg(test)]
     pub(crate) fn get(&self, part: &str, now: i64) -> Option<view_list::Read> {
         let mut lists = lock(&self.lists);
         match lists.get(part) {
@@ -132,6 +130,18 @@ impl Kept {
             }
             None => None,
         }
+    }
+
+    /// Every part's kept list that is young at `now`, by the part's name:
+    /// what the shell's bar draws its menu from, every registered annex's
+    /// list and not one named part's (#2098, spec 7.2). An aged list is
+    /// dropped and said first, as [`Kept::get`] drops one.
+    pub(crate) fn fresh(&self, now: i64) -> Vec<(String, view_list::Read)> {
+        self.prune(now);
+        lock(&self.lists)
+            .iter()
+            .map(|(part, kept)| (part.clone(), kept.read.clone()))
+            .collect()
     }
 
     /// Drops every kept list past its keeping and says each once, under
@@ -1151,6 +1161,30 @@ mod tests {
             fault: None,
         };
         assert_eq!(entries, vec![entry("plant-a"), entry("plant-b")]);
+    }
+
+    /// #2098: the shell's bar reads every registered annex's kept list,
+    /// each under its annex's name, not one named part's; past the age
+    /// both are gone, as one part's list goes.
+    #[tokio::test]
+    async fn fresh_answers_every_annexs_kept_list() {
+        let door = fake_door(BTreeMap::from([
+            ("plant-a.example.org".to_owned(), list_of("plant-a")),
+            ("plant-b.example.org".to_owned(), list_of("plant-b")),
+        ]))
+        .await;
+        let kept = Kept::default();
+        kept.set_annexes(vec![
+            annex("plant-a", Some("https://plant-a.example.org")),
+            annex("plant-b", Some("https://plant-b.example.org")),
+        ]);
+        kept.round(&asker(), Some(door), || NOW).await;
+        let parts: Vec<String> = kept.fresh(NOW).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(parts, ["plant-a", "plant-b"]);
+        assert!(
+            kept.fresh(NOW + view_list::MAX_AGE + 1).is_empty(),
+            "an aged list stayed in the bar"
+        );
     }
 
     /// #2262: an annex with no registered url, and one whose url is not
