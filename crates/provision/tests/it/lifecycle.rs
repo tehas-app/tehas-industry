@@ -1525,6 +1525,25 @@ async fn upgrade_of_an_instance_env_that_leaves_out_a_required_setting_stops_bef
     }
 }
 
+/// The factory's instance.env is read as the shell reads it: a required
+/// setting only a line of a here document names is not set.
+#[test]
+fn a_required_setting_named_only_in_a_here_document_is_not_set() {
+    let d = Dirs::new("v2.31.0");
+    std::fs::write(
+        d.repo.join("factories/a/instance.env"),
+        "TEHAS_REPO=acme/a\nPI_ENSEMBLE_SUBAGENT_PROVIDER=local\nPI_ENSEMBLE_SUBAGENT_MODEL=m\n\
+         cat >/dev/null <<EOF\nTEHAS_ALLOWED_LABELERS=alice\nEOF\n",
+    )
+    .unwrap();
+    let unset = provision::lifecycle::unset_required_of(&d.settings, "a");
+    assert_eq!(unset.len(), 1, "{unset:?}");
+    assert!(
+        unset[0].contains("TEHAS_ALLOWED_LABELERS is not set"),
+        "{unset:?}"
+    );
+}
+
 #[tokio::test]
 async fn upgrade_without_a_drain_runs_no_setup_so_an_empty_pool_is_no_reason_to_stop() {
     let mut d = Dirs::release("v2.31.0");
