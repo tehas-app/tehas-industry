@@ -24,7 +24,7 @@ pub fn tag() -> String {
 }
 
 /// The one tehas-obeya release this program runs: the pin of the pair.
-/// Private APIs may break within 2.x (tehas-standard v3, contracts,
+/// Private APIs may break within 2.x (tehas-standard std4, contracts,
 /// "Public and private"), so the pair is exact: `annex apply` and its
 /// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
 /// (tehas-industry#2105). It is the second Obeya that asks at the annex

@@ -115,10 +115,10 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 ## Coding standard
 
 `.tehas/tehas.toml`'s `[standard] version` says which standard this repository
-follows (`v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
+follows (`std4` since 2.1; `v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
 (tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
-`v3/coding.md`). v2 is about where knowledge lives, not the code style,
+`std4/coding.md`). v2 is about where knowledge lives, not the code style,
 which stays as "Style" says. v3 keeps those rules and adds the rules for
 what a browser runs. The rules in short:
 
@@ -154,7 +154,7 @@ tehas repository: a change to it is made in all of them together, never in
 this copy alone. A count may not rise, the pull request that lowers one
 lowers its `max`, and a `max` above 0 says `why`. Without `--force` it
 enforces at `v2` and above and skips at `v1`; on a pull request run it with
-`--base origin/<base>`. The pointer follows the `v3` line: each run
+`--base origin/<base>`. The pointer follows the `std4` line: each run
 resolves the line's latest stamp, and the check libraries and the toolchain
 pins are read from it. Following is not conformance. The map of who knows
 what, the contract and the grades are in `docs/architecture.md`. Review

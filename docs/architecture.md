@@ -1,6 +1,7 @@
 # Architecture of tehas-industry
 
-The knowledge map, the contract and the departures from coding standard v2
+The knowledge map, the contract and the departures from coding standard std4
+(v2 when this page was written; std4 since 2.1)
 (tehas-docs, `wiki/decisions/architecture-method.md`), with the grades.
 Step I0 of `docs/plans/2026-11-21-coding-standard-v2.md` wrote it at the
 fork, e0c2fdae on `refactor/coding-standard-v2`, from seventeen readers
