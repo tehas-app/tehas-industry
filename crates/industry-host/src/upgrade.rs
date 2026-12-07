@@ -125,17 +125,13 @@ fn a_later_program(name: &str, aside: &[&str]) -> bool {
     }) && !aside.contains(&name)
 }
 
-/// The version as it sorts: a prerelease (`-alpha.N`, `-beta.N`, `-rc.N`)
-/// comes before its version, beta before rc, and rc.10 after rc.9.
-fn version(v: &str) -> Result<queue::milestone::Tag, String> {
+/// The version as it sorts, by `queue::milestone::Tag`'s order: a
+/// prerelease (`-alpha.N`, `-beta.N`, `-rc.N`) comes before its version,
+/// beta before rc, and rc.10 after rc.9. The `v` is optional.
+pub fn version(v: &str) -> Result<queue::milestone::Tag, String> {
     queue::milestone::Tag::parse(v).ok_or_else(|| {
         format!("{v:?} is not a version (vX.Y.Z, vX.Y.Z-alpha.N, vX.Y.Z-beta.N or vX.Y.Z-rc.N)")
     })
-}
-
-/// Whether `wanted` is newer than `current`.
-pub fn newer(current: &str, wanted: &str) -> Result<bool, String> {
-    Ok(version(wanted)? > version(current)?)
 }
 
 fn strs(a: &[&str]) -> Vec<String> {
@@ -366,22 +362,24 @@ pub fn run<R: HostRunner>(
         Some(t) => t.to_owned(),
         None => provision::layout::latest(r).map_err(|e| format!("the newest release: {e}"))?,
     };
-    let older = newer(&tag, current)?;
+    let running = version(current)?;
+    let to = version(&tag)?;
+    let older = to < running;
     // A change of `[[skills]]` takes effect on the next upgrade, which may
     // be to the release in place.
     let again = !older && skills_changed;
-    if again && !newer(current, &tag)? {
+    if again && to <= running {
         say(&format!(
             "{tag} is in place, and the skills repositories of the settings are not: \
              putting it in place again with them"
         ));
     }
-    if !newer(current, &tag)? && !force && !again {
+    if to <= running && !force && !again {
         return Err(format!(
             "{tag} is not newer than this program's v{current}; --force to move to it anyway"
         ));
     }
-    if newer(&tag, OLDEST)? {
+    if to < version(OLDEST)? {
         return Err(format!(
             "{tag} is older than {OLDEST}, the oldest release this one moves to; nothing was changed"
         ));

@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 
 use remanufacture::{
     At, Commit, ROOT, Ranked, Report, Rule, Verdict, history, lines_of, module_of, name_of,
-    newest_tag, parse_log, rank, repo_of_url, table, words,
+    parse_log, rank, repo_of_url, table, words,
 };
+
+use queue::milestone::newest_final;
 
 use crate::common::{DAY, NOW, module};
 
@@ -145,13 +147,22 @@ fn a_module_is_a_directory_cut_at_the_depth() {
 
 #[test]
 fn the_newest_release_tag_is_by_version_not_by_text() {
-    assert_eq!(newest_tag(["v0.9.0", "v0.10.0", "v0.2.1"]), Some("v0.10.0"));
     assert_eq!(
-        newest_tag(["v1.0.0-rc1", "v0.9.0", "release", "v1.0", "v1.0.0.1"]),
+        newest_final(["v0.9.0", "v0.10.0", "v0.2.1"]),
+        Some("v0.10.0")
+    );
+    assert_eq!(
+        newest_final(["v1.0.0-rc1", "v0.9.0", "release", "v1.0", "v1.0.0.1"]),
         Some("v0.9.0")
     );
-    assert_eq!(newest_tag(["vx.1.2", "v+1.2.3", ""]), None);
-    assert_eq!(newest_tag(std::iter::empty()), None);
+    assert_eq!(newest_final(["vx.1.2", "v+1.2.3", ""]), None);
+    assert_eq!(newest_final(std::iter::empty()), None);
+}
+
+#[test]
+fn the_newest_release_tag_wants_the_v_and_no_leading_zero() {
+    assert_eq!(newest_final(["1.0.0", "v0.9.0"]), Some("v0.9.0"));
+    assert_eq!(newest_final(["v01.0.0", "v0.9.0"]), Some("v0.9.0"));
 }
 
 #[test]
