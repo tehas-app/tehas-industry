@@ -558,8 +558,10 @@ fn several_with_closers_carries_each_closer() {
     )];
     let answer = data(format!(
         r#"{{"k0":{},"k1":{}}}"#,
-        Issue::new(7).closed("NOT_PLANNED", closes).json(),
-        Issue::new(8).json()
+        Issue::new(7)
+            .closed("NOT_PLANNED", closes)
+            .json_with_closers(&[]),
+        Issue::new(8).json_with_closers(&[])
     ));
     let (site, player) = played(vec![step(
         body(&several_question(2, true), &super::issues::numbers(&[7, 8])),
@@ -714,4 +716,127 @@ fn a_new_ticket_link_fills_in_its_title_and_text() {
     );
     let long = h.new_ticket_link("A bug", &"x".repeat(9000));
     assert_eq!(long.as_str(), format!("{WEB}/issues/new?title=A%20bug"));
+}
+
+// ----- the merged changes that close a ticket, and `closed_since` -----
+
+/// Change `no` of this project, merged, nested as a closer.
+fn merged_closer(no: u64) -> String {
+    super::board::ours_closer(&super::code_host_reads::pr(no, "MERGED", &[], "null"))
+}
+
+fn merged_nos(merged: &[tehas_ports::ChangeDigest]) -> Vec<u64> {
+    merged.iter().map(|c| c.no.get()).collect()
+}
+
+#[test]
+fn several_with_closers_lists_the_merged_changes_of_this_project() {
+    let open_pr = super::board::ours_closer(&super::code_host_reads::pr(22, "OPEN", &[], "null"));
+    let elsewhere =
+        super::board::closer_of(&super::code_host_reads::pr(23, "MERGED", &[], "null"), 999);
+    let answer = data(format!(
+        r#"{{"k0":{},"k1":{}}}"#,
+        Issue::new(7)
+            .closed("COMPLETED", Vec::new())
+            .json_with_closers(&[merged_closer(21), open_pr, elsewhere]),
+        Issue::new(8).json_with_closers(&[merged_closer(24)])
+    ));
+    let (site, player) = played(vec![step(
+        body(&several_question(2, true), &super::issues::numbers(&[7, 8])),
+        ok(answer),
+    )]);
+    let got = items(&site).several_with_closers(&[key(7), key(8)]);
+    all_played(&player);
+    assert_eq!(merged_nos(&got[0].1.as_ref().unwrap().merged), [21]);
+    // An open ticket lists none, whatever GitHub nests.
+    assert!(got[1].1.as_ref().unwrap().merged.is_empty());
+}
+
+/// T1 in seconds.
+const SINCE: i64 = 1_767_225_600 + 86_400;
+
+#[test]
+fn closed_since_reads_each_close_with_its_closer_parts_and_merged_changes() {
+    let since = tehas_ports::At::new(SINCE);
+    let closes = vec![event(
+        "ClosedEvent",
+        T2,
+        Some(&user("alice", 101)),
+        r#""stateReason":"COMPLETED","closer":{"__typename":"Commit","oid":"abc1234"}"#,
+    )];
+    let mut six = Issue::new(6).closed("COMPLETED", closes);
+    six.parts = vec![(9, "OPEN"), (10, "CLOSED")];
+    let five = Issue::new(5).closed("NOT_PLANNED", Vec::new());
+    let mut before = Issue::new(4).closed("COMPLETED", Vec::new());
+    before.closed_at = Some(T0);
+    // Newest updated first, as GitHub reads them.
+    let page = closed_page(&[
+        (&six, vec![merged_closer(21)]),
+        (&five, Vec::new()),
+        (&before, vec![merged_closer(22)]),
+    ]);
+    let (site, player) = played(vec![step(closed_since_ask(since, None), ok(page))]);
+    let got = items(&site)
+        .closed_since(&Filter::default(), since, Bound::new(10).unwrap())
+        .unwrap();
+    all_played(&player);
+    let got = got.into_items();
+    // In list order, the one closed before the window left out.
+    assert_eq!(
+        got.iter().map(|c| c.digest.key.clone()).collect::<Vec<_>>(),
+        [key(5), key(6)]
+    );
+    assert_eq!(got[1].closed.secs(), SINCE + 86_400);
+    assert!(matches!(&got[1].closer, Some(Closer::Commit(_))));
+    assert_eq!(got[1].part_count, 2);
+    assert_eq!(merged_nos(&got[1].merged), [21]);
+    assert!(got[0].merged.is_empty());
+}
+
+#[test]
+fn closed_since_holds_the_marks_and_its_bound() {
+    let since = tehas_ports::At::new(SINCE);
+    let mut five = Issue::new(5).closed("COMPLETED", Vec::new());
+    five.labels = vec![("LA_approve".to_owned(), approve())];
+    let six = Issue::new(6).closed("COMPLETED", Vec::new());
+    let page = closed_page(&[(&five, Vec::new()), (&six, Vec::new())]);
+    let (site, player) = played(vec![
+        step(closed_since_ask(since, None), ok(page.clone())),
+        step(closed_since_ask(since, None), ok(page)),
+    ]);
+    let filter = Filter {
+        carrying: vec![Mark::Act(Act::Approve)],
+        ..Filter::default()
+    };
+    let one = Bound::new(1).unwrap();
+    let marked = items(&site).closed_since(&filter, since, one).unwrap();
+    assert_eq!(marked.into_items()[0].digest.key, key(5));
+    let all = items(&site).closed_since(&Filter::default(), since, one);
+    assert_eq!(all.map(|_| ()), Err(Outcome::Unread(Unread::Cut)));
+    all_played(&player);
+}
+
+#[test]
+fn closed_since_refuses_what_its_read_cannot_ask_and_sends_nothing() {
+    let (site, player) = played(Vec::new());
+    let since = tehas_ports::At::new(SINCE);
+    let ten = Bound::new(10).unwrap();
+    let open = Filter {
+        open: Some(true),
+        ..Filter::default()
+    };
+    let target = Filter {
+        target: Some(TargetId::new("1")),
+        ..Filter::default()
+    };
+    let mut h = items(&site);
+    assert_eq!(
+        h.closed_since(&open, since, ten).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Invalid))
+    );
+    assert_eq!(
+        h.closed_since(&target, since, ten).map(|_| ()),
+        Err(Outcome::Refused(Refusal::Unsupported))
+    );
+    all_played(&player);
 }

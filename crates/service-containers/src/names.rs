@@ -334,27 +334,35 @@ pub fn apply<R: Runner>(
     let unit = put(&l.units().join("caddy.service.d/industry.conf"), DROPIN)?;
     let mut steps = Vec::new();
     if unit {
-        steps.push(Step::new(
+        steps.push(systemctl_step(
             "systemd: read Caddy's drop-in",
-            "systemctl",
-            vec!["daemon-reload".into()],
+            &provision::systemd_argv_no_unit("daemon-reload", &[]),
         ));
     }
     if file || unit {
-        steps.push(Step::new(
+        steps.push(systemctl_step(
             "Caddy: the factories' names",
-            "systemctl",
-            vec!["restart".into(), "caddy".into()],
+            &provision::systemd_argv("restart", &[], "caddy"),
         ));
     }
+    let enabled = provision::systemd_argv("is-enabled", &["--quiet"], "caddy");
     steps.push(
-        Step::new(
+        systemctl_step(
             "start Caddy",
-            "systemctl",
-            vec!["enable".into(), "--now".into(), "caddy".into()],
+            &provision::systemd_argv("enable", &["--now"], "caddy"),
         )
-        .unless_cmd("systemctl", &["is-enabled", "--quiet", "caddy"]),
+        .unless_cmd(enabled[0], &enabled[1..]),
     );
     run_steps(r, &steps, say)?;
     Ok(installed || file || unit)
+}
+
+/// A host step that runs the systemctl words its owner wrote: the first
+/// word is the program, the rest its arguments.
+fn systemctl_step(what: &str, words: &[&'static str]) -> Step {
+    Step::new(
+        what,
+        words[0],
+        words[1..].iter().map(|w| (*w).to_owned()).collect(),
+    )
 }

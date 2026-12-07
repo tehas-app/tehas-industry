@@ -20,6 +20,8 @@ serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 tokio.workspace = true
+# The liveness beat a session writes, in the type the loop reads it by (#1981).
+wire = { path = "../wire" }
 
 [dev-dependencies]
 testing = { path = "../testing" }

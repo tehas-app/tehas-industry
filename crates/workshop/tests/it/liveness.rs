@@ -2,9 +2,10 @@
 //! and each change in the chat, once.
 
 use serde_json::{Value, json};
+use wire::Beat;
 use wire::View;
 use workshop::panel;
-use workshop_sessions::{Beat, carried};
+use workshop_sessions::carried;
 use workshop_sync::due;
 
 const T: i64 = 1_763_000_000;

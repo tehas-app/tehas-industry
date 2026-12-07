@@ -15,7 +15,10 @@ so the names are written down and a test holds them.
 2.0 is a major release. What it changed is listed once, in "Changed in
 2.0", each change with its readers. "Contract changes by date" lists
 them by the day and the pull request that made each, with the changes to
-an answer or refusal that section does not say.
+an answer or refusal that section does not say. The amendment of
+2026-12-07, written under "The rules", says what replaces three rules of
+this contract for the 2.1 prereleases, and wins over the sections below
+for them.
 
 ## The rules
 
@@ -23,7 +26,8 @@ an answer or refusal that section does not say.
   renamed, removed or given a new meaning. A command, flag, exit status,
   setting, value, route, field, label, marker, sentence, event name or
   public item of `factory-api` keeps its name and its meaning. A change to
-  either waits for a major version.
+  either waits for a major version. For the 2.1 prereleases this rule is
+  superseded by the amendment of 2026-12-07 below.
 - **What 2.x may add.** Within 2.x a command, flag, setting, route, field,
   enum value, exit status, event name or optional field of an event's
   payload may be added. Nothing is added beside an old term to bring back a
@@ -80,7 +84,50 @@ an answer or refusal that section does not say.
   `api/surface-2.1-departures.txt` and in "Changed in 2.1" with its
   readers. The cases: #1550 (the owner allowed factory-api's new items),
   #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
-  host but the owner's runs: tehas-obeya is a private repository).
+  host but the owner's runs: tehas-obeya is a private repository). For
+  the 2.1 prereleases this add-only rule is superseded by the amendment
+  of 2026-12-07 below.
+
+## Amendment of 2026-12-07: the upgrade path to the rc set (the owner, 2026-12-07)
+
+For 2.1 a working upgrade path to the rc set replaces three rules of this
+contract for the 2.1 prereleases, the alphas, the betas and the rcs
+before the 2.1.0 final:
+
+- The add-only public surface rule: "What 2.x keeps", and the rule that
+  the list of public names is only added to within 2.x. The shapes of a
+  prerelease move as the prerelease needs. A prerelease may require its
+  peers, the factory and Obeya, at the same level: the trio is supported
+  together only, and nobody installs an alpha or a beta on a running
+  host.
+- The settings-ignored rule: the key an older release accepted and a
+  newer one removes is not carried into a prerelease as an ignored line.
+  The upgrade to the rc set migrates the settings, data, stores and pins
+  it must carry, and after it nothing reads a shape the older release
+  wrote.
+- The frozen ports: tehas's vendored port shapes and the event envelopes
+  of "The stream's events", and industry's own ports, follow the
+  prerelease of the peer they talk to. No legacy path: after the upgrade
+  nothing serves an old shape, an old API, an old settings reader or the
+  built-in GitHub adapter.
+
+The alphas and the betas carry no upgrade path: no migration code, and
+no compatibility with 2.0 hosts, with earlier prereleases or with older
+peers. Their shapes change freely from one to the next.
+
+What binds in their place is one thing, and it must hold: a host running
+the released trio, the factory 2.0.x with industry 2.0.x and Obeya 1.x,
+upgrades to the rc set and works afterwards, its settings, data, stores
+and pins migrated by the upgrade. The proof of that path is the
+rehearsal of #2335 on teddy, the owner's host: the recorded move from
+industry 2.0 and Obeya 1.1 up to the 2.1 rc set, the compatibility item
+of the rc gate, tested through deploy/README.md, "Obeya from 2.0".
+
+After the 2.1.0 final the rules above bind again within 2.1.x: a public
+name is only added, never renamed, removed or given a new meaning; a
+setting a release removes loads ignored with a note; the vendored
+shapes follow tehas's releases as they came. The lines this amendment
+supersedes say so where they stand, with this date.
 
 ## How the list is kept
 
@@ -319,7 +366,10 @@ sample, and `obeya_routes.rs`
 (`the_stream_s_envelopes_have_the_shape_of_tehas_s_events_spec`) holds
 each envelope's data to the fields and required fields of tehas's vendored
 `api/event-*.schema.json`. Obeya copies the sample in its 2.0 shape in
-tehas-obeya#135.
+tehas-obeya#135. For the 2.1 prereleases the envelopes follow the vendored
+tehas shape of the peer prerelease, as the amendment of 2026-12-07 above
+has it: a prerelease reads one shape at a time, never the old and the new
+together.
 
 **The samples.** The public set is the one tehas-obeya pins: the 51 files
 its `crates/obeya/tests/industry-samples/MANIFEST` lists, copied from
@@ -745,7 +795,10 @@ usage text names some of them where it describes a command.
   ignored with a note that names it, on every command that loads the
   settings, `industry settings check` and `cargo xtask config-check`
   included. The loader neither reads nor checks its value, and `industry
-  upgrade` leaves it in place (owner, 2026-11-25). Each one is listed
+  upgrade` leaves it in place (owner, 2026-11-25). For the 2.1 prereleases
+  this is superseded by the amendment of 2026-12-07 above: the upgrade to
+  the rc set migrates the settings, and no prerelease reads a shape the
+  older release wrote. Each one is listed
   under "Changed in 2.0", "Removed settings are ignored". A line of a
   factory's `instance.env` that tehas 2.0 loads with a warning is kept
   too. Any other unknown key is refused with 78, with its line and column
@@ -798,9 +851,11 @@ The same rules as tehas's contract:
   program lacks the key: `industry-mcp` answers in text lines, JSON-RPC
   framing that is the protocol's, and tehas's answers as they came.
 - A setting 1.x accepted and 2.x removes loads ignored, with a note,
-  through 2.x. Any other setting that was removed or renamed is refused
-  with 78 and a message that names the fix. `industry settings check`
-  lists every one.
+  through 2.x. For the 2.1 prereleases the amendment of 2026-12-07 above
+  supersedes this: the upgrade to the rc set migrates the settings, and
+  no prerelease reads a shape the older release wrote. Any other setting that was
+  removed or renamed is refused with 78 and a message that names the
+  fix. `industry settings check` lists every one.
 
 ## Milestones
 
@@ -946,7 +1001,9 @@ change (plan `docs/plans/2026-11-21-coding-standard-v2.md`, step I9). The
 owner supports only the trio of versions that ship together, so a change
 here keeps no old form beside the new one. A removed setting is the one
 exception: it is ignored, not refused, through 2.x ("Removed settings are
-ignored").
+ignored"). The 2.1 prereleases are not held by this exception: the
+amendment of 2026-12-07 above has the upgrade to the rc set migrate the
+settings.
 
 The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
 tehas-obeya 0.6.x, get security fixes only for 30 days after the finals

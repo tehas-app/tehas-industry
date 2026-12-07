@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 
+use queue::milestone::release_tag;
 use testing::TestDir;
 use xtask::{
     Commit, FRONT_PIN, INDUSTRY_BRANCH, KEY, KIT, LEGAL, MANIFEST, Manifest, Mode, PIN, Pin,
-    RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, check_tag,
-    differences, from_release, from_source, front_file, front_pin, kit_pin_refused, on_branch,
-    pin_refused, pull_kit, read_folder, root, sha256_hex, tag_commit, take_commit, untar,
-    verify_front, verify_release, with_kit, without_kit,
+    RELEASE_FILES, TEHAS_BRANCH, VENDOR, check_folder, check_kit, check_mode, differences,
+    from_release, from_source, front_file, front_pin, kit_pin_refused, on_branch, pin_refused,
+    pull_kit, read_folder, root, sha256_hex, tag_commit, take_commit, untar, verify_front,
+    verify_release, with_kit, without_kit,
 };
 
 /// A commit of 40 `c`s, or of any other hex digit.
@@ -27,7 +28,7 @@ fn commit(digit: char) -> Commit {
 fn the_vendored_folder_matches_its_manifest() {
     let manifest = check_folder(&root().join(VENDOR)).unwrap();
     if let Pin::Tag { tag, .. } = &manifest.pin {
-        check_tag(tag).unwrap();
+        assert!(release_tag(tag).is_some(), "{tag}");
     }
     let pin = std::fs::read_to_string(root().join(VENDOR).join(PIN)).unwrap();
     assert_eq!(pin, manifest.name());
@@ -106,7 +107,7 @@ fn a_manifest_it_cannot_read_is_refused() {
 #[test]
 fn only_release_tags_go_into_a_url() {
     for good in ["v0.25.6", "v1.0.0-beta.7", "v1.0.0-alpha.1", "v1.2.3-rc.12"] {
-        check_tag(good).unwrap();
+        assert!(release_tag(good).is_some(), "{good}");
     }
     for bad in [
         "0.25.6",
@@ -122,7 +123,14 @@ fn only_release_tags_go_into_a_url() {
         "main",
         "v..1",
     ] {
-        assert!(check_tag(bad).is_err(), "{bad}");
+        assert!(release_tag(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn a_number_with_a_leading_zero_goes_into_no_url() {
+    for tag in ["v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3-rc.01"] {
+        assert!(release_tag(tag).is_none(), "{tag}");
     }
 }
 

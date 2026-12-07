@@ -1061,6 +1061,55 @@ fn a_pull_request_from_the_history_is_one_on_github_only() {
 }
 
 #[test]
+fn a_pull_request_from_the_history_is_its_plain_page_alone() {
+    let pr = workshop_sync::pr_of_url("https://github.com/Acme/Wid_get.2/pull/12").unwrap();
+    assert_eq!(
+        (pr.number(), pr.url()),
+        (12, "https://github.com/Acme/Wid_get.2/pull/12")
+    );
+    for bad in [
+        "https://github.com/acme/widget/pull/9/",
+        "https://github.com/acme/widget/pull/9#issuecomment-1",
+        "https://github.com/acme/widget/pull/9?x=y",
+        "https://github.com/acme/widget/Pull/9",
+        "https://GitHub.com/acme/widget/pull/9",
+        "https://github.com:443/acme/widget/pull/9",
+        "https://user:token@github.com/acme/widget/pull/9",
+        "https://github.com//widget/pull/9",
+        "https://github.com/acme%20x/widget/pull/9",
+        "https://github.com/acme@x/widget/pull/9",
+        "https://github.com/acme/wid<b>get/pull/9",
+        " https://github.com/acme/widget/pull/9",
+        "https://github.com/acme/widget/pull/9\n",
+        "https://github.com/acme/widget/pull/-9",
+    ] {
+        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad:?}");
+    }
+}
+
+/// The number is one to nine digits with no leading zero, and an owner or
+/// repository of `.` or `..` passes the name rule, where the remote readers
+/// refuse both and the deck and the ticket page take any digits.
+#[test]
+fn a_pull_request_number_and_name_follow_their_own_rule_today() {
+    for (url, number) in [
+        ("https://github.com/acme/widget/pull/999999999", 999_999_999),
+        ("https://github.com/../widget/pull/9", 9),
+        ("https://github.com/acme/./pull/9", 9),
+    ] {
+        let pr = workshop_sync::pr_of_url(url).unwrap_or_else(|| panic!("{url}"));
+        assert_eq!((pr.number(), pr.url()), (number, url));
+    }
+    for bad in [
+        "https://github.com/acme/widget/pull/0",
+        "https://github.com/acme/widget/pull/007",
+        "https://github.com/acme/widget/pull/1000000000",
+    ] {
+        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn a_plugins_phase_is_shown_in_production_by_its_labels_name() {
     let now = Ticket::Phase("tehas:p-audit-review".into());
     let v = shown(&facts(&now));

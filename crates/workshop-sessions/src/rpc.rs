@@ -101,6 +101,83 @@ pub fn parse(line: &str) -> FromPi {
     }
 }
 
+/// A record of what pi has so far, which the record at the end holds whole:
+/// a `message_update` or a `tool_execution_update`.
+pub fn streaming(line: &str) -> bool {
+    let Ok(record) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    matches!(
+        record["type"].as_str(),
+        Some("message_update" | "tool_execution_update")
+    )
+}
+
+/// The command a [`Response`] answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Prompt,
+    Steer,
+    /// Any command the session does not send.
+    Other,
+}
+
+/// pi's answer to a command it was sent: its `response` record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Response {
+    pub command: Command,
+    /// Its `success`, when it says one.
+    pub success: Option<bool>,
+    /// An extension took the prompt: its `data.disposition` is `handled`.
+    pub handled: bool,
+}
+
+impl Response {
+    /// pi took a prompt or a steer: its preflight passed, or it queued the
+    /// steer.
+    pub fn took(&self) -> bool {
+        matches!(self.command, Command::Prompt | Command::Steer) && self.success == Some(true)
+    }
+
+    /// pi answered a prompt with a failure: no run started for it.
+    pub fn refused(&self) -> bool {
+        self.command == Command::Prompt && self.success == Some(false)
+    }
+
+    /// pi's answer to a steer, whether it queued it or not.
+    pub fn answers_steer(&self) -> bool {
+        self.command == Command::Steer
+    }
+
+    /// pi answered a steer with a failure: it did not queue it.
+    pub fn steer_refused(&self) -> bool {
+        self.command == Command::Steer && self.success == Some(false)
+    }
+
+    /// An extension took the prompt: no run started for it.
+    pub fn handled_prompt(&self) -> bool {
+        self.command == Command::Prompt && self.success == Some(true) && self.handled
+    }
+}
+
+/// `line` as pi's answer to a command, or `None` when it is no `response`.
+pub fn response(line: &str) -> Option<Response> {
+    let record = serde_json::from_str::<Value>(line).ok()?;
+    if record["type"] != "response" {
+        return None;
+    }
+    let command = match record["command"].as_str() {
+        Some("prompt") => Command::Prompt,
+        Some("steer") => Command::Steer,
+        _ => Command::Other,
+    };
+    Some(Response {
+        command,
+        success: record["success"].as_bool(),
+        handled: record["data"]["disposition"] == "handled",
+    })
+}
+
 /// The size of the context by pi's own rule: the total, else the sum of the
 /// parts. pi 1.3.0 reports a total of zero on a failed reply and from a server
 /// that sends no usage, so those leave the last reading standing.

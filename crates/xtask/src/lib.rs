@@ -99,32 +99,12 @@ pub fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A release tag as tehas names them, `v<major>.<minor>.<patch>`, or a
-/// prerelease of one, `v<major>.<minor>.<patch>-<alpha|beta|rc>.<n>`. A
-/// prerelease is signed and checked the same way. Anything else is refused
-/// before it goes into a URL.
-pub fn check_tag(tag: &str) -> Result<(), String> {
-    fn number(p: &str) -> bool {
-        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
-    }
-    let rest = tag.strip_prefix('v').unwrap_or("");
-    let (version, pre) = match rest.split_once('-') {
-        Some((version, pre)) => (version, Some(pre)),
-        None => (rest, None),
-    };
-    let parts: Vec<&str> = version.split('.').collect();
-    let pre_ok = pre.is_none_or(|pre| {
-        pre.split_once('.')
-            .is_some_and(|(stage, n)| matches!(stage, "alpha" | "beta" | "rc") && number(n))
-    });
-    let ok = parts.len() == 3 && parts.iter().all(|p| number(p)) && pre_ok;
-    if ok {
-        Ok(())
-    } else {
-        Err(format!(
-            "{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7"
-        ))
-    }
+/// The refusal of a tag that is no release tag as tehas names them,
+/// `queue::milestone::release_tag`'s `vX.Y.Z` or `vX.Y.Z-(alpha|beta|rc).N`,
+/// before it goes into a URL. A prerelease is signed and checked the same
+/// way as a release.
+pub fn not_a_release_tag(tag: &str) -> String {
+    format!("{tag:?} is not a release tag like v0.25.6 or v1.0.0-beta.7")
 }
 
 /// tehas's repository, as git fetches it and its releases live under it.
@@ -303,7 +283,7 @@ pub fn front_pin(tag: &str, data: &[u8]) -> String {
 
 /// Take the front of `tag`, trusting `key` alone, and give its pin.
 pub fn pull_front(tag: &str, key: &str) -> Result<String, String> {
-    check_tag(tag)?;
+    queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
     let file = front_file(tag);
     let base = release_url(tag, &file);
     let data = fetch(&base)?;
@@ -475,7 +455,7 @@ impl Manifest {
         let commit = Commit::parse(&commit).map_err(|e| format!("{MANIFEST}: {e}"))?;
         let pin = if branch.is_none() && !unsigned {
             let tag: String = tag.ok_or(format!("{MANIFEST} names no tag"))?;
-            check_tag(&tag)?;
+            queue::milestone::release_tag(&tag).ok_or_else(|| not_a_release_tag(&tag))?;
             let release = release.ok_or(format!("{MANIFEST} names no release"))?;
             Pin::Tag { tag, release, kit }
         } else if tag.is_none() && release.is_none() {
@@ -654,28 +634,22 @@ pub fn pull_kit(
     let at = at.map(Commit::parse).transpose()?;
     let name = at.as_ref().map_or("HEAD", Commit::as_str);
     let rev = format!("{name}^{{commit}}");
-    let head = run(
-        "git",
-        &["-C", &dir, "rev-parse", "--verify", "--quiet", &rev],
-    )
-    .map_err(|e| format!("{dir}: no commit {name}: {e}"))?;
+    let head = git(&["-C", &dir, "rev-parse", "--verify", "--quiet", &rev])
+        .map_err(|e| format!("{dir}: no commit {name}: {e}"))?;
     let found = String::from_utf8_lossy(&head).trim().to_owned();
     let commit = Commit::parse(&found)
         .ok()
         .filter(|c| at.as_ref().is_none_or(|a| a == c))
         .ok_or_else(|| format!("{dir}: {name} is not a commit: {found:?}"))?;
-    let gz = run(
-        "git",
-        &[
-            "-C",
-            &dir,
-            "archive",
-            "--format=tar.gz",
-            "--prefix=tehas/",
-            commit.as_str(),
-            KIT.trim_end_matches('/'),
-        ],
-    )?;
+    let gz = git(&[
+        "-C",
+        &dir,
+        "archive",
+        "--format=tar.gz",
+        "--prefix=tehas/",
+        commit.as_str(),
+        KIT.trim_end_matches('/'),
+    ])?;
     let files = untar(&gz, |p| p.starts_with(KIT))?;
     let inside: BTreeMap<String, Vec<u8>> = files
         .iter()
@@ -755,6 +729,12 @@ pub fn check_folder(dir: &Path) -> Result<Manifest, String> {
     } else {
         Err(diff.join("\n"))
     }
+}
+
+/// A git command whose words git's argv owner writes, run as [`run`] runs.
+fn git(args: &[&str]) -> Result<Vec<u8>, String> {
+    let words = provision::git_argv(args);
+    run(words[0], &words[1..])
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -867,7 +847,7 @@ fn take_tag_source(source: &[u8], tag: &str) -> Result<BTreeMap<String, Vec<u8>>
 /// tarball must be signed with it and must carry it, so a new key is never
 /// taken from the download.
 pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>), String> {
-    check_tag(tag)?;
+    queue::milestone::release_tag(tag).ok_or_else(|| not_a_release_tag(tag))?;
     let file = tarball(tag);
     let base = release_url(tag, &file);
     let data = fetch(&base)?;
@@ -881,10 +861,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     check_release_files(&files, &file, key)?;
 
     let refs = format!("refs/tags/{tag}");
-    let listed = run(
-        "git",
-        &["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")],
-    )?;
+    let listed = git(&["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")])?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
     let api = take_tag_source(&source, tag)?;
@@ -908,26 +885,23 @@ pub fn on_branch(
     scratch: &Path,
 ) -> Result<(), String> {
     let dir = scratch.to_string_lossy();
-    run("git", &["init", "-q", "--bare", &dir])?;
-    run(
-        "git",
-        &[
-            "-C",
-            &dir,
-            "fetch",
-            "-q",
-            "--filter=tree:0",
-            "--no-tags",
-            remote,
-            &format!("refs/heads/{branch}"),
-        ],
-    )
+    git(&["init", "-q", "--bare", &dir])?;
+    git(&[
+        "-C",
+        &dir,
+        "fetch",
+        "-q",
+        "--filter=tree:0",
+        "--no-tags",
+        remote,
+        &format!("refs/heads/{branch}"),
+    ])
     .map_err(|e| format!("{remote}: no branch {branch}: {e}"))?;
     // A commit the branch does not reach is not fetched, so either fails it.
     let git_ok = |args: &[&str]| {
-        Command::new("git")
-            .args(["-C", &dir])
-            .args(args)
+        let words = provision::git_argv(&[&["-C", &*dir][..], args].concat());
+        Command::new(words[0])
+            .args(&words[1..])
             .output()
             .is_ok_and(|o| o.status.success())
     };

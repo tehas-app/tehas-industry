@@ -2600,31 +2600,6 @@ async fn upgrade_with_a_tag_asks_no_one_for_the_newest_release() {
     assert!(!f.ran("curl"));
 }
 
-#[test]
-fn newer_orders_release_tags() {
-    use provision::lifecycle::newer;
-    assert!(newer("v1.24.3", "v1.24.2"));
-    assert!(newer("v2.32.0", "v2.31.9"));
-    assert!(newer("v2.31.0", "v2.31.0-rc.1"));
-    assert!(!newer("v2.31.0-rc.1", "v2.31.0"));
-    assert!(!newer("v2.31.0", "v2.31.0"));
-    assert!(!newer("v2.30.0", "v2.31.0-rc.1"));
-    assert!(!newer("latest", "v0.1.0"));
-    assert!(!newer("v1.2", "v0.1.0"));
-    // Prereleases of one version keep their own order: alpha before beta
-    // before rc, and a higher number of a stage is newer, past nine.
-    assert!(newer("v2.31.0-beta.1", "v2.31.0-alpha.9"));
-    assert!(newer("v2.31.0-rc.1", "v2.31.0-beta.99"));
-    assert!(newer("v2.31.0-rc.10", "v2.31.0-rc.9"));
-    assert!(!newer("v2.31.0-alpha.2", "v2.31.0-beta.1"));
-    assert!(!newer("v2.31.0-rc.9", "v2.31.0-rc.10"));
-    assert!(!newer("v2.31.0-rc.1", "v2.31.0-rc.1"));
-    // A stage this order does not know is not a release: it is never
-    // newer, and cannot hold one down.
-    assert!(!newer("v2.31.0-dev.1", "v2.31.0-alpha.1"));
-    assert!(!newer("v2.31.0-alpha", "v2.30.0"));
-}
-
 // --- A factory's keys are read before it is touched (AGENTS.md rule 2) --------
 
 /// Factory `a` in `[workshop]`, so an upgrade writes its MCP key.

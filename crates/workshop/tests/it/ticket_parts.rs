@@ -406,6 +406,53 @@ fn github_urls_are_issues_pulls_and_their_comments() {
 }
 
 #[test]
+fn a_github_url_is_its_plain_page_or_one_comment_on_it() {
+    for ok in [
+        "https://github.com/Acme/Acme-Web/pull/398",
+        "https://github.com/acme/acme-web/pull/398#discussion_r12",
+    ] {
+        assert!(workshop::github_url(ok), "{ok}");
+    }
+    for bad in [
+        "https://github.com/acme/acme-web/issues/398/",
+        "https://github.com/acme/acme-web/pull/398/files",
+        "https://github.com/acme/acme-web/Pull/398",
+        "https://github.com/acme/acme-web/Issues/398",
+        "https://GitHub.com/acme/acme-web/issues/398",
+        "https://github.com:443/acme/acme-web/issues/398",
+        "https://user:token@github.com/acme/acme-web/issues/398",
+        "https://gitlab.com/acme/acme-web/issues/398",
+        "https://github.com/acme",
+        "https://github.com/acme%20x/acme-web/issues/398",
+        "https://github.com/acme@x/acme-web/issues/398",
+        "https://github.com/acme/acme<b>web/issues/398",
+        "https://github.com/acme/acme-web/issues/398#a#b",
+        "https://github.com/acme/acme-web/issues/398#a.b",
+        " https://github.com/acme/acme-web/issues/398",
+        "https://github.com/acme/acme-web/issues/398\n",
+    ] {
+        assert!(!workshop::github_url(bad), "{bad:?}");
+    }
+}
+
+/// Any run of digits is a number here, zero and leading zeros included and
+/// with no limit on its length, and an owner or repository of `.` or `..`
+/// passes the name rule, where the history's pull request reader and the
+/// remote readers are stricter.
+#[test]
+fn a_github_url_takes_any_digits_and_dot_names_today() {
+    for ok in [
+        "https://github.com/acme/acme-web/pull/0",
+        "https://github.com/acme/acme-web/issues/0398",
+        "https://github.com/acme/acme-web/issues/123456789012345678901234567890",
+        "https://github.com/../acme-web/issues/1",
+        "https://github.com/acme/./pull/1",
+    ] {
+        assert!(workshop::github_url(ok), "{ok}");
+    }
+}
+
+#[test]
 fn the_logbook_is_a_list_with_no_controls_and_its_markdown_as_rendered() {
     let html = workshop::logbook(&view());
     assert!(html.contains("data-count=\"3\""), "{html}");

@@ -30,7 +30,7 @@ mod usage_db;
 
 pub use line::{Line, columns, gather as line_gather, read};
 pub use liveness::{
-    ALERTS_KEPT, ANSWER_MAX, Beat, FactoryReading, LIVENESS, Probe, RESTART_WINDOW, RESTARTS,
+    ALERTS_KEPT, ANSWER_MAX, FactoryReading, LIVENESS, Probe, RESTART_WINDOW, RESTARTS,
     Reading as LivenessReading, Restarts, Service, State, Verdict, factory_alerts,
     gather as liveness_gather, load as liveness_load, parts, read_show, step, verdicts,
 };

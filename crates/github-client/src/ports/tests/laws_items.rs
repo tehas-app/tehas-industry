@@ -7,15 +7,17 @@ use std::num::{NonZeroU32, NonZeroU64};
 use tehas_ports::laws::{self, markers::Text};
 use tehas_ports::{
     ALL_MAX, Act, BlueprintNo, Blueprints, Bound, Filter, Mark, Marker, MarkerKind, State,
-    TicketKey, Tickets, Window,
+    TicketKey, Tickets, Window, Within,
 };
 
 use super::super::blueprints::{Take, blueprint_question, body_question};
-use super::super::issue_reads::of_item;
+use super::super::deltas::issues_question;
+use super::super::issue_reads::{Var, of_item};
 use super::super::replay::Step;
+use super::super::search::{query, search_question, words_of};
 use super::super::tickets::{
-    blockers_fields, history_question, list_question, narrow, parts_fields, several_question,
-    ticket_question,
+    blockers_fields, history_question, list_question, narrow, parts_fields, recent_question,
+    several_question, ticket_question,
 };
 use super::super::words::mark_name;
 use super::issues::*;
@@ -216,14 +218,19 @@ fn tickets_several_carries_each_closer() {
         closed.json(),
         open.json()
     ));
+    let with_closers = data(format!(
+        r#"{{"k0":{},"k1":{}}}"#,
+        closed.json_with_closers(&[]),
+        open.json_with_closers(&[])
+    ));
     let (site, player) = played(vec![
         step(
             body(&several_question(2, false), &numbers(&[7, 8])),
-            ok(both.clone()),
+            ok(both),
         ),
         step(
             body(&several_question(2, true), &numbers(&[7, 8])),
-            ok(both),
+            ok(with_closers),
         ),
         ticket_step(7, None, &closed),
         ticket_step(8, None, &open),
@@ -409,4 +416,151 @@ fn markers_laws_over_a_blueprints_body() {
         format!("{}\nnote", block.open.replace("{base}", &"b".repeat(64))),
         |t| laws::markers::a_block_without_its_close_is_unreadable(t, &MarkerKind::LastAttempt),
     );
+}
+
+/// Change `no` of this project, merged, nested as a closer.
+fn merged_closer(no: u64) -> String {
+    super::board::ours_closer(&super::code_host_reads::pr(no, "MERGED", &[], "null"))
+}
+
+/// Ticket 7 closed by merged change 21 (and a commit after it), ticket 8
+/// open: `several_with_closers` lists 7's merged change as `closed_since`
+/// does, and none of 8's.
+#[test]
+fn tickets_several_lists_merged_as_closed_since() {
+    let closes = vec![event(
+        "ClosedEvent",
+        T2,
+        Some(&user("alice", 101)),
+        r#""stateReason":"COMPLETED","closer":{"__typename":"Commit","oid":"abc1234"}"#,
+    )];
+    let closed = Issue::new(7).closed("COMPLETED", closes);
+    let open = Issue::new(8);
+    let since = tehas_ports::At::new(0);
+    let (site, player) = played(vec![
+        step(
+            closed_since_ask(since, None),
+            ok(closed_page(&[(&closed, vec![merged_closer(21)])])),
+        ),
+        step(
+            body(&several_question(2, true), &numbers(&[7, 8])),
+            ok(data(format!(
+                r#"{{"k0":{},"k1":{}}}"#,
+                closed.json_with_closers(&[merged_closer(21)]),
+                open.json_with_closers(&[])
+            ))),
+        ),
+    ]);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::tickets::several_lists_merged_as_closed_since(
+            &mut h,
+            &[key(7), key(8)],
+            Bound::new(10).unwrap()
+        ),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+/// Ticket 7 holds ticket 8 as its part: every read that builds a digest
+/// names 8's parent as `parts` does, `recently_closed` refusing.
+#[test]
+fn tickets_every_digest_answers_parent_or_refuses() {
+    let mut parent = Issue::new(7);
+    parent.parts = vec![(8, "OPEN")];
+    let mut part = Issue::new(8);
+    part.parent = Some(7);
+    let both = [parent.clone(), part.clone()];
+    let ten = Bound::new(10).unwrap();
+    let since = tehas_ports::At::new(0);
+    let mut steps = Vec::new();
+    for i in &both {
+        steps.push(step(
+            body(&of_item("", &parts_fields()), &vars(Some(i.number), None)),
+            ok(one(i.json())),
+        ));
+    }
+    for i in &both {
+        steps.push(ticket_step(i.number, None, i));
+        steps.push(ticket_step(i.number, Some(Window::Whole(ALL_MAX)), i));
+    }
+    steps.push(step(
+        body(&several_question(2, false), &numbers(&[7, 8])),
+        ok(data(format!(
+            r#"{{"k0":{},"k1":{}}}"#,
+            parent.json(),
+            part.json()
+        ))),
+    ));
+    steps.push(step(
+        body(&several_question(2, true), &numbers(&[7, 8])),
+        ok(data(format!(
+            r#"{{"k0":{},"k1":{}}}"#,
+            parent.json_with_closers(&[]),
+            part.json_with_closers(&[])
+        ))),
+    ));
+    steps.push(list_step(&Filter::default(), &both));
+    let every = narrow(&Filter::default()).unwrap();
+    let mut recent_vars = vars(None, Some(None));
+    recent_vars.extend(every.vars());
+    steps.push(step(
+        body(&recent_question(&every), &recent_vars),
+        ok(issues_answer(&both)),
+    ));
+    steps.push(step(closed_since_ask(since, None), ok(closed_page(&[]))));
+    let mut delta_vars = vars(None, None);
+    delta_vars.push(("since", Var::Null));
+    delta_vars.push(("cursor", Var::Null));
+    steps.push(step(
+        body(&issues_question(), &delta_vars),
+        ok(data(format!(
+            r#"{{"issues":{{"pageInfo":{},"nodes":[{},{}]}}}}"#,
+            info(None, None),
+            parent.json(),
+            part.json()
+        ))),
+    ));
+    for i in &both {
+        let q = query(super::REPO, &words_of(&i.title), Within::Titles, None).unwrap();
+        steps.push(step(
+            body(
+                &search_question(),
+                &[
+                    ("q", Var::Text(q)),
+                    ("first", Var::Int(11)),
+                    ("cursor", Var::Null),
+                ],
+            ),
+            ok(format!(
+                r#"{{"data":{{"search":{{"pageInfo":{},"nodes":[{}]}}}}}}"#,
+                info(None, None),
+                i.json()
+            )),
+        ));
+    }
+    let (site, player) = played(steps);
+    let mut h = items(&site);
+    assert_eq!(
+        laws::tickets::every_digest_answers_parent_or_refuses(
+            &mut h,
+            &[key(7), key(8)],
+            since,
+            ten
+        ),
+        Ok(())
+    );
+    all_played(&player);
+}
+
+/// The answer of a question of the issues, whole on one page.
+fn issues_answer(issues: &[Issue]) -> String {
+    let nodes: Vec<String> = issues.iter().map(Issue::json).collect();
+    data(format!(
+        r#"{{"issues":{{"totalCount":{},"pageInfo":{},"nodes":[{}]}}}}"#,
+        issues.len(),
+        info(None, None),
+        nodes.join(",")
+    ))
 }

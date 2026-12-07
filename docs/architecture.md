@@ -34,7 +34,7 @@ or the wrong one.
 | GitHub's HTTP statuses branched on | github-client, as named outcomes (`Outcome`) | `github-statuses` 5 (47 at the fork at fork-era paths): workshop/src/web.rs:1650,3157 and web/obeya.rs:1660,1921,1926 branch on the status of the wizard's own `wizard_api::Reply`, not GitHub's; a written departure past 2.0 to 2.1 (D2, #1975): give those replies a named outcome. The check reads a fixed list of files |
 | Failures read from error text ("GitHub answered 401", `is_spent`, "(404)") | github-client's message text | `github-error-text` 0 (7 at the fork), for good: the App setup's missing installation is `app::Installation::Missing` |
 | GitHub URL forms, remote to owner/name | github-client `remote_repo_path`, since the settings-remote fold (#2046) | `github-remote-parse` 8 in 5 files: remanufacture/src/lib.rs:169-171, service-containers/src/workshop.rs:1482, workshop-sessions/src/ask.rs:310,489, workshop-sync/src/progress.rs:812, workshop/src/ticket_parts.rs:75. A written departure past 2.0 to 2.1 (D2, #1977): the checkout remote and the issue and pull URL reads fold into github-client next |
-| github.com web URLs | none | `github-web-urls` 16 since the patrol went in 2.0, by line in Floors (floors and open lines); JS again in workshop/assets/industry-chat-queue.model.js and workshop/assets/milestones.js, which the check does not read |
+| github.com web URLs | none | `github-web-urls` 14 since the wizard's and the workshop's GitHub issue fallbacks went (#1950), by line in Floors (floors and open lines); JS again in workshop/assets/industry-chat-queue.model.js and workshop/assets/milestones.js, which the check does not read |
 | The `gh` CLI's token | github-client's `ports::GhLogin` (the operator's site) | `gh-token` 1: provision/src/github.rs:216 asks `gh auth token` itself; a written departure past 2.0 to 2.1 (D2, #1976): ask `GhLogin`. fleet's went in #1932 |
 | gh's config.yml and hosts.yml text | github-client `ports::gh_files` (gh_login.rs), since the rc.1 batch, which also refuses a token that is not one word | none: service-containers' `clone_steps` and workshop-sync's `write_gh_config` read it |
 | The App's JWT, token mint, installation, scopes | github-client `app` (github-app until I7) | github-client (mint, renew); since I7 `installation_token` is the one parse of the mint answer (github-client/src/app.rs:255); `token_answer`, which had no caller, went |
@@ -59,7 +59,7 @@ or the wrong one.
 | Press kinds, ticket chat row kinds | queue::ticket::Action, workshop store ChatKind | workshop ticket_chat.rs:320-341,466-479, ticket_parts.rs, assistant.rs (4), obeya.rs (2) |
 | Comment id from `#issuecomment-` | none | workshop ticket_chat.rs:413,554, millwright/src/comment.rs |
 | Issue number bound 999_999_999 | factory-api/src/lib.rs:1072 (`ISSUE_MAX`) | `issue-max` 0 since slice C9 (8 at the fork, 6 when the concierge went): the wizard, the ticket assistant, the ticket API, the ticket pages and Obeya's notes read `ISSUE_MAX`, and their refusals build the bound's words from it. ticket_chat.rs's `issue_number` still takes at most nine digits, which the bound implies |
-| Release tag shape and order | queue::milestone::Tag | `tag-order` 8 since the lifecycle's `tag_key` delegate went (IND-B67 P1): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order |
+| Release tag shape and order | queue::milestone::Tag | `tag-order` 0 since #1982: each caller takes `Tag`'s parse and order, through `release_tag`, `newest_final` and `version_in` beside it |
 | Cycle branch `feature/issue-<n>` | queue/src/pull.rs:13 | millwright/src/factory/mod.rs:1214 (a shell glob) |
 | Milestone titles, the three slots, roll and refill | queue/src/milestone.rs, release.rs | settings/src/lib.rs:2545 checks `{version}` again |
 
@@ -134,10 +134,10 @@ or the wrong one.
 | Event names, the envelope and the dispatcher | tehas_ports::events, re-exported by wire::events (since I4's events pull request; docs/specs/2026-11-23-industry-events.md); wire keeps the witness and a dispatcher that raises with `source` | `event-names` 0: each name is a string in tehas-ports alone |
 | Gateway live.json | gateway/src/live.rs | `live-json` 7: industry-loop/src/usage.rs 4 (a private Deserialize copy; the records' health is the gateway's `records::Health` since #2211), usage_db.rs 2, industry/src/main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry-loop usage_db.rs:612-633 and usage.rs:86-98 re-derive the name |
-| Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |
+| Workshop liveness beat | wire/src/liveness.rs (the check's `allowed` since #1981; workshop-sessions/src/session.rs before it, workshop/src/session.rs before I7 step 7) | `beat-type` 0 since #1981: the session writes and industry-loop/src/liveness.rs reads `wire::Beat` |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
 | SQLite stores (tickets index, memory, chat.db) | millwright tickets.rs and mem/db.rs, workshop store.rs | `foreign-sql` 2 (12 before #1952 moved `industry-mcp` and its two millwright verbs' reads of the tickets index into millwright, the index's own crate, as typed reads in millwright/src/records/store.rs; 17 before 2.0 removed mcp/src/scores.rs's 4 with the engineer, and the inbox's unread count with #1813): millwright/src/mem/stats.rs 1, workshop-sync/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
-| pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 8: workshop-sessions/src/session.rs |
+| pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 0 since #1981: session.rs reads pi's answers through rpc.rs's `Response` |
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 14 (40 before the model port took typed messages and tools, 51 until the concierge went, 53 before I8's first part) on role, choices, tool_calls, tool_call_id and type function: wizard tools.rs 6 (the offer tool's own `choices`), factory-api src/tests/question.rs 5 (tehas question's `choices`, quoted from its schema and samples), workshop-sessions rpc.rs 2 (pi's records carry a role), wizard store.rs 1 (a reply's buttons column). What the port left are the fields tehas and the wizard name, not the gateway's wire. Tests outside model-client and the gateway 25 (`tests-chat-wire`, 32 before the model port, 48 until the concierge went in 2.0, 56 until the engineer went): wizard turn.rs 7 and common/mod.rs 1, workshop-sessions rpc.rs 7, factory-api src/tests/question.rs 5, session.rs 2, gate-client gate.rs 1, workshop serve.rs and ticket_page.rs 1 each |
 | The sentences Obeya matches in an answer's error | workshop_sync::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
 | The turn loop (rounds, cuts, last call) | none | wizard/src/turn.rs:205-470, once since the concierge's went |
@@ -160,14 +160,14 @@ or the wrong one.
 | tehas, the factory (MCP server) | `factory_status`, `factory_sessions`, `factory_session`, `factory_log`, `factory_events`, `factory_decisions`, `factory_park`, `factory_issues`, `factory_endings`, `factory_stats`; `/health` | mcp::Client, factory-api::mcp; workshop, millwright |
 | tehas releases and the vendored files | `vendor/tehas`, MANIFEST (a signed tag, or on this branch an unsigned commit of tehas's `refactor/coding-standard-v2`), PIN (the one line industry includes), `vendor/tehas-front.pin`, `commands.txt`, `features.txt`, `renames-1.0.tsv`, labels.tsv, the kit | xtask (pull, `pull --commit`), site theme (web-kit's before I7 step 5), workshop assets, factory-api tests, industry create and host/front |
 | Incus | `launch`, `exec`, `file push/pull`, `config`, `query /1.0/instances/<n>/state`, `storage get`, `list`, `network`, `profile`, `--version`, user keys `user.industry.drain`, `user.industry.hold` | the machine port's Incus adapter alone (provision/src/incus/: argv.rs writes the lines, classify.rs reads the answers, transport.rs carries them, factory.rs runs a factory's own commands), since IND-G1 |
-| systemd | units, `systemd-run`, `systemd-creds`, `LoadCredentialEncrypted`, `systemctl show` | provision/src/systemd.rs is the argv owner (IND-G5 slice 1; the `systemctl-argv` check, 16 outside it since IND-G3 host rows S3b, industry-host none of them, the rest named in its why); industry host, liveness, create, adopt; fleet unit, lock; deploy/ |
+| systemd | units, `systemd-run`, `systemd-creds`, `LoadCredentialEncrypted`, `systemctl show` | provision/src/systemd.rs is the argv owner (IND-G5 slice 1; the `systemctl-argv` check, 0 outside it since #1978: every caller asks it, the loop through its probe); industry host, liveness, create, adopt; fleet unit, lock; deploy/ |
 | The host OS | `ip -j`, `/proc/self/status`, `/proc/<pid>/environ`, apt, useradd, sudoers, ufw, firewalld, iptables, ssh, scp | industry host, workshop leftovers.rs |
 | Caddy | the Caddyfile, `caddy.service.d` | service-containers/src/names.rs (industry/src/host/names.rs before I7 step 13) |
 | The model gateway's upstreams (OpenAI-compatible) | `/<pool>/v1/<path>`, `usage`, `prompt_tokens`, SSE `data:` and `[DONE]`, `stream_options` | gateway (proxy, usage); model-client (client) |
 | The chat model, through industry's gateway | chat completions: `role`, `tool_calls`, `tool_call_id`, `type: function`, `response_format` | model-client; wizard and workshop build the messages |
 | pi and pi-rukas | `--mode rpc`, the record types, `~/.pi/agent`, `settings.json` `shellPath`, `pi-rukas-jobs`, `<!-- pi-rukas:handoff` | workshop-sessions session.rs, rpc.rs, shell.rs (the workshop's before I7 step 7); millwright pulls.rs, factory/read.rs; industry workshop.rs (install) |
 | Node, Bun, npm | `versions.env`, nodejs.org and bun release URLs, `@earendil-works/pi-coding-agent` | service-containers/src/toolchain.rs, workshop.rs (industry's before I7 step 13) |
-| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 15 outside it, measured); the calls whose whole command is a git ask it: service-containers workshop.rs 7 (five whole-array builders and two through its own `asked`), industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each; the callers that stay are named in the check's `why`: the ssh username and the wizard's apt package name, which a reviewer judged to be no command words, and the workshop's apt package name, which follows the same reading, the four crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem, workshop main.rs), and xtask (lib.rs: the tag's commit, the kit, and whether tehas's v2 branch reaches a commit pull) |
+| git | clone, fetch, ls-tree, cat-file, log, push, `GIT_ASKPASS`; for xtask also `ls-remote`, `archive`, `init --bare`, a treeless `fetch --filter=tree:0` and `merge-base --is-ancestor` | provision/src/git.rs is the argv owner (IND-G5; the `git-argv` check, 7 outside it since #1978, 15 before); the calls whose whole command is a git ask it: service-containers workshop.rs 7 (five whole-array builders and two through its own `asked`), industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each; the callers that stay are named in the check's `why`: the ssh username and the wizard's apt package name, which a reviewer judged to be no command words, and the workshop's apt package name, which follows the same reading, and the three crates with no path to provision (wizard checkout.rs, remanufacture read.rs, millwright mem); xtask and the workshop's main.rs ask it since #1978 |
 | vipune | its CLI, `{results}` JSON and `version --json`, held to the vendored versions.env pin | wizard/src/memory.rs |
 | vipune's releases and its embedding model (Obeya's container) | the release tarball `vipune-<arch>-unknown-linux-gnu.tar.xz` and the program in it, the model's `resolve/<revision>/<file>` URLs and the Hugging Face hub's layout (`hub/models--<owner>--<name>/{refs,snapshots}`), each file held to a SHA-256 pinned in the program (#2364) | service-containers/src/obeya/vipune.rs (`VIPUNE_PIN`); provision downloads.rs (`fetch_following`) |
 | tesseract, Office, PDF, RTF | the OCR program; `word/document.xml`, `ppt/slides`, `content.xml` | workshop/src/attach.rs |
@@ -549,7 +549,7 @@ is in its check's `why` too.
 The owner's decision of 2026-11-29 (D1): the floors below are seen and
 accepted by name. The whole floors: `github-rest-paths` 2, `markers` 2,
 `untyped-fakes` 106 and `provision-loop` 1. The floor parts of the mixed
-counts: `github-web-urls` 4 of 16, `industry-headers` 4 of 12, `repo-names`
+counts: `github-web-urls` 4 of 14, `industry-headers` 4 of 12, `repo-names`
 3 of 4 (3 of 3 since slice C11), `instance-env-keys` 16 of 23, `untyped-signatures` 89 of 235,
 `untyped-fields` 39 of 44 and `untyped-defaults` 12 of 42. Each is named
 by line or by group in its row. The rest of a mixed count is a written
@@ -560,7 +560,7 @@ so D1 decides them as floors.
 The owner's decision of 2026-11-29 (D3) adds the rows for the counts whose
 cause is outside industry or technical: `tehasbot-commands`, `chat-wire`,
 `tests-chat-wire`, `tests-incus-argv`, the 3 named places of `git-argv`, and
-`factory-one-way`. D3 does not cover the other 12 places of `git-argv`,
+`factory-one-way`. D3 does not cover the other 4 places of `git-argv` (12 before #1978),
 which are a written departure past 2.0 (D2, #1978). The owner's decision of 2026-11-29 (D10) adds the factory
 port's raw `Output`, which no check counts. D4 confirms `provision-loop`.
 
@@ -571,7 +571,7 @@ port's raw `Output`, which no check counts. D4 confirms `provision-loop`.
 | `untyped-fields` | 44, by group (I8, I4 slice 23b, less the engineer's 3, which went in 2.0): 39 floors (D1), 5 written departures to 2.1 (D2) | **Floors.** *Fakes* (32): github-client/src/fake.rs 28 (the fake GitHub's script and record, GitHub's wire as given) and testing/src/fake_mcp.rs 4 (a tool's content and a request's body, JSON by MCP). *The factory's answers kept whole* (7): factory-api/src/mcp.rs 6 and lib.rs 1 (`cycles`), the parts a reader passes on as the factory gave them. **Written departures to 2.1, open.** *The model's wire* (1): model-client's `Call.args` (#1948). *The pages' JSON* (4): wizard `workshop::Answer.body`, workshop `wizard_api::Reply.body` and `fragment::Kept.fragment`, workshop-sync `flow::Event.fields` (#1949) |
 | `untyped-defaults` | 42, by group (I8, I4 slice 23b; 45 before #1776 took the patrol's 1, 44 before the model port typed a tool's arguments): 12 floors (D1), 30 written departures to 2.1 (D2) | A field defaulted where its absence is no failure, each in a reader of another's JSON. **Floors.** *Fakes* (4): testing/src/fake_mcp.rs 3, github-client/src/fake.rs 1. *pi's RPC* (2): workshop-sessions/src/rpc.rs, pi's records as pi writes them. *Shown, and decided as floors by D1* (6): github-client/src/setup.rs 2 (an installation's and a manifest's owner login, named in the setup's words), industry-host/src/preflight.rs 2 (`ip -j`'s interface and route names in a report), mcp/src/lib.rs 2 (a JSON-RPC error's code and message, said in a reason). **Written departures to 2.1, open.** *The model's wire* (13): workshop-sync/src/assistant.rs, a tool's arguments as the model gave them, a missing optional argument its default (#1948). *The pages' JSON* (17): workshop ticket_parts.rs 9 and web.rs 3, workshop-sync ticket_chat.rs 2, flow.rs 1 and obeya.rs 1, wizard web.rs 1: a part of a view shown with nothing in its place (#1949) |
 | `github-rest-paths` | 2 | workshop/src/main.rs:59, the `--github-api` help text naming GitHub's default API root, which a person reads; xtask/src/lib.rs:142, the codeload URL `cargo xtask tehas pull` fetches tehas's tarball from, the vendoring's own fetch and no port's. The lead's ruling on I4 slice 23 |
-| `github-web-urls` | 16, its count (19 at I4 slice 23b, before #1776 took the patrol's 3) | Floors (D1): xtask/src/lib.rs:132 (`repo_url`, from which the vendoring builds every tehas release and git URL); service-containers/src/toolchain.rs:110 (a pinned download of bun's release); factory-api/src/tests/host_message.rs:108 and tehas_samples.rs:154 (the addresses tehas's samples give). Open, a written departure for 2.0 to 2.1 (D2, #1950): industry-host/src/github_setup.rs:134,136,150,152,328, the App manifest's GitHub pages a person opens, which belong in github-client's App setup; and 7 web addresses of a ticket or a repository built for a person to follow, industry-loop/src/alerts.rs:91,96, millwright/src/comment.rs:95, wizard/src/web.rs:173, workshop/src/pages.rs:242, workshop-sessions/src/rpc.rs:269 and service-containers/src/workshop.rs:1000 (a clone URL), which move to the link the ports carry (`WorkItem`'s `WebLink`) or to the adapter |
+| `github-web-urls` | 14, its count (16 before the wizard's and the workshop's GitHub issue fallbacks went, #1950; 19 at I4 slice 23b, before #1776 took the patrol's 3) | Floors (D1): xtask/src/lib.rs:132 (`repo_url`, from which the vendoring builds every tehas release and git URL); service-containers/src/toolchain.rs:110 (a pinned download of bun's release); factory-api/src/tests/host_message.rs:108 and tehas_samples.rs:154 (the addresses tehas's samples give). Open, a written departure for 2.0 to 2.1 (D2, #1950): industry-host/src/github_setup.rs:134,136,150,152,328, the App manifest's GitHub pages a person opens, which belong in the GitHub plugin's App setup; and 5 web addresses of a ticket or a repository built for a person to follow, industry-loop/src/alerts.rs:90,95, millwright/src/comment.rs:95, workshop-sessions/src/rpc.rs:269 and service-containers/src/workshop.rs:995 (a clone URL), which move to the link the ports carry (`WorkItem`'s `WebLink`). The wizard's and the workshop's issue links have no GitHub fallback: with no landing origin they draw no link |
 | `markers` | 2, its count (I4 slice 23b) | queue/src/order.rs:188, the blocked marker's sentence in its owner, and workshop/assets/industry-chat-queue.model.js:9, the same sentence as the page shows it, held equal to order.rs by a test: a page cannot import Rust |
 | `industry-headers` | 12, its count (I4 slice 23b) | Three header names (`x-industry-wizard`, `x-industry-session`, `x-industry-obeya`). Floors (D1): wizard/src/workshop.rs:29,30 (the constants), wizard/assets/industry-wizard.state.js:161 and workshop/assets/industry-ticket.state.js:23 (pages, which cannot import Rust). Open, a written departure for 2.0 to 2.1 (D2, #1980): workshop/src/web.rs:1501,1530,1598,1612,2950, web/fragments.rs:100 and service-containers/src/obeya.rs:108, wizard.rs:109 spell the names again; one module of constants (the wizard's, or a shared crate's) would hold them |
 | `repo-names` | 3, its count, all floors since slice C11 (4 before it, 5 at I4 slice 23b, before #1824 took layout/release.rs's release repository) | Floors (D1): provision/src/layout/release.rs:37 (Obeya's), settings/src/lib.rs:1725 (tehas's release repository) and :1730 (its 1.x name, still read for an upgrade). Open: none. workshop/src/report.rs:8 named Obeya's repository again, a written departure for 2.0 to 2.1 (D2, #1980) until slice C11 closed it; its `REPO` reads layout's `OBEYA_REPO` now |
@@ -582,13 +582,13 @@ port's raw `Output`, which no check counts. D4 confirms `provision-loop`.
 | `chat-wire` | 14 | Not the chat wire, which model-client and the gateway alone write: the wizard's offer tool's own `choices` field (wizard/src/tools.rs 6) and its store's column of a reply's buttons (wizard/src/store.rs:273), tehas question's `choices` field quoted from its schema and samples (factory-api/src/tests/question.rs 5), and the `role` of pi's records (workshop-sessions/src/rpc.rs:71,72). They are fields the wizard, tehas and pi name (D3) |
 | `tests-chat-wire` | 25 | The same fields in tests, not the chat wire: the wizard's offer `choices` (wizard/tests/it/turn.rs 7, common/mod.rs 1), tehas question's `choices` (factory-api/src/tests/question.rs 5, workshop/tests/it/ticket_page.rs 1, gate-client/tests/it/gate.rs 1) and pi's record `role` (workshop-sessions/tests/it/rpc.rs 7, session.rs 2, workshop/tests/it/serve.rs 1) (D3) |
 | `tests-incus-argv` | 3 | industry/tests/it/gate.rs:813, journal_command.rs:16 and lifecycle_command.rs:98: the binary tests put a stub `incus` on PATH, since a binary cannot be given the machine port's fake; they run the real adapter end to end (D3) |
-| `git-argv` | 3 of 15 | service-containers/src/wizard.rs:67 and workshop.rs:165, `git` as an apt package name in `PACKAGES`, and settings/src/lib.rs:3182, an ssh remote's usual user: no git command is built (a reviewer ruling of 2026-11-27, D3). The other 12 are a written departure past 2.0 to 2.1 (D2, #1978), named in the check's `why` |
+| `git-argv` | 3 of 7 | service-containers/src/wizard.rs:67 and workshop.rs:165, `git` as an apt package name in `PACKAGES`, and settings/src/lib.rs:3182, an ssh remote's usual user: no git command is built (a reviewer ruling of 2026-11-27, D3). The other 4 are a written departure past 2.0 to 2.1 (D2, #1978), named in the check's `why` |
 | the factory port's raw `Output` (no check; R6) | the type | `factory_api::factory::Output` (factory-api/src/factory.rs:29), the exit status and bytes `Backend::run` gives. Its fields, methods and struct are public in api/surface-2.0.txt (224-226, 389-393, 468), and since the 2.0 freeze (v2.0.0-beta.1) a public name is only added to, so replacing it is not add-only. Named outcomes come beside it, as the handle's typed readers, not in its place (D10) |
 
 The R1 checks with no `allowed` count occurrences, not owners. Since
 #1552 the ones whose owner exists name it: `gh-token`
 (github-client, the should owner) and `beat-type`
-(workshop-sessions/src/session.rs since I7 step 7). `industry-headers`, `repo-names`
+(wire/src/liveness.rs since #1981). `industry-headers`, `repo-names`
 and `pull-structs` have no owner yet; the step that makes
 one puts it in `allowed` and lowers the aim to 0. `exit-literals` reached 0
 at IND-G5 PR 2 (2026-11-27) with no owner file: the consts, `EX_...` in the
@@ -615,18 +615,17 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | Our own routes' bodies and answers as `Value` (the pages' and Obeya's JSON) | R4 | `untyped-signatures` 93, `untyped-fields` 4, `untyped-defaults` 17 | #1949 | 2.1 |
 | The stranger's reader, `github_client::anonymous::Anonymous` | R2, R4 | the wizard's reads; `untyped-signatures` 7 | #1767 | 2.1 |
 | `github_client::ports::text`'s items public for the tests' fixtures, named through `ports` since #1985 | R2 | the readers the tests alone use (`read`, `blocked`, `write`) | #1953 | 2.1 |
-| github.com web addresses built outside the adapter | R1 | `github-web-urls` 12 of 16 | #1950 | 2.1 |
+| github.com web addresses built outside the adapter | R1 | `github-web-urls` 10 of 14 | #1950 | 2.1 |
 | Other crates' SQLite tables queried | R1 | `foreign-sql` 2 | #1952 | 2.1 |
 | settings is shallow | R5 | `settings-root-items` 132, `settings-items` 222 | #1951 | 2.1 |
 | No plan and apply split in the install (D5) | R3 | provision/src/create.rs:2829-3057, `install` | #1927 | 2.1 |
 | The wizard's calls of the workshop's own routes, and the workshop's branching on their status | R2, R6 | `github-calls` 5, `github-statuses` 5 | #1975 | 2.1 |
 | `gh auth token` asked outside github-client | R1 | `gh-token` 1 | #1976 | 2.1 |
 | Remotes parsed to owner/name outside github-client | R1 | `github-remote-parse` 8 | #1977 | 2.1 |
-| systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
+| systemctl and git arguments spelled beside their owners | R1 | `git-argv` 4 of 7 (`systemctl-argv` 0 since #1978's first part) | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 25, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
-| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
-| Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
+| Readers with their own copy of an owner's shape | R1 | `live-json` 7 (`beat-type` and `pi-wire` 0 since #1981's first part) | #1981 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
 | Tests reach past a crate's root (step 1 of R5's plan, D6) | R5 | none above D4's aim: `tests-reach` 99 since #1952, where mcp's `records` went to millwright as a private module, and no crate above 5 (`tests-reach-crates`) since #1985's github-client step | #1985 | 2.1 |
@@ -676,7 +675,7 @@ that number in place of a measure.
 | `github-state-words` | R1 | 71 |  | 0 |
 | `github-error-text` | R6 | 7 |  | 0 |
 | `github-remote-parse` | R1 | 16 |  | 16 |
-| `github-web-urls` | R1 | 23 |  | 16 |
+| `github-web-urls` | R1 | 23 |  | 14 |
 | `gh-token` | R1 | 3 |  | 1 |
 | `tests-github-paths` | R7 | 197 |  | 27 |
 | `fake-github-shapes` | R7 | 0 | 25 | 25 |
@@ -699,12 +698,12 @@ that number in place of a measure.
 | `settings-root-items` | R5 | 229 |  | 132 |
 | `settings-items` | R5 | 255 |  | 222 |
 | `issue-max` | R1 | 8 |  | 0 |
-| `tag-order` | R1 | 11 |  | 8 |
+| `tag-order` | R1 | 11 |  | 0 |
 | `pull-structs` | R1 | 8 |  | 0 |
-| `beat-type` | R1 | 2 |  | 1 |
+| `beat-type` | R1 | 2 |  | 0 |
 | `live-json` | R1 | 8 |  | 7 |
 | `foreign-sql` | R1 | 14 | 15 | 12 |
-| `pi-wire` | R1 | 23 |  | 8 |
+| `pi-wire` | R1 | 23 |  | 0 |
 | `chat-wire` | R2 | 52 |  | 14 |
 | `exit-literals` | R1 | 87 |  | 0 |
 | `untyped-signatures` | R4 | 570 |  | 235 |
@@ -746,8 +745,8 @@ that number in place of a measure.
 | `tehas-reads-untyped` | R6 | 121 | 111 or 103, by mapping (below) | 30 |
 | `incus-unbounded` | R6 | 0 | 0 | 0 |
 | `incus-stderr-text` | R6 | 4 | 4 | 0 |
-| `systemctl-argv` | R1 | 55 | 55 | 16 |
-| `git-argv` | R1 | 27 | 27 | 15 |
+| `systemctl-argv` | R1 | 55 | 55 | 0 |
+| `git-argv` | R1 | 27 | 27 | 7 |
 
 The last five rows were measured later, on 2026-11-29, in the same way. At
 fork-era paths, four of them read the same files as today, and none of the
@@ -827,13 +826,10 @@ these counts: `tehas-reads-untyped` 93 (#1909), `incus-stderr-text` 4
 (#1779), `systemctl-argv` 35 (#1840) and `git-argv` 21 (#1874). What is left:
 
 - `incus-stderr-text`: none, since IND-G1 slice 8a.
-- `systemctl-argv`, 16: service-containers names.rs 4; provision create.rs
-  2; industry-loop liveness.rs 1; fleet control.rs 1, the ssh line; three
-  verbs with no unit, in service-containers service.rs and workshop.rs and
-  provision incus/argv.rs; and five `--user` verbs, in provision adopt.rs 2
-  and create.rs 3.
-- `git-argv`, 15: two apt package names, one ssh username, five in the four
-  crates with no path to provision, and seven in xtask. Its `why` names them.
+- `systemctl-argv`: none, since #1978: every caller asks provision/src/systemd.rs.
+- `git-argv`, 7: two apt package names, one ssh username, and four in the
+  three crates with no path to provision; xtask and the workshop ask the
+  owner since #1978. Its `why` names them.
 - `tehas-reads-untyped`, 30 (32 before the rc.1 batch took archive.rs's export read): its `why` names each. A written departure past 2.0 to 2.1 (D2, #2035).
 
 Not in the table since #1671: `tests-chat-wire` (63 at the fork, 64 since #1562's answer press) fell to 56 when the terminal chat's tests went, under its fork value. The table has had no row since IND-G1 B1. A pull request that raises a count above its fork value adds a row here with the step that takes it back.
@@ -853,12 +849,11 @@ the departure is named.
 - `bug` and `urgent` written outside the industry labels queue::ticket names, at queue/src/release.rs:482,484. A written departure past 2.0 to 2.1 (D2, #2028): release.rs takes them from their owner. The label words in text and the other labels industry writes moved to their owner in I2 (`label-words`, `label-words-prompts`, `industry-labels` 0).
 - Markers restated: `markers` 2 (9 at the fork by today's check), queue/src/order.rs:188 and its JS copy, both floors. Since I4 the adapter reads and writes every marker (`marker_text`, `marker_write`).
 - The issue bound: `issue-max` 0 since slice C9 (8 at the fork). Each caller reads factory-api's `ISSUE_MAX` (factory-api/src/lib.rs:1072), and the refusals that name it are built from it.
-- Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
-- Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
+- One liveness beat: `beat-type` 0 since #1981 (1 before, industry-loop/src/liveness.rs's own struct); the session writes and the loop reads `wire::Beat`.
 - live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
 - Foreign SQL (`foreign-sql` 2; 12 before #1952 moved `industry-mcp`'s reads of the tickets index into millwright, the crate that creates it; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
-- pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs. A written departure past 2.0 to 2.1 (D2, #1981): read them in rpc.rs, pi's wire module.
+- pi's records read in rpc.rs alone: `pi-wire` 0 since #1981 (8 before, in workshop-sessions/src/session.rs); the session asks rpc.rs's `Response` and `streaming`.
 - x-industry headers as literals (`industry-headers` 12, by line in Floors: four floors, eight open). The eight are a written departure past 2.0 to 2.1 (D2, #1980).
 - instance.env keys with no constant (`instance-env-keys` 23, settings allowed, by line in Floors: factory-api's test samples 16 a floor, seven reads outside settings open). The seven are a written departure past 2.0 to 2.1 (D2, #1980).
 - `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
@@ -886,7 +881,7 @@ the departure is named.
 - The workshop spawns the gate directly at workshop-sync/src/watch.rs:918-920. gate-client's reads, the factory's and industry's own, are named and typed since I8's second part. A written departure past 2.0 to 2.1 (D2, #2030): the live read goes through gate-client.
 - `create::Runner` carries `github_api()` (provision/src/create.rs:361), and is a program-and-argv port: callers outside an adapter name ssh (fleet control.rs, approval.rs, unit.rs), systemd-creds and systemd-run (industry-host creds.rs, upgrade.rs), curl (provision analytics.rs) and logger (provision journal.rs); the loop's liveness `Probe::exec(&[String])` (industry-loop/src/liveness.rs) is the same shape. A written departure past 2.0 to 2.1 (D2, #2030): named steps of an adapter that alone names the program, and `github_api()` to the GitHub adapter's site. `Backend::run(factory, &[String]) -> Output` (factory-api/src/factory.rs), now behind the `Factory` handle's named methods; its `Output` is D10's floor.
 - ~~Incus spelled by every caller (`incus-argv` 172, most through the `incus(` step helpers); no Incus adapter~~: gone at IND-G1. Every caller acts through the machine port, and the Incus adapter (provision/src/incus/) alone writes its lines (`incus-argv` 0) and reads its answers (`incus-stderr-text` 0). Since slice 13 the port's traits and their callers name no adapter: the binaries pass it in. Left, written here: the async factory API `Backend` over Incus (`provision::backend::Incus`, the adapter's incus/factory.rs) stays its own trait beside the sync port, a written departure past 2.0 to 2.1 (D2, #2030): it rides the machine port or is named as the one factory adapter.
-- git spelled by every caller: a new check, `git-argv` 15 since the calls asked the owner (#1902 #1903 #1904), 21 at IND-G5 PR 1. IND-G5 gives git argv one owner, crates/provision/src/git.rs, whose one fn writes the program and the arguments of a git command. The count is a baseline, measured from the "Outside systems" table, not a target: 13 places folded, for good (service-containers workshop.rs 7, industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each, fleet push.rs 2, which went whole in #1932), and the callers that stay are named in the check's `why`. Of the 15, the 3 that build no git command (two apt package names, an ssh remote's user) are floors by the owner's decision of 2026-11-29 (D3, see Floors); the other 12 are a written departure past 2.0 to 2.1 (D2, #1978).
+- git spelled by every caller: a new check, `git-argv` 15 since the calls asked the owner (#1902 #1903 #1904), 21 at IND-G5 PR 1. IND-G5 gives git argv one owner, crates/provision/src/git.rs, whose one fn writes the program and the arguments of a git command. The count is a baseline, measured from the "Outside systems" table, not a target: 13 places folded, for good (service-containers workshop.rs 7, industry-host settings_phase.rs 2, provision lifecycle.rs and create.rs 1 each, fleet push.rs 2, which went whole in #1932), and the callers that stay are named in the check's `why`. Of the 15, the 3 that build no git command (two apt package names, an ssh remote's user) are floors by the owner's decision of 2026-11-29 (D3, see Floors); the other 12 are a written departure past 2.0 to 2.1 (D2, #1978). Since #1978, 7: xtask's 7 and the workshop's 1 ask the owner; 4 are left in the three crates with no path to provision.
 - millwright's release tracker reads and writes through tehas's ports since I4 slice 15, and file-issue since slice 12; neither takes `Value`, search syntax or a file path now.
 - ~~fleet's own ssh transport and factory backend, which its report used~~: gone in #1932 with the report. fleet's GitHub calls went with #1741 (I4 slice 23's preparation): it opens no pull request.
 - `tehasbot` run directly, not a `tehas` command (`tehasbot-commands` 2, a floor by the owner's decision of 2026-11-29 (D3), see Floors). adopt ran tehas's internal `libexec/store check` on both sides until the rc.1 batch (#2026). It asks `tehas state check --json` now, through `factory_api::store` (`StoreCheck`, `store_check_args`). The feature is `state-check` (`factory_api::STORE_CHECK`; vendor/tehas/host/docs/api.md, "tehas state check"). adopt refuses a machine whose tehas lacks it.

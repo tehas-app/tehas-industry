@@ -116,7 +116,7 @@ impl Product {
         let tags = p
             .text(&["tag", "--list", "v*"])
             .map_err(|g| stop(g, &|e| e))?;
-        let (kind, name, rev) = match crate::newest_tag(tags.lines()) {
+        let (kind, name, rev) = match queue::milestone::newest_final(tags.lines()) {
             Some(tag) => ("tag", tag.to_owned(), format!("refs/tags/{tag}^{{commit}}")),
             None => {
                 let head = p

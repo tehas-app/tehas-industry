@@ -358,8 +358,9 @@ fn quick(base: &str) -> Result<(), String> {
     use xtask::quick::{BUILD, Tests, executables, package_name, package_of, tests_for};
     let root = root();
     let git = |args: &[&str]| -> Result<Vec<String>, String> {
-        let out = Command::new("git")
-            .args(args)
+        let words = provision::git_argv(args);
+        let out = Command::new(words[0])
+            .args(&words[1..])
             .current_dir(&root)
             .output()
             .map_err(|e| format!("git: {e}"))?;
