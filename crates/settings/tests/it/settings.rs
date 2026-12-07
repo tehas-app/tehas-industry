@@ -914,6 +914,29 @@ fn the_mcp_key_lists_are_refused_in_any_factory() {
     }
 }
 
+/// Every assignment, in order, as the shell reads the file: a line of a here
+/// document sets nothing, a line can set two names, and quotes go as in
+/// `env_value`.
+#[test]
+fn every_assignment_of_an_instance_env_is_read_as_the_shell_reads_it() {
+    let env = "export TEHAS_REPO=\"acme/web\"\n\
+               cat >/dev/null <<EOF\nTEHAS_REVIEW_REPO=evil/review\nEOF\n\
+               TEHAS_A=1 TEHAS_B='two'\nTEHAS_A=3\n";
+    assert_eq!(
+        settings::env_assignments(env),
+        [
+            ("TEHAS_REPO", "acme/web"),
+            ("TEHAS_A", "1"),
+            ("TEHAS_B", "two"),
+            ("TEHAS_A", "3"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+    );
+    assert_eq!(env_value(env, "TEHAS_A").as_deref(), Some("3"));
+    assert_eq!(env_value(env, "TEHAS_REVIEW_REPO"), None);
+    assert!(settings::env_assignments("# TEHAS_A=1\n\n").is_empty());
+}
+
 #[test]
 fn an_array_element_names_its_variable_in_every_check() {
     let repo = Repo::new();
@@ -6182,6 +6205,23 @@ fn every_model_a_factory_runs_on_needs_a_server_of_its_pool() {
         &repo,
         "PI_ENSEMBLE_MODEL_OPS \"reviewer\" is served by no server of pool main",
     );
+}
+
+/// The models an instance.env names are read as the shell reads the file:
+/// a line of a here document names none.
+#[test]
+fn a_here_document_line_names_no_model_a_server_must_serve() {
+    let repo = roles_repo("");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}cat >/dev/null <<EOF\nPI_ENSEMBLE_MODEL_OPS=large-model\nEOF\n"),
+    );
+    serving(
+        &repo,
+        ", models = [\"small-model\"]",
+        ", models = [\"coder\"]",
+    );
+    repo.load().unwrap();
 }
 
 #[test]

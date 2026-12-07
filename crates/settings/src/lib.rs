@@ -5052,7 +5052,8 @@ fn factory_models_in(f: &Factory, industry: &RoleModels) -> Vec<(String, String)
         .map(|(r, m)| (role_vars(r)[0].clone(), m.clone()))
         .collect();
     let env = std::fs::read_to_string(f.dir.join("instance.env")).unwrap_or_default();
-    for (name, value) in envfile::parse(&env) {
+    let set: BTreeMap<String, String> = env_assignments(&env).into_iter().collect();
+    for (name, value) in set {
         let model_var = name == "PI_ENSEMBLE_SUBAGENT_MODEL"
             || name
                 .strip_prefix("PI_ENSEMBLE_MODEL_")
@@ -6414,10 +6415,24 @@ pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
 /// The one reader of the files tehas sources as shell, `instance.env` and
 /// `millwright.env`; the secrets grammar is [`envfile`]'s.
 pub fn env_value(text: &str, name: &str) -> Option<String> {
-    assignments(text)
+    env_assignments(text)
         .into_iter()
         .rfind(|(n, _)| n == name)
-        .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
+        .map(|(_, v)| v)
+}
+
+/// Every assignment an `instance.env` makes, in order, each value without
+/// quotes as [`env_value`] gives it: the reader for a caller that needs all
+/// of them. Read as the shell reads it, so a line of a here document sets
+/// nothing, and a line can set two names.
+pub fn env_assignments(text: &str) -> Vec<(String, String)> {
+    assignments(text)
+        .into_iter()
+        .map(|(n, v)| {
+            let v = v.trim_matches(['"', '\'']).to_owned();
+            (n, v)
+        })
+        .collect()
 }
 
 /// Why a factory's `instance.env` cannot be served by the front proxy at
