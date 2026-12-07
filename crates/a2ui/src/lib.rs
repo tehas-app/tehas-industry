@@ -1,5 +1,6 @@
-//! The A2UI v1.0 reader: the agent's message stream, parsed, applied and
-//! checked in pure Rust, with no IO and no network.
+//! The A2UI v1.0 reader and renderer: the agent's message stream,
+//! parsed, applied and checked in pure Rust, and drawn as a tree of
+//! words, links and presses, with no IO and no network.
 //!
 //! [`Message::parse`] reads one message of the agent-to-renderer stream
 //! into typed data; [`Reader::apply`] applies it to the surfaces it
@@ -19,6 +20,7 @@ mod json;
 mod message;
 mod pointer;
 mod reader;
+mod render;
 
 pub use json::Json;
 pub use message::{
@@ -26,3 +28,4 @@ pub use message::{
     FunctionError, FunctionResponse, Message, Metadata, UpdateComponents, UpdateDataModel, VERSION,
 };
 pub use reader::{Catalog, Error, Reader, Surface};
+pub use render::{Card, Drawing, Element, Press, Row, Say, Target, contract, render};

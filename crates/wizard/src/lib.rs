@@ -37,21 +37,61 @@ mod workshop;
 pub use store::{Line, Offer, Stale, Store, TicketVersion, Walked, Who};
 pub use workshop::{Answer, Filed, ReadToken, Standing, Workshop};
 
-/// The variables that hold the wizard's secrets, which no child process it
-/// runs (git, vipune) is given: the app's key under the workshop's old name
-/// too, which a wizard started by an older `workshop create` may still have.
-pub const SECRET_ENV: [&str; 3] = [
-    settings::WIZARD_KEY,
-    settings::GITHUB_APP_KEY,
-    "INDUSTRY_WORKSHOP_APP_KEY",
+/// The names a child (git, vipune) is given from the wizard's
+/// environment, when it has them. The list is an allowlist (G10 N8-4,
+/// #2011): a variable outside it reaches no child, so a new secret
+/// under a new name reaches none until a person names it here. The
+/// proxy and certificate names are written out, both cases of the
+/// proxy ones: forgetting them would break git in transit, and adding
+/// a name to this list is a design of its own. The askpass and prompt
+/// settings git is given are named at the git call, outside this list.
+///
+/// `ALL_PROXY` joined the list on its own design (#2295): git reads it
+/// through curl, so a person routed by it alone would lose the proxy in
+/// transit. It is the host's way out, not the wizard's secret. A proxy
+/// address can carry a user and password, and the child needs them to
+/// pass that proxy, so it is given whole, as the other proxy names are.
+pub const CHILD_ENV: [&str; 14] = [
+    "PATH",
+    "HOME",
+    "LANG",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "GIT_SSL_CAINFO",
 ];
 
-/// `cmd` without the wizard's secrets in its environment.
-pub fn scrubbed(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    for name in SECRET_ENV {
-        cmd.env_remove(name);
+/// How the environment of a child is looked at: `child_env_by` reads
+/// the names of `CHILD_ENV` through one of these, the wizard's own or
+/// a test's.
+pub type ChildEnv<'a> = dyn Fn(&str) -> Option<String> + Send + Sync + 'a;
+
+/// `cmd` started from an empty environment and given exactly the names
+/// of `CHILD_ENV` that `look` answers for. A child of the wizard holds
+/// no other variable.
+pub fn child_env_by(
+    cmd: &mut tokio::process::Command,
+    mut look: impl FnMut(&str) -> Option<String>,
+) -> &mut tokio::process::Command {
+    cmd.env_clear();
+    for name in CHILD_ENV {
+        if let Some(value) = look(name) {
+            cmd.env(name, value);
+        }
     }
     cmd
+}
+
+/// `child_env_by` against the wizard's own environment.
+pub fn child_env(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    child_env_by(cmd, |name| std::env::var(name).ok())
 }
 
 /// Spawns tries made of one `cmd` after the first, when the binary is busy.

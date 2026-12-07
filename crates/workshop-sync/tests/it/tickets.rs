@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use queue::ticket::{Hold, Source, Ticket};
-use workshop_sync::tickets::{LabelEvent, Read, history};
+use workshop_sync::{LabelEvent, Read, history};
 
 const APP: &str = "acme-workshop[bot]";
 
@@ -220,7 +220,7 @@ fn a_mixed_case_person_s_hold_reads_as_theirs() {
 /// ticket: their own label change, named in GitHub's spelling, is not one.
 #[test]
 fn a_mixed_case_person_s_own_change_does_not_move_their_press() {
-    use workshop_sync::store::HistoryRow;
+    use workshop_sync::HistoryRow;
     use workshop_sync::ticket_chat::{Pending, moved};
     let p = Pending {
         kind: "hold".into(),

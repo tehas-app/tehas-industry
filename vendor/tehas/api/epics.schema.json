@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/epics.schema.json",
+  "title": "tehas epics --json",
+  "description": "What tehas epics --json prints, on exit 0: the open epics of the repository, as the dashboard's epics panel shows them, with the open issues labelled epic that hold no sub-issue. host/docs/api.md says what each field means. The object is closed, so a field tehas adds must be added here too; a program that reads the object still accepts fields it does not know. console/src/epics.rs checks that the command prints the sample beside this file.",
+  "type": "object",
+  "required": ["generatedAt", "repo", "epics", "unlinked"],
+  "additionalProperties": false,
+  "properties": {
+    "generatedAt": {"description": "When the command read GitHub, UTC.", "type": "string", "format": "date-time"},
+    "repo": {"description": "The repository, owner/name, as TEHAS_REPO gives it.", "type": "string"},
+    "epics": {
+      "description": "The open issues that hold sub-issues, newest first.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["number", "title", "url", "total", "completed", "more", "subIssues"],
+        "additionalProperties": false,
+        "properties": {
+          "number": {"type": "integer", "minimum": 1},
+          "title": {"type": "string", "maxLength": 300},
+          "url": {"type": "string"},
+          "total": {"description": "All of the epic's sub-issues, GitHub's count.", "type": "integer", "minimum": 0},
+          "completed": {"description": "Of those, the ones closed.", "type": "integer", "minimum": 0},
+          "more": {"description": "Sub-issues of the count that are not listed below, so a sub-issue elsewhere is counted and never named.", "type": "integer", "minimum": 0},
+          "subIssues": {
+            "description": "The epic's sub-issues of this repository, in the order the epic gives them.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["number", "title", "url", "state"],
+              "additionalProperties": false,
+              "properties": {
+                "number": {"type": "integer", "minimum": 1},
+                "title": {"type": "string", "maxLength": 300},
+                "url": {"type": "string"},
+                "state": {"enum": ["open", "closed"]}
+              }
+            }
+          }
+        }
+      }
+    },
+    "unlinked": {
+      "description": "The open issues labelled epic with no sub-issues, newest first.",
+      "type": "array",
+      "items": {"type": "integer", "minimum": 1}
+    }
+  }
+}

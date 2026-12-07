@@ -51,11 +51,13 @@ an answer or refusal that section does not say.
   promise them, as an addition. Two names that touch plugins are public,
   because Obeya reads them today, each under its own rule: a ticket's
   `phase` in Obeya's answers ("Obeya's answers"), and the route `GET
-  /obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
+  /annex/obeya/f/<factory>/skills` ("What is building"). `GET /wizard/skills`,
   which only industry's own wizard reads, is building.
-- A public name is one line of `api/surface-2.0.txt`. A name that is not
+- A public name is one line of `api/surface-2.1.txt`. A name that is not
   there is internal or building, and may change in any release.
-  `api/surface-1.0.txt`, the 1.x list, is in git's history from before I9.
+  `api/surface-2.0.txt` is the list industry 2.0 released, kept as that
+  release has it and never written again. `api/surface-1.0.txt`, the 1.x
+  list, is in git's history from before I9.
 - A building feature's settings, commands, routes and fields are outside the
   contract until the release that ships it. Then its names join the list.
 - Until v1.0.0-rc.1, the freeze, a public name may still go or change: the
@@ -73,21 +75,32 @@ an answer or refusal that section does not say.
   - a name that moved to building or internal and is still in the code,
     since `retired.names` would then match it where it stays.
   "Changed in 2.0" lists them all the same. From beta.1 on, the list is
-  only added to in 2.x: a name on it goes only in the next major release. The cases: #1550
-  (the owner allowed factory-api's new items) and #1577 (the Protolab).
+  only added to in 2.x: a name on it goes only in the next major release,
+  or by the owner's decision for one change, named in
+  `api/surface-2.1-departures.txt` and in "Changed in 2.1" with its
+  readers. The cases: #1550 (the owner allowed factory-api's new items),
+  #1577 (the Protolab), and in 2.1 #2263 (Obeya's 2.0 names, which no
+  host but the owner's runs: tehas-obeya is a private repository).
 
 ## How the list is kept
 
-`api/surface-2.0.txt` holds one name per line, its kind first, sorted. It is
+`api/surface-2.1.txt` holds one name per line, its kind first, sorted. It is
 written by `cargo xtask surface` from the code, never by hand
 (`crates/xtask/src/surface/`). `cargo xtask surface check` says whether it
-is current.
+is current. `api/surface-2.0.txt` is industry 2.0's list as v2.0.2
+released it, and is never written again. `api/surface-2.1-departures.txt`
+names, by hand, each 2.0 name that 2.1 removes: the name as the 2.0 list
+has it, a tab, and the issue that removes it.
 
-`crates/xtask/tests/it/surface.rs`, part of the gate, fails when:
+`crates/xtask/tests/it/surface.rs`, part of the gate, holds three rules
+(#2263) and fails when:
 
-- a line of the file is gone from the code: a public name went;
-- the file is not what the generator writes: run `cargo xtask surface` and
-  commit the result, so a new name shows in the pull request's diff;
+- a line of the 2.0 list is gone from the code and has no line in the
+  departures file: a public name went;
+- a line of the departures file is still in the code, or is not a name of
+  the 2.0 list;
+- the 2.1 list is not what the generator writes: run `cargo xtask surface`
+  and commit the result, so a new name shows in the pull request's diff;
 - a name on the list is also in `retired.names`;
 - an entry of the generator's `NOT_PUBLIC` list matches no name the code
   has, so the list of what is left out cannot keep a name that is gone.
@@ -107,7 +120,7 @@ names and the names of building features.
 | `exit` | A status `industry` may end with | Each `ExitCode::from` of an integer or an integer const in `crates/industry/src`, and `SUCCESS` and `FAILURE`. See "Exit statuses" |
 | `file` | A file the settings directory or the secrets directory may hold | `FACTORY_FILES`, `MILLWRIGHT_FILES` and `MODELS` in the settings crate, and `creds::layer` in `crates/industry-host/src/creds.rs` |
 | `section`, `setting` | A table and a key of `industry.toml` or `factory.toml` | The structs the settings crate parses the files into, walked from `IndustryFile` and `FactoryFile`; a map's key is a placeholder |
-| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::obeya::Memory`, `Roll` (`[release] roll`) |
+| `value` | A value a setting takes from a fixed set | The function or enum that parses it: `priority`, `tickets_of`, `milestones_of`, `alert_span`'s `"off"`, `view::Memory` (`[annex.<name>.plant] memory`), `Roll` (`[release] roll`) |
 | `secret` | A variable of the secrets | The string consts that name an `INDUSTRY_` variable, each `*_key_env` function of the settings crate, and the parts that call the gateway under a fixed name |
 | `route` | A route of the workshop another program calls | The handlers in `ROUTES` in the generator |
 | `gateway-route` | A route of the gateway | Its handlers |
@@ -144,9 +157,9 @@ stops the generator with its path rather than dropping names.
 | The tehas releases industry manages | Public: tehas 2.x, from `factory_api::LOWEST`. Industry 2.0 manages tehas 2.0 factories, with no mixed versions (the owner, 2026-11-22). `LOWEST` is v2.0.0-alpha.1, the first 2.0 prerelease: a prerelease orders before its release, and the prereleases order by stage, alpha before beta before rc, then by number, so it takes every alpha from alpha.1 on, every beta and rc, and every release of 2.x, where v2.0.0 would refuse the alphas and betas ("Changed in 2.0"). A factory whose tag is an older release is refused with 78 by `industry settings check`, `factory create` and `factory upgrade`, and the millwright skips it. A tag that is no release, a branch of a checkout, is the owner's to place. Within the range a capability is read from `tehas api --json`, never from the tag | `factory-api` (`LOWEST`) |
 | The host bridge's answer (`"bridge": 1`) and the routes under `/host/` | Public. tehas froze `/host/` as the host's namespace (#1400) | `route`, `field`, `bridge-menu-item` |
 | The gateway: `/<pool>/v1/<path>`, the key, the issue header, its statuses, and its pass-through of a model server's answer | Public. A model server's answer reaches the caller with its status and body as they came, 429, 503 and 504 included. Four things are excepted: a 502 while another server of the pool is left, which moves the call to that server; the usage chunk a stream carries because the gateway itself asked for it, which is read for the record and not sent on; `GET /<pool>/v1/models` of a pool whose servers name their models, which the gateway answers itself with the list merged from the servers that answer; and the hop-by-hop headers, which are not sent on. The gateway's own answers are the `gateway-status` lines; under a pool's `/v1` they keep the shape model clients and SDKs read, and the one answer outside it is the one error shape of #2093, which the `gateway-content-type` lines pin. The records file's lines are internal | `gateway-route`, `gateway-header`, `gateway-status`, `gateway-content-type`, `gateway-passthrough` |
-| The routes Obeya and the wizard call on the workshop (`/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
-| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
-| What Obeya reads in the answers of `/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
+| The routes Obeya and the wizard call on the workshop (`/annex/obeya/*`, `/wizard/*`), and `/health` | Public. Pages, their markup, scripts and CSS class names are internal | `route`, `header` |
+| The landing site's `GET /auth/frame` | Public from industry 2.0.0. It takes `origin`, the URI-encoded origin of the wizard's or Obeya's page, and `challenge`, the base64url (no padding) of the SHA-256 over a verifier of 43 to 128 of RFC 7636's unreserved characters. With a landing session it answers with a page that posts a `postMessage` to EXACTLY the named origin, never `*`, with data `{code: <non-empty string>}`. The code is one-use and traded at `POST /wizard/take` or `POST /annex/obeya/take` with the verifier. It answers 404 when neither the wizard nor Obeya is configured, 400 when `origin` is neither program's, 400 when the challenge is not a challenge, and 503 when no code can be made. With no landing session it answers with the sign-in page instead, which signs in and comes back here with the same `origin` and `challenge`, so the sign-in round trip works with no session. The answer is HTML, so there is no sample; the workshop's tests pin the posting and the one-use | `route` |
+| What Obeya reads in the answers of `/annex/obeya/*`: each pinned sample's status and field names, and the four sentences it matches | Public from industry 2.0.0. See "Obeya's answers" | `obeya-sentence`; the samples are the list of the shapes |
 | The senders' messages to the chat, `POST /api/<factory>/messages` and its answer | Public, with `[workshop.senders.<name>]` and `INDUSTRY_WORKSHOP_SENDER_<NAME>`. Decided, see "Borderline names" | `route`, `section`, `secret` |
 | Labels and markers industry writes on GitHub | Public: `tehas:millwright-escalated`, the millwright's and the hold's markers, and the `tehas:blocked` marker as tehas defines it | `label`, `marker`, `marker-action` |
 | "Blocked by" links the App writes | Public: see "Blocked by links" | No |
@@ -202,7 +215,7 @@ the label's name, with `kind` `phase` (from 2.0.0, tehas-obeya#124).
 `phase` is left out for every other kind. `says` is for a person and is
 not parsed.
 
-**An act's answer.** A 200 from `POST /obeya/f/<f>/ticket/<n>/act` is
+**An act's answer.** A 200 from `POST /annex/obeya/f/<f>/ticket/<n>/act` is
 the ticket as `ticket/<n>` shows it after the act (with `said` for a
 close, a reply and an answer): once the press is written, the workshop
 drops its kept read of the ticket and reads it again for the answer, so
@@ -210,8 +223,8 @@ drops its kept read of the ticket and reads it again for the answer, so
 a ticket that was not ready answers `queued` (`act.close.json`,
 `act.json`).
 
-**What an answer left out.** `GET /obeya/f/<f>/tickets` and `GET
-/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
+**What an answer left out.** `GET /annex/obeya/f/<f>/tickets` and `GET
+/annex/obeya/f/<f>/releases` show the open tickets the last sync read. A ticket
 whose read failed in any way is no row of either (one closed by more than
 five open pull requests, or one whose answer could not be read, for
 example), and from 2.0.0 both answers list it in a top-level `left_out`:
@@ -241,12 +254,12 @@ is as before this change. Three things hold:
   unit on the board. `obeya_routes.rs`
   (`a_ticket_the_sync_could_not_read_is_listed_as_left_out_on_both_answers`)
   holds it on both routes.
-- `GET /obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
+- `GET /annex/obeya/f/<f>/queue` is unchanged, `held[].unread` with it:
   `queue.json` is byte for byte as before.
 
 The samples are `tickets.left-out.json` and `releases.left-out.json`.
 
-**Chat items.** The items of a ticket's `chat` on `/obeya/*` (the
+**Chat items.** The items of a ticket's `chat` on `/annex/obeya/*` (the
 person's own chat with the ticket assistant among them), and the lines of
 the wizard's chat, follow one rule. A chat item always carries `text`, a
 complete plain-text rendering of it. Items may gain fields and kinds
@@ -262,10 +275,10 @@ so a change of a character is a change of the contract:
 
 | Sentence | Status | Where |
 | --- | --- | --- |
-| `Obeya's key is missing or wrong` | 401 | every `/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
-| `Your account cannot read this factory's repository.` | 403 | every route under `/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
-| `This factory plans no releases.` | 404 | `GET /obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
-| `Obeya is not on for that factory` | 404 | every route under `/obeya/f/<f>/`, and `GET /obeya/who?factory=<f>`, for a factory Obeya is not on for |
+| `Obeya's key is missing or wrong` | 401 | every `/annex/obeya/*` route, when Obeya's key is missing or wrong; Obeya then does not sign the person out |
+| `Your account cannot read this factory's repository.` | 403 | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
+| `This factory plans no releases.` | 404 | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
+| `Obeya is not on for that factory` | 404 | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
 
 `crates/workshop/tests/it/obeya_routes.rs`
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
@@ -279,7 +292,7 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 milestones `none` and `hand`.
 
 **Every other refusal's words.** Only these four are compared as they
-are. Every other refusal's `error`, on any `/obeya/*` route, is a
+are. Every other refusal's `error`, on any `/annex/obeya/*` route, is a
 sentence for a person, not a key: its text may change in any 2.x minor
 release. What a program reads of such a refusal is its status, which
 says the class: for example 401 sign in, 403 not allowed, 404 not there,
@@ -290,7 +303,7 @@ not prepared, among others. A later 2.x may add keys beside `error` on a
 refusal, which a reader that does not know them ignores ("Readers",
 under "The rules").
 
-**The stream's events.** From 2.0.0 the stream of `/obeya/f/<f>/events`
+**The stream's events.** From 2.0.0 the stream of `/annex/obeya/f/<f>/events`
 carries, beside its hints, the envelope of each event industry raises
 about `f` (tehas-obeya#102): `id: <source> <name> <key>`, `event:
 <name>`, `data: <envelope>`, the names and the envelope being tehas's
@@ -406,7 +419,7 @@ lists the top-level fields; the nested ones are as the sample holds them.
 **The answer press** (tehas-obeya#61, tehas#2782). tehas 2.0 retires the
 tick box as a way to answer the factory, and a question is answered through
 its verb `tehas answer`. The answer action of `POST
-/obeya/f/<factory>/ticket/<n>/act` takes the press:
+/annex/obeya/f/<factory>/ticket/<n>/act` takes the press:
 
 ```json
 {"issue": 434, "choice": "option:2", "by": "jules"}
@@ -545,7 +558,7 @@ whatever uses it.
   others): tehas owns them, in `host/labels.tsv`.
 - The markers industry only reads: `<!-- tehas:park ...` and
   `<!-- pi-rukas:handoff ...`. They are tehas's and pi-rukas's.
-- State and store shapes, the gateway's records file, the archive's layout
+- State and store shapes, the gateway's records file and its gaps file, the archive's layout
   under `[archive] dir`, `remanufacture-<project>.json`.
 - `remanufacture count --json`. Its one reader is the
   millwright-remanufacture skill, which ships in the same release, so it has
@@ -582,7 +595,7 @@ generator's `NOT_PUBLIC` as building.
   `tehas plugin skills --json`. tehas 2.0 keeps that command outside its
   frozen surface and 2.1 reshapes it, so these stay building until tehas
   ships plugins. The route Obeya reads them through, `GET
-  /obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
+  /annex/obeya/f/<factory>/skills` (tehas-obeya's `crates/obeya/src/industry/http.rs`),
   stays public, under one rule for all of 2.x: its answers only gain
   optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
   changes, and a reader ignores a field it does not know. Industry passes
@@ -612,6 +625,26 @@ generator's `NOT_PUBLIC` as building.
   may change or move them. `kind` takes `incus` only today: another kind
   is refused, so a new one is an addition. When machine setup moves, its
   names join tehas-infra's contract, not this list.
+- The sandbox, a person's own session on a factory's line (epic #1843):
+  `[sandbox]` (`idle`) in industry.toml and `[sandbox]` (`enabled`) in
+  factory.toml. The settings check reads and checks them, and nothing
+  else reads them yet: they stay building until the release that lets a
+  person in, and may change until then. The refusal of a factory named
+  `sandbox` is not building: it is live now ("Changed in 2.1", "No
+  factory may be named `sandbox`"). Its sessions on a factory,
+  `tehas session` (tehas-factory #3427 and #3428, building on tehas's side
+  too): `factory_api::session` (the word `sessions`, the answers and the
+  argument builders), `Status::sessions` and the `Factory::session_*`
+  methods, which industry-loop's `place` and `sweep` call (#1848, #1849).
+  `factory_api::fake`, the fake factory their tests use, is behind the
+  crate's `fake` feature and internal. github-client's way to act as
+  the person, `ports::PersonTokens` with `person_tokens`, `DeviceClient`,
+  `DeviceCode`, `Polled`, `Fresh`, `TokenFault`, `Kept`, `due` and
+  `RENEW_LEFT` (#1846), is building with them: nothing calls it yet, and
+  its first caller, the front door, may change it. So is the secret
+  `INDUSTRY_SANDBOX_TOKENS_KEY`, the key the people's refresh tokens are
+  sealed with, which `industry init` generates once industry.toml has
+  `[sandbox]` (the generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
@@ -620,16 +653,16 @@ later 2.x release sends it as written here, and a reader accepts it now.
 
 - **`unread` on a ticket row.** Every ticket row of these may carry a
   top-level boolean `unread`, absent when false:
-  - `GET /obeya/f/<f>/tickets`: each row;
-  - `GET /obeya/f/<f>/queue`: each item of `view.loose[]` and of
+  - `GET /annex/obeya/f/<f>/tickets`: each row;
+  - `GET /annex/obeya/f/<f>/queue`: each item of `view.loose[]` and of
     `view.epics[].parts[]` (the route sends the sync's view, not rows of
     its own);
-  - `GET /obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
+  - `GET /annex/obeya/f/<f>/releases`: each item of `slots[].units[].tickets[]`.
 
   True means the row's other fields are last known, not current. 2.0
   never sends it. It is planned for 2.2.
 - **`changes_unread` on a row of `tickets`.** A row of `GET
-  /obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
+  /annex/obeya/f/<f>/tickets` may carry a top-level boolean `changes_unread`
   beside its `pulls`, absent when false. True means the row's closing
   changes did not read whole: `pulls` lists those that were read, possibly
   none, and is not the whole list. Only `tickets` rows carry `pulls`, so the
@@ -671,12 +704,15 @@ later 2.x release sends it as written here, and a reader accepts it now.
   is the workshop's `queue_json` (its rows are the view's items), and
   `releases` is `workshop_sync::obeya::board_json` (the tickets of each
   unit). 2.2 needs the flags in all three, or one row builder first.
-- **`entry` on a comment.** `POST /obeya/f/<f>/ticket/<n>/comment` may take
-  an optional client id, `entry`, beside `text`. A repeat of an id is
-  answered with the first entry, and nothing new is posted, as a filing's
-  `draft` is. Planned for 2.2. 2.0 ignores `entry`; a client must not rely
-  on it to stop a repeat before 2.2. Under 2.0 a repeat with the same
-  `entry` posts a second comment.
+- **`key` on a comment.** `POST /annex/obeya/f/<f>/ticket/<n>/comment` may take
+  an optional client id, `key`, beside `text`. It is what Obeya presses
+  with: trimmed, at most 200 bytes; empty, over that or not a word, the
+  answer is 400. A repeat of the same key by the same person on the same
+  ticket answers with the first press's `url` and posts nothing more.
+  While a press of the key has no end yet, a repeat posts nothing and
+  answers 409, already on its way; past the pending window the claim ages
+  out and a press may go again. A comment without a `key` presses every
+  time, as before.
 
 ## Exit statuses
 
@@ -727,6 +763,12 @@ usage text names some of them where it describes a command.
   never pushes it. 2.0 reads the app's ID from
   `[github] app_id` alone, and from 2.0 on `industry upgrade` moves 1.0's
   `INDUSTRY_GITHUB_APP_ID` there (see "Changed in 2.0").
+- 2.0's names for Obeya's settings, `[obeya]` (its `.limits` and
+  `.release` inside it) and `[workshop] obeya`, are refused with 78 since
+  2.1, one sentence each that says what to write, and read by no path,
+  not even as a fallback. This is not the removed-setting rule above: an
+  ignored `[obeya]` would turn Obeya off without a word. See "Changed in
+  2.1".
 - One factory's bad files refuse that factory, not the industry: the loop
   and the gate go on for the others, and every other command refuses them
   all (#1308). `industry status` does not exit 0 for a sweep that read
@@ -744,7 +786,7 @@ The same rules as tehas's contract:
   and a schema and a sample live in the repository: the gate's lines
   (`"api":1`), the bridge answer (`"bridge":1`), `industry status --json`
   (`"api":1`, `api/status.*`). `remanufacture count --json` is internal.
-  The workshop's `/obeya/*` and `/wizard/*` JSON answers and the senders'
+  The workshop's `/annex/obeya/*` and `/wizard/*` JSON answers and the senders'
   answers on `POST /api/<factory>/messages` and
   `GET /api/<factory>/messages/<id>` carry none: their readers
   (tehas-obeya, the wizard and the senders) read named fields, and the
@@ -809,7 +851,7 @@ The workshop writes GitHub milestones through the App. The rules are in
   opens the version bump of a finished release on its own, as the App, and
   a person still presses Release or merges it on GitHub. `"off"`, the
   default, leaves both presses to a person. Each offer in `GET
-  /obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
+  /annex/obeya/f/<factory>/releases` carries `roll`, `{"mode", "state", "at",
   "why", "auto"}`, as the spec has it.
 
 The code follows this model since #1479: `queue::release` keeps the slots
@@ -877,7 +919,8 @@ plan's Decisions say so.
 8. **Enum values in settings.** Recommended: they count as names, since a
    value that goes breaks settings that load today. Applied: `value` lines
    for `priority`, `[workshop] tickets`, `[workshop] milestones` (added
-   when #1479 merged, by the same rule), `[obeya] memory`, `[release] roll`,
+   when #1479 merged, by the same rule), `[annex.<name>.plant] memory`
+   (`[obeya] memory` in 2.0), `[release] roll`,
    and the `"off"` that `[alerts] pause_after` and `freeze_after` take
    beside a span. A span itself (`2h`) is free text in a grammar, not a
    value from a set, so it has no line. (`[backend] kind` had `value`
@@ -909,6 +952,25 @@ The 1.x lines that ran beside industry 1.0, tehas-factory 1.4.x and
 tehas-obeya 0.6.x, get security fixes only for 30 days after the finals
 of the 2.0 trio. Then their support ends (OD 28).
 
+### The pause is the host flag alone
+
+Industry 2.0 manages tehas from the signed v2.0.0-rc.1 (#2149). The
+prereleases below it paused on the `tehas:pause` label of a control
+issue and required the `TEHAS_CONTROL_ISSUE` setting; from rc.1 the
+label stops nothing and the setting is accepted and ignored, and
+industry writes neither. The alert, `Status::is_paused` and the manual
+name the host flag alone, and a new factory's `instance.env` no longer
+holds the setting. For an existing factory the update's carry reads the
+`TEHAS_CONTROL_ISSUE` line once, so rc.1's adopter action stands: before
+updating, take `tehas:ready` and `tehas:plan` off the old control issue,
+see that no answered retry waits on it and leave it open until the update
+has read it, and run `tehas pause` first if it holds `tehas:pause`. Keep
+the `TEHAS_CONTROL_ISSUE` line until an update has finished without error
+(`state/pause-carried` exists), then take it out and close the issue.
+After updating, check `tehas status` for a carried pause and run
+`tehas resume` when the host should work; a leftover `tehas:pause` label
+does nothing.
+
 ### The Protolab is gone
 
 tehas 2.0 removes the Protolab (tehas step T14, tehas#2826, the owner's
@@ -918,9 +980,9 @@ and `docs/specs/parked-protolab.md` records what industry had.
 
 | Removed | Kind | Readers |
 | --- | --- | --- |
-| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). tehas-e2e does not use it |
-| `Prototype` | `factory-api` struct | The same. tehas-e2e does not use it |
-| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. tehas-e2e does not use them |
+| `Status::prototypes` | `factory-api` field | The workshop's ticket page (`web.rs`). The end-to-end repository does not use it |
+| `Prototype` | `factory-api` struct | The same. The end-to-end repository does not use it |
+| `Prototype::issue`, `Prototype::built_at` | `factory-api` field | The same. The end-to-end repository does not use them |
 
 Not on the list, and gone with it:
 
@@ -1085,7 +1147,7 @@ Not on the list, and gone with it:
   `tehas:all-hands`, and it no longer requires the label in tehas's
   `labels.tsv`. tehas's All hands step dropped it from `labels.tsv`, so
   `label::DROPPED_UPSTREAM` no longer names it. tehas does not delete the
-  label from repositories; a label left on a control issue does nothing.
+  label from repositories.
 
 ### The state check is gone
 
@@ -1463,7 +1525,7 @@ app_id`, and `industry github setup` no longer writes the secret.
 Not on the list, and gone with it, all internal: `settings::GITHUB_APP_ID`,
 `settings::app_id_in` and the private `app_id_of` and `app_id_with`, the
 `secrets` argument of `settings::app_id`, of
-`settings::view::push::acting_app_id` and of the engineer's and Obeya's
+`settings::view::acting_app_id` and of the engineer's and Obeya's
 views' `app_id`, the `Settings` argument of `settings::obsolete` (the
 function went later, with its warning that `GH_CYCLE_TOKEN` was set), the
 workshop's `config::app_id` and the upgrade's `old_app_id`. No
@@ -1881,7 +1943,7 @@ parts are `TicketWrites::add_part` and its problem mark `TicketWrites::mark`
 of the project's `bug`. Who may answer the millwright is read with
 `Identity::account_by_login` and `standing`, as the App. The debug output's
 history is the board's `work_item` as the person under `workshop.report`,
-and its report is filed in `tehas-app/tehas-obeya` through a site of that
+and its report is filed in `tehas-app/tehas-annex-obeya` through a site of that
 repository of its own, as the person, never as the App. workshop-sync's
 `Gh` went whole. What going through the ports changes:
 
@@ -1898,7 +1960,7 @@ repository of its own, as the person, never as the App. workshop-sync's
 | The words of a failed call | wizard's wire, Obeya's wire | The wizard and Obeya. A failure GitHub answers with its own server error, an outage or a spent budget is `502` in our words (`GitHub was asked to open the issue: GitHub could not be reached`), where 1.x said GitHub's status (`GitHub answered 503 when asked to ...`). The refusals keep their statuses and texts: `403` `GitHub does not let you ...`, `404` `GitHub cannot find what you asked to ...`, `422` `GitHub would not ...`. A part of a filing or its problem mark GitHub did not take is `502` with the same text as 1.x (`#N was filed, but could not be made a part of #P.`, `#N was filed, but could not be marked as a problem.`); a part already of the same parent is done, one of another parent is refused, never moved |
 | A factory with no site for its tickets | wizard's wire | The wizard. Its routes answer `503` `the workshop does not reach GitHub for this factory` for a factory the workshop has no ticket pages' site of; every watched factory has one, so it is not reached in production |
 | The debug output's history | Obeya's wire | Obeya. `GET /obeya/f/<f>/ticket/<n>/debug` reads the ticket as the person through the board: the newest 1000 comments and the newest 1000 marks put on and 1000 taken off, where 1.x read GitHub's timeline to 2000 events. Past them the oldest are left out and `capped` is true, where 1.x left out the newest. A `label` event's `label` is the site's name of the mark. A `comment`'s `body` is its text with our markers after it as the site writes them, where 1.x gave the body as GitHub held it; its `id` is GitHub's number, as before. A comment too large to read whole reads every comment cut, with `capped` |
-| The debug report | Obeya's wire | Obeya. `GET .../report` asks the repository's facts and `POST .../report` files the issue through a site of `tehas-app/tehas-obeya` as the person, never as the App, as before; a failure is `502` with the texts of 1.x, said in our words in the log |
+| The debug report | Obeya's wire | Obeya. `GET .../report` asks the repository's facts and `POST .../report` files the issue through a site of `tehas-app/tehas-annex-obeya` as the person, never as the App, as before; a failure is `502` with the texts of 1.x, said in our words in the log |
 | A write through the wizard and the sync's kept read | behaviour | People. A filing, a withdrawal, a change, an added point, a part and a problem mark drop what the sync kept of the project, so `tickets` and `releases` on Obeya show them on the next sync, no longer up to 180 s later |
 
 No public name of the surface changes. workshop-sync's `Gh` (`new`,
@@ -2073,7 +2135,7 @@ fake GitHub behind the `fake` feature. What changes:
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text: `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
+| `github_client::legacy` | Rust API | The crates' code and tests, and the end-to-end tests. It is `github_client::ports::text`, the adapter's reading and writing of its own wire text, whose items 2.1 names through `github_client::ports` with the module private (#1985): `mark_of`, `label_of`, `read`, `blocked` and `write` keep their names and behaviour, `markers` is `markers_of`, and `marks` and `is_open` went (`mark_of` over each label is `marks`). A 1.x hold, label or marker reads as before |
 | `testing::fake_github` | Rust API | The crates' tests, and the end-to-end tests. It is `github_client::fake`, the adapter's own, with the same names and behaviour, built for a crate whose dev-dependency on github-client turns on its `fake` feature |
 | The App's 1.x client | Rust API | The crates' code. `github_client::Client` went with nothing calling it, and with it the modules `cache`, `download`, `releases` and `repo`, all of `meter` but GitHub's rate limit headers, which are now the crate's own (`meter` is a crate-private module), `usage`, `refusal`, `WriteFailure`, `parse`, `REST_PAGES_MAX`, `app::token_request` and the hyper types the root re-exported. `Http`, `Answer`, `Failure`, `exchange_blocking`, `blocking`, `encoded`, `limit::said`, `limit::Said`, `limit::SPENT`, `ports::operator_site` and `ports::GH_BOUND` are the crate's own |
 
@@ -2081,7 +2143,7 @@ No public name of the surface changes. The deleted names are in
 `retired.names`; the moved ones that keep their names are not. No
 `factory-api` item changes. Of the items the end-to-end tests import,
 `github_client::legacy::{read, mark_of}` are `github_client::ports::text::{read,
-mark_of}`, and `testing::fake_github` is `github_client::fake`, which
+mark_of}`, `github_client::ports::{read, mark_of}` from 2.1, and `testing::fake_github` is `github_client::fake`, which
 needs the `fake` feature of their github-client dependency.
 
 ### An outage the workshop's loops meet again is said once
@@ -2288,7 +2350,7 @@ caller cannot reach for the old name again.
 | --- | --- | --- |
 | `factory::status_args`, `factory::status_text_args`, `order_clear`, `order_show`, `host_message_list`, `host_message_clear`, `history_issue` | `factory-api` fn | None outside factory-api: `Factory::status`, `status_text`, `order`, `host_message_list`, `host_message_clear` and `history_issue` build the same arguments, and gate-client's issue check reads `factory_api::ISSUE_MAX`. The end-to-end tests do not use them |
 | `mcp::cycle_issues`, `mcp::status_repo`, `mcp::overview` | `factory-api` fn | None: `StatusAnswer::cycle_issues`, `repo` and `overview` give each (plan I8). Not the end-to-end tests |
-| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (tehas-e2e#51), so no run breaks |
+| `LimitSet::args`, `HostMessageSet::args` | `factory-api` method | industry-loop's tests, which ask `Factory::limit_set` and `Factory::host_message_set` now. The end-to-end tests' allowance test moved to `Factory::limit_set` first (its run 51), so no run breaks |
 | KEEP: `refresh_pr_args` stays public and frozen: its words are run outside a `Backend::run` by two readers, and the `Backend::refresh` default hands a number, not a line | `factory-api` fn (its value) | provision's Incus host step, which adds its own environment around it, and the end-to-end tests' refresh seam, which runs industry's own words against a real tehas |
 
 Of the builders, the end-to-end tests use `refresh_pr_args`, and set a
@@ -2688,6 +2750,365 @@ tehas 2.0 removes", has the whole list and the order.
 
 None at present.
 
+## Changed in 2.1
+
+What industry 2.1 changes in this contract, with the readers of each
+change. A name that leaves the 2.0 list has its line in
+`api/surface-2.1-departures.txt` and is listed here.
+
+### Obeya's settings are its annex entry, with no alias period
+
+Obeya is annex `obeya` (#2263, epic #2155 item 10). Its settings move
+from 2.0's `[obeya]` into its `[annex.obeya]` entry and that entry's plant
+table, and 2.0's names are refused, not kept beside the new ones: the
+owner's decision, since Obeya is pre-public and no host but the owner's
+can run it (tehas-obeya is a private repository). The settings check
+refuses each old name with 78 and the sentence that says what to write,
+`industry upgrade` asks that check of the new release and stops with
+nothing changed, and nothing rewrites the files. Each sentence names
+`deploy/README.md`, "Obeya from 2.0", the path of a host that runs Obeya
+on 2.0 (#2335): on 2.0, Obeya turned off and 2.0's names taken out; the
+signed upgrade, unchanged; on 2.1, the entry written and Obeya started
+again. A `[workshop] obeya = false` in a factory.toml is `annexes = []`
+there, as a factory with no list takes industry.toml's.
+
+| 2.0 | 2.1 |
+| --- | --- |
+| `[obeya] url`, `listen` | `[annex.obeya] url`, `listen` |
+| `[obeya] model`, `pool`, `attachments`, `memory` | `[annex.obeya.plant] model`, `pool`, `attachments`, `memory` |
+| `[obeya.limits]` | `[annex.obeya.limits]` |
+| `[obeya.release]` | `[annex.obeya.release]` |
+| `[workshop] obeya = true`, in industry.toml or a factory.toml | `annexes = ["obeya"]` in the same `[workshop]` |
+| `[workshop] obeya = false`, in a factory.toml | `annexes = []` in the same `[workshop]` |
+
+The 17 departures: `section industry.toml [obeya]`, `[obeya.limits]` and
+`[obeya.release]`; `setting industry.toml [obeya] url`, `listen`,
+`model`, `pool`, `attachments` and `memory`; `setting industry.toml
+[obeya.limits] messages_per_10_minutes` and `tokens_per_person_per_day`;
+`setting industry.toml [obeya.release] tag` and `key`; `setting
+industry.toml [workshop] obeya` and `setting factory.toml [workshop]
+obeya`; `value industry.toml [obeya] memory local` and `vipune`.
+
+The arrivals: `section industry.toml [annex.<name>.plant]`, `setting
+industry.toml [annex.<name>] listen`, `setting industry.toml
+[annex.<name>.plant] model`, `pool`, `attachments` and `memory`, and
+`value industry.toml [annex.<name>.plant] memory local` and `vipune`.
+
+Readers: the settings repository of each host that runs Obeya, whose
+path to 2.1 is `deploy/README.md`, "Obeya from 2.0"; `industry settings check` and
+`cargo xtask config-check`, which refuse the old names; and Obeya, which
+reads none of these names: the `config.json` industry writes for it is
+the same, byte for byte. The workshop's view list asks Obeya at its
+entry's url, as every annex. The key, the header and the routes move in
+the next section; the verb in the part of #2263 that follows.
+
+### Obeya is served at its annex door with the annex key alone
+
+Obeya's 28 routes are served under `/annex/obeya/` and nowhere else
+(#2263, epic #2155 item 10): `GET /annex/obeya/serves`, `POST
+/annex/obeya/take` and the rest, each with the method, the body, the
+answers and the four sentences it had under `/obeya/`. Asked at a 2.0
+path, the workshop serves nothing: a person signed in is answered 404,
+and one who is not is sent to sign in, as at any path it does not serve.
+Obeya names itself with `x-industry-annex: obeya`, as since #2261, and
+carries its key in `x-industry-annex-key`, the header named for no annex;
+the key in 2.0's `x-industry-obeya` is the door's one refusal, 401 and
+`Obeya's key is missing or wrong`. The workshop's own asks of Obeya (its
+bridge part) send the key in the same header.
+
+The key is `INDUSTRY_ANNEX_OBEYA_KEY` alone, both ways: the settings phase
+generates it and says `generated INDUSTRY_ANNEX_OBEYA_KEY`, `workshop
+create` gives it to the workshop, and `annex apply` writes it into
+Obeya's unit's environment under that name (`key_variable` of
+`install.json`). 2.0's `INDUSTRY_OBEYA_KEY` is read nowhere: with it alone
+the workshop does not start, exit 78, and the sentence names the new
+variable. A host that holds it unsets it by hand (`deploy/README.md`,
+"Obeya from 2.0", step 8). `industry annex apply` asks
+`/annex/obeya/serves` with Obeya's name and key. `GET
+/host/obeya/ticket/<n>`, the page link of Obeya's ticket notes, stays
+until #2103.
+
+The 30 departures: `route GET /obeya/serves`, `GET /obeya/who`, `POST
+/obeya/take` and `POST /obeya/signout`; the 24 routes under `/obeya/f/<factory>/`
+(`GET` activity, events, queue, releases, report, skills, tickets,
+`ticket/<n>`, `ticket/<n>/debug`, `ticket/<n>/entry/<id>` and
+`ticket/<n>/session`; `POST` file, queue, report, releases/apply,
+releases/move, releases/plan, releases/prepare, releases/release, and
+`ticket/<n>/act`, `change`, `comment`, `text` and `withdraw`); `header
+x-industry-obeya`; `secret INDUSTRY_OBEYA_KEY`.
+
+The arrivals: the same 28 routes under `/annex/obeya/`, and `header
+x-industry-annex-key`.
+
+Readers: tehas-obeya, which calls these routes with this header, reads its
+key from this variable and checks it on the workshop's asks (tehas-obeya
+#473; an Obeya release from before it cannot talk to this industry, and
+the pin names the first that can, next section); the host's Caddy, whose
+door lets Obeya's address reach `/annex/obeya/` alone; and each host that
+runs Obeya, whose path is "Obeya from 2.0".
+
+### `industry annex apply` takes the place of `industry obeya create`
+
+The command that makes Obeya's container, or brings it up to date, is
+`industry annex apply [NAME] --repo DIR --secrets DIR` (#2263, epic #2155
+item 10): with `obeya`, Obeya's; with no name, every annex industry
+knows, which is Obeya alone. It does what `industry obeya create` did,
+step for step, with the same flags and exits. A name the registry does
+not hold exits 78 with the registry's sentence, `annex <name> is not an
+annex industry knows; the registry holds obeya`, before the settings are
+read. 2.0's `industry obeya create` and `industry obeya` are no command:
+each exits 64 with the usage and runs nothing. On a host init set up,
+`sudo industry annex apply [NAME]` runs it as root with millwright's
+layer, as `obeya create` ran. The refusal of a missing
+`[annex.obeya.release]` names the new verb: `is needed for annex apply
+obeya`.
+
+The pin of the pair moves to the first Obeya release with the annex door:
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473; it
+moves on to `v1.1.0-beta.2` in "The pin moves to Obeya v1.1.0-beta.2"), and
+`annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
+both versions, as `obeya create` did (#2115). The settings check's floor
+is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
+`[annex.obeya.release] tag "<tag>" is below v1.1.0-beta.1, the lowest
+release of tehas-obeya industry 2.1 runs; set it to v1.1.0-beta.1 or
+later`, which said `v1.0.0-alpha.1` and `industry 2.0` before.
+
+The 4 departures: `command industry obeya`, `command industry obeya
+create`, `flag industry obeya create --repo` and `flag industry obeya
+create --secrets`. With them the departures file holds all 51 of #2263's
+names.
+
+The arrivals: `command industry annex`, `command industry annex apply`,
+`flag industry annex apply --repo` and `flag industry annex apply
+--secrets`.
+
+Readers: the operators of each host that runs Obeya, who run `sudo
+industry annex apply obeya` in step 7 of `deploy/README.md`, "Obeya from
+2.0", and pin the release this industry names; the settings repository
+of each such host, whose `[annex.obeya.release] tag` the check now holds
+to that release; and the end-to-end repository, whose manifest records
+the pair.
+
+### An annex's routes ask its grants
+
+Each route under an annex's door, `/annex/<name>/...`, asks a grant the
+admin wrote for that annex in `[annex.<name>] grants` (#2271, epic #2155
+item 5), once the key is taken and before anything else of the request is
+read. A route the grants do not hold is refused with 403 and `The annex
+holds no grant for this route.`, the same sentence for every annex. It is
+listed as `obeya-sentence` in `api/surface-2.1.txt` and is compared as it
+is, as the four sentences above are. An entry that writes no `grants`
+holds none: its key reaches `GET /annex/<name>/serves` alone.
+
+The grants, and the routes of Obeya's door each asks: `person` (`take`,
+`who`, `signout`, and under a factory `skills` and `report`; every route
+under a factory with a person's session asks it beside its own grant),
+`tickets.read` (`tickets`, `activity`, `ticket/<n>`, its `entry/<id>`,
+`debug` and `session`), `tickets.write` (a ticket's `act`, `comment`,
+`withdraw`, `change` and `text`, and `file`), `queue.read` and
+`queue.write` (`GET` and `POST queue`), `releases.read` (`GET releases`),
+`releases.write` (`releases/plan`, `prepare`, `move`, `apply` and
+`release`), `events` (the stream, per person) and `factory.read`.
+
+`factory.read` is new and read only: with it, `GET` `tickets`,
+`activity`, `queue` and `releases` under `f/<factory>/` are answered to
+the annex as itself, with no `x-industry-session`, for a factory the annex
+is on for, each with its own grant held too. No person's token is used.
+A session header sent with them is a person's ask, which asks `person`.
+`api/openapi.yaml` declares the annex key alone as a second way in on
+those four.
+
+`workshop_sync::obeya::grants` holds the table; `workshop-sync`'s
+`every_route_under_the_annex_door_asks_its_grants` pins it whole against
+the routes of `api/surface-2.1.txt`, so a route cannot be added under the
+door without its grant. Readers: tehas-obeya, whose docs list the six
+grants it asks (`person`, `tickets.read`, `tickets.write`,
+`releases.read`, `releases.write`, `events`); and each host that runs
+Obeya, which writes them in `[annex.obeya]` (`deploy/README.md`,
+"Obeya").
+
+### The surface has a 2.1 list and a departures file
+
+`cargo xtask surface` writes `api/surface-2.1.txt`. `api/surface-2.0.txt`
+is industry 2.0's list as v2.0.2 released it, and the stability test
+holds it in three rules ("How the list is kept"). The departures file
+lists #2263's names alone: `industry usage reconcile` (#2170), which 2.0.0
+released, is on 2.1 as in 2.0. Readers: a pull request that adds or
+removes a public name, which now runs the generator onto the 2.1 list.
+
+### An upgrade hands the settings it cannot read to the new release
+
+`industry upgrade` used to stop with nothing changed when the new
+release's settings check passed on settings the running release could
+not read (#2337). Now the running release hands the rest of the upgrade
+to the new release's own program: the one it downloaded, checked against
+its `.sha256` and its signature, and ran for the check. That program is
+run as `industry upgrade --continue vX.Y.Z`, the version the host ran,
+from the upgrade's work folder; it reads the settings itself and does
+the rest as the running release would have: the skills repositories, the
+rewrite, the swap, the units and the workshop. The new flag
+`industry upgrade --continue` is on the 2.1 list, and every later release
+keeps it, since the release before hands over with it. It is refused,
+with nothing changed, from any program but the one an upgrade unpacked,
+and with a version that is not one; it takes `--project` and neither
+`--version` nor `--force`. The running release hands over the
+`--project` it was given. The work folder is `/var/lib/industry-upgrade/release`,
+root's and outside the `industry` user's home, with the settings copy for
+the check beside it in `/var/lib/industry-upgrade/settings`; the program
+runs from there, for the check and for the hand-over, only once the
+program and every folder above it is root's, is not a link and is written
+by nobody else. A hand-over ended at its 4 hour bound says the host may be
+half swapped and how to finish: `sudo industry upgrade --version vX.Y.Z
+--force` again, then `sudo industry doctor`. A new release whose check refuses the
+settings, or whose signature does not hold, is not handed anything, as
+before. When the handed-over upgrade fails its check, the old programs
+go back as in any upgrade; the release put back cannot read the
+settings, so its units do not come back, and the error says so and the
+two ways out: put the settings back to what that release read and run
+`sudo industry init --units-only`, or fix the cause and upgrade again.
+Readers: operators, and the next release, whose upgrade from 2.1 needs
+no hop for a settings rename.
+
+### Root loads the settings and reads Obeya's release only from copies of its own
+
+Root loads the settings, whose checkout is in the `industry` user's home
+where that user can change it, and reads Obeya's release only from
+folders of root's alone, but where this says otherwise. The settings: every command that acts on the settings loads
+the checkout through one function of the host's layout. Run as root, it copies the checkout into a
+folder of its own, `/var/lib/industry-upgrade/settings-read-<process>-<n>`
+(the folder root's, mode 700), loads the copy, reads from it what the
+command reads of a factory's folder (its `instance.env`, its models, the
+files the workshop starts with, Obeya's release key), and takes it away
+when the command is done. Run as another user, it loads the checkout
+itself, as before. So `init`, `init --units-only` (after every pull and
+at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
+`github setup`, `github check`, `developer key`, every `factory` command,
+`workshop create`, `wizard create`, `annex apply` and every other
+command that takes `--repo` load only root's copy when root runs them, but
+the commands that edit the settings. Root still reads the checkout itself
+where a command edits it, as before: `factory add`, `factory set` and
+`pool set` write the settings in the checkout they are given and load it
+there before and after the edit (commands for a person's own checkout,
+not the host's), and `factory upgrade --tag` writes the new tag into the
+factory's `factory.toml` there the same way; and `workshop create` asks
+git for the checkout's origin and the folder of the settings in it. `industry upgrade` copies the checkout into
+`/var/lib/industry-upgrade/settings` and works out the rewrite from that
+copy. Every copy follows no symbolic link and goes into no linked folder:
+a link anywhere in the tree, the tree itself as a link, or a link in any
+folder on the way to it from `/` that another than root can change (the
+settings checkout, and the folders `settings_dir` names in it, among
+them) is refused with `cannot copy the settings: <path> is a symbolic
+link: the settings are copied without following one; put the file or the
+folder itself in its place`, and anything that is neither a file nor a
+folder with `<path> is neither a file nor a folder`. Each open follows no
+link and waits on nothing, so a pipe or a device put in a file's place is
+refused at once. A file with a second name is refused with `<path> has
+more than one name (a hard link): ...`, and a copied file keeps no write
+bit for others. A command run as root that needs the settings exits 78 on
+a refused copy before it acts on them, as on any setting it cannot use;
+`doctor` names it among its problems, and the upgrade stops with nothing
+changed. The rewrite is written back into the checkout through the
+folders as they are opened, each seen to be the one the copy read: a
+folder or a file put in another's place since the copy stops it with
+`<path> changed since it was copied; no file was written` (`a folder
+above <path> changed since it was copied; no file was written` for a
+folder on the way to the tree), and a link with the link's refusal. A
+written-back file keeps the owner and the group of the file it replaces,
+and its read and run bits and its owner's write bit, and no longer the
+write bit of its group or of others. Run as root, `industry settings
+check` makes its copy in `/var/lib/industry-upgrade`, root's, mode 700,
+where it used the temporary folder; it exits 78 on a refused copy, and
+`cargo xtask config-check` fails the instance. Obeya's release: `industry
+annex apply` keeps it in `/var/lib/industry-obeya/<tag>`, root's, mode
+700, where it used `/var/lib/industry/obeya/<tag>`, and right before it
+installs the program it sees that the program and every folder above it
+is root's, is not a link and is written by nobody else, and that its
+bytes are the program of the tarball whose sum and signature it just
+checked. Otherwise it stops before any container is touched, with
+`Obeya <tag>: <path> <why>: root installs no program another user could
+change or move` or `Obeya <tag>: <path>: not the program <file> holds, as
+it was checked`. Readers: operators of a host whose settings checkout
+holds a link, which now stops every command root runs on the settings;
+the adopter action is in the CHANGELOG: the file or the folder itself in
+place of a link, and what a link outside the repository names copied into
+it and committed. And operators of a host that runs Obeya, whose next
+`annex apply` downloads the release once more into the new folder; the
+old one is no longer read.
+
+### The pin moves to Obeya v1.1.0-beta.2
+
+`industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.2`, where it was
+`v1.1.0-beta.1`: the same annex door, and the first Obeya whose
+`memory = "vipune"` works. `annex apply` stops any other
+`[annex.obeya.release] tag` with 78, naming both versions, as before, so a
+host pinned to `v1.1.0-beta.1` sets `v1.1.0-beta.2` in the same change as
+the upgrade. The settings check's floor stays `v1.1.0-beta.1`, and its
+sentence is unchanged. With `memory = "vipune"`, the model is placed in
+the container before Obeya starts (deploy/README.md, "Obeya"); `annex
+apply` places it, with vipune, since "Obeya's container gets vipune and
+its model" below. Readers: the operators of each host that runs Obeya;
+the settings repository of each such host, whose tag moves with the
+release; and the end-to-end repository, whose manifest records the pair.
+(#2363)
+
+### Obeya's container gets vipune and its model
+
+With `[annex.obeya.plant] memory = "vipune"`, `annex apply obeya` installs
+`vipune` 0.20.3 in the container `obeya` as
+`/usr/local/bin/vipune`, with `libstdc++6`, the C++ runtime it is linked
+with, and places the embedding model Obeya v1.1.0-beta.2 reads,
+`BAAI/bge-small-en-v1.5` at the revision tehas-obeya's
+`crates/obeya/tests/vipune-samples/MANIFEST` names, read only, under
+`/var/lib/tehas-obeya/vipune-models/` as the Hugging Face hub lays it out,
+its ref file holding the revision with no newline (#2364). With
+`memory = "local"`, the default, it downloads and installs nothing of
+vipune, and the apply is as it was. Turning `memory = "vipune"` on changes
+Obeya's config, so the next `annex apply` places both. Before, a host that
+set `memory = "vipune"` put both there by hand.
+
+The vipune release and the model's revision are pinned in the program
+(`service_containers::obeya::VIPUNE_PIN`), with the SHA-256 of vipune's
+tarball for each architecture, of the program in it, and of each model
+file. vipune's releases carry no signature, so these sums hold them, as
+Obeya's key and `.sha256` hold Obeya's release. The files are kept in
+root's folder of Obeya's releases, `/var/lib/industry-obeya/vipune-0.20.3/`
+and `/var/lib/industry-obeya/vipune-model-<revision>/`, and seen to be
+root's alone and to have their sums right before they are installed. The
+host's `xz` unpacks the tarball. In the container, the program is checked
+in place against its sum, and the model is checked with `sha256sum` in a
+folder of root's before it is moved to where Obeya reads it; that folder
+is removed at the start of every run. A placed model is kept only when a
+`find`, run before any of it is read, sees all of it root's, written by no
+group and no other user, and plain files and folders, and its files then
+have their pinned sums. `VIPUNE_PIN`'s version, model, revision and model
+sums are tested to be the vendored `versions.env`'s. `obeya::Pair`
+gains `vipune`, the pin `create` is given; `provision`'s `Runner` gains
+`fetch_pinned`, a GET that follows redirects to `https`, only for a file
+checked against a pinned sum.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| With `memory = "vipune"`, `annex apply obeya` downloads vipune's tarball from the release `v0.20.3` of `randomm/vipune` with no credential, and the model's two files from Hugging Face, each once while it is kept with its pinned sum, and installs both in the container. Such a host with no route to GitHub's release downloads or to `huggingface.co` cannot apply Obeya; a host with `memory = "local"` downloads nothing of them | behaviour | Operators of each host that runs Obeya with `memory = "vipune"`: the first `annex apply` after the upgrade downloads about 140 MB and applies again |
+| New refusals of `annex apply obeya`, each `vipune 0.20.3: ` and then: `<file>: its SHA-256 is <hex>, not <hex>, the one industry pins: nothing of it is installed` (the tarball, `vipune-<arch>-unknown-linux-gnu/vipune in <tarball>`, or `BAAI/bge-small-en-v1.5 <path>`); `<tarball> holds no vipune-<arch>-unknown-linux-gnu/vipune`; `xz could not unpack <tarball>: ...`; `<url>: missing or refused (404 or 403)`; `<path> <why>: root installs nothing another user could change or move`; `no build is pinned for <arch>`. Each stops the run, with exit 1, before any container is touched; none can come with `memory = "local"` | refusal, message | Operators who run `annex apply obeya` with `memory = "vipune"` |
+| The container's package step installs `libstdc++6` beside `ca-certificates`, and says `install the trusted roots and vipune's C++ runtime` | behaviour, message | Operators who read the run's lines |
+| A placed model that is root's alone, written by no group and no other user, plain files and folders, and checks with its pinned sums is not placed again; anything else there is replaced. vipune and the model are part of the digest a second run compares, so with `memory = "vipune"` a run after this upgrade applies again once; with `memory = "local"` the digest is as before | behaviour | Operators of each host that runs Obeya |
+| A host that put a `vipune` or a model there by hand: `annex apply` replaces the `vipune`, and the model unless it is root's alone and checks out | behaviour | Operators who set `memory = "vipune"` by hand after #2363 |
+
+No `factory-api` item, public name or sample changes, so the end-to-end
+tests are not affected.
+
+### No factory may be named `sandbox`
+
+`sandbox.<domain>` is the sandbox's front door (epic #1843), so the
+factory name `sandbox` joins industry's own names, as `wizard` and
+`obeya` are. The refusal is live in this release, whether or not
+industry.toml has `[sandbox]`, though the sandbox's settings are building
+("What is building").
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `sandbox` | behaviour, now refused | Operators. A settings repository with a factory named `sandbox` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#1844) |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
@@ -2764,6 +3185,9 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
 | 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes |
+| 2026-12-02 | #2202 | `industry usage reconcile --from <time> --tokens <n>` is added to the surface; it exits 64, 75, 78 or 1 as the manual says. `live.json` and the health name the gateway's gaps not yet reconciled (`gaps`, `stopped` for one a stop left open), and the loop holds the month's budgets while one is open or unreconciled, or while `gaps.jsonl` does not read (#2170) | no |
+| 2026-12-02 | #2233 | `industry usage reconcile --from <time>` also reconciles a gap the loop holds in its own state that `gaps.jsonl` lacks: it writes that gap, closed and stopped, with its reconcile; with `gaps.jsonl` missing it exits 1, and while `live.json` says the records fail or is stale it exits 75 for the loop's latch. `live.json`'s `records` gains `started` and `unsaved`, and the loop holds the budgets from a failure or a stale `live.json` it saw until `gaps.jsonl` holds a gap for that time, the same gateway has written every gap line, or a person reconciles it. A `gaps.jsonl` missing after a gateway that names its start holds the budgets | no |
+| 2026-12-02 | #2161 | The pause is the host flag alone (the re-vendor to the signed v2.0.0-rc.1, #2149): `Status::is_paused` and the pause alert read the host flag alone, the retired control issue and `TEHAS_CONTROL_ISSUE` hold no switch, the managed floor and new factories move to rc.1, and the adopter steps name the carry once | yes |
 
 The other pull requests that touched the contract, the surface,
 `retired.names` or CHANGELOG.md in that time changed none of what a reader
@@ -2801,9 +3225,9 @@ and are not settled elsewhere on this page:
 - **`[[pool.<name>.servers]] token_env`** names a secret the operator
   chooses. It must be `INDUSTRY_<NAME>`, a variable in industry's secrets;
   any other name is refused with 78.
-- **The host form** (`sudo industry factory ...` without `--repo`, and
-  `workshop|wizard|obeya create`) is a second form of the same
-  commands, not listed apart.
+- **The host form** (`sudo industry factory ...` without `--repo`,
+  `workshop|wizard create` and `annex apply`) is a second form of the
+  same commands, not listed apart.
 - **The wizard's `/wizard/*` routes** are called by `industry-wizard`,
   whose container `wizard create` updates and `industry upgrade` does not.
   The two can skew, which is why the routes are public.

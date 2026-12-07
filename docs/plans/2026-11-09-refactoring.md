@@ -362,7 +362,7 @@ Rules for every step, so the plan leaves no redundant code:
    return only the accepted duplicates listed at the end of part 6.
 
 Releases: `"api": 1` and the features list already version the factory API.
-Industry states the lowest tehas version it supports, and tehas-e2e tests
+Industry states the lowest tehas version it supports, and the end-to-end repository tests
 industry against that version and against the newest (part 7). A tehas
 release and an industry release then need not ship as a locked pair. They
 can still be planned and announced together, as the 2026-11-04 rule asks.
@@ -593,7 +593,7 @@ Contracts stay in tehas, not in tehas-docs:
 
 What neutral ground holds:
 
-- tehas-e2e holds the manifest of versions that work together and runs the
+- the end-to-end repository holds the manifest of versions that work together and runs the
   released parts against each other. The supported range (lowest version
   and newest) is tested there. No second compatibility table.
 - tehas-docs holds the register: one row per seam with its owner, where
@@ -625,7 +625,7 @@ and reads (after X-1 to X-9) leave labels.tsv and are defined in industry.
 2. Minimum supported tehas version. It decides when compatibility code and
    X-10 can be deleted. Decided 2026-11-12: v0.25.1, the first release
    where the factory finishes a stopped cycle itself (#953).
-3. Releases: a supported version range tested in tehas-e2e (recommended),
+3. Releases: a supported version range tested in the end-to-end repository (recommended),
    or locked pairs. This changes how the 2026-11-04 "synchronised
    releases" rule is carried out.
 4. Standalone tehas loses the flow features listed in part 6. Recommended

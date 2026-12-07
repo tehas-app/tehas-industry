@@ -318,9 +318,11 @@ does not read one, and industry neither writes nor reads it (#1029).
 ## The ticket page
 
 Its home is the factory's host site, `<factory>-host.<suffix>/ticket/<n>`
-(spec `2026-11-08-host-bridge.md`, "The host site"). Industry's pages and,
-under the host bridge, the factory's dashboard link a ticket at
-`<factory>.<suffix>/host/ticket/<n>`, which sends it on there. The chat site keeps it at
+(spec `2026-11-08-host-bridge.md`, "The host site"). Under the host
+bridge, the factory's dashboard links a ticket at
+`<factory>.<suffix>/host/ticket/<n>`, which sends it on to the ticket's
+page in the shell; industry's own pages link that page directly (#2098,
+spec `2026-12-01-ui-layer.md`). The chat site keeps it at
 `/<factory>/ticket/<n>` for the wizard's frame.
 
 Mocked up in `docs/specs/2026-11-05-ticket-state/ticket-page.html`, in
@@ -546,7 +548,7 @@ progress comes from the factory, through its API only (AGENTS.md rule 1):
 - The progress line waits for that release (owner, 2026-11-05): it is built
   against the new fields, and a factory on an older tehas shows the stages
   with the step name only. The `factory-api` crate gains the fields, which
-  changes its public items: the pull request says so, and tehas-e2e is
+  changes its public items: the pull request says so, and the end-to-end repository is
   updated in a pull request of its own.
 - That release is tehas v0.25.0 (tehas#1579). The workshop reads the two
   through industry's gate, which allows `factory status <p>` (the factory's

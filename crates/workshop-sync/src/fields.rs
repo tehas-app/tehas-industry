@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use github_client::ports::{self, WORKSHOP_SYNC};
-use queue::fields::{self, Changes, Fields, Options, Place, Refused};
+use queue::{Changes, Fields, FieldsLink, Options, Place, Refused};
 use queue::{State, View};
 use tehas_ports::{
     AccountKind, Happened, Item, Kind, OpenWork, Outcome, Ref, Refusal, TicketKey, WorkItem,
@@ -118,18 +118,18 @@ pub fn now(item: &WorkItem, repo: &str) -> Fields {
 }
 
 /// The links of `item` to tickets of `repo`, as
-/// `queue::blocked::link_numbers` reads them, each with whether its blocker
+/// `queue::link_numbers` reads them, each with whether its blocker
 /// is open and whether the App added it.
-fn links(item: &WorkItem, repo: &str) -> Vec<fields::Link> {
+fn links(item: &WorkItem, repo: &str) -> Vec<FieldsLink> {
     let read = github::links_of(item, repo);
     let open: BTreeSet<u64> = read
         .iter()
         .filter(|l| l.open == Some(true))
         .filter_map(|l| l.number)
         .collect();
-    queue::blocked::link_numbers(&read, repo)
+    queue::link_numbers(&read, repo)
         .into_iter()
-        .map(|number| fields::Link {
+        .map(|number| FieldsLink {
             number,
             open: open.contains(&number),
             by_app: added_by_app(item, number),
@@ -138,7 +138,7 @@ fn links(item: &WorkItem, repo: &str) -> Vec<fields::Link> {
 }
 
 /// What the blocked markers of `item` name: a list, or None when one of
-/// its markers does not read (`queue::blocked::named`), or when the read
+/// its markers does not read (`queue::named`), or when the read
 /// gave a full window of its notes, since an older one it did not see may
 /// name a blocker.
 pub fn named(item: &WorkItem) -> Option<Vec<u64>> {
@@ -147,7 +147,7 @@ pub fn named(item: &WorkItem) -> Option<Vec<u64>> {
         return None;
     }
     let texts = notes.items.iter().map(|c| c.markers.as_slice());
-    queue::blocked::named(texts.chain(std::iter::once(item.ticket.markers.as_slice())))
+    queue::named(texts.chain(std::iter::once(item.ticket.markers.as_slice())))
 }
 
 /// Where `n` stands for its fields: what the queue's `view` says of it, and
@@ -208,21 +208,21 @@ pub fn plan(items: &[WorkItem], repo: &str, view: &View, org: &Org) -> Vec<Write
         .collect();
     // The links as they will stand once the App's own are retracted, so an
     // add is checked against the graph it joins.
-    let mut g = queue::graph::Graph::default();
+    let mut g = queue::Graph::default();
     for (&n, i) in &seen {
-        for b in queue::blocked::link_numbers(&github::links_of(i, repo), repo) {
+        for b in queue::link_numbers(&github::links_of(i, repo), repo) {
             g.add(n, b);
         }
     }
     for (n, _, place, now) in &known {
-        for b in fields::retract(place, now) {
+        for b in queue::retract(place, now) {
             g.remove(*n, b);
         }
     }
     known
         .into_iter()
         .filter_map(|(n, i, place, now)| {
-            let mut changes = fields::fields(
+            let mut changes = queue::fields(
                 n,
                 &i.ticket.digest.title,
                 &place,
@@ -248,7 +248,7 @@ pub fn seen(issue: &WorkItem, blocker: &WorkItem, repo: &str) -> String {
             github::number_of(&i.ticket.digest.key).unwrap_or(0),
             i.ticket.digest.updated.secs(),
             i.ticket.digest.title,
-            queue::blocked::link_numbers(&github::links_of(i, repo), repo),
+            queue::link_numbers(&github::links_of(i, repo), repo),
         )
     };
     format!("{}\n{}", one(issue), one(blocker))
@@ -355,10 +355,10 @@ pub async fn keep(
     // A few at a time: the App's rate limit is shared by every factory, and
     // a project newly managed would type and link all its tickets at once.
     // The next pass reads the fields again and writes more.
-    let writes = queue::budget::first(
+    let writes = queue::first(
         held_back(planned, &items, repo, refused, now),
         |w| cost(w, &org),
-        queue::budget::WRITES_PER_PASS,
+        queue::WRITES_PER_PASS,
     );
     let by_number = numbered(&items);
     let seen_of: BTreeMap<(u64, u64), String> = writes

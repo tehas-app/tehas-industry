@@ -279,12 +279,13 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "calamine"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
+checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
 dependencies = [
  "atoi_simd",
  "byteorder",
+ "cfb",
  "codepage",
  "encoding_rs",
  "fast-float2",
@@ -320,6 +321,17 @@ checksum = "6651c9ed80effdc7db0ff72512157f901af5e3549e341e24b1dd4887d836d838"
 dependencies = [
  "find-msvc-tools",
  "shlex",
+]
+
+[[package]]
+name = "cfb"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -624,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "factory-api"
-version = "2.0.0-rc.1"
+version = "2.1.0-rc.1"
 dependencies = [
  "chrono",
  "serde",
@@ -878,6 +890,7 @@ dependencies = [
  "tehas-ports",
  "testing",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1050,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "industry"
-version = "2.0.0-rc.1"
+version = "2.1.0-rc.1"
 dependencies = [
  "base64",
  "chrono",
@@ -1560,9 +1573,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1882,6 +1895,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sandbox"
+version = "0.1.0"
+dependencies = [
+ "queue",
+ "tehas-ports",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1976,6 +1997,7 @@ version = "0.1.0"
 dependencies = [
  "decision",
  "files",
+ "libc",
  "net",
  "queue",
  "redact",
@@ -2426,6 +2448,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "uuid-simd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2520,6 +2552,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2776,6 +2818,7 @@ dependencies = [
  "workshop-auth",
  "workshop-sessions",
  "workshop-sync",
+ "xtask",
  "zip",
 ]
 
@@ -2840,18 +2883,32 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "a2ui",
+ "bytes",
  "flate2",
+ "github-client",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonschema",
  "minisign-verify",
  "proc-macro2",
  "provision",
+ "queue",
  "serde_json",
  "settings",
  "sha2",
  "site",
  "syn 2.0.119",
  "tar",
+ "tehas-ports",
  "testing",
+ "tokio",
+ "wire",
+ "workshop",
+ "workshop-auth",
+ "workshop-sessions",
+ "workshop-sync",
 ]
 
 [[package]]

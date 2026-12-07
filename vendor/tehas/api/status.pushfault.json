@@ -25,6 +25,7 @@
   "hold": null,
   "held": [],
   "room": null,
+  "capacity": null,
   "versions": {
     "platform": {
       "release": null,
@@ -33,9 +34,14 @@
       "behind": null
     },
     "rukas": {
+      "image": null,
       "version": null,
       "latest": null,
       "behind": null
+    },
+    "manager": {
+      "name": null,
+      "version": null
     }
   }
 }

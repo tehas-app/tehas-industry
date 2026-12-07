@@ -10,8 +10,8 @@
 //! to `live.json` beside the records file.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
-//! address cannot be listened on or the serving stopped without answering,
-//! with the step named.
+//! address cannot be listened on, the serving stopped, or the serving
+//! ever returned, without answering, with the step named.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -122,6 +122,12 @@ async fn main() -> ExitCode {
         eprintln!("records: cannot open {}: {e}", config.records.display());
         return ExitCode::from(78);
     }
+    // And the gaps file beside them: a gap that could not be kept would be
+    // lost.
+    if let Err(e) = gateway::records::prepare_gaps(&config.records) {
+        eprintln!("records: {e}");
+        return ExitCode::from(78);
+    }
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
         Ok(l) => l,
         Err(e) => {
@@ -149,8 +155,18 @@ async fn main() -> ExitCode {
         live.clone(),
         gateway::live::EVERY,
     ));
-    match Gateway::new(config, tx, live).serve(listener).await {
-        Ok(()) => ExitCode::SUCCESS,
+    serve_exit(Gateway::new(config, tx, live).serve(listener).await)
+}
+
+/// The exit a finished serving maps to: a serving that could not start,
+/// stopped, or ever returned names its step and exits failed.
+fn serve_exit(answer: Result<(), String>) -> ExitCode {
+    match answer {
+        // The never-happens guard (#2191): `axum::serve` is handed no
+        // shutdown and its run answers never, so a serving that ever
+        // returns has stopped answering without an error to name. It is
+        // said like a stopped one and fails closed.
+        Ok(()) => serve_stopped("serving returned"),
         Err(why) => serve_stopped(&why),
     }
 }
@@ -161,9 +177,10 @@ fn stop_line(why: &str) -> String {
     format!("gateway: {why}")
 }
 
-/// A serving that could not start, or stopped, exits failed: it answered
-/// nothing, so a success would say otherwise, and the unit's
-/// `Restart=on-failure` takes the restart from there (#2182).
+/// A serving that could not start, stopped, or ever returned exits
+/// failed: it answered nothing, so a success would say otherwise, and
+/// the unit's `Restart=on-failure` takes the restart from there (#2182,
+/// the returned case #2191).
 fn serve_stopped(why: &str) -> ExitCode {
     eprintln!("{}", stop_line(why));
     ExitCode::FAILURE
@@ -171,7 +188,7 @@ fn serve_stopped(why: &str) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExitCode, serve_stopped, stop_line};
+    use super::{ExitCode, serve_exit, serve_stopped, stop_line};
 
     /// A gateway whose serving stopped without answering says the failed
     /// step and exits failed (#2182). The dead socket behind the failed
@@ -185,5 +202,13 @@ mod tests {
             "gateway: socket hand-off: bad fd"
         );
         assert_eq!(serve_stopped("socket hand-off: bad fd"), ExitCode::FAILURE);
+    }
+
+    /// A serving that ever returns has stopped answering without an
+    /// error to name: `axum::serve` is handed no shutdown and its run
+    /// answers never, so a return is never a success story (#2191).
+    #[test]
+    fn a_serving_that_returns_exits_failed() {
+        assert_eq!(serve_exit(Ok(())), ExitCode::FAILURE);
     }
 }

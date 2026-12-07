@@ -12,14 +12,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{OnPort, told};
-use provision::backend::Incus;
+use provision::Incus;
 use provision::create::Runner;
 use provision::disk::{self, Act, Finding, Fs, Outcome, Owed, State, Steps, Stop, Via};
 use provision::{
     Bound, Call, Ended, MachineName, Op, Presence, Ran, Refusal, RootUsage, Target, Times, refuses,
 };
 use settings::Settings;
-use settings::view::disk::Section as Disk;
+use settings::view::DiskSection as Disk;
 
 const SOURCE: &str = "/srv/pool";
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -38,6 +38,7 @@ fn settings() -> Settings {
         (
             name.to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: name.to_owned(),
                 dir: PathBuf::from(format!("factories/{name}")),
@@ -57,7 +58,6 @@ fn settings() -> Settings {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -65,6 +65,7 @@ fn settings() -> Settings {
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
+                sandbox: None,
                 app: None,
             },
         )

@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use millwright::facts::{self, Factory, Read, Skip};
-use millwright::hold;
 use millwright::marker::Action;
+use millwright::{hold_line, live};
 
 use super::item::{self, Comment, Event, EventKind, Issue};
 
@@ -99,10 +99,10 @@ fn a_held_issue_is_never_readied_by_the_millwright() {
     // Retry: a parked issue a person approved, held since its park.
     let retry = parked_and_held();
     assert!(matches!(read(&retry), Read::Skip(Skip::Held)));
-    let h = hold::live(&item::item(&retry, &factory())).expect("held");
+    let h = live(&item::item(&retry, &factory())).expect("held");
     assert_eq!(h.by, "alice");
     assert_eq!(h.reason, "wait for the design");
-    assert_eq!(hold::line(7, &h), "held #7 by=alice wait for the design");
+    assert_eq!(hold_line(7, &h), "held #7 by=alice wait for the design");
 
     // Feed: an issue a person wrote and held, never readied.
     let feed = issue(
@@ -115,7 +115,7 @@ fn a_held_issue_is_never_readied_by_the_millwright() {
             &hold_comment("alice", "not yet", &[]),
         )],
     );
-    assert!(hold::live(&item::item(&feed, &factory())).is_some());
+    assert!(live(&item::item(&feed, &factory())).is_some());
 
     // An epic's part: queued behind an earlier part, then held, which took
     // ready and blocked off and kept what it waited on.
@@ -133,7 +133,7 @@ fn a_held_issue_is_never_readied_by_the_millwright() {
             &hold_comment("alice", "redo the plan", &[6]),
         )],
     );
-    let h = hold::live(&item::item(&part, &factory())).expect("held");
+    let h = live(&item::item(&part, &factory())).expect("held");
     assert_eq!(h.waited_on, vec![6]);
 }
 
@@ -144,7 +144,7 @@ fn a_released_issue_is_readied_again_as_before() {
     i.events.push(ready("alice", 30));
     // Another way than the first park, so the millwright may retry it.
     i.comments.push(said(103, "tehas-bot", 40, &park(7, 'b')));
-    assert_eq!(hold::live(&item::item(&i, &factory())), None);
+    assert_eq!(live(&item::item(&i, &factory())), None);
     match read(&i) {
         Read::Decide(f) => {
             assert_eq!(f.starts, 0);
@@ -158,7 +158,7 @@ fn a_released_issue_is_readied_again_as_before() {
 fn a_ready_before_the_hold_does_not_release_it() {
     let mut i = parked_and_held();
     i.events.push(ready("alice", 19));
-    assert!(hold::live(&item::item(&i, &factory())).is_some());
+    assert!(live(&item::item(&i, &factory())).is_some());
 }
 
 /// Anyone who may comment may hold in their own name, so a hold in another's
@@ -173,7 +173,7 @@ fn a_hold_in_another_s_name_holds_as_its_author_s() {
             said(101, "mallory", 20, &hold_comment("alice", "x", &[])),
         ],
     );
-    let h = hold::live(&item::item(&i, &factory())).expect("held");
+    let h = live(&item::item(&i, &factory())).expect("held");
     assert_eq!(h.by, "mallory");
     assert!(h.reason.contains("names alice"), "{}", h.reason);
     assert!(matches!(read(&i), Read::Skip(Skip::Held)));
@@ -196,8 +196,8 @@ fn a_hold_that_does_not_read_holds() {
                 said(101, "alice", 20, body),
             ],
         );
-        let h = hold::live(&item::item(&i, &factory())).expect(body);
-        assert!(hold::line(7, &h).contains("does not read"), "{body:?}");
+        let h = live(&item::item(&i, &factory())).expect(body);
+        assert!(hold_line(7, &h).contains("does not read"), "{body:?}");
         assert!(matches!(read(&i), Read::Skip(Skip::Held)), "{body:?}");
     }
 }
@@ -207,9 +207,9 @@ fn a_hold_edited_by_someone_else_is_not_a_hold() {
     let mut i = parked_and_held();
     i.comments[1].editor = Some("mallory".into());
     i.comments[1].edited_at = Some(t(25));
-    assert_eq!(hold::live(&item::item(&i, &factory())), None);
+    assert_eq!(live(&item::item(&i, &factory())), None);
     i.comments[1].editor = Some("alice".into());
-    assert!(hold::live(&item::item(&i, &factory())).is_some());
+    assert!(live(&item::item(&i, &factory())).is_some());
 }
 
 #[test]
@@ -227,12 +227,12 @@ fn a_comment_that_only_mentions_the_marker_is_not_a_hold() {
             ),
         ],
     );
-    assert_eq!(hold::live(&item::item(&i, &factory())), None);
+    assert_eq!(live(&item::item(&i, &factory())), None);
 }
 
 /// A hold comment as the workshop posts it: queue's hold, written in by
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::text::write(&text, &[marker]).unwrap()
+    github_client::ports::write(&text, &[marker]).unwrap()
 }

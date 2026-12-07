@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::Mutex;
 
-use provision::backend::{Backend, Output, read_disk};
+use provision::{Backend, Output, read_disk};
 
 /// tehas's own sample: a factory that lists every feature industry needs.
 const API: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
@@ -19,6 +19,7 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 

@@ -60,7 +60,7 @@ html, body { margin: 0; height: 100%; background: var(--field); color: var(--tex
    "obeya-" read as "shell-", and its top bar, mark and foot renamed, so the
    industry's own .topbar, .mark and .foot rules never reach them. */
 body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.shell-bar { grid-row: 1; } .shell-view { grid-row: 2; } body > .shell-foot { grid-row: 3; }
+.shell-bar { grid-row: 1; } .shell-bar[hidden] { display: none; } .shell-view { grid-row: 2; } body > .shell-foot { grid-row: 3; }
 .shell-view { min-height: 0; overflow: auto; }
 :root { --shell-foot-slim: 32px; }
 .shell-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 24px; border-top: var(--edge) solid var(--rule); color: var(--text-faint); font-size: max(var(--type-small), 12px); }
@@ -1447,7 +1447,7 @@ textarea:focus-visible {
 // snapshot fixtures (crates/workshop/tests/fixtures/), at their "now".
 const NOW = 1793280000;
 const VERSION = "2.0.0-rc.1";
-const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-obeya/blob/main/prototype/index.html";
+const OBEYA_PROTOTYPE = "https://github.com/tehas-app/tehas-annex-obeya/blob/main/prototype/index.html";
 const SAMPLES = ["default", "signed-out", "empty-chat", "unread"];
 const SAMPLE = (() => {
   const m = /[?&]sample=([^&#]*)/.exec(location.search);
@@ -1470,10 +1470,11 @@ function world(sample) {
     known: ["acme-web", "acme-api", "acme-docs"],
     // The factories with a chat tab, as /api/factories names them.
     chat: [
-      { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
       { name: "acme-api", waiting: false, repo: "acme/acme-api", origin: "acme-api" },
+      { name: "acme-web", waiting: true, repo: "acme/acme-web", origin: "acme-web" },
     ],
     obeya: ["acme-web"],
+    obeyaUrl: "http://obeya.example.org",
     status: {
       at: NOW - 12,
       pools: [
@@ -1534,7 +1535,7 @@ function world(sample) {
         { seq: 2, line: { kind: "admin", text: "What is #3 waiting on?", at: NOW - 2400 }, html: "<p>What is #3 waiting on?</p>" },
         { seq: 3, line: { kind: "millwright", text: "#3 needs approval.", at: NOW - 2350 }, html: "<p><b>#3</b> needs approval before it is built. Its plan touches the payment step, so a person reads it first.</p>" },
         { seq: 4, line: { kind: "question", text: "Approve #3?", at: NOW - 2300, links: ["https://github.com/acme/acme-web/issues/3"] }, html: "<p>Approve the plan of #3?</p>" },
-        { seq: 5, line: { kind: "sender", text: "hello from the snapshot", from: "work-session", at: NOW - 600 }, html: "<p>hello from the snapshot</p>" },
+        { seq: 5, line: { kind: "note", text: "hello from the snapshot", at: NOW - 600 } },
       ],
       "acme-api": [],
     },
@@ -1546,7 +1547,7 @@ function world(sample) {
     tickets: {
       "acme-web/1": {
         factory: "acme-web", issue: 1, title: "Add the snapshot", url: "https://github.com/acme/acme-web/issues/1", you: "snap-person",
-        state: { says: "In production", tone: "build" }, lock: null, waits: null,
+        state: { says: "In tehas:p-production", tone: "build" }, lock: null, waits: null,
         actions: [{ kind: "hold", text: "Hold", enabled: true }],
         walk: { may_withdraw: false, may_change: true },
         assistant: { on: true, thinking: false },
@@ -1579,9 +1580,9 @@ function world(sample) {
         repo: "acme/acme-web", latest: "0.9.1", own_releases: false, hand: false,
         current: { number: 1, title: "0.9 Ripeä Ilves", version: "0.9", open_issues: 0, closed_issues: 1, epics: [] },
         next: { number: 2, title: "0.10 Rohkea Karhu", version: "0.10", open_issues: 2, closed_issues: 3, epics: [{ number: 1, title: "Maps" }] },
-        later: [{ number: 4, title: "0.11 Viisas Pöllö", version: "0.11", open_issues: 0, closed_issues: 0, epics: [] }],
-        backlog: { number: 3, title: "Backlog", version: null, open_issues: 4, closed_issues: 0, epics: [] },
-        target: "0.10", epics: [{ number: 40, title: "Dark mode for the dashboard" }],
+        later: [],
+        backlog: { number: 3, title: "0.11 Viisas Ilves", version: "0.11", open_issues: 4, closed_issues: 0, epics: [] },
+        target: "0.10 Rohkea Karhu", epics: [{ number: 40, title: "Dark mode for the dashboard" }],
         patch_holds: [{ number: 23, title: "Typo in the footer" }], pending: null,
         buttons: { patch: "0.9.2", minor: "0.10.0" },
       },
@@ -1607,7 +1608,7 @@ function world(sample) {
 }
 const W = world(SAMPLE);
 // The factory's site, where a ticket page lives: here, the ticket's route.
-const ticketRoute = (factory, n) => "#/f/" + encodeURIComponent(factory) + "/ticket/" + n;
+const ticketRoute = (factory, n) => "#/f/" + encodeURIComponent(factory) + "/t/" + n;
 
 // ---- Helpers ----
 const $ = (id) => document.getElementById(id);
@@ -1675,8 +1676,9 @@ function factoryRow(f) {
   const problem = f.problem ? `<span class="problem">${esc(f.problem)}</span>` : "";
   let links = `<a href="//${e}.${esc(W.domain)}/" target="_blank" rel="noopener">dashboard ↗</a>`;
   if (W.chat.some((c) => c.name === f.name)) links += `<a href="#/chat/${e}">chat</a>`;
-  // Into Obeya's room: here, its stub.
-  if (W.obeya.includes(f.name)) links += `<a href="#/room">Obeya ↗</a>`;
+  // Into Obeya, on its own site: the build links there, and the room's
+  // stub is the shell's Room entry, not this link (#2098).
+  if (W.obeya.includes(f.name)) links += `<a href="${W.obeyaUrl}/f/${e}/" target="_blank" rel="noopener">Obeya ↗</a>`;
   if (W.known.includes(f.name)) links += `<a href="#/factory/${e}">tokens</a>`;
   return `<tr><td data-label="Factory"><b>${e}</b>${problem}</td><td data-label="Tag">${tag}</td><td data-label="Priority">${esc(f.priority)}</td><td data-label="Running">${f.running}</td><td data-label="Allowance">${allowance(f)}</td><td data-label="Links">${links}</td></tr>\n`;
 }
@@ -2419,13 +2421,11 @@ function wizardSay(text) {
 // The room is Obeya's (one owner). Where an industry page leads into it,
 // this names the room and links to Obeya's prototype. No room here.
 function drawRoom(root) {
-  document.title = "Room · Obeya";
-  root.innerHTML = `<main class="landing room-stub">
-<h1 class="factory-name">Room</h1>
-<section class="panel" id="room"><div class="panel-head"><h2>Obeya's room</h2><span>kept in Obeya's prototype</span></div>
-<p class="lede pad">The room is Obeya's: a factory's tickets, chats and milestones in one place. Its design lives in Obeya's own prototype, not here.</p>
-<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p>
-</section>
+  document.title = "Room · tehas industry";
+  root.innerHTML = `<main class="landing">
+<section class="panel room-stub"><div class="panel-head"><h2>Obeya's room</h2></div>
+<p class="lede pad">The room is kept in Obeya. It is not available here yet.</p>
+<p class="lede pad"><a href="${OBEYA_PROTOTYPE}" target="_blank" rel="noopener">Open Obeya's prototype ↗</a></p></section>
 </main>`;
 }
 // What the server answers for an address it does not know.
@@ -2454,7 +2454,7 @@ function parseRoute(text) {
   else if (path === "/signin") r.view = "signin";
   else if (path === "/room") r.view = "room";
   else if ((m = path.match(/^\/chat(?:\/([^/]+)(?:\/([1-9]\d{0,8}))?)?\/?$/))) { r.view = "chat"; r.factory = m[1] ? name(m[1]) : null; r.seq = m[2] ? +m[2] : null; }
-  else if ((m = path.match(/^\/f\/([^/]+)\/ticket\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
+  else if ((m = path.match(/^\/f\/([^/]+)\/t\/([1-9]\d{0,8})\/?$/))) { r.view = "ticket"; r.factory = name(m[1]); r.n = +m[2]; }
   else if ((m = path.match(/^\/factory\/([^/]+)\/(milestones|releases)\/?$/))) { r.view = m[2]; r.factory = name(m[1]); }
   else if ((m = path.match(/^\/factory\/([^/]+)\/?$/))) { r.view = "factory"; r.factory = name(m[1]); }
   else if ((m = path.match(/^\/wizard\/([^/]+)\/?$/))) { r.view = "wizard"; r.factory = name(m[1]); }
@@ -2467,7 +2467,7 @@ function hrefRoute(r) {
     case "signin": return "/signin";
     case "room": return "/room";
     case "chat": return "/chat" + (r.factory ? "/" + f + (r.seq ? "/" + r.seq : "") : "");
-    case "ticket": return "/f/" + f + "/ticket/" + r.n;
+    case "ticket": return "/f/" + f + "/t/" + r.n;
     case "factory": return "/factory/" + f;
     case "milestones": case "releases": return "/factory/" + f + "/" + r.view;
     case "wizard": return "/wizard/" + f;
@@ -2478,7 +2478,7 @@ function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") 
 // The views a person reaches from the shell's top bar, and the sheets each
 // view's template links (beside the theme, always on).
 const NAV = [
-  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"], ["Ticket #1", "/f/acme-web/ticket/1", "ticket"],
+  ["Industry", "/", "landing"], ["Sign in", "/signin", "signin"], ["Chat", "/chat", "chat"],
   ["acme-web", "/factory/acme-web", "factory"], ["Milestones", "/factory/acme-web/milestones", "milestones"], ["Releases", "/factory/acme-web/releases", "releases"],
   ["New ticket", "/wizard/acme-web", "wizard"], ["Room", "/room", "room"],
 ];
@@ -2494,9 +2494,19 @@ function go(href) {
   try { history.pushState(null, "", "#" + href); } catch (_) { /* no history here */ }
   applyRoute(routeFromLocation());
 }
+// The parts' views the bar draws from their kept lists: signed-in views,
+// not drawn signed out or on the sign-in's page; Sign in is offered only
+// to a person not signed in (#2098).
+const KEPT_VIEWS = new Set(["Milestones", "Releases"]);
 function drawShell(r) {
+  // The Releases view is the dashboard's frame: a frame draws no bar.
+  document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
   const nav = $("shell-nav");
-  nav.replaceChildren(...NAV.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
+  // The factories are signed-in content: signed out, the bar names none.
+  const shown = NAV.filter(([label, , view]) =>
+    !(label === "Sign in" && W.login) && !(view === "factory" && !W.login) &&
+    !(KEPT_VIEWS.has(label) && (!W.login || r.view === "signin")));
+  nav.replaceChildren(...shown.map(([label, href, view]) => el("a", { class: "shell-nav-btn", href: "#" + href, "aria-current": view === r.view ? "page" : null, text: label })));
   const user = $("shell-user");
   user.replaceChildren(...(W.login ? [el("i", { text: W.login[0].toUpperCase() }), W.login] : []));
   for (const s of document.querySelectorAll("style[id^=css-]")) {

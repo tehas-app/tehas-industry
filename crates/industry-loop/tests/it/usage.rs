@@ -9,7 +9,7 @@
 use chrono::{DateTime, TimeZone, Utc};
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
-use industry_loop::{usage, usage_db};
+use industry_loop::{MAX_READ_BYTES, Store, spending, usage};
 use serde_json::Value;
 use testing::TestDir;
 
@@ -451,7 +451,7 @@ const T: i64 = 1_763_000_000;
 fn a_held_factory_shows_its_note_under_its_line() {
     let mut snap = snapshot();
     snap.set_holds(|name| {
-        (name == "beta").then(|| wire::hold::Hold {
+        (name == "beta").then(|| wire::Hold {
             since: "2026-11-01T10:00:00Z".to_owned(),
             by: "tehas".to_owned(),
             reason: Some("down for the move".to_owned()),
@@ -767,7 +767,7 @@ fn a_request_whose_usage_did_not_read_costs_a_budget() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, format!("{both}\n")).unwrap();
-    let spent = usage_db::spending(&records, now()).unwrap();
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.unknown("alpha", false, "2026-10-17"), 1);
     assert_eq!(spent.unknown("alpha", false, "2026-10-16"), 0);
 }
@@ -801,17 +801,28 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         )
     };
     let now = now();
-    assert_eq!(usage::records_trusted(None, path, now), Ok(()));
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    assert_eq!(
+        usage::records_trusted(None, path, Some(&[]), &mut Vec::new(), month, now),
+        Ok(())
+    );
     let older = at(now, "");
-    assert_eq!(usage::records_trusted(Some(&older), path, now), Ok(()));
+    assert_eq!(
+        usage::records_trusted(Some(&older), path, Some(&[]), &mut Vec::new(), month, now),
+        Ok(())
+    );
     let fine = at(now, r#","records":{"lost":0}"#);
-    assert_eq!(usage::records_trusted(Some(&fine), path, now), Ok(()));
+    assert_eq!(
+        usage::records_trusted(Some(&fine), path, Some(&[]), &mut Vec::new(), month, now),
+        Ok(())
+    );
 
     let failing = at(
         now,
         r#","records":{"failing":"cannot write x: No space left on device","since":"2026-10-17T12:00:00Z","lost":7}"#,
     );
-    let e = usage::records_trusted(Some(&failing), path, now).unwrap_err();
+    let e = usage::records_trusted(Some(&failing), path, Some(&[]), &mut Vec::new(), month, now)
+        .unwrap_err();
     assert!(
         e.contains("since 2026-10-17T12:00:00Z") && e.contains("7 lost"),
         "{e}"
@@ -821,13 +832,131 @@ fn live_json_says_whether_the_records_can_be_trusted() {
         now - chrono::TimeDelta::seconds(31),
         r#","records":{"lost":0}"#,
     );
-    let e = usage::records_trusted(Some(&stale), path, now).unwrap_err();
+    let e = usage::records_trusted(Some(&stale), path, Some(&[]), &mut Vec::new(), month, now)
+        .unwrap_err();
     assert!(e.contains("31 s old"), "{e}");
     let ahead = at(now + chrono::TimeDelta::seconds(31), "");
-    assert!(usage::records_trusted(Some(&ahead), path, now).is_err());
+    assert!(
+        usage::records_trusted(Some(&ahead), path, Some(&[]), &mut Vec::new(), month, now).is_err()
+    );
 
-    let e = usage::records_trusted(Some("{"), path, now).unwrap_err();
+    let e = usage::records_trusted(Some("{"), path, Some(&[]), &mut Vec::new(), month, now)
+        .unwrap_err();
     assert!(e.starts_with("/state/gateway/live.json: "), "{e}");
+}
+
+/// A gap in the records, records the gateway lost and wrote again without,
+/// holds the budgets while it overlaps the period asked for, named, until a
+/// person reconciles it. One wholly before the period holds nothing (#2170).
+#[test]
+fn a_gap_in_the_records_holds_the_period_it_overlaps() {
+    let path = std::path::Path::new("/state/gateway/live.json");
+    let now = now();
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    let live = |gaps: &str| {
+        format!(
+            "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{{\"lost\":0,\"gaps\":[{gaps}]}}}}",
+            now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        )
+    };
+    let within = live(r#"{"from":"2026-10-17T12:00:00Z","to":"2026-10-17T12:20:00Z","lost":7}"#);
+    assert_eq!(
+        usage::records_trusted(Some(&within), path, Some(&[]), &mut Vec::new(), month, now),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+    let across = live(r#"{"from":"2026-09-30T23:00:00Z","to":"2026-10-01T01:00:00Z","lost":2}"#);
+    let e = usage::records_trusted(Some(&across), path, Some(&[]), &mut Vec::new(), month, now)
+        .unwrap_err();
+    assert!(e.contains("from 2026-09-30T23:00:00Z"), "{e}");
+    let before = live(r#"{"from":"2026-09-20T10:00:00Z","to":"2026-09-20T11:00:00Z","lost":9}"#);
+    assert_eq!(
+        usage::records_trusted(Some(&before), path, Some(&[]), &mut Vec::new(), month, now),
+        Ok(())
+    );
+}
+
+/// A reconciled gap counts the tokens a person named in the spend of the
+/// month it overlaps, on the day it began or the month's first, against
+/// every factory and pool: a lost record names no one. A gap of an earlier
+/// month counts nothing in this one (#2170).
+#[test]
+fn a_reconciled_gap_counts_its_tokens_in_the_spend() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        "{\"event\":\"opened\",\"from\":\"2026-09-20T10:00:00Z\",\"lost\":1}\n\
+         {\"event\":\"closed\",\"from\":\"2026-09-20T10:00:00Z\",\"to\":\"2026-09-20T11:00:00Z\",\"lost\":9}\n\
+         {\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":1}\n\
+         {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n",
+    )
+    .unwrap();
+    // The lock file, as the gateway makes it when it starts.
+    gateway::records::prepare_gaps(&records).unwrap();
+    let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+    for (from, tokens) in [
+        ("2026-09-20T10:00:00Z", 900),
+        ("2026-10-17T12:00:00Z", 5_000),
+    ] {
+        gateway::records::reconcile(&records, at(from), tokens, "ann", now(), &[], None).unwrap();
+    }
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
+    assert_eq!(spent.of("alpha", false, "2026-10"), 7 + 5_000);
+    assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 + 5_000);
+    assert_eq!(spent.of("beta", false, "2026-10"), 5_000);
+    assert_eq!(spent.of("main", true, "2026-10"), 7 + 5_000);
+    assert_eq!(spent.of("alpha", false, "2026-10-16"), 0);
+}
+
+/// The loop reads the gaps waiting to be reconciled from `gaps.jsonl`
+/// itself, not only from `live.json`: with no `live.json`, a gap in the
+/// file still holds, and a gaps file that does not read holds as a gap
+/// would. A gap closed with nothing lost, its held records all written,
+/// holds nothing (#2170).
+#[test]
+fn the_gaps_file_holds_the_budgets_with_no_live_json() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    let gaps = d.join("gaps.jsonl");
+    let spent = |text: &str| {
+        std::fs::write(&gaps, text).unwrap();
+        gateway::records::prepare_gaps(&records).unwrap();
+        spending(&records, now(), &mut Vec::new())
+    };
+
+    let closed = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
+                  {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":7}\n";
+    let Err(e) = spent(closed) else {
+        panic!("a closed gap holds")
+    };
+    assert!(
+        e.contains("records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z (7)"),
+        "{e}"
+    );
+
+    let open = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n";
+    let Err(e) = spent(open) else {
+        panic!("an open gap holds")
+    };
+    assert!(e.contains("records lost from 2026-10-17T12:00:00Z"), "{e}");
+
+    let Err(e) = spent("not a line of gaps\n") else {
+        panic!("a gaps file that does not read holds")
+    };
+    assert!(e.contains("gaps.jsonl"), "{e}");
+
+    let written = "{\"event\":\"opened\",\"from\":\"2026-10-17T12:00:00Z\",\"lost\":0}\n\
+                   {\"event\":\"closed\",\"from\":\"2026-10-17T12:00:00Z\",\"to\":\"2026-10-17T12:20:00Z\",\"lost\":0}\n";
+    let s = spent(written).expect("held records written in full hold nothing");
+    assert_eq!(s.of("alpha", false, "2026-10"), 7);
 }
 
 /// What `name` spent in `at`, by the day rows of a `usage.db` made from
@@ -838,10 +967,8 @@ fn spent_in(text: &str, name: &str, at: &str, as_pool: bool) -> u64 {
     // The gateway ends every line; one that is not ended yet waits.
     let ended = if text.ends_with('\n') { "" } else { "\n" };
     std::fs::write(&records, format!("{text}{ended}")).unwrap();
-    let mut store = usage_db::Store::open(&d.join("usage.db")).unwrap();
-    store
-        .catch_up(&records, usage_db::MAX_READ_BYTES, now())
-        .unwrap();
+    let mut store = Store::open(&d.join("usage.db")).unwrap();
+    store.catch_up(&records, MAX_READ_BYTES, now()).unwrap();
     store.spent_since("").unwrap().of(name, as_pool, at)
 }
 
@@ -851,7 +978,7 @@ fn a_line_that_does_not_parse_is_an_error_not_a_short_total() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, "{\"not\": \"a record\"}\n").unwrap();
-    let e = usage_db::spending(&records, now()).unwrap_err();
+    let e = spending(&records, now(), &mut Vec::new()).unwrap_err();
     assert!(e.starts_with("byte 0: "), "{e}");
 }
 
@@ -862,7 +989,7 @@ fn a_torn_last_line_is_an_append_in_flight() {
     let d = dir();
     let records = d.join("records.jsonl");
     std::fs::write(&records, format!("{whole}\n{{\"time\": \"2026-10")).unwrap();
-    let spent = usage_db::spending(&records, now()).unwrap();
+    let spent = spending(&records, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7);
 }
 
@@ -874,19 +1001,19 @@ fn the_spent_read_of_a_file_says_what_did_not_read() {
     let path = d.join("records.jsonl");
     std::fs::write(&path, readable_records()).unwrap();
     assert_eq!(
-        usage_db::spending(&path, now())
+        spending(&path, now(), &mut Vec::new())
             .unwrap()
             .of("alpha", false, "2026-10-17"),
         132 + usage::UNKNOWN_REQUEST_TOKENS
     );
 
     let missing = d.join("nope.jsonl");
-    let e = usage_db::spending(&missing, now()).unwrap_err();
+    let e = spending(&missing, now(), &mut Vec::new()).unwrap_err();
     assert!(e.contains("nope.jsonl"), "{e}");
 
     // A directory reads as nothing at all, which would be a budget that
     // never spends: it is said instead.
-    let e = usage_db::spending(d.path(), now()).unwrap_err();
+    let e = spending(d.path(), now(), &mut Vec::new()).unwrap_err();
     assert!(e.contains("not a file"), "{e}");
 }
 
@@ -900,7 +1027,7 @@ fn a_records_file_past_64_mib_still_gives_the_budgets() {
     let lines = (70 * 1024 * 1024) / one.len() + 1;
     std::fs::write(&path, one.repeat(lines)).unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 64 * 1024 * 1024);
-    let spent = usage_db::spending(&path, now()).unwrap();
+    let spent = spending(&path, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10-17"), 7 * lines as u64);
 }
 
@@ -912,7 +1039,7 @@ fn the_spent_read_is_this_month_s() {
     let sept = counted("2026-09-30T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
     let oct = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 30, 40, None);
     std::fs::write(&path, format!("{sept}\n{oct}\n")).unwrap();
-    let spent = usage_db::spending(&path, now()).unwrap();
+    let spent = spending(&path, now(), &mut Vec::new()).unwrap();
     assert_eq!(spent.of("alpha", false, "2026-10"), 70);
     assert_eq!(spent.of("alpha", false, "2026-09"), 0);
 }
@@ -962,4 +1089,76 @@ fn a_persons_tokens_count_against_neither_the_factory_nor_the_pool() {
     assert_eq!(spent_in(&text, "alpha", "2026-10-17", false), 7);
     assert_eq!(spent_in(&text, "main", "2026-10-17", true), 7);
     assert_eq!(spent_in(&text, "alice", "2026-10-17", false), 0);
+}
+
+/// A gap a stop left open names what is true of it: those held when the
+/// gateway stopped, and the records counted lost only when there were any
+/// (#2170).
+#[test]
+fn a_gap_a_stop_left_open_names_only_what_is_known() {
+    let path = std::path::Path::new("/state/gateway/live.json");
+    let month = Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+    let gap = |lost: u64| gateway::records::Gap {
+        from: "2026-10-17T12:00:00Z".to_owned(),
+        to: Some("2026-10-17T12:20:00Z".to_owned()),
+        lost,
+        stopped: true,
+    };
+    assert_eq!(
+        usage::records_trusted(
+            None,
+            path,
+            Some(&[(gap(0), None)]),
+            &mut Vec::new(),
+            month,
+            now()
+        ),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z \
+             (those held when the gateway stopped): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        usage::records_trusted(
+            None,
+            path,
+            Some(&[(gap(3), None)]),
+            &mut Vec::new(),
+            month,
+            now()
+        ),
+        Err(
+            "records lost from 2026-10-17T12:00:00Z to 2026-10-17T12:20:00Z \
+             (3 and those held when the gateway stopped): \
+             the budget is held until the gap is reconciled"
+                .to_owned()
+        )
+    );
+}
+
+/// A gaps file whose lock another holds past the bound holds the budgets,
+/// as one that does not read: the loop never waits on it without end
+/// (#2170).
+#[test]
+fn a_gaps_file_locked_past_the_bound_holds_the_budgets() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    let alpha = counted("2026-10-17T13:06:00Z", "alpha", "main", "gpt", 3, 4, None);
+    std::fs::write(&records, format!("{alpha}\n")).unwrap();
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(d.join("gaps.jsonl.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let start = std::time::Instant::now();
+    let Err(e) = spending(&records, now(), &mut Vec::new()) else {
+        panic!("a locked gaps file holds")
+    };
+    assert!(e.contains("lock"), "{e}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
 }

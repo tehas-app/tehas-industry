@@ -1,0 +1,17 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r13",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "asks": [
+    "view:map"
+  ],
+  "views": [
+    {
+      "id": "map",
+      "entry": "dist/view/map.js",
+      "open": "page",
+      "group": "plans"
+    }
+  ]
+}

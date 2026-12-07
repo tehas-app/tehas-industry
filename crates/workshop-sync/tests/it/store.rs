@@ -4,11 +4,9 @@ use std::path::Path;
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
 use testing::TestDir;
-use workshop_sessions::ask::{Waits, waits_of};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::session::Keep;
-use workshop_sessions::shift::{ShiftEnd, Why};
-use workshop_sync::store::{ChangeRow, ChatRow, Filed, HistoryRow, Store};
+use workshop_sessions::{Keep, Kind, Line, ShiftEnd, Waits, Why, waits_of};
+use workshop_sync::ticket_chat::PENDING_STALE;
+use workshop_sync::{ChangeRow, ChatRow, CommentKey, Filed, HistoryRow, Store};
 
 fn dir() -> TestDir {
     TestDir::new("chat-store")
@@ -684,4 +682,299 @@ fn a_chat_kept_under_github_s_spelling_is_found_by_the_folded_login() {
     let row = store.chat_row("alpha", 7, "jules", old).unwrap().unwrap();
     assert_eq!(row.text, "Kept before 2.0.");
     assert!(store.chat_row("alpha", 7, "jule", old).unwrap().is_none());
+}
+
+/// A cut is the end of one press: the take has one winner, and a take of
+/// a cut kept by another press, or of one already gone, takes nothing.
+#[test]
+fn a_cut_press_is_taken_by_one_finisher_only() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let action = queue::ticket::Action::Log {
+        text: "One word.".to_owned(),
+    };
+    let step = tehas_ports::Step {
+        note: Some("One word.".to_owned()),
+        ..tehas_ports::Step::default()
+    };
+    let first = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_000);
+    store.set_cut("alpha", 7, "ann", &first).unwrap();
+    // The press that takes it finishes it; the next finds nothing to take.
+    assert!(store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    // A cut of a later press is that press's alone: a take of another
+    // press's beginning leaves it, and its own take takes it.
+    let second = workshop_sync::ticket_chat::Cut::of(&action, &step, &[], None, 1_000_100);
+    store.set_cut("alpha", 7, "ann", &second).unwrap();
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_000).unwrap());
+    assert_eq!(
+        store.cut("alpha", 7, "ann").unwrap().as_ref(),
+        Some(&second)
+    );
+    assert!(store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, "ann").unwrap().is_none());
+    // Another person's press is not this person's to take.
+    store.set_cut("alpha", 7, "bob", &second).unwrap();
+    assert!(!store.take_cut("alpha", 7, "ann", 1_000_100).unwrap());
+    assert!(store.cut("alpha", 7, "bob").unwrap().is_some());
+}
+
+/// One Obeya comment key: claimed once, held while its press is on its
+/// way, posted with its url, and claimed afresh once dropped.
+#[test]
+fn a_comment_key_is_claimed_once_and_recorded() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Claimed
+    );
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Pending
+    );
+    let url = "https://example.com/acme/acme-web/issues/7#issuecomment-1";
+    store.record("alpha", 7, "ann", "chat-9", url).unwrap();
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Posted(url.into())
+    );
+}
+
+/// A Pending holds a press back only within the pending window: inside it
+/// the repeat is held, past it the key claims afresh and presses again.
+#[test]
+fn a_comment_key_pending_ages_out_past_the_pending_window() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Claimed
+    );
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE - 1, false)
+            .unwrap(),
+        CommentKey::Pending
+    );
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE, false)
+            .unwrap(),
+        CommentKey::Claimed
+    );
+    // The reclaimed key presses and records as its own fresh claim.
+    store
+        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#2")
+        .unwrap();
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", t + PENDING_STALE + 1, false)
+            .unwrap(),
+        CommentKey::Posted("https://example.com/a#2".into())
+    );
+}
+
+/// The key is one entry per person, ticket and factory: the same key of
+/// another person, on another ticket or on another factory is its own,
+/// each claimed on its own.
+#[test]
+fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Claimed
+    );
+    for (factory, issue, login) in [("beta", 7, "ann"), ("alpha", 8, "ann"), ("alpha", 7, "bob")] {
+        assert_eq!(
+            store
+                .claim(factory, issue, login, "chat-9", t, false)
+                .unwrap(),
+            CommentKey::Claimed,
+            "{factory} #{issue} {login}"
+        );
+    }
+    // Each stays its own entry: a record reaches only its own row.
+    store
+        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .unwrap();
+    assert_eq!(
+        store.claim("beta", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Pending
+    );
+    assert_eq!(
+        store.claim("alpha", 7, "bob", "chat-9", t, false).unwrap(),
+        CommentKey::Pending
+    );
+}
+
+/// Claims of one aged key, released at the same moment from waiting
+/// threads, read the row as aged and without a url together: only one
+/// may take the press over, the rest are held like any repeat inside
+/// the window. Rounds repeat so a lost interleaving cannot hide the bug.
+#[test]
+fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
+    let d = dir();
+    let path = d.join("chat.db");
+    let store = open(&path);
+    let t = 1_000_000;
+    const ROUNDS: u64 = 300;
+    const RACERS: u64 = 8;
+    let gate = std::sync::Barrier::new((RACERS + 1) as usize);
+    let start = std::sync::atomic::AtomicU64::new(0);
+    let won = std::thread::scope(|calls| {
+        let racers: Vec<_> = (0..RACERS)
+            .map(|_| {
+                // Each racer presses through its own handle to the store,
+                // as the workshop's threads do: separate connections, so
+                // one claim's commit window really is open under the
+                // others' reads.
+                let handle = open(&path);
+                let gate = &gate;
+                let start = &start;
+                calls.spawn(move || {
+                    let mut taken = Vec::new();
+                    for round in 0..ROUNDS {
+                        gate.wait();
+                        while start.load(std::sync::atomic::Ordering::Acquire) < round + 1 {
+                            std::hint::spin_loop();
+                        }
+                        taken.push(
+                            handle
+                                .claim(
+                                    "alpha",
+                                    7,
+                                    "ann",
+                                    &format!("chat-{round}"),
+                                    t + PENDING_STALE,
+                                    false,
+                                )
+                                .unwrap(),
+                        );
+                    }
+                    taken
+                })
+            })
+            .collect();
+        for round in 0..ROUNDS {
+            assert_eq!(
+                store
+                    .claim("alpha", 7, "ann", &format!("chat-{round}"), t, false)
+                    .unwrap(),
+                CommentKey::Claimed,
+                "the fresh claim of round {round}"
+            );
+            gate.wait();
+            start.store(round + 1, std::sync::atomic::Ordering::Release);
+        }
+        racers
+            .into_iter()
+            .map(|racer| racer.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for round in 0..ROUNDS {
+        let taken = won
+            .iter()
+            .filter(|claims| claims[round as usize] == CommentKey::Claimed)
+            .count();
+        assert_eq!(
+            taken, 1,
+            "round {round}: {} of {RACERS} claims of one aged key took the press",
+            taken
+        );
+    }
+}
+
+/// A key is stored under the folded login, as the cut press is: the same
+/// person's spellings share one entry.
+#[test]
+fn a_comment_key_folds_the_login() {
+    let d = dir();
+    let store = open(&d.join("chat.db"));
+    let t = 1_000_000;
+    assert_eq!(
+        store
+            .claim("alpha", 7, "JuleS", "chat-9", t, false)
+            .unwrap(),
+        CommentKey::Claimed
+    );
+    assert_eq!(
+        store
+            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .unwrap(),
+        CommentKey::Pending
+    );
+    store
+        .record("alpha", 7, "JULES", "chat-9", "https://example.com/a#1")
+        .unwrap();
+    assert_eq!(
+        store
+            .claim("alpha", 7, "jules", "chat-9", t, false)
+            .unwrap(),
+        CommentKey::Posted("https://example.com/a#1".into())
+    );
+}
+
+/// And a store from before the comment keys opens and gains the table:
+/// the key of a repeat is claimed there as on any other.
+#[test]
+fn an_older_store_opens_and_gains_the_comment_keys_table() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    old.execute_batch(
+        "CREATE TABLE lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, factory TEXT NOT NULL,
+             line TEXT NOT NULL);
+         CREATE TABLE kv (factory TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+             PRIMARY KEY (factory, key));
+         INSERT INTO lines (factory, line) VALUES ('alpha', 'kept');",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.join("chat.db")).unwrap();
+    let t = 1_000_000;
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Claimed
+    );
+    store
+        .record("alpha", 7, "ann", "chat-9", "https://example.com/a#1")
+        .unwrap();
+    assert_eq!(
+        store.claim("alpha", 7, "ann", "chat-9", t, false).unwrap(),
+        CommentKey::Posted("https://example.com/a#1".into())
+    );
+    let db = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    let kept: i64 = db
+        .query_row("SELECT count(*) FROM lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+/// And a store whose comment_keys table predates the claim time gains the
+/// column: its row with no time reads as aged, so a press may go again.
+#[test]
+fn a_store_from_before_the_claim_time_gains_the_column() {
+    let d = dir();
+    let old = rusqlite::Connection::open(d.join("chat.db")).unwrap();
+    old.execute_batch(
+        "CREATE TABLE comment_keys (factory TEXT NOT NULL, issue INTEGER NOT NULL,
+             login TEXT NOT NULL, key TEXT NOT NULL, url TEXT,
+             PRIMARY KEY (factory, issue, login, key));
+         INSERT INTO comment_keys VALUES ('alpha', 7, 'ann', 'chat-9', NULL);",
+    )
+    .unwrap();
+    drop(old);
+    let store = Store::open(&d.join("chat.db")).unwrap();
+    assert_eq!(
+        store
+            .claim("alpha", 7, "ann", "chat-9", 1_000_000, false)
+            .unwrap(),
+        CommentKey::Claimed,
+        "the old row reads as aged and the press may go"
+    );
 }

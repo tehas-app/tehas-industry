@@ -40,11 +40,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, Sender, person_key};
 use workshop_auth::{Auth, Person, Sites, WizardAccess, challenge, form};
-use workshop_sessions::relay::Relay;
-use workshop_sessions::session::Sink;
-use workshop_sync::board::Known;
+use workshop_sessions::{Relay, Sink};
+use workshop_sync::Known;
+use workshop_sync::Store;
 use workshop_sync::obeya::ObeyaAccess;
-use workshop_sync::store::Store;
 
 use crate::support::{
     FACTORY, LANDING, OBEYA, OBEYA_KEY, Quiet, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
@@ -199,6 +198,7 @@ impl Rig {
         app.obeya_with(
             ObeyaAccess::new(OBEYA.into(), OBEYA_KEY.into()).with_factories([FACTORY.to_owned()]),
         );
+        app.annex_keys_with(crate::support::obeya_keys());
         app.set_known(Known {
             factories: BTreeSet::from([FACTORY.to_owned(), "acme-api".to_owned()]),
             repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
@@ -206,7 +206,7 @@ impl Rig {
         });
         app.keep_milestones(vec![managed()], Default::default());
         app.milestones_read(FACTORY, Ok(milestone_view()));
-        let status: wire::status::View = serde_json::from_value(fixture("status.json")).unwrap();
+        let status: wire::View = serde_json::from_value(fixture("status.json")).unwrap();
         app.set_status(status);
         app.set_usage(
             serde_json::from_value(fixture("usage.json")).unwrap(),
@@ -273,8 +273,8 @@ impl Rig {
             addr,
             &cookie,
             OBEYA,
-            "/obeya/take",
-            "x-industry-obeya",
+            "/annex/obeya/take",
+            "x-industry-annex-key",
             OBEYA_KEY,
         )
         .await
@@ -283,8 +283,8 @@ impl Rig {
             addr,
             &cookie,
             OBEYA,
-            "/obeya/take",
-            "x-industry-obeya",
+            "/annex/obeya/take",
+            "x-industry-annex-key",
             OBEYA_KEY,
         )
         .await
@@ -503,7 +503,7 @@ fn set_cookie_value(headers: &HeaderMap, name: &str) -> String {
 }
 
 /// `origin`'s frame session: the code from `/auth/frame`, then its take.
-/// `header` names the program: `x-industry-wizard` or `x-industry-obeya`.
+/// `header` names the program: `x-industry-wizard` or `x-industry-annex-key`.
 async fn frame_session(
     addr: SocketAddr,
     cookie: &str,
@@ -513,12 +513,17 @@ async fn frame_session(
     key: &str,
 ) -> Option<String> {
     let code = frame_page_code(addr, cookie, origin).await?;
+    // An annex names itself at the door beside its key (#2261).
+    let mut hs = vec![(header, key)];
+    if header == "x-industry-annex-key" {
+        hs.push(("x-industry-annex", "obeya"));
+    }
     let (status, _, body) = raw(
         addr,
         "POST",
         INDUSTRY,
         take,
-        &[(header, key)],
+        &hs,
         Some(json!({"code": code, "verifier": VERIFIER})),
     )
     .await;
@@ -993,9 +998,13 @@ fn cases() -> Vec<Case> {
         ("x-industry-wizard", WIZARD_KEY),
         ("x-industry-session", "%WIZARD"),
     ];
-    const OB: &[(&str, &str)] = &[("x-industry-obeya", OBEYA_KEY)];
+    const OB: &[(&str, &str)] = &[
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
     const OBS: &[(&str, &str)] = &[
-        ("x-industry-obeya", OBEYA_KEY),
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
         ("x-industry-session", "%OBEYA"),
     ];
     const HOSTC: &[(&str, &str)] = &[("cookie", "%HOST")];
@@ -1259,6 +1268,63 @@ fn cases() -> Vec<Case> {
             "/factory/acme-web",
             &[],
             None,
+        ),
+        // The shell's ticket page and its API on the landing site (#2098).
+        case(
+            "shell ticket page",
+            "GET",
+            INDUSTRY,
+            "/f/acme-web/t/1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "shell ticket page gate",
+            "GET",
+            INDUSTRY,
+            "/f/acme-web/t/1",
+            &[],
+            None,
+        ),
+        case(
+            "shell ticket page letters",
+            "GET",
+            INDUSTRY,
+            "/f/acme-web/t/abc",
+            COOKIE,
+            None,
+        ),
+        case(
+            "shell ticket page unknown factory",
+            "GET",
+            INDUSTRY,
+            "/f/acme-other/t/1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "shell ticket page framed",
+            "GET",
+            INDUSTRY,
+            "/f/acme-web/t/1?frame=1",
+            COOKIE,
+            None,
+        ),
+        case(
+            "shell ticket api gate",
+            "GET",
+            INDUSTRY,
+            "/api/acme-web/ticket/1",
+            &[],
+            None,
+        ),
+        case(
+            "shell ticket press from another site",
+            "POST",
+            INDUSTRY,
+            "/api/acme-web/ticket/1/say",
+            &[("cookie", "%COOKIE"), ("origin", CHAT_ORIGIN)],
+            Some(json!({"text": "x"})),
         ),
         case(
             "factory usage.json gate",
@@ -1668,13 +1734,27 @@ fn cases() -> Vec<Case> {
             None,
         ),
         // Obeya's service: the key first, then the session.
-        case("obeya no key", "GET", INDUSTRY, "/obeya/serves", &[], None),
-        case("obeya serves", "GET", INDUSTRY, "/obeya/serves", OB, None),
+        case(
+            "obeya no key",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/serves",
+            &[],
+            None,
+        ),
+        case(
+            "obeya serves",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/serves",
+            OB,
+            None,
+        ),
         case(
             "obeya take bad body",
             "POST",
             INDUSTRY,
-            "/obeya/take",
+            "/annex/obeya/take",
             OB,
             Some(json!({"code": "short", "verifier": VERIFIER})),
         ),
@@ -1682,7 +1762,7 @@ fn cases() -> Vec<Case> {
             "obeya take",
             "POST",
             INDUSTRY,
-            "/obeya/take",
+            "/annex/obeya/take",
             OB,
             Some(json!({"code": "%OBEYACODE", "verifier": VERIFIER})),
         ),
@@ -1690,11 +1770,18 @@ fn cases() -> Vec<Case> {
             "obeya who",
             "GET",
             INDUSTRY,
-            "/obeya/who?factory=acme-web",
+            "/annex/obeya/who?factory=acme-web",
             OBS,
             None,
         ),
-        case("obeya no session", "GET", INDUSTRY, "/obeya/who", OB, None),
+        case(
+            "obeya no session",
+            "GET",
+            INDUSTRY,
+            "/annex/obeya/who",
+            OB,
+            None,
+        ),
         // The sign-in arms with HEAD, the bare `/auth/` and the sign-in
         // page signed out: what the old gate's fall-through answered
         // (read 2 of #2179).
@@ -1776,7 +1863,7 @@ fn cases() -> Vec<Case> {
             format!("obeya f {m} {rest}"),
             m,
             INDUSTRY,
-            &format!("/obeya/f/{FACTORY}/{rest}"),
+            &format!("/annex/obeya/f/{FACTORY}/{rest}"),
             OBS,
             body.map(|b| serde_json::from_str(b).unwrap()),
         ));
@@ -1786,7 +1873,7 @@ fn cases() -> Vec<Case> {
             "obeya f unknown",
             "GET",
             INDUSTRY,
-            "/obeya/f/acme-web/nonsense",
+            "/annex/obeya/f/acme-web/nonsense",
             OBS,
             None,
         ),
@@ -1794,7 +1881,7 @@ fn cases() -> Vec<Case> {
             "obeya f not served",
             "GET",
             INDUSTRY,
-            "/obeya/f/acme-api/tickets",
+            "/annex/obeya/f/acme-api/tickets",
             OBS,
             None,
         ),
@@ -1803,9 +1890,10 @@ fn cases() -> Vec<Case> {
             "obeya signout",
             "POST",
             INDUSTRY,
-            "/obeya/signout",
+            "/annex/obeya/signout",
             &[
-                ("x-industry-obeya", OBEYA_KEY),
+                ("x-industry-annex", "obeya"),
+                ("x-industry-annex-key", OBEYA_KEY),
                 ("x-industry-session", "%OBEYA2"),
             ],
             None,

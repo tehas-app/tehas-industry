@@ -5,7 +5,7 @@
 //! reads and the script's question, go beside the text, for the adapter to
 //! write ([`markers`]).
 
-use queue::ticket::label::{ESCALATED, READY};
+use queue::ticket::{ESCALATED, READY};
 
 use crate::check::Decision;
 use tehas_ports::Marker;

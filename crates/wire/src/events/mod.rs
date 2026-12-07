@@ -27,11 +27,11 @@
 //! - **end**: the closed word a cycle ended with.
 //!
 //! Each event's name is written as a string in tehas-ports and nowhere in
-//! industry (`event-names` in architecture.toml). Code names
+//! industry (`event-names` in .tehas/architecture.toml). Code names
 //! [`Name::CycleEnded`].
 
 mod envelope;
-pub mod witness;
+mod witness;
 
 pub use envelope::{envelope, id, line};
 pub use tehas_ports::events::{
@@ -40,3 +40,4 @@ pub use tehas_ports::events::{
     QuestionChoice, QuestionNo, Raised, Refused, RunnerWord, Source, Stop, When, rfc3339,
 };
 pub use tehas_ports::{At, BlueprintNo, ChangeNo, Login, TicketKey};
+pub use witness::{Gap, LimitSource, Lines, Started, Witness, line_events, ordered};

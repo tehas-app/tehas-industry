@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use tehas_ports::Secret;
 use tokio::runtime::Handle;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::code_host_writes::upload_root;
 use super::replay::{Hook, Player, Recorder};
@@ -76,6 +77,16 @@ pub(crate) struct Ask {
     /// refusal's body, and an API answer's (None), are held to the
     /// client's own bound.
     pub(crate) limit: Option<u64>,
+}
+
+// A body may hold a secret, such as a refresh token or the client's secret
+// (#1846): it is wiped before its memory is freed.
+impl Drop for Ask {
+    fn drop(&mut self) {
+        if let Some(body) = &mut self.body {
+            body.zeroize();
+        }
+    }
 }
 
 impl Ask {
@@ -302,7 +313,11 @@ impl Live {
         let req: Request<Full<Bytes>> = req
             .body(Full::new(match &ask.raw {
                 Some(raw) => raw.clone(),
-                None => Bytes::from(ask.body.clone().unwrap_or_default()),
+                // The copy that goes out is wiped once the request is done
+                // with it, as the ask's own is.
+                None => Bytes::from_owner(Zeroizing::new(
+                    ask.body.clone().unwrap_or_default().into_bytes(),
+                )),
             }))
             .map_err(|_| Fault::Unbuilt)?;
         match ask.limit {

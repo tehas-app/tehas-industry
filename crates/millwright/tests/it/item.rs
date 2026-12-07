@@ -1,7 +1,7 @@
 //! A parked issue as the rules' tests write it, and the `WorkItem` tehas's
 //! ports give for it on GitHub: one item, ticket and blueprint, its
 //! comments the blueprint's. Each comment's markers are read out of its
-//! text by the adapter's own reader of markers (`ports::text::markers_of`),
+//! text by the adapter's own reader of markers (`ports::markers_of`),
 //! so a text 1.0 wrote reads as the run reads it today.
 //!
 //! Who an account is goes by the factory of the test: millwright's login
@@ -88,7 +88,7 @@ fn link(n: u64) -> WebLink {
 /// The markers 1.0 or the adapter's writer put in `text` of issue `n`, as
 /// the adapter reads them.
 pub fn markers(text: &str, n: u64) -> Vec<Marker> {
-    github_client::ports::text::markers_of(text, n).0
+    github_client::ports::markers_of(text, n).0
 }
 
 /// The text 1.0 wrote, and the adapter's writer writes, for millwright's
@@ -149,7 +149,7 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
     digest.marks = issue
         .labels
         .iter()
-        .map(|l| github_client::ports::text::mark_of(l))
+        .map(|l| github_client::ports::mark_of(l))
         .collect();
     let mut ticket = Ticket::new(digest);
     ticket.text = issue.body.clone();
@@ -158,10 +158,8 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
         .iter()
         .map(|e| {
             let what = match &e.kind {
-                EventKind::Labeled(l) => Happened::Marked(github_client::ports::text::mark_of(l)),
-                EventKind::Unlabeled(l) => {
-                    Happened::Unmarked(github_client::ports::text::mark_of(l))
-                }
+                EventKind::Labeled(l) => Happened::Marked(github_client::ports::mark_of(l)),
+                EventKind::Unlabeled(l) => Happened::Unmarked(github_client::ports::mark_of(l)),
                 EventKind::Renamed => Happened::Retitled {
                     from: String::new(),
                     to: issue.title.clone(),
@@ -187,7 +185,7 @@ pub fn item(issue: &Issue, f: &Factory) -> WorkItem {
             pc.author = (!c.author.is_empty()).then(|| account(&c.author, f));
             pc.editor = c.editor.as_deref().map(|e| account(e, f));
             pc.edited = c.edited_at.as_deref().map(at);
-            let (markers, body) = github_client::ports::text::markers_of(&c.body, issue.number);
+            let (markers, body) = github_client::ports::markers_of(&c.body, issue.number);
             pc.body = body;
             pc.markers = markers;
             pc
@@ -213,7 +211,7 @@ pub fn written(d: &millwright::check::Decision, repo: &str, model: &str, by: &st
     let mut text = format!(
         "{}\n{}",
         line(d.issue, d.action),
-        millwright::comment::render(d, repo, model, by)
+        millwright::render(d, repo, model, by)
     );
     if let Some(key) = d.asked {
         text.push_str(&format!("\n<!-- tehas:millwright asked={key} -->"));

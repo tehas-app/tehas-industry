@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use queue::ticket::label::NEEDS_PERSON;
+use queue::ticket::NEEDS_PERSON;
 use serde_json::{Value, json};
 use tehas_ports::{
     BlueprintNo, ChangeState, Comment, Marker, MarkerKind, MillwrightAction, WorkItem,
@@ -86,7 +86,7 @@ fn reads_answers(item: &WorkItem) -> bool {
         item.ticket
             .digest
             .marks
-            .contains(&github_client::ports::text::mark_of(label))
+            .contains(&github_client::ports::mark_of(label))
     };
     ticket_chat::is_open(item) && carries(NEEDS_PERSON) && !BUSY.iter().any(|l| carries(l))
 }

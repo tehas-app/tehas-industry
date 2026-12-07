@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
-    ChangeState, Check, CommentId, CommitId, DeployCredential, Got, Keyring, Kind, Links, Mark,
-    Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret, SignInCode,
-    Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
+    Mark, MarkId, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret,
+    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
 };
 
 /// The login of the factory's own account in a `World`.
@@ -317,6 +317,14 @@ impl World {
         self
     }
 
+    /// The same world whose same-item tickets answer their notes as the
+    /// item's comments, as the site that wires both faces of one issue
+    /// does: the tail window then gives the newest of them.
+    pub fn same_item_notes(self) -> Self {
+        self.lock().same_item_notes = true;
+        self
+    }
+
     /// The same world with `name` as its default branch, at the old
     /// default's head.
     pub fn default_branch(self, name: &str) -> Self {
@@ -508,12 +516,15 @@ impl World {
                 closes: spec.closes.clone(),
                 files: spec.files.clone(),
                 reviews: Vec::new(),
+                given_reviews: spec.reviews.clone(),
+                given_notes: spec.notes.clone(),
                 comments: Vec::new(),
                 events: Vec::new(),
                 created: now,
                 edited: None,
                 editor: None,
                 seq,
+                fork: spec.fork,
             });
             match s.layout {
                 Layout::SameItem => s.next_ticket = s.next_ticket.max(n + 1),
@@ -522,7 +533,18 @@ impl World {
             let at = s.changes.len() - 1;
             for (login, body) in &spec.comments {
                 let author = Some(s.account(login, Realm::CodeHost));
-                let id = s.new_comment(author, body, Vec::new(), now);
+                let id = s.new_comment(author, body, Vec::new(), Some(body.to_string()), now);
+                s.changes[at].comments.push(id);
+            }
+            for (id, login, created, body) in &spec.talks {
+                let author = Some(s.account(login, Realm::CodeHost));
+                let id = s.new_comment_at(
+                    author,
+                    crate::CommentId::new(id.to_string()),
+                    body,
+                    *created,
+                    None,
+                );
                 s.changes[at].comments.push(id);
             }
             for (login, what) in &spec.events {
@@ -698,6 +720,25 @@ impl World {
         self.lock().rename_mark(from, to);
     }
 
+    /// Say what id the board's read carries for a mark, as a site's
+    /// label id: the digest of a ticket carrying the mark names it in
+    /// `marks_held` (#4020). It seeds the board's answer alone: the
+    /// repository's marks read goes on making ids at first sight, so the
+    /// two can differ where a test plays a label recreated between the
+    /// reads.
+    pub fn board_id(&self, mark: &Mark, id: &str) {
+        self.lock().seed_board_id(mark, MarkId::new(id));
+    }
+
+    /// Say that the board's read answers a mark's label with no id: the
+    /// board's own read refuses an item carrying it, as the site's board
+    /// read refuses an answer whose label node carries no id; the digest
+    /// reads take the label and hold no id for it (#4050). Other marks
+    /// go on carrying the default id named from their label.
+    pub fn unseed_board_id(&self, mark: &Mark) {
+        self.lock().unseed_board_id(mark);
+    }
+
     /// Put a label on a ticket by the site's own name, one no mark need
     /// give, such as `won't fix`, as a person does on the site. It stands
     /// after the marks the ticket carries now, and before any put on
@@ -722,10 +763,81 @@ impl World {
             let realm = s.ticket_realm();
             let editor = s.account(by, realm);
             s.items[at].text = text.to_string();
+            s.items[at].text_changed();
             s.items[at].editor = Some(editor);
             s.items[at].edited = Some(now);
             s.touch(at, now);
         }
+    }
+
+    /// Edit a comment as another account does, outside the ports: its
+    /// text, its last editor and the history `Blueprints::comment_edits`
+    /// and `Tickets::note_edits` answer. The text is kept as given: the
+    /// world strips no markers.
+    pub fn edit_comment_elsewhere(&self, id: &CommentId, text: &str, by: &str) {
+        let now = self.now();
+        let mut s = self.lock();
+        if let Some(at) = s.comment_at(id) {
+            let realm = s.ticket_realm();
+            let editor = s.account(by, realm);
+            let seq = s.bump();
+            let c = &mut s.comments[at];
+            c.body = text.to_string();
+            c.raw = Some(text.to_string());
+            c.editor = Some(editor.clone());
+            c.edited = Some(now);
+            c.revision += 1;
+            c.seq = seq;
+            c.edits.push(Edit {
+                by: Some(editor),
+                at: now,
+                after: text.to_string(),
+                markers: Vec::new(),
+            });
+        }
+    }
+
+    /// Add a comment as `login` to the ticket of number `number`, as a case
+    /// seeds one: the text is kept as given, the world strips no markers.
+    /// Its id, so a case can edit it. The comment is the ticket's: on the
+    /// blueprint as well, where the two are one item.
+    pub fn add_comment(&self, number: u64, login: &str, text: &str) -> Option<CommentId> {
+        let now = self.now();
+        let mut s = self.lock();
+        let key = TicketKey::Number(nz(number));
+        let at = s.ticket_at(&key)?;
+        let realm = if s.layout == Layout::SameItem || s.items[at].blueprint.is_some() {
+            Realm::CodeHost
+        } else {
+            s.ticket_realm()
+        };
+        let author = Some(s.account(login, realm));
+        let id = s.new_comment(author, text, Vec::new(), Some(text.to_string()), now);
+        s.items[at].comments.push(id.clone());
+        Some(id)
+    }
+
+    /// Take every comment off the ticket of number `number`, as a case
+    /// reseeding it. The comment ids are spent: they name nothing again.
+    pub fn clear_comments(&self, number: u64) {
+        let mut s = self.lock();
+        let key = TicketKey::Number(nz(number));
+        if let Some(at) = s.ticket_at(&key) {
+            s.items[at].comments.clear();
+        }
+    }
+
+    /// Refuse the comments of the ticket of number `number`: the reads of
+    /// its notes and of its blueprint's comments fail, as a refused read of
+    /// one issue fails. A case's way to make one issue's comment read fail.
+    pub fn fail_comments(&self, number: u64) {
+        self.lock().broken_comments.push(number);
+    }
+
+    /// Stand down every refused read: a case that seeds twice must not hold
+    /// the first run's refusals into the second.
+    pub fn clear_broken_comments(&self) {
+        self.lock().broken_comments.clear();
     }
 }
 

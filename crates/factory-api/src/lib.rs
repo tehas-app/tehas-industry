@@ -12,6 +12,8 @@
 //! [`settings_rules`] the console's check of the instance settings, and
 //! [`disk`] `tehas disk [--full] --json`. [`factory`] is the one way to
 //! reach a factory: a handle over a backend, a named method per command.
+//! [`session`] reads `tehas session`, a person's sandbox (building), and
+//! `fake`, behind its feature, is a fake factory that keeps sessions.
 //!
 //! Every object must say `"api": 1`; anything else is refused, so a factory
 //! that speaks another version is never managed by guesswork. Within version
@@ -36,6 +38,11 @@ pub mod mcp;
 pub mod settings_rules;
 pub mod store;
 
+pub mod session;
+
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
+
 #[cfg(test)]
 mod tests;
 
@@ -45,12 +52,12 @@ pub const API: u64 = 1;
 /// The lowest tehas release industry manages. `industry settings check`
 /// refuses a factory whose tag is older. Within the supported range a
 /// capability is decided by `"api"` and the features below, never by the tag.
-/// Industry 2.0 manages tehas 2.0 factories only. It is the first 2.0
-/// prerelease, not v2.0.0: `provision::lifecycle` orders a prerelease before
-/// its release, so v2.0.0 would refuse every alpha and beta factory. The
-/// prereleases order by stage, alpha before beta before rc, then by number,
-/// so this takes every v2.0.0 prerelease from alpha.1 on.
-pub const LOWEST: &str = "v2.0.0-alpha.1";
+/// Industry 2.0 manages tehas 2.0 factories only. The floor is the signed
+/// v2.0.0-rc.1: the older prereleases still pause on the tehas:pause label
+/// and still require the control-issue setting, and industry 2.0 speaks
+/// neither. The prereleases order by stage, alpha before beta before rc,
+/// then by number, so this takes rc.1, every later rc, and every release.
+pub const LOWEST: &str = "v2.0.0-rc.1";
 
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
@@ -308,6 +315,13 @@ pub struct Status {
     /// another change's.
     #[serde(default, deserialize_with = "previews")]
     pub previews: Option<Vec<Preview>>,
+    /// The sandboxes running, from a tehas that names the word
+    /// [`session::SESSIONS`] (#1848). Some empty list when the field is left out:
+    /// none runs. None when it is there and does not read whole: the
+    /// sandboxes were not read, and the loop counts the last ones known,
+    /// as it counts a silent factory's cycles.
+    #[serde(default = "nothing_listed", deserialize_with = "whole_or_unread")]
+    pub sessions: Option<Vec<session::Session>>,
 }
 
 impl Status {
@@ -324,8 +338,11 @@ impl Status {
         read_answer(shown, stdout, Status::parse)
     }
 
+    /// The host's pause flag is the only pause switch: tehas 2.0 does not
+    /// pause on the tehas:pause label, so the label field is parsed and
+    /// never consulted.
     pub fn is_paused(&self) -> bool {
-        self.paused.local || self.paused.label
+        self.paused.local
     }
 
     /// When the newest running cycle started.

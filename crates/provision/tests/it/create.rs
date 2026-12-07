@@ -16,7 +16,7 @@ use tehas_ports::fake::{CodeHostOp, FakeSite, Fault, Faulty, Op, World};
 use tehas_ports::{Actor, Scope, Site};
 
 use decision::Priority;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
@@ -370,6 +370,7 @@ impl Fake {
                 status: Some(status),
                 stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             },
         );
     }
@@ -720,6 +721,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     )
     .unwrap();
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -739,7 +741,6 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -747,6 +748,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
+        sandbox: None,
         app: None,
     };
     let size = settings::Size {
@@ -840,6 +842,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     let d = Dirs::new();
     let dir = d.repo.join("factories/acme-web");
     let f = settings::Factory {
+        annexes: None,
         models: Default::default(),
         name: "acme-web".to_owned(),
         dir: dir.clone(),
@@ -859,7 +862,6 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         budget: settings::Budget::default(),
         tickets: None,
         wizard: None,
-        obeya: None,
         milestones: None,
         release: None,
         alerts: settings::Alerts::default(),
@@ -867,6 +869,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         domain: None,
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
+        sandbox: None,
         app: None,
     };
     let size = settings::Size {
@@ -1282,6 +1285,7 @@ impl Dirs {
         s.factories = BTreeMap::from([(
             "acme-web".to_owned(),
             settings::Factory {
+                annexes: None,
                 models: Default::default(),
                 name: "acme-web".to_owned(),
                 dir: self.repo.join("factories/acme-web"),
@@ -1301,7 +1305,6 @@ impl Dirs {
                 budget: settings::Budget::default(),
                 tickets: None,
                 wizard: None,
-                obeya: None,
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
@@ -1309,6 +1312,7 @@ impl Dirs {
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
+                sandbox: None,
                 app: None,
             },
         )]);
@@ -1772,10 +1776,10 @@ fn a_factory_through_the_gateway_needs_a_good_key() {
 
 #[test]
 fn the_providers_and_the_endpoint_are_read_from_a_models_json() {
-    // Industry's copy at the gateway (`settings::view::push::models` makes it).
+    // Industry's copy at the gateway (`settings::view::models` makes it).
     let models = r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/main/v1",
         "apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#;
-    assert_eq!(settings::view::push::providers(models).unwrap(), ["fleet"]);
+    assert_eq!(settings::view::providers(models).unwrap(), ["fleet"]);
     assert_eq!(
         endpoint(models, "fleet").unwrap(),
         "http://192.0.2.1:8480/main/v1"
@@ -2053,7 +2057,7 @@ const VALID_ASKED: &str = "/home/tehas/tehas/current/libexec/console settings va
 
 /// The rules a tehas release prints, cut to what these tests
 /// use: the shape is host/docs/api.md's "Settings rules".
-const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"],"roles":["DEVELOPER"],"settings":[
+const RULES: &str = r#"{"api":1,"required":["TEHAS_REPO"],"roles":["DEVELOPER"],"settings":[
 {"name":"TEHAS_REPO","rule":"repo","when":"required","default":null,"reason":"expected owner/name"},
 {"name":"TEHAS_INDEXING","rule":"one-of","when":"always","default":"0","words":["0","1"],"reason":"expected 0 or 1"}]}"#;
 
@@ -2084,6 +2088,7 @@ fn answered(stdout: Vec<u8>) -> Output {
         status: Some(0),
         stdout,
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -2175,7 +2180,7 @@ fn a_value_the_factorys_rules_refuse_stops_the_create_with_its_reason_before_the
 fn a_setting_the_factorys_rules_require_and_the_file_leaves_out_stops_the_create() {
     let d = Dirs::new();
     let rules = RULES.replace(
-        r#""required":["TEHAS_REPO","TEHAS_CONTROL_ISSUE"]"#,
+        r#""required":["TEHAS_REPO"]"#,
         r#""required":["TEHAS_REPO","TEHAS_NEW_REQUIRED"]"#,
     );
     let fake = machine_with_rules(&rules);
@@ -2473,6 +2478,24 @@ fn an_instance_env_short_of_what_tehas_requires_stops_before_anything() {
     assert!(fake.calls().is_empty(), "{:#?}", fake.calls());
 }
 
+/// The signed rc.1 does not require the retired control-issue setting, and
+/// industry renders no line for it: a new factory without one creates and
+/// is pushed without one.
+#[test]
+fn a_new_factory_without_the_retired_control_issue_setting_is_pushed_without_it() {
+    let d = Dirs::new();
+    std::fs::write(
+        d.repo.join("factories/acme-web/instance.env"),
+        ENV.replace("TEHAS_CONTROL_ISSUE=1\n", ""),
+    )
+    .unwrap();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(!env.contains("TEHAS_CONTROL_ISSUE"), "{env}");
+    assert!(env.contains("TEHAS_REPO=acme/web"), "{env}");
+}
+
 #[test]
 fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
     let d = Dirs::new();
@@ -2659,7 +2682,7 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::secrets::is_industry_env(settings::GITHUB_APP_KEY));
 }
 
-/// The lines `settings::view::push::instance_env` writes before the size's: the app
+/// The lines `settings::view::instance_env` writes before the size's: the app
 /// industry acts as.
 const ID_LINES: &str = "# Set by industry: the app it acts as.\n\
                         TEHAS_GITHUB_APP_ID=5452597\n";
@@ -2804,24 +2827,25 @@ fn a_user_token_stops_the_create_before_any_command() {
 
 /// Industry manages tehas 2.x only: `create` refuses a release older than
 /// `factory_api::LOWEST` before it touches anything. The v2.0.0
-/// prereleases order by stage, then by number, so the first alpha,
-/// v2.0.0-alpha.1, takes every one from it on. A branch
+/// prereleases order by stage, then by number, so the floor,
+/// v2.0.0-rc.1, takes rc.1 and the later ones. A branch
 /// of a checkout is no release; it is the owner's to place.
 #[test]
 fn a_tehas_older_than_lowest_is_refused_before_anything_is_touched() {
     use provision::lifecycle::check_supported;
-    assert_eq!(factory_api::LOWEST, "v2.0.0-alpha.1");
-    for ok in [
-        "v2.0.0-alpha.1",
-        "v2.0.0-alpha.2",
-        "v2.0.0-beta.1",
-        "v2.0.0",
-        "v2.1.0",
-        "main",
-    ] {
+    assert_eq!(factory_api::LOWEST, "v2.0.0-rc.1");
+    for ok in ["v2.0.0-rc.1", "v2.0.0-rc.2", "v2.0.0", "v2.1.0", "main"] {
         assert!(check_supported(ok).is_ok(), "{ok}");
     }
-    for old in ["v0.37.0", "v0.8.0", "v1.0.0", "v1.2.0-beta.2", "v1.99.0"] {
+    for old in [
+        "v0.37.0",
+        "v0.8.0",
+        "v1.0.0",
+        "v1.2.0-beta.2",
+        "v1.99.0",
+        "v2.0.0-alpha.1",
+        "v2.0.0-beta.1",
+    ] {
         let e = check_supported(old).unwrap_err();
         assert!(e.contains(old) && e.contains(factory_api::LOWEST), "{e}");
     }
@@ -2864,6 +2888,7 @@ const MCP_KEY: &str = "mcpkey0123456789abcdefghijklmnopqrstuv";
 
 fn chat_of(factories: &[&str]) -> settings::Workshop {
     settings::Workshop {
+        annexes: Vec::new(),
         listen: "127.0.0.1:8490".parse().unwrap(),
         factories: factories.iter().map(|f| (*f).to_owned()).collect(),
         pass_minutes: 10,
@@ -2875,7 +2900,6 @@ fn chat_of(factories: &[&str]) -> settings::Workshop {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     }
 }
@@ -3146,7 +3170,7 @@ fn a_refused_setup_puts_the_previous_files_back_byte_for_byte() {
         "the files tehas accepted last, and nothing kept beside them"
     );
     assert!(
-        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_REPO"),
         "the new one was pushed before setup refused it"
     );
     let calls = fake.calls();
@@ -3183,7 +3207,7 @@ fn a_push_that_times_out_puts_the_previous_files_back() {
     );
     assert!(e.contains("previous files are back"), "{e}");
     assert!(
-        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_CONTROL_ISSUE"),
+        fake.pushed()[&format!("acme-web{LIVE_ENV}")].contains("TEHAS_REPO"),
         "the push was made before its answer was lost"
     );
     assert_eq!(fake.files_under(CONFIG), before);
@@ -3775,6 +3799,7 @@ fn state(status: i32, stdout: &str, stderr: &str) -> Output {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -4876,7 +4901,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
         .join("../xtask/tests/fixtures/config-check/acme");
     let root = testing::TestDir::new("provision-secret-names");
     let copy = root.join("acme");
-    settings::rewritten_copy(&fixture, &copy).unwrap();
+    settings::copy(&fixture, &copy, true).unwrap();
     let s = settings::load(&copy).unwrap();
     let mut checked = 0;
     for f in s.factories.values() {
@@ -4895,7 +4920,7 @@ fn the_pushed_secrets_are_the_render_s_secret_names() {
             .filter(|(_, v)| stand_ins.iter().any(|s| s.as_str() == *v))
             .map(|(n, _)| n.to_owned())
             .collect();
-        let names = settings::view::push::secret_names(&s, f).unwrap();
+        let names = settings::view::secret_names(&s, f).unwrap();
         assert_eq!(pushed, names, "{}", f.name);
         checked += names.len();
     }

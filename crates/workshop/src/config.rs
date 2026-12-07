@@ -131,3 +131,62 @@ pub fn sender_keys<'a>(
         Err(problems)
     }
 }
+
+/// Obeya's part of the boot (#2263): its key, read from the annex's own
+/// file in `secrets` and from no other, the access the workshop's own asks
+/// of Obeya go with, and the door's key table with the entry's grants. The one value goes to both,
+/// so a 2.0 key file left beside the annex's own changes neither what the
+/// door admits nor what the asks send.
+pub struct ObeyaBoot {
+    /// The key as read, whether or not the annex is on, for the
+    /// known-values guard.
+    pub key: Option<String>,
+    /// With `[annex.obeya]` set, its key read and the bridge known.
+    pub access: Option<workshop_sync::obeya::ObeyaAccess>,
+    /// Obeya's entry, its key and its grants, when `access` is there;
+    /// else empty.
+    pub keys: workshop_sync::obeya::AnnexKeys,
+}
+
+/// [`ObeyaBoot`] for the settings `s` and the secrets in `secrets`. With
+/// `[annex.obeya]` set and no key or no bridge, `problems` names why (the
+/// key's sentence names the one file read, never its value) and there is
+/// no access.
+pub fn obeya_boot(s: &settings::Settings, secrets: &Path, problems: &mut Vec<String>) -> ObeyaBoot {
+    let fresh = settings::view::annex::key_env(settings::view::annex::NAME);
+    let key = secret(&secrets.join(&fresh)).ok();
+    let access = settings::view::Obeya::of(s).and_then(|o| {
+        let door = settings::bridge::obeya_door(s)
+            .map_err(|e| {
+                problems.push(format!(
+                    "{}: Obeya's address on the bridge: {e}",
+                    settings::view::annex::section(settings::view::annex::NAME, None)
+                ))
+            })
+            .ok();
+        if key.is_none() {
+            problems.push(format!(
+                "{fresh}: the annex needs its key in {}",
+                secrets.display()
+            ));
+        }
+        let sent = key.clone()?;
+        Some(
+            workshop_sync::obeya::ObeyaAccess::new(o.section.url, sent)
+                .with_door(door?)
+                .with_factories(o.factories),
+        )
+    });
+    // The entry's grants go with its key: the door asks them of every
+    // route but the key's own (#2271).
+    let grants = settings::view::annex::registered(s, settings::view::annex::NAME)
+        .map(|a| workshop_sync::obeya::Grants::of_words(&a.grants))
+        .unwrap_or_default();
+    let keys = match (&access, &key) {
+        (Some(_), Some(k)) => workshop_sync::obeya::AnnexKeys::new()
+            .with_key(settings::view::annex::NAME.to_owned(), k.clone())
+            .with_grants(settings::view::annex::NAME.to_owned(), grants),
+        _ => workshop_sync::obeya::AnnexKeys::new(),
+    };
+    ObeyaBoot { key, access, keys }
+}

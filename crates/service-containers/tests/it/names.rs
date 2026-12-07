@@ -16,7 +16,7 @@ use provision::layout::Layout;
 use service_containers::names::{REFUSED, apply, caddyfile_of};
 use service_containers::workshop::CONTAINER;
 use settings::bridge::{PREFIX, obeya_address, wizard_address};
-use settings::view::names::{ObeyaNames, Sites, WizardNames, WorkshopNames};
+use settings::view::{ObeyaNames, Sites, WizardNames, WorkshopNames};
 
 /// The sites of a chat and a gateway, and no wizard or Obeya.
 fn two_sites(chat: Option<&WorkshopNames>, gateway: Option<std::net::SocketAddr>) -> Sites {
@@ -649,7 +649,7 @@ fn obeya_reaches_the_workshop_on_obeya_paths_and_nothing_else() {
     let door = format!(
         "    @denied {{\n        remote_ip {}/{PREFIX}\n        not remote_ip {}\n        \
          not {{\n            remote_ip 192.0.2.253\n            path_regexp ^/wizard/\n        }}\n        \
-         not {{\n            remote_ip 192.0.2.252\n            path_regexp ^/obeya/\n        }}\n    }}\n    \
+         not {{\n            remote_ip 192.0.2.252\n            path_regexp ^/annex/obeya/\n        }}\n    }}\n    \
          respond @denied \"{REFUSED}\" 403\n",
         bridge_net(),
         bridge()

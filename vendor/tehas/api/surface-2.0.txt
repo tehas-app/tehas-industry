@@ -14,6 +14,8 @@
 #
 # Lines are only added, at the end, in the release that brings the name.
 # From v2.0.0-beta.1 none is taken out or changed within 2.x.
+# A name the host stops honouring keeps its line until 3.0 takes the name
+# out, and api/frozen-2.x.txt keeps such names, each with its why and when.
 # console/tests/surface.rs fails when the surface loses a
 # name of this file, and when it has one this file does not list yet.
 
@@ -1138,3 +1140,139 @@ tool factory_status answer status
 tool factory_status answer time
 setting TEHAS_CODE_HOST
 setting TEHAS_TICKETS
+tool factory_status answer manager.name
+setting TEHAS_COMMENT_APPROVAL
+field status.queued
+field status.queued[].number
+field status.queued[].title
+field status.queued[].url
+field status.queued[].updatedAt
+field status.awaiting
+field status.awaiting[].number
+field status.awaiting[].title
+field status.awaiting[].url
+field status.awaiting[].updatedAt
+field status.stopped
+field status.stopped[].number
+field status.stopped[].title
+field status.stopped[].url
+field status.stopped[].updatedAt
+field status.completed
+field status.completed[].number
+field status.completed[].title
+field status.completed[].url
+field status.completed[].updatedAt
+field status.completed[].closedAt
+field status.links
+field status.links.queued
+field status.links.awaiting
+field status.links.stopped
+field status.links.completed
+field status.links.all
+field status.noResources
+field status.versions.manager
+field status.versions.manager.name
+field status.versions.manager.version
+field status.versions.rukas.image
+command console
+field console.api
+field console.ended
+field console.issue
+field console.lines
+field console.name
+flag console --json
+command preview
+flag preview --json
+field preview.api
+field preview.disk
+field preview.disk.freeBytes
+field preview.disk.low
+field preview.disk.minFreeBytes
+field preview.generatedAt
+field preview.lastSweep
+field preview.lastSweep.removed
+field preview.lastSweep.time
+field preview.previews
+field preview.previews[].address
+field preview.previews[].name
+field preview.previews[].number
+field preview.previews[].reason
+field preview.previews[].sha
+field preview.previews[].state
+field preview.previews[].time
+field preview.previews[].title
+field preview.previews[].url
+field preview.state
+tool factory_ticket
+tool factory_ticket arg number
+tool factory_tickets
+tool factory_tickets arg grep
+tool factory_tickets arg kind
+tool factory_tickets arg limit
+tool factory_tickets arg state
+tool factory_git_log
+tool factory_git_log arg after
+tool factory_git_log arg grep
+tool factory_git_log arg limit
+tool factory_git_log arg path
+tool factory_git_log arg seen
+tool factory_git_show
+tool factory_git_show arg commit
+tool factory_git_show arg seen
+tool factory_git_blame
+tool factory_git_blame arg end
+tool factory_git_blame arg path
+tool factory_git_blame arg seen
+tool factory_git_blame arg start
+command epics
+flag epics --json
+field epics.epics
+field epics.epics[].completed
+field epics.epics[].more
+field epics.epics[].number
+field epics.epics[].subIssues
+field epics.epics[].subIssues[].number
+field epics.epics[].subIssues[].state
+field epics.epics[].subIssues[].title
+field epics.epics[].subIssues[].url
+field epics.epics[].title
+field epics.epics[].total
+field epics.epics[].url
+field epics.generatedAt
+field epics.repo
+field epics.unlinked
+command config
+command config set
+field status.capacity
+field status.capacity.ceilingBytes
+field status.capacity.maxCycles
+field status.capacity.sliceContainers
+field status.last
+field status.last.attempt
+field status.last.by
+field status.last.console
+field status.last.cycle
+field status.last.how
+field status.last.issue
+field status.last.progress
+field status.last.since
+field status.last.status
+field status.last.statusText
+field status.last.updatedAt
+field status.running[].attempt
+field status.running[].console
+field status.running[].status
+field status.running[].statusText
+field status.running[].updatedAt
+field status.starts
+field status.starts[].at
+field status.starts[].change
+field status.starts[].change.body
+field status.starts[].change.branch
+field status.starts[].change.title
+field status.starts[].how
+field status.starts[].issue
+field status.starts[].workspace
+setting TEHAS_ISSUES
+flag dev --disposable
+flag dev --login

@@ -60,7 +60,7 @@ pub trait Identity: Reports {
     fn assignable(&mut self, who: &AccountId) -> Got<bool>;
     /// A token of the factory's account, narrowed. Minted and renewed by
     /// the adapter, kept by the caller's `TokenStore`; at least ten minutes
-    /// left.
+    /// left. The code-host adapter of 2.0 answers `Refused(Unsupported)`.
     fn token(&mut self, scope: Scope) -> Got<Token>;
     /// One token over a set of projects that one grant covers, this
     /// handle's project among them, kept under `Covers::Projects`. It

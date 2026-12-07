@@ -12,12 +12,12 @@ use tehas_ports::{
     At, CloseReason, Conclusion, Mergeable, NotMergeable, Overall, Pool, TargetEdit,
 };
 use testing::TestDir;
+use workshop_sync::Store;
 use workshop_sync::milestones::{
     BumpRead, Buttons, Done, Epic, Held, Kind, Lineup, Milestone, Offers, Pending, Press,
     READ_MARGIN, Refilled, Refused, Releases, Setup, Sort, Stage, Target, View, bump_words, keep,
     keep_with, merge_gate, place, press, release_bump, sort_of, view,
 };
-use workshop_sync::store::Store;
 
 use crate::milestones_site::{ALICE, APP, BOB, Repo, Wrote, key};
 
@@ -1606,7 +1606,7 @@ async fn a_pass_places_a_few_strays_and_the_next_read_the_rest() {
     keep_with(&r.sites(), &kept(), &s, 2000, Some(&l))
         .await
         .unwrap();
-    let first: Vec<u64> = (100..100 + queue::budget::WRITES_PER_PASS as u64).collect();
+    let first: Vec<u64> = (100..100 + queue::WRITES_PER_PASS as u64).collect();
     assert_eq!(placed(&r), first);
     // The same read again places nothing: it did not see those writes.
     r.clear();

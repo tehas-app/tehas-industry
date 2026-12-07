@@ -256,27 +256,186 @@ async fn a_real_git_clones_then_follows_the_remote() {
 }
 
 #[test]
-fn git_and_vipune_are_not_given_the_wizards_secrets() {
+fn the_named_names_are_the_only_ones_a_child_is_given() {
+    // The allowlist is the only way in (G10 N8-4, #2011): every named
+    // name that the wizard has enters, and nothing else does, the
+    // wizard's own secrets and any other variable among them.
+    use std::collections::BTreeMap;
+    let wizard: BTreeMap<&str, &str> = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/wizard"),
+        ("LANG", "C.UTF-8"),
+        ("HTTP_PROXY", "http://p1:8080"),
+        ("https_proxy", "http://p2:8080"),
+        ("SSL_CERT_FILE", "/etc/ssl/certs.pem"),
+        ("GIT_SSL_CAINFO", "/etc/ca.pem"),
+        ("INDUSTRY_WIZARD_KEY", "ghs_wizard_secret"),
+        ("INDUSTRY_GITHUB_APP_KEY", "ghs_app_secret"),
+        ("INDUSTRY_WORKSHOP_APP_KEY", "old_app_secret"),
+        ("INDUSTRY_STRANGE_TOKEN", "ghp_planted_secret"),
+        ("DISPLAY", "wayland-0"),
+    ]
+    .into_iter()
+    .collect();
     let mut cmd = tokio::process::Command::new("git");
-    wizard::scrubbed(&mut cmd);
-    let removed: Vec<String> = cmd
+    wizard::child_env_by(&mut cmd, |name| {
+        wizard.get(name).map(|held| (*held).to_owned())
+    });
+    let given: BTreeMap<String, String> = cmd
         .as_std()
         .get_envs()
-        .filter(|(_, v)| v.is_none())
-        .map(|(k, _)| k.to_string_lossy().into_owned())
+        .filter_map(|(k, v)| {
+            Some((
+                k.to_string_lossy().into_owned(),
+                v?.to_string_lossy().into_owned(),
+            ))
+        })
         .collect();
+    let want: BTreeMap<String, String> = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/wizard"),
+        ("LANG", "C.UTF-8"),
+        ("HTTP_PROXY", "http://p1:8080"),
+        ("https_proxy", "http://p2:8080"),
+        ("SSL_CERT_FILE", "/etc/ssl/certs.pem"),
+        ("GIT_SSL_CAINFO", "/etc/ca.pem"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    assert_eq!(given, want);
+}
+
+#[test]
+fn the_all_purpose_proxy_reaches_a_child_in_both_cases() {
+    // #2295: git honours ALL_PROXY through curl, so a person routed only
+    // by it keeps the proxy in the wizard's children. Both cases enter
+    // when the wizard has them, as the other proxy names do; when it has
+    // neither, the child has neither; a proxy name outside the list, such
+    // as FTP_PROXY, still reaches no child.
+    let given = |held: &[(&str, &str)]| {
+        let held: std::collections::BTreeMap<String, String> = held
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let mut cmd = tokio::process::Command::new("git");
+        wizard::child_env_by(&mut cmd, |name| held.get(name).cloned());
+        cmd.as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect::<std::collections::BTreeMap<String, String>>()
+    };
+    let both = given(&[
+        ("PATH", "/usr/bin"),
+        ("ALL_PROXY", "socks5h://p1:1080"),
+        ("all_proxy", "http://p2:8080"),
+        ("FTP_PROXY", "http://p3:2121"),
+        ("ftp_proxy", "http://p4:2121"),
+    ]);
+    assert_eq!(
+        both.get("ALL_PROXY").map(String::as_str),
+        Some("socks5h://p1:1080")
+    );
+    assert_eq!(
+        both.get("all_proxy").map(String::as_str),
+        Some("http://p2:8080")
+    );
+    assert!(!both.contains_key("FTP_PROXY"), "{both:?}");
+    assert!(!both.contains_key("ftp_proxy"), "{both:?}");
+    let upper = given(&[("ALL_PROXY", "http://p1:8080")]);
+    assert_eq!(
+        upper.get("ALL_PROXY").map(String::as_str),
+        Some("http://p1:8080")
+    );
+    assert!(!upper.contains_key("all_proxy"), "{upper:?}");
+    let neither = given(&[("PATH", "/usr/bin"), ("FTP_PROXY", "http://p3:2121")]);
+    assert!(!neither.contains_key("ALL_PROXY"), "{neither:?}");
+    assert!(!neither.contains_key("all_proxy"), "{neither:?}");
+    assert!(!neither.contains_key("FTP_PROXY"), "{neither:?}");
+}
+
+#[tokio::test]
+async fn a_planted_secret_reaches_neither_child() {
+    // The owner's pinning pair on #2011: a wizard environment that
+    // holds an unexpected secret-looking variable beside named proxy
+    // and certificate names. Neither real child, git nor vipune, sees
+    // the planted name; both see the named ones; git still gets the
+    // askpass and prompt the git call names.
+    let seen = |name: &str| match name {
+        "PATH" => Some("/usr/bin:/bin".to_owned()),
+        "HOME" => Some("/home/wizard".to_owned()),
+        "HTTPS_PROXY" => Some("http://proxy.example:8080".to_owned()),
+        "SSL_CERT_DIR" => Some("/etc/ssl/certs".to_owned()),
+        // The wizard's own secrets and a new one under a fresh name.
+        "INDUSTRY_WIZARD_KEY"
+        | "INDUSTRY_GITHUB_APP_KEY"
+        | "INDUSTRY_WORKSHOP_APP_KEY"
+        | "INDUSTRY_STRANGE_TOKEN" => Some("ghs_planted_secret".to_owned()),
+        "DISPLAY" => Some("wayland-0".to_owned()),
+        _ => None,
+    };
+    // The git child, through the real refresh.
+    let d = dir("planted");
+    let log = d.join("env");
+    let git = d.join("git");
+    common::write_script(
+        &git,
+        &format!(
+            "#!/bin/sh\nenv >> '{}'\nfor a; do last=$a; done\ncase \"$*\" in *clone*) mkdir -p \"$last/.git\" ;; esac\n",
+            log.display()
+        ),
+    );
+    let c = Checkout::at(&d.join("checkout"), "acme/app")
+        .with_git(git.to_str().unwrap())
+        .with_gap(Duration::ZERO)
+        .with_env(seen);
+    c.refresh(&Secret::new("t")).await.unwrap();
+    let env = fs::read_to_string(&log).unwrap();
     assert!(
-        removed.contains(&"INDUSTRY_WIZARD_KEY".to_owned()),
-        "{removed:?}"
+        !env.contains("INDUSTRY_STRANGE_TOKEN"),
+        "git saw the planted name: {env}"
     );
     assert!(
-        removed.contains(&"INDUSTRY_WORKSHOP_APP_KEY".to_owned()),
-        "{removed:?}"
+        !env.contains("INDUSTRY_WIZARD_KEY"),
+        "git saw a secret: {env}"
     );
     assert!(
-        removed.contains(&"INDUSTRY_GITHUB_APP_KEY".to_owned()),
-        "{removed:?}"
+        env.contains("HTTPS_PROXY=http://proxy.example:8080"),
+        "{env}"
     );
+    assert!(env.contains("SSL_CERT_DIR=/etc/ssl/certs"), "{env}");
+    assert!(
+        env.contains("GIT_ASKPASS="),
+        "the askpass is named at the git call: {env}"
+    );
+    assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
+    // The vipune child.
+    let vlog = d.join("vipune-env");
+    let vipune = d.join("vipune");
+    common::write_script(
+        &vipune,
+        &format!("#!/bin/sh\nenv >> '{}'\nexit 1\n", vlog.display()),
+    );
+    wizard::tools::search_with_env(&vipune.to_string_lossy(), "p", "t", seen).await;
+    let env = fs::read_to_string(&vlog).unwrap();
+    assert!(
+        !env.contains("INDUSTRY_STRANGE_TOKEN"),
+        "vipune saw the planted name: {env}"
+    );
+    assert!(
+        !env.contains("INDUSTRY_GITHUB_APP_KEY"),
+        "vipune saw a secret: {env}"
+    );
+    assert!(
+        env.contains("HTTPS_PROXY=http://proxy.example:8080"),
+        "{env}"
+    );
+    assert!(env.contains("SSL_CERT_DIR=/etc/ssl/certs"), "{env}");
 }
 
 #[tokio::test]

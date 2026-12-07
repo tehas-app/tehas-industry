@@ -18,7 +18,7 @@ const REMOTE_PRESEED: &str = "/tmp/industry-preseed.toml";
 /// with no credential (tehas-industry#1824), and the tarball checked
 /// against its hash ([`release::sum_holds`]).
 pub fn download<R: Runner>(r: &R, tag: &str, arch: &str, dir: &Path) -> Result<(), String> {
-    provision::layout::release::download(r, tag, &provision::layout::release::files(tag, arch), dir)
+    provision::layout::download(r, tag, &provision::layout::files(tag, arch), dir)
         .and_then(|()| release::sum_holds(dir, tag, arch))
         .map_err(|e| format!("download {tag} for {arch}: {e}"))
 }
@@ -53,7 +53,7 @@ pub fn install_steps(
             "scp",
             vec![
                 "-q".to_owned(),
-                dir.join(provision::layout::release::tarball(tag, arch))
+                dir.join(provision::layout::tarball(tag, arch))
                     .display()
                     .to_string(),
                 format!("{target}:{remote}"),

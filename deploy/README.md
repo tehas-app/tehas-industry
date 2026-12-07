@@ -127,14 +127,15 @@ incus exec wizard -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<s
 incus exec <project> -- curl -s -o /dev/null -w '%{http_code}\n' http://industry.<suffix>/wizard/who
 ```
 
-With `[obeya]` the door has one more exception of the same kind. Obeya's
+With `[annex.obeya]` the door has one more exception of the same kind. Obeya's
 container, at its fixed address on the bridge (the one below the wizard's),
-may reach paths that start with `/obeya/`, matched with case, on this site
-and nothing else, and the workshop answers them only with
-`INDUSTRY_OBEYA_KEY`. Every other site, the wizard's among them, answers
-Obeya's address with 403, and Obeya's site answers the wizard's with 403.
-The same check holds with `obeya` and `/obeya/who` in place of `wizard` and
-`/wizard/who`.
+may reach the routes under `/annex/obeya/`, matched with case, on this site
+and nothing else, and the workshop answers them only with the
+`INDUSTRY_ANNEX_OBEYA_KEY` in the header `x-industry-annex-key`, beside
+`x-industry-annex: obeya`. Every other site, the wizard's among them,
+answers Obeya's address with 403, and Obeya's site answers the wizard's with
+403. The same check holds with `obeya` and `/annex/obeya/who` in place of
+`wizard` and `/wizard/who`.
 
 Each factory of `[workshop]` has the same door on `/host/*` of its own name,
 `<project>.<suffix>`: that path goes to the workshop, which serves the host
@@ -214,7 +215,8 @@ does not write it; a full `init` does, and puts it back if it is missing.
 | `/usr/local/share/industry/skills/REPOS` | Which `[[skills]]` repository put which skills there, at which commit; written by `industry upgrade` |
 | `/var/lib/industry` | The `industry` user's home, with the settings deploy key in `.ssh/` |
 | `/var/lib/industry/settings` | The settings checkout |
-| `/var/lib/industry/obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry obeya create`, and its program unpacked in `bin/`; root's, mode 700 |
+| `/var/lib/industry-upgrade` | `industry upgrade`'s work folder: the release downloaded and unpacked in `release/`, and the settings copied for the release's check in `settings/`; root's, mode 700. It is outside the `industry` user's home, so root runs no program from a path that user could rename or replace. The settings are copied with no symbolic link followed: a link in the checkout stops the upgrade with its path. Every other command root runs on the settings copies them too, into `settings-read-<process>-<n>` here, loads that copy and takes it away when it is done; only the commands that edit the settings (`factory add`, `factory set`, `pool set`, `factory upgrade --tag`) and `workshop create`'s look at the checkout's origin read the checkout itself |
+| `/var/lib/industry-obeya/<tag>` | Obeya's release of that tag, as downloaded and checked by `industry annex apply`, and its program unpacked in `bin/`; root's, mode 700. It is outside the `industry` user's home for the same reason |
 | `/var/lib/industry-gate` | The home of `industry-gate`, the workshop's gate user, with only the gate's key in `.ssh/`; root's |
 | `/etc/sudoers.d/industry-gate` | Lets `industry-gate` run the gate as `industry`, and nothing else |
 | `/var/lib/industry/state/{loop,millwright,gateway}` | The loop's lock and snapshot, millwright's lock, the gateway's records, `live.json` (requests in flight and the tokens of the last 300 seconds, rewritten every second) and `usage.db`, the long-term token totals built from the records |
@@ -697,6 +699,34 @@ Workflows, Administration, organisation permissions and events are off, and so
 is "Request user authorization (OAuth) during installation". Sign-in uses the
 client ID and secret, with the callback URLs given under the workshop below.
 
+#### A person's own token
+
+A sandbox, a person's own session on a factory's line, acts on GitHub as
+that person, with a user access token of this app that can do only what
+both the person and the app may. Nothing asks for one yet: this is what
+the app needs before the sandbox is let in. Industry gets the token with
+GitHub's device flow: the person is shown a code and GitHub's address, and
+approves the app there once. Industry keeps the token's refresh token,
+sealed, and makes a fresh token from it before the old one runs out;
+GitHub's refresh tokens last about six months, and one that is revoked or
+past its time asks the person again. It is never the token of the person's
+own `gh` or SSH agent.
+
+Two settings on the app's page are a person's to change, once:
+
+- "Enable Device Flow", under "Identifying and authorizing users", is on.
+  With it off, industry reads the refusal and asks nobody.
+- "Expire user authorization tokens", under "Optional features", stays on,
+  as GitHub sets it for a new app. With it off, GitHub's tokens never
+  expire and come with no refresh token, and industry refuses them.
+
+The refresh tokens are sealed with a key of industry's own,
+`INDUSTRY_SANDBOX_TOKENS_KEY`, 32 random bytes as hex. `sudo industry init`
+generates it into `industry.env`, which only root reads, once industry.toml
+has `[sandbox]`, and says `generated INDUSTRY_SANDBOX_TOKENS_KEY`. A later
+init keeps it: a new key would open none of the tokens kept, and every
+person would approve the app again.
+
 Every tehas industry manages (v2.0.0-alpha.1 or later) takes the app's ID and key in
 `tehas setup` and finds the rest itself. `factory create` hands them over, and
 `create` and `upgrade` stop with 78 on an older tag. The batch millwright skips
@@ -840,7 +870,7 @@ previous release's upgrade check expects; that is dropped in the next
 release.
 
 Every factory's `instance.env` sets what tehas requires of an instance:
-`TEHAS_REPO`, `TEHAS_CONTROL_ISSUE`, `TEHAS_ALLOWED_LABELERS`,
+`TEHAS_REPO`, `TEHAS_ALLOWED_LABELERS`,
 `PI_ENSEMBLE_SUBAGENT_PROVIDER` and `PI_ENSEMBLE_SUBAGENT_MODEL`. The settings
 refuse one that does not, unless `[models]` gives the model.
 
@@ -915,6 +945,56 @@ release older than v1.0.0, back or forward. It never touches a factory. When
 the workshop's container is there, it then runs `workshop create`, which gives the workshop the new
 programs and skills; when that fails, run `sudo industry workshop create` by hand.
 
+When this program cannot read the settings and the release's own check
+passes on them, as when a release renames a setting, this program hands
+the rest of the upgrade to the release's program it checked and ran for
+the check (`industry upgrade --continue vX.Y.Z`, the version the host
+ran, which nobody runs by hand: it is refused anywhere but the upgrade's
+work folder). That program reads the settings and does the rest, with the
+same rollback. The release it puts back cannot read those settings, so
+after a failed check its units do not come back: put the settings
+checkout back to what that release read and run `sudo industry init
+--units-only`, or fix what failed and run the upgrade again. The
+`--project` given to the upgrade is handed over with it.
+
+Root runs the release's program only from `/var/lib/industry-upgrade`,
+and only once it has seen that the program and every folder above it is
+root's, is not a link, and is written by nobody else; otherwise the
+upgrade stops with nothing changed. It reads the settings checkout, which
+the `industry` user can change, only by copying it: into
+`/var/lib/industry-upgrade/settings` for the rewrite and the release's
+check, and, as every command root runs on the settings does, into a copy
+it loads and takes away when it is done (`init --units-only` at its end
+among them). The copy follows no symbolic link: a link anywhere in the
+checkout, the checkout itself as a link, or a link in any folder on the
+way to the settings that another than root can change (the folders
+`settings_dir` names among them) stops the upgrade with its path and
+nothing changed, and stops each other command root runs on the settings
+before it acts on them. Put the file or the folder itself in its place;
+for a link to a file or a folder outside the repository, copy what it
+names into the repository and commit it, and keep a secret out of it
+(`sudo industry secrets set` takes one). A file with a second name (a
+hard link) stops it too: put a copy of the file in its place. The rewrite is written back
+through the folders as the copy opened them, so a folder or a file put
+in another's place since the copy stops the write with nothing written.
+A written-back file keeps the owner and the group of the file it
+replaces, and loses the write bit of its group and of others. `industry
+settings check` and `cargo xtask config-check` copy the settings they are
+given the same way; run as root, `industry settings check` copies them
+into `/var/lib/industry-upgrade`. The
+release's program has at most
+4 hours to finish what it was handed. When it is ended at that bound,
+the host may be half swapped: some programs in `/usr/local/bin` may be
+the new release's and others the old one's, with the programs before kept
+as `.prev`, and the units may be stopped. To finish, wait for
+`industry-upgrade-workshop.service` or stop it if it is still running,
+then run `sudo industry upgrade --version vX.Y.Z --force` with the same
+version, which finishes the upgrade from whichever program is in place,
+and `sudo industry doctor` to see what runs.
+
+A host that runs Obeya on 2.0 takes Obeya out before it upgrades to 2.1:
+see "Obeya from 2.0".
+
 ### Skills from other repositories
 
 One `[[skills]]` table per repository in `industry.toml` (see
@@ -958,6 +1038,41 @@ factory's files itself.
 **`install.sh --check` reports `Follow-ups: NOT DONE` after `create`.** Run
 `tehas update --pending` as the factory's user, then `create` again.
 
+**A factory gave back a slot, and another factory waits a turn or more
+for it.** A slot a factory gives back is given in the same turn when the
+factory takes the lower limit and had nothing waiting. Otherwise the log
+says `<name>: limit held at N:` and why, and the wait keeps the pool under
+its ceiling:
+
+- `<other>'s reduction not yet shown`: `<other>` took a lower limit
+  while it had issues waiting, so it may have started one on its old
+  limit before the new one landed. The slot is given in the next turn,
+  once its status shows the new limit and what it runs.
+- `<other>'s reduction not confirmed` or `<other>'s limit not yet
+  expired`: `<other>` still shows a higher limit. The slot is given in
+  the first turn its status shows a lower one, or once that limit
+  expires.
+- `<other>'s status not read`: the loop cannot see `<other>`, so it
+  counts it at the highest limit it sent it whose send returned in the
+  last two minutes (the `--for` and one loop period), or what it last
+  ran. The slot is given
+  once `<other>` is read again or those limits are older.
+- `<other>'s status not read since the loop started`: for two minutes
+  after the loop starts, no factory in a pool is given more while a
+  factory of that pool cannot be read.
+
+When you lower a pool's ceiling and a factory's lower limit does not
+arrive (`limit not set` in the log), another factory whose limit was sent
+less than a minute ago keeps it, and the pool can run over the new ceiling
+for up to a minute (#2213). Limits sent after that are cut to what the
+factories run until the failed one is taken or expires.
+
+The loop counts limits on the host's clock, which its factories share. A
+step of the clock between turns moves both, so it changes nothing. A
+forward step of more than 30 seconds inside one turn can free a slot early,
+and the pool can run over its ceiling until that limit expires, at most 90
+seconds (#2225).
+
 **Every call from a factory fails with 401.** The gateway passes a server's
 401 on without trying the next server, so one wrong server key fails every
 call of the pool. Set the key right with `industry secrets set`.
@@ -985,9 +1100,145 @@ answered requests that no record holds, so the budgets cannot know what was
 spent. Its journal says why (`records: cannot write ...`) when it begins and
 every 10 minutes while it lasts, with the records it holds and has lost so
 far. Most often the disk of `/var/lib/industry/state/gateway` is full. Free
-space there; the gateway tries the records it holds again every 5 seconds,
-and the hold lifts on the loop's next turn after they are written. A
-gateway that is stopped holds the budgets the same way until it starts.
+space there; the gateway tries the records it holds again every 5 seconds.
+The loop keeps the hold in its own state (`loop.json`), from when the
+failure began, or from the last time `live.json` was written. The hold lifts
+on the loop's next turn once the same gateway has written its records and
+every line of `gaps.jsonl`, or once `gaps.jsonl` holds a gap that began
+by the time the hold began. A gap that began later, as a new failure of a
+restarted gateway, lifts nothing. A gateway that is stopped holds the
+budgets the same way. When the loop saw `live.json` old, the hold begins
+at the last time `live.json` was written. A gap the next gateway closes
+for the old one begins later than that, so it never lifts such a hold:
+it stays until a person reconciles it (next entry), with the gateway
+running again.
+
+**The loop says `the gateway's records may miss requests from <time>, and
+gaps.jsonl holds no gap for it`.** The loop saw the gateway's records fail,
+or `live.json` go old, and the gateway that runs now did not write a gap
+for that time: it was restarted, or it is an older gateway. A gap the
+old gateway held in memory, as on a full disk, may have been lost with it.
+Find what ran in that time (Token use shows the hours around it, and the
+gateway's journal says when it stopped), and reconcile it with `--from`
+set to the time the message names, as below. With nothing lost, as after a
+planned stop, the tokens are 0.
+
+**The loop says `records lost from <time> to <time> (<n>): the budget is
+held until the gap is reconciled`.** The gateway could not write records it
+had answered: it held them, up to 1024, and lost the rest, or it stopped or
+crashed while it held some. Their tokens were spent and no record counts
+them. The gateway keeps each such gap in `gaps.jsonl` beside its records,
+past a restart: it opens the gap with the first record it holds and closes
+it once every held record is written. A gap closed with none lost holds
+nothing. One a stop or a crash left open is closed when the gateway starts
+again, and the message says `(those held when the gateway stopped)`, or
+`(<n> and those held when the gateway stopped)` when it had counted some
+lost: how many were lost is not known. The gateway makes `gaps.jsonl`,
+with the mode its umask gives, and its lock file `gaps.jsonl.lock`, 0600,
+when it starts, and does not start
+when it cannot (`records: cannot make ...`, exit 78), so a first gap only
+appends. Only the gateway makes the lock file: the loop and `usage
+reconcile` open it read only, so a reconcile run as root leaves none the
+gateway cannot open. A lock that is there and held by another makes them
+fail, and the budgets hold; with no lock file there is nothing to hold,
+and they read and write the file as it stands, making nothing. The loop reads
+`gaps.jsonl` itself, and `live.json` names the gaps too. The loop also
+keeps each closed gap it has seen waiting in its own state (`loop.json`),
+until the file shows it reconciled: a gap the file loses, deleted or mended
+away, still holds the budgets. A `gaps.jsonl` missing after the gateway
+started holds every budget too, and the loop says `gaps.jsonl beside <dir>
+is missing`: restart the gateway, which makes it again, empty. The gaps
+the loop has seen still hold until they are reconciled.
+
+A full disk can lose a gap: a gateway whose records are failing may not be
+able to write the gap's line either, and keeps it in memory until it can.
+The loop holds the budgets for that time all the same (the entry above),
+so a restart before the disk is freed loses no hold. The loop keeps that
+hold in `loop.json`, on the same disk by default: a reboot of the host
+while the disk is still full can lose both. Free the disk before you
+reboot. A gap that reaches into this month holds
+every factory's and pool's budget, the day budgets too, until a person says
+what it cost. Estimate the tokens from the gap's length and the mesh's
+usual rate (Token use shows the hours around it), then run, as the
+gateway's user:
+
+```
+sudo -u industry industry usage reconcile --from <time> --tokens <n> \
+  --repo /var/lib/industry/settings --state /var/lib/industry/state/loop
+```
+
+`--from` is the gap's first time, as the message names it. Where
+`gaps.jsonl` has no gap that begins then but the loop holds one in its own
+state (`loop.json`), as a gap the gateway could not write or one the file
+lost, the command writes that gap, closed and stopped, with its reconcile.
+The gateway makes `gaps.jsonl` when it starts: with the file missing the
+command exits 1, and you start the gateway first. Such a gap is not
+written while `live.json` says the records fail or is old: it exits 75.
+Two gaps may
+begin in the same second, as across a restart: `--from` then names the
+oldest still waiting, and running it again reconciles the next. The
+command appends a line with the tokens, who ran it and when. Who is a
+note, not a check: it is `INDUSTRY_BY`, then `SUDO_USER`, then `USER`,
+which under `sudo -u industry` is the administrator who ran it. The
+command holds the lock file from its read to its append, so of two run at
+once the second finds the gap reconciled and exits 64. The command and
+the loop try the lock of `gaps.jsonl` for at most 2 seconds: the command
+exits 1 when it cannot take it, and the loop holds the budgets. The
+gateway tries it once, never waits on it, keeps the gap in memory and in
+`live.json`, and tries its line again every 5 seconds. The tokens count against
+every factory's and pool's budget on the day the gap began, or on the
+month's first day for a gap that began before the month, since a lost
+record names no one. The hold lifts within a few seconds, on the loop's
+next turn. A gap that ended before this month holds nothing. Nothing is
+written unless it exits 0. Its exit statuses:
+
+- 78: the settings are malformed, or name no records file the loop reads.
+- 64: `--from` is not a time, `--tokens` is not a count of 0 or more, or
+  `--from` begins no closed gap waiting to be reconciled (one already
+  reconciled, or one closed with none lost, included) and none the loop
+  holds.
+- 75: the gap is still open, as the gateway is still losing records; or
+  the gap is one only the loop holds, and `live.json` says the gateway's
+  records fail or is old, so that gateway may still write the gap itself
+  and its tokens would count twice. Free the disk, start the gateway if it
+  is stopped, and try again once it writes again.
+- 1: `gaps.jsonl` cannot be read or written, is missing where the loop
+  holds the gap, or its lock was held by another for over 2 seconds.
+
+**The loop says `.../gaps.jsonl line <n>: ...: the budget is held until
+the gaps file reads`.** A line of the gaps file does not read, most often
+one cut off when the gateway crashed or the disk filled as it wrote. Every
+budget is held, and `usage reconcile` exits 1, until it reads. The gateway
+says `cannot read the gaps` in its journal when it tries to read the file,
+when that begins or changes and every 10 minutes while it lasts. (Said of
+`gaps.jsonl.lock` instead, the lock was held by another for over 2
+seconds, as by a reconcile that hangs: it clears when that ends.)
+
+A gateway closes every gap left open in the file that is not its own,
+its loss not known, and that gap waits to be reconciled: when it starts,
+and, while it runs, when it next reads the file. It never takes such a gap
+for its own. Still mend the file with the gateway stopped, so it does not
+append while you edit. To recover:
+
+1. If the gateway's records are failing too (`records: cannot write ...`),
+   free the disk first and wait until it writes again, so it can write
+   the gaps it holds in memory (see the full disk above).
+2. `sudo systemctl stop industry-gateway`, then, as the gateway's user, copy
+   the file aside: `cp gaps.jsonl gaps.jsonl.broken` in
+   `/var/lib/industry/state/gateway`.
+3. Mend the line named as the kind it was, never as another kind:
+   - the start of an `opened` line: a gap began then. Complete it as
+     `{"event":"opened","from":"<time>","lost":0}`, with the `from` the cut
+     line shows, or the failure's start from the gateway's journal, so the
+     gap is kept.
+   - the start of a `closed` line: delete it. The gap's own `opened` line is
+     still there, so the gap stays open; an `opened` line in its place
+     would make a second gap of the same time.
+   - the start of a `reconciled` line: delete it, and run `usage reconcile`
+     again once the gateway is back.
+4. Save the file with a newline at its end, and `sudo systemctl start
+   industry-gateway`. It closes each gap left open, and the gap waits to be
+   reconciled.
 
 **The gateway's records files.** Past 64 MiB the gateway renames
 `records.jsonl` to `records-<UTC stamp>.jsonl` beside it and starts a new one.
@@ -1322,10 +1573,12 @@ when it is `http` under a suffix of more than one label: there a preview
 could set a cookie the host site is sent. Use https there.
 
 The factory's own name keeps `/host/bridge.json`, and sends
-`/host/ticket/<n>` on to the host site; nothing else of the workshop's is
-there, and no session. The dashboard's ticket links keep working through
-that. A person signs in on the host site once, through the
-same hand-off from the landing site.
+`/host/ticket/<n>` on to the ticket's page in the shell,
+`/f/<factory>/t/<n>` on the landing site; nothing else of the workshop's
+is there, and no session. The dashboard's ticket links keep working
+through that. The host site's own `/ticket/<n>` keeps its page, and a
+person signs in there once, through the same hand-off from the landing
+site.
 
 The name was a setting, `[workshop] host_label`, up to 0.37.x, which needs
 it whenever `url` is set (tehas-industry#1401). Industry 1.0 takes the key
@@ -1517,7 +1770,7 @@ that is stopped or gone is left as it is.
 
 The wizard and Obeya read a factory's plugin skills from the workshop
 (`GET /wizard/skills?factory=<f>&chat=<wizard|assistant>` with the wizard's
-key, `GET /obeya/f/<f>/skills` as Obeya's other reads), which asks the
+key, `GET /annex/obeya/f/<f>/skills` as Obeya's other reads), which asks the
 gate's `factory plugin-skills <project> --chat <c>` at most once a minute
 for each factory and chat. A factory with plugins off, or a tehas from
 before them, has no skills, an empty list. Any other failure answers 503,
@@ -1541,14 +1794,78 @@ its own pull request.
 
 ## Obeya
 
-With `[obeya]` and `[workshop] obeya = true` (or a factory's own
-`[workshop] obeya` in its `factory.toml`), each factory's dashboard gets an
-Obeya item in its menu (tehas-obeya's spec `docs/specs/2026-11-18-obeya.md`).
-It needs `[workshop]` with `url`, the landing site Obeya signs people in
-through, and `[gateway]`: Obeya shares millwright's pool and gateway key, as
-the wizard does.
+Obeya is annex `obeya`: its settings are its `[annex.obeya]` entry and the
+entry's plant table. With the entry and `annexes = ["obeya"]` under
+`[workshop]` (or a factory's own `annexes` in its `factory.toml`), each
+factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
+`docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
+landing site Obeya signs people in through, and `[gateway]`: Obeya shares
+millwright's pool and gateway key, as the wizard does.
 
-Obeya is released from its own repository, `tehas-app/tehas-obeya`, signed
+```toml
+[workshop]
+# ...
+annexes = ["obeya"]
+
+[annex.obeya]
+url = "http://obeya.tehas"       # an origin, not the wizard's
+listen = "0.0.0.0:8493"          # where Obeya listens in its container
+grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
+
+[annex.obeya.plant]              # Obeya's own settings, written into its config.json
+model = "qwen3.8-flash-next"     # a model of industry's models.json
+pool = "main"                    # millwright's pool
+attachments = false              # optional, this is the default
+memory = "local"                 # optional, "local" (the default) or "vipune"
+
+[annex.obeya.limits]             # optional, each one; these are the defaults
+messages_per_10_minutes = 30
+tokens_per_person_per_day = 2000000
+```
+
+`grants` is what the annex may ask of industry under its door,
+`/annex/obeya/...`; none by default. Each route asks one grant, and a
+route the grants do not hold is refused with 403 and `The annex holds no
+grant for this route.`, the same sentence for every annex:
+
+- `person`: act for a signed-in person: `take`, `who`, `signout`, and
+  under a factory the chat's `skills` and the debug `report`. Every route
+  under a factory with a person's session asks it beside its own grant.
+- `tickets.read`: `tickets`, `activity`, a `ticket/<n>`, its `entry/<id>`,
+  `debug` and `session`.
+- `tickets.write`: a ticket's `act`, `comment`, `withdraw`, `change` and
+  `text`, and `file`.
+- `queue.read` and `queue.write`: `GET` and `POST` `queue`.
+- `releases.read`: `GET releases`. `releases.write`: `releases/plan`,
+  `prepare`, `move`, `apply` and `release`.
+- `events`: the factory's event stream, per person.
+- `factory.read`: `tickets`, `activity`, `queue` and `releases` asked by
+  the annex as itself, with no person's session, for each factory it is on
+  for; each also asks its own grant. Read only.
+
+`GET /annex/obeya/serves` asks the key alone. The grants above are the
+ones Obeya calls; it asks no queue route and reads nothing as itself, so
+it needs neither `queue` grant nor `factory.read`.
+
+Industry 2.0 wrote these as `[obeya]` and `[workshop] obeya`. 2.1 reads
+neither: the settings check refuses each with 78 and the sentence that says
+what to write, and `industry upgrade` stops on it with nothing changed.
+Each 2.0 name has its 2.1 name:
+
+- `[obeya]` is `[annex.obeya]`, with `url` and `listen` kept in it.
+- `model`, `pool`, `attachments` and `memory` are in the
+  `[annex.obeya.plant]` table.
+- `[obeya.limits]` and `[obeya.release]` are `[annex.obeya.limits]` and
+  `[annex.obeya.release]`.
+- In `[workshop]`, in `industry.toml` and in a `factory.toml`,
+  `obeya = true` is `annexes = ["obeya"]` and `obeya = false` is
+  `annexes = []`.
+
+A host that runs Obeya on 2.0 takes Obeya out before `industry upgrade` and
+puts it back in 2.1's names after: "Obeya from 2.0" below gives the steps.
+A host whose settings hold neither 2.0 name upgrades as before.
+
+Obeya is released from its own repository, `tehas-app/tehas-annex-obeya`, signed
 with its own minisign key, not industry's. Industry runs the release the
 settings pin and checks it against the public key the settings hold. Both are
 the owner's steps, done once and again for each new Obeya release:
@@ -1560,36 +1877,42 @@ the owner's steps, done once and again for each new Obeya release:
 2. Pin the release in `industry.toml`, and commit it:
 
    ```toml
-   [obeya.release]
-   tag = "v1.0.0-rc.1"           # the release of tehas-obeya to run: the one
+   [annex.obeya.release]
+   tag = "v1.1.0-beta.2"         # the release of tehas-obeya to run: the one
                                  # this industry names, industry::COMPATIBLE_OBEYA
-   key = "obeya-minisign.pub"   # the file of step 1, in this repository
+   key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
 
    `key` is a path inside the settings repository, with no `..`. The
    settings check refuses a tag that is not `vX.Y.Z`, a tag older than
-   `v1.0.0-alpha.1` (the lowest Obeya industry 2.0 runs), and a file that
-   is not there; `obeya create` refuses a file that holds no public key. The
-   pair is exact: industry runs the one Obeya release it names, and `obeya
-   create` stops with 78 on any other tag, naming the release to set. The
+   `v1.1.0-beta.1` (the lowest Obeya industry 2.1 runs, the first with the
+   annex door), and a file that is not there; `annex apply` refuses a file
+   that holds no public key. The pair is exact: industry runs the one Obeya
+   release it names, and `annex apply` stops with 78 on any other tag,
+   naming the release to set. The
    two move together at each Obeya release: `industry::COMPATIBLE_OBEYA`
    names it, the one owner of that fact, and the settings repository pins
-   the same tag in the same change (tehas-industry#2105; tehas-e2e's
-   manifest records the sets).
+   the same tag in the same change (tehas-industry#2105; the end-to-end
+   repository's manifest records the sets).
 3. Run it:
 
    ```
-   sudo industry init          # generates INDUSTRY_OBEYA_KEY into industry.env
+   sudo industry init          # generates INDUSTRY_ANNEX_OBEYA_KEY into industry.env
    sudo industry workshop create
-   sudo industry obeya create
+   sudo industry annex apply obeya
    ```
+
+   `industry annex apply` with no name applies every annex industry
+   knows, which is Obeya alone; a name it does not know is refused with
+   78. 2.0's `industry obeya create` is no command since 2.1.
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
 `.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`
 alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
 industry's own files, and Obeya's of another tag or architecture, are
-refused. `obeya create` downloads the three files once into
-`/var/lib/industry/obeya/<tag>/` (mode 700), with a read-only token of
+refused. `annex apply` downloads the three files once into
+`/var/lib/industry-obeya/<tag>/` (root's, mode 700, outside the `industry`
+user's home), with a read-only token of
 industry's app when the repository is private, as for industry's own
 releases. On every run it checks the tarball twice, each check on its own:
 its SHA-256 is the one the `.sha256` names, which must be the one line
@@ -1599,36 +1922,45 @@ program from the checked tarball each time. The tarball must hold exactly one
 entry, a regular file at the path `tehas-obeya`: another file, a directory, a
 link, a device or a fifo, or another path (`./tehas-obeya`,
 `../tehas-obeya`) is refused before anything is written, and leaves no
-program behind. A release that is missing its `.sha256`, has one that does
+program behind. Right before the program is installed, `annex apply` sees
+that it and every folder above it is root's, is not a link and is written
+by nobody else, and that its bytes are the program of the tarball it just
+checked; otherwise it stops before any container is touched. A release
+kept in `/var/lib/industry/obeya/` by an earlier release is no longer
+read, and may be removed. A release that is missing its `.sha256`, has one that does
 not match, is not signed as Obeya's or holds more than its program stops the
 run before any container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
-`[obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `obeya
-create` refuses anything else before it touches a machine.
+`[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `annex
+apply` refuses anything else before it touches a machine.
 
-`init` generates `INDUSTRY_OBEYA_KEY`, and writes Obeya's name,
+`init` generates `INDUSTRY_ANNEX_OBEYA_KEY`, and writes Obeya's name,
 `obeya.<suffix>`, and its door into the workshop (see "The door").
-`workshop create` gives the workshop the key. `obeya create`, run as root
+`workshop create` gives the workshop the key. `annex apply obeya`, run as root
 with millwright's layer, makes the container `obeya`:
 
 - one CPU and 1 GiB, port isolated, no nesting, no setuid file left in it, at
   its fixed address on the bridge (the one below the wizard's), pinned and
   filtered;
-- its trusted roots and nothing else: Obeya keeps no checkout;
+- its trusted roots and the C++ runtime `vipune` is linked with
+  (`libstdc++6`), and nothing else: Obeya keeps no checkout;
+- with `memory = "vipune"`, `vipune` 0.20.3 as `/usr/local/bin/vipune`,
+  and the embedding model it reads, placed read only under
+  `/var/lib/tehas-obeya/vipune-models/` (below);
 - `tehas-obeya` from the pinned release, its `config.json` and its one secret
   file, `INDUSTRY_GATEWAY_KEY_MILLWRIGHT`, root's and of mode 640 under
   `/etc/tehas-obeya`, read through its group;
-- `INDUSTRY_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
+- `INDUSTRY_ANNEX_OBEYA_KEY` in `/etc/tehas-obeya/key.env`, which only root reads,
   for the unit's environment;
 - `tehas-obeya.service`, running `tehas-obeya serve` under the wizard's
-  sandbox, which `obeya create` checks on the running process. Its state is
+  sandbox, which `annex apply` checks on the running process. Its state is
   `/var/lib/tehas-obeya`.
 
 The workshop asks Obeya for each factory's part of the host bridge (its
 menu item and ticket notes) every 30 seconds, through Caddy on the bridge's
-own address, port 80, with `Host` set to `[obeya] url`'s name and
-`INDUSTRY_OBEYA_KEY`. The workshop's container and Obeya's are port
+own address, port 80, with `Host` set to `[annex.obeya] url`'s name and
+`INDUSTRY_ANNEX_OBEYA_KEY` in `x-industry-annex-key`. The workshop's container and Obeya's are port
 isolated, and isolated ports on the bridge cannot reach each other, so the
 workshop never asks at Obeya's own address. The request stays on the host's
 bridge: the key never goes over the network. A failed ask is logged in the
@@ -1641,21 +1973,216 @@ incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<su
 # expect 401 without the key
 ```
 
-`config.json` holds `[obeya]` without `[obeya.release]`, the gateway's URL,
+`config.json` holds Obeya's settings without `[annex.obeya.release]`, the gateway's URL,
 the workshop as Obeya reaches it, industry's version, and each factory Obeya
 is on for with the one dashboard origin that may frame its pages. No secret
 is in it. A second run that would write the same files and program into a
 running unit writes nothing.
 
-As with the wizard, `obeya create` asks the running workshop which
-factories it serves Obeya for (`GET /obeya/serves`, with Obeya's key), names
+As with the wizard, `annex apply` asks the running workshop which
+factories it serves Obeya for (`GET /annex/obeya/serves`, with Obeya's name
+and key), names
 a factory turned on since the workshop started, and exits 1. Restart the
-workshop when a sign-out suits people, then run `obeya create` again. With
+workshop when a sign-out suits people, then run `annex apply` again. With
 Obeya off for every factory, a running container's unit is turned off and its
 record of what was applied is removed. A container that is stopped or gone is
 left as it is.
 
 Obeya never holds the App's key or a tracker token. It acts as each person
-through the workshop's `/obeya/*` routes. `memory = "vipune"` is not built in
-Obeya yet, and no `vipune` is installed in its container.
+through the workshop's `/annex/obeya/*` routes.
 
+### vipune and its model
+
+Obeya v1.1.0-beta.2 is the first whose `memory = "vipune"` works
+(v1.1.0-beta.1 kept every line as "-" and found nothing). It runs `vipune`
+0.20.3 from its `PATH`, and reads one embedding model placed ahead of time:
+`BAAI/bge-small-en-v1.5`, at the revision tehas-obeya's
+`crates/obeya/tests/vipune-samples/MANIFEST` names, read only, under
+`<state>/vipune-models/hub/` as the Hugging Face hub lays it out, its ref
+file holding the revision with no newline at the end. vipune never
+downloads a model, and Obeya stops at start with one line naming the
+folder when the model is not in place.
+
+`annex apply obeya` installs both when `[annex.obeya.plant] memory` is
+`"vipune"`. With `memory = "local"`, the default, it downloads and installs
+nothing of vipune, and the host needs no route to GitHub's release
+downloads or to `huggingface.co`. Turning `memory = "vipune"` on is a
+settings change alone: it changes Obeya's config, so the next `annex apply`
+downloads and places both. Turning it off again leaves what was placed in
+the container, which nothing runs. Industry pins the
+vipune release and the model's revision, and the SHA-256 of every file it
+takes, in the program (`service_containers::obeya::VIPUNE_PIN`), as it
+pins Obeya's release: vipune's releases carry no signature, so the pinned
+sums are what holds them. Nothing is read from where the files come from
+but their bytes:
+
+- vipune's release tarball for the host's architecture,
+  `vipune-<arch>-unknown-linux-gnu.tar.xz` of the release `v0.20.3` of
+  `randomm/vipune`, read with no credential, is kept in
+  `/var/lib/industry-obeya/vipune-0.20.3/` (root's, mode 700, beside
+  Obeya's releases and outside the `industry` user's home). Its SHA-256
+  must be the pinned one. The host's `xz` unpacks it, and the program
+  `vipune-<arch>-unknown-linux-gnu/vipune` is read from it and must have
+  its own pinned SHA-256.
+- The model's two files, `onnx/model.onnx` and `tokenizer.json`, are
+  downloaded from `https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/<revision>/`
+  into `/var/lib/industry-obeya/vipune-model-<revision>/`, and each must have
+  its pinned SHA-256.
+
+A file is downloaded only when it is not kept with its pinned sum. A file
+whose sum is not the pinned one stops the run before any container is
+touched, naming the file and both sums, and is not kept. Right before
+anything is installed, `annex apply` sees that the program and each model
+file, and every folder above them, is root's, is not a link and is written
+by nobody else, and that their bytes still have their sums.
+
+In the container, `vipune` is put in place by a rename as
+`/usr/local/bin/vipune`, and checked there against its pinned sum. The
+model is put together in `/var/lib/tehas-obeya-vipune-models.new` (root's,
+outside Obeya's state, which Obeya's user writes), made root's and read
+only, its files checked there against the pinned sums with `sha256sum`,
+and only then moved to `/var/lib/tehas-obeya/vipune-models`. A check that
+fails stops the run before Obeya is started with what was written. The
+staging folder is removed at the start of every run, so a run that stopped
+part way leaves nothing there for long. A placed model is left as it is
+only when, seen with `find` before any of it is read, all of it is root's,
+written by no group and no other user, and plain files and folders, and
+then its files have their pinned sums and its ref names the revision;
+anything else, such as a model put there by hand or by Obeya's user, is
+replaced. The model and
+vipune are part of what a second run compares, so a new pin applies again.
+
+A host that ran `memory = "vipune"` with v1.1.0-beta.1, as the release's
+notes say: stop Obeya and create an empty file
+`/var/lib/tehas-obeya/shared/changing` in the container. On its next
+start Obeya rebuilds the shared store from `items.json`. Do not remove
+`shared/vipune` on its own, or the shared store stays empty. A person's
+store needs nothing.
+
+With `memory = "local"`, nothing changes.
+
+### Obeya from 2.0
+
+Industry 2.0 writes Obeya's settings as `[obeya]` and `[workshop] obeya`;
+2.1 writes them as `[annex.obeya]` and `[workshop] annexes`. Neither reads
+the other's, and `industry upgrade` reads the settings with the release it
+runs from, then asks the new release to check them. So a host that runs
+Obeya on 2.0 takes Obeya out, upgrades, and puts it back in 2.1's names.
+Obeya is down from step 1 to step 7. Its own state, `/var/lib/tehas-obeya`
+in the container `obeya`, is kept throughout: turning the unit off and on
+again touches neither the container nor its state.
+
+Each step that changes the settings is a merge into the settings
+repository. After it, have the host pull it now and see that it did:
+
+```
+sudo systemctl start industry-pull.service
+sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
+```
+
+1. Turn Obeya off, on 2.0. In `industry.toml`, and in each `factory.toml`
+   that has an `obeya` line under `[workshop]`, set `obeya = false`. Keep
+   `[obeya]` and its tables. Merge and pull, then:
+
+   ```
+   sudo industry obeya create
+   ```
+
+   With Obeya off for every factory, it turns Obeya's unit off and removes
+   its record of what was applied.
+
+2. Take 2.0's names out, still on 2.0. Delete `[obeya]`, `[obeya.limits]`
+   and `[obeya.release]` from `industry.toml`, and the `obeya` line under
+   `[workshop]` in `industry.toml` and in each `factory.toml` (a
+   `[workshop]` table left empty may go too). Keep Obeya's public key file.
+   Keep a copy of the deleted lines, and of which files said `true` before
+   step 1 and which said `false`, for step 4. Check your clone with 2.0's
+   program, then merge and pull:
+
+   ```
+   industry settings check --repo <your clone>
+   ```
+
+   2.0 reads these settings and so does 2.1: neither release's names for
+   Obeya are left in them.
+
+3. Upgrade:
+
+   ```
+   sudo industry upgrade --version v2.1.0
+   ```
+
+   If a 2.0 name is left, 2.1's check refuses it with a sentence that says
+   `is not read since 2.1` and names this section, and nothing is changed:
+   go back to step 2. If 2.1 fails its check after the swap, 2.0 is put
+   back, and the settings of step 2 are ones 2.0 reads.
+
+4. Write Obeya's settings in 2.1's names, from the lines of step 2 ("Obeya"
+   above lists each name's place): `[annex.obeya]` with `url`,
+   `listen` and the `grants` shown there, which 2.0 did not have;
+   `[annex.obeya.plant]` with `model`, `pool`, `attachments` and
+   `memory`; `[annex.obeya.limits]`; `[annex.obeya.release]` with the
+   release this industry names (step 2 of "Obeya" above), not 2.0's tag,
+   which 2.1's check refuses as below its floor, and the same key file.
+   Under `[workshop]`, write `annexes = ["obeya"]` in each file whose
+   `obeya` was `true`. In a `factory.toml` whose `obeya` was `false`, write
+   `annexes = []`: a factory with no list of its own takes `industry.toml`'s,
+   so leaving the line out would turn Obeya on there. In `industry.toml`, a
+   `false` needs no line. Check your clone with 2.1's program, then merge
+   and pull:
+
+   ```
+   industry settings check --repo <your clone>
+   ```
+
+   To go back to 2.0 after this step, first put the settings back as they
+   were after step 2: 2.0 refuses `annexes` and `[annex.obeya]`, so a
+   downgrade with them stops before anything changes.
+
+5. Write Obeya's name and its door into the workshop again. 2.1 reads
+   Obeya's key from `INDUSTRY_ANNEX_OBEYA_KEY` alone, which this generates
+   and says so; the `INDUSTRY_OBEYA_KEY` that 2.0 generated is read no more
+   and stays until step 8:
+
+   ```
+   sudo industry init
+   ```
+
+6. Give the workshop Obeya again. It restarts the workshop, which signs
+   people out:
+
+   ```
+   sudo industry workshop create
+   ```
+
+7. Start Obeya again, with its release, its key and its `config.json`,
+   by 2.1's command, which takes the place of 2.0's `obeya create`:
+
+   ```
+   sudo industry annex apply obeya
+   ```
+
+8. Unset 2.0's key, which nothing reads since step 5, and remove the copy
+   of it that 2.0's `workshop create` left in the workshop's container. The
+   workshop reads `INDUSTRY_ANNEX_OBEYA_KEY` alone, and 2.1's `workshop
+   create` leaves that copy where it is:
+
+   ```
+   sudo industry secrets unset INDUSTRY_OBEYA_KEY
+   sudo incus exec workshop -- rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY
+   ```
+
+   Nothing restarts: the workshop read its key at step 6 and reads no
+   other.
+
+To check, as in "Obeya" above, that Obeya answers the workshop's ask:
+
+```
+incus exec workshop -- curl -s -o /dev/null -w '%{http_code}\n' http://obeya.<suffix>/bridge/<project>.json
+# expect 401 without the key
+```
+
+The settings of each state are in this repository, under
+`crates/settings/tests/fixtures/obeya-from-2.0`: `on-2.0` before step 1,
+`off` after it, `out` after step 2 and `on-2.1` after step 4. The tests
+hold 2.1 to them, and the gate holds the released 2.0 program to them.

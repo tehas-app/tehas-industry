@@ -15,16 +15,14 @@ use tehas_ports::fake::World;
 use tehas_ports::{AccountKind, Standing};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{KIT_JS, MILESTONES_JS};
-use workshop::web::{App, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::{Keep, Sink};
-use workshop_sync::store::Store;
+use workshop::web::{App, BODY_MAX, MESSAGE_MAX, MESSAGES_PER_HOUR, Sender, TAIL_MAX};
+use workshop::{KIT_JS, MILESTONES_JS};
+use workshop_sessions::{Input, Keep, Kind, Line, Sink};
+use workshop_sync::Store;
 
 use crate::support::{
     Double, FACTORY, LANDING, REPO, WIZARD, WIZARD_KEY, code_in, frame_path, item,
-    made_up_sign_ins, seconds_now,
+    made_up_sign_ins, padded, seconds_now,
 };
 
 const CHAT: &str = "chat.example.org";
@@ -209,6 +207,31 @@ impl Server {
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
+    /// `POST /api/<factory>/messages` with `key` and `body` sent as it is,
+    /// for bodies the padding helper made to an exact byte count.
+    async fn message_padded(&self, key: Option<&str>, body: Value) -> (u16, Value) {
+        let stream = TcpStream::connect(self.addr).await.unwrap();
+        let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/api/{FACTORY}/messages"))
+            .header("host", CHAT)
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let resp = tx
+            .send_request(req.body(Full::new(Bytes::from(body.to_string()))).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
     /// `GET /api/<factory>/messages/<id>` with `key`, and no sign-in.
     async fn answer(&self, key: Option<&str>, id: &str) -> (u16, Value) {
         let stream = TcpStream::connect(self.addr).await.unwrap();
@@ -327,7 +350,7 @@ fn feed(s: &Server, text: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let mut held = s.store.waits(FACTORY).unwrap();
-    held.record(workshop_sessions::ask::waits_of(text, at));
+    held.record(workshop_sessions::waits_of(text, at));
     s.store.set_waits(FACTORY, &held).unwrap();
 }
 
@@ -874,7 +897,7 @@ async fn the_queue_says_what_the_overlap_hold_keeps_out() {
 /// The gate's `usage --json` as the golden fixture holds it. Its `by_issue`
 /// gives this factory's #31 1200 tokens in and 300 out, and no other row of
 /// this factory.
-fn usage() -> wire::usage::Answer {
+fn usage() -> wire::Answer {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/usage.json");
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -1049,7 +1072,7 @@ async fn factories_lists_tabs_and_who_waits() {
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null}])
+        json!([{"name": FACTORY, "waiting": false, "repo": null, "origin": null, "tickets": null}])
     );
     s.store
         .append(
@@ -1066,7 +1089,7 @@ async fn factories_lists_tabs_and_who_waits() {
     let (_, body) = s.ask("GET", "/api/factories", None, None).await;
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null}])
+        json!([{"name": FACTORY, "waiting": true, "repo": null, "origin": null, "tickets": null}])
     );
 }
 
@@ -1648,8 +1671,9 @@ async fn the_milestones_view_is_served_for_a_managed_factory() {
             .unwrap(),
         "{page}"
     );
-    // Without a sign-in it knows no factory site, so issues link to GitHub.
-    assert!(page.contains("data-origin=\"\""), "{page}");
+    // Without a sign-in there is no shell to open a ticket in, so issues
+    // link to GitHub.
+    assert!(page.contains("data-tickets=\"\""), "{page}");
     for script in [MILESTONES_JS, KIT_JS, "/kit.js"] {
         let (status, _) = s.industry("GET", script, None).await;
         assert_eq!(status, 200, "{script}");
@@ -1739,6 +1763,37 @@ async fn the_releases_view_is_read_only_and_framed_by_the_dashboard_alone() {
     }
 }
 
+/// The factories are signed-in content: a signed-out visitor, at the
+/// gate's sign-in page, at `/signin`, or at the Releases view the
+/// dashboard frames with no sign-in, is told no factory's name. The
+/// Releases view is a frame and draws no bar at all, cookie or not.
+#[tokio::test]
+async fn signed_out_no_page_names_a_factory() {
+    let (s, _, cookie) = signed_server().await;
+    s.app
+        .keep_milestones(vec![managed(true)], Default::default());
+    s.app.milestones_read(FACTORY, Ok(pressed_view()));
+    let named = format!("href=\"/factory/{FACTORY}\">{FACTORY}</a>");
+    for path in ["/", "/signin"] {
+        let (status, _, page) = raw(&s, "GET", path, &[], None).await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(page.contains("class=\"signin-card\""), "{path}: {page}");
+        assert!(page.contains("class=\"shell-bar\""), "{path}: {page}");
+        assert!(!page.contains(&named), "{path}: {page}");
+        assert!(!page.contains(">acme-web</a>"), "{path}: {page}");
+    }
+    let (_, _, page) = shell_get(&s, LANDING, "/room", &cookie).await;
+    assert!(page.contains(&named), "signed in: {page}");
+    for cookie in ["", cookie.as_str()] {
+        let (status, _, page) = shell_get(&s, LANDING, "/factory/acme-web/releases", cookie).await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("data-frame=\"1\""), "{page}");
+        assert!(!page.contains("class=\"shell-bar\""), "{page}");
+        assert!(!page.contains(&named), "{page}");
+        assert!(!page.contains("jules"), "{page}");
+    }
+}
+
 #[tokio::test]
 async fn without_a_sign_in_there_is_no_releases_view() {
     // No sign-in names the dashboard's site, so nothing may frame it.
@@ -1798,9 +1853,7 @@ fn milestones_world(
     }
     world.clone().ticket(40, |t| {
         t.title("An epic")
-            .mark(github_client::ports::text::mark_of(
-                queue::ticket::label::EPIC,
-            ))
+            .mark(github_client::ports::mark_of(queue::ticket::EPIC))
             .part(key(41))
             .part(key(42))
     });
@@ -2183,6 +2236,24 @@ async fn a_sender_reads_only_its_own_messages() {
     assert_eq!(s.answer(Some(KEY), &id).await.0, 200);
 }
 
+/// The messages door reads its body through the shared gate of `web.rs`:
+/// one byte past the cap answers 413 before any parse, and the cap itself
+/// passes. The document says the fault; the gate sits behind the reader's
+/// hop, where the route reader cannot follow it, so the proof stands at
+/// the interface, as the wizard and Obeya POST doors' 413s do (#2189).
+#[tokio::test]
+async fn the_messages_door_answers_413_over_the_body_cap() {
+    let s = server().await;
+    let base = json!({ "text": "a message at the cap" });
+    let (status, v) = s
+        .message_padded(Some(KEY), padded(base.clone(), BODY_MAX + 1))
+        .await;
+    assert_eq!(status, 413, "one byte past the cap: {v}");
+    assert_eq!(v["error"], "the request is too big");
+    let (status, v) = s.message_padded(Some(KEY), padded(base, BODY_MAX)).await;
+    assert_ne!(status, 413, "the cap itself passes: {v}");
+}
+
 // --- The raw path (behind Caddy's door, which reads the cleaned one) ---------
 
 #[tokio::test]
@@ -2259,7 +2330,7 @@ struct SkillsFloor(Mutex<BTreeMap<String, usize>>);
 
 const SKILLS: &str = include_str!("../../../factory-api/tests/fixtures/plugin-skills.json");
 
-impl workshop_sync::ports::Floor for SkillsFloor {
+impl workshop_sync::Floor for SkillsFloor {
     fn status<'a>(
         &'a self,
         _: &'a str,
@@ -2321,7 +2392,7 @@ async fn the_wizard_reads_a_served_factory_s_skills_for_its_two_hosts() {
     );
     let floor = Arc::new(SkillsFloor::default());
     s.app
-        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::ports::Floor>);
+        .keep_floor(Arc::clone(&floor) as Arc<dyn workshop_sync::Floor>);
     let key = &[("x-industry-wizard", WIZARD_KEY)];
 
     let (status, body) = skills_of(&s, "factory=acme-web&chat=wizard", &[]).await;
@@ -2524,7 +2595,7 @@ async fn framed_slow(wizard_on: bool, issue: Duration) -> Framed {
     };
     s.app
         .wizard_with(WizardAccess::new(WIZARD.into(), WIZARD_KEY.into()).with_factories(on));
-    s.app.set_known(workshop_sync::board::Known {
+    s.app.set_known(workshop_sync::Known {
         factories: [FACTORY.to_owned()].into(),
         repos: BTreeMap::from([(FACTORY.to_owned(), REPO.to_owned())]),
         endpoints: Vec::new(),
@@ -2830,7 +2901,7 @@ async fn the_framed_ticket_page_refuses_a_cookie_alone() {
 /// the time given: nothing running, and no history.
 struct SlowFloor(Duration);
 
-impl workshop_sync::ports::Floor for SlowFloor {
+impl workshop_sync::Floor for SlowFloor {
     fn status<'a>(
         &'a self,
         _: &'a str,
@@ -3253,10 +3324,10 @@ async fn a_landing_sign_out_ends_the_framed_stream() {
     assert_eq!(status, 401);
 }
 
-// --- Ticket links go to the factory's own site (spec 2026-11-08-host-bridge.md)
+// --- Ticket links go to the ticket's page in the shell (#2098, spec 2026-12-01-ui-layer.md)
 
 #[tokio::test]
-async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
+async fn signed_in_the_chat_and_milestones_link_tickets_into_the_shell() {
     let (s, _, cookie) = signed_server().await;
     s.app
         .keep_milestones(vec![managed(true)], Default::default());
@@ -3269,14 +3340,19 @@ async fn signed_in_the_chat_and_milestones_link_tickets_to_the_factory_site() {
     )
     .await;
     assert_eq!(status, 200, "{page}");
-    assert!(
-        page.contains("data-origin=\"http://acme-web.example.org\""),
-        "{page}"
-    );
+    // Signed in, but the factory has no ticket pages: no address in the
+    // shell, so the issues link to GitHub, as the chat's queue does
+    // (the shell's address is pinned in ticket_page.rs).
+    assert!(page.contains("data-tickets=\"\""), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
     let js = include_str!("../../assets/milestones.js");
-    assert!(js.contains("origin + \"/host/ticket/\" + n"), "{js}");
+    assert!(js.contains("? tickets + n"), "{js}");
+    assert!(
+        js.contains(": \"https://github.com/\" + repo + \"/issues/\" + n"),
+        "{js}"
+    );
     let js = include_str!("../../assets/industry-chat-queue.model.js");
-    assert!(js.contains("f.origin + \"/host/ticket/\" + n"));
+    assert!(js.contains("f.tickets ? f.tickets + n"));
     // Pull requests stay on GitHub.
     assert!(js.contains("\"https://github.com/\" + f.repo + \"/pull/\" + n"));
 }
@@ -3348,4 +3424,134 @@ async fn a_sign_in_that_cannot_finish_says_why_in_our_words() {
     for debug in ["Unavailable", "Passing", "Unreachable", "Sent::", "sent:"] {
         assert!(!body.contains(debug), "{debug} in {body}");
     }
+}
+
+// --- The shell's routes (#2098) ----------------------------------------------
+
+/// The `(status, location, body)` of a GET of `path` on `host` with
+/// `cookie`, for the shell's routes on either site.
+async fn shell_get(s: &Server, host: &str, path: &str, cookie: &str) -> (u16, String, String) {
+    let stream = TcpStream::connect(s.addr).await.unwrap();
+    let (mut tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("host", host);
+    if !cookie.is_empty() {
+        req = req.header("cookie", cookie);
+    }
+    let resp = tx
+        .send_request(req.body(Full::new(Bytes::new())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let location = resp
+        .headers()
+        .get("location")
+        .map(|l| l.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        location,
+        String::from_utf8_lossy(&body).into_owned(),
+    )
+}
+
+/// The landing site's shell routes with no sign-in set up: the sign-in's
+/// page and the room's stub answer with the bar, and `/chat` has no chat
+/// site to lead to, so it is not found, as a deeper chat path is.
+#[tokio::test]
+async fn the_landing_site_serves_the_shells_pages() {
+    let s = server().await;
+    let (status, _, page) = shell_get(&s, LANDING, "/signin", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("class=\"signin-card\""), "{page}");
+    assert!(page.contains("class=\"shell-bar\""), "{page}");
+    assert!(
+        page.contains("aria-current=\"page\" href=\"/signin\">Sign in</a>"),
+        "{page}"
+    );
+    let (status, _, page) = shell_get(&s, LANDING, "/room", "").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains("Obeya's room"), "{page}");
+    assert!(
+        page.contains("aria-current=\"page\" href=\"/room\">Room</a>"),
+        "{page}"
+    );
+    for path in ["/chat", "/chat/acme-web", "/chat/a/b", "/chat/"] {
+        let (status, location, _) = shell_get(&s, LANDING, path, "").await;
+        assert_eq!((status, location.as_str()), (404, ""), "{path}");
+    }
+}
+
+/// Signed in, `/chat` and a tab under it lead to the chat's own site as
+/// the sign-in's sites name it, query and all; a deeper path is not one
+/// of the shell's. The bar names the person and offers no Sign in.
+#[tokio::test]
+async fn signed_in_the_landing_site_leads_chat_to_the_chat_site() {
+    let (s, _, cookie) = signed_server().await;
+    let (status, location, _) = shell_get(&s, LANDING, "/chat", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org/chat")
+    );
+    let (status, location, _) = shell_get(&s, LANDING, "/chat/acme-web?x=1", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org/chat/acme-web?x=1")
+    );
+    let (status, location, _) = shell_get(&s, LANDING, "/chat/a/b", &cookie).await;
+    assert_eq!((status, location.as_str()), (404, ""));
+    for path in ["/signin", "/room"] {
+        let (status, _, page) = shell_get(&s, LANDING, path, &cookie).await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(page.contains("<i>J</i>jules"), "{path}: {page}");
+        assert!(!page.contains(">Sign in</a>"), "{path}: {page}");
+    }
+}
+
+/// The chat site's address keeps the landing origin's port: it is the
+/// settings', never guessed from the request's `Host`.
+#[tokio::test]
+async fn the_chat_site_a_redirect_names_keeps_the_settings_port() {
+    let s = server().await;
+    let auth = Arc::new(Auth::new(Sites {
+        origin: "http://industry.example.org:8490".into(),
+    }));
+    s.app.sign_in_with(Arc::clone(&auth));
+    let id = auth
+        .session_for(
+            Person::new("jules".into(), "gho_secret".into()),
+            seconds_now(),
+        )
+        .unwrap();
+    let cookie = format!("industry_session={id}");
+    let (status, location, body) =
+        shell_get(&s, "industry.example.org:8490", "/chat/acme-web", &cookie).await;
+    assert_eq!(
+        (status, location.as_str()),
+        (303, "http://chat.example.org:8490/chat/acme-web"),
+        "{body}"
+    );
+}
+
+/// The chat site answers `/chat` and `/chat/<factory>` with the chat page,
+/// its bar marking Chat; a tab no factory has is not found.
+#[tokio::test]
+async fn the_chat_site_answers_its_tab_addresses() {
+    let s = server().await;
+    for path in ["/", "/chat", "/chat/acme-web"] {
+        let (status, _, page) = shell_get(&s, CHAT, path, "").await;
+        assert_eq!(status, 200, "{path}: {page}");
+        assert!(
+            page.contains("aria-current=\"page\" href=\"/chat\">Chat</a>"),
+            "{path}: {page}"
+        );
+    }
+    let (status, _, _) = shell_get(&s, CHAT, "/chat/nope", "").await;
+    assert_eq!(status, 404);
 }

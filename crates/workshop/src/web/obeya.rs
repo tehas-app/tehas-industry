@@ -1,4 +1,4 @@
-//! Obeya's routes on one factory, `/obeya/f/<factory>/...` on the landing
+//! Obeya's routes on one factory, `/annex/obeya/f/<factory>/...` on the landing
 //! site (tehas-obeya's spec `2026-11-18-obeya.md`, "What Obeya asks
 //! industry"). [`App::obeya_route`] has checked Obeya's key and the
 //! person's frame session before any of these is reached; here the factory
@@ -18,10 +18,11 @@ use queue::{Order, Pin};
 use super::*;
 use tehas_ports::Outcome;
 use workshop_auth::Served as _;
+use workshop_sync::CommentKey;
 use workshop_sync::github::Speaker;
 use workshop_sync::milestones::{Kind, Offer, Offers, Press, Pressed, Refused, Sites, Stage};
 use workshop_sync::obeya as rules;
-use workshop_sync::obeya::says::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
+use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
 /// What a comment on a ticket with an open millwright ask is told first:
 /// posted, it would be taken as the answer.
@@ -35,6 +36,12 @@ pub const BOARD_STALE: &str =
 /// A filing pressed again while GitHub may still be making the first one.
 const FILING_UNDER_WAY: &str =
     "The last press may still be filing this ticket. Look for it before pressing File again.";
+/// A comment with this key was pressed and has no url yet, inside the
+/// pending window: its press may still be on its way, so the repeat posts
+/// nothing. Past the window the claim is taken over and a press may go.
+pub const KEY_ON_WAY: &str = "The comment with that key is already on its way.";
+/// How long an Obeya comment key may be, in bytes once trimmed.
+const COMMENT_KEY_MAX: usize = 200;
 /// A ticket the session console is asked of that is not open here.
 const NO_OPEN_TICKET: &str = "There is no such open ticket here.";
 /// A console the factory did not give.
@@ -159,7 +166,7 @@ fn tickets_said(n: usize) -> String {
 }
 
 impl App {
-    /// `/obeya/f/<factory>/<rest>`, once the key and the session are known.
+    /// `/annex/obeya/f/<factory>/<rest>`, once the key and the session are known.
     pub(super) async fn obeya_factory<B>(
         self: Arc<Self>,
         method: &Method,
@@ -230,12 +237,48 @@ impl App {
         as_json(r)
     }
 
-    /// Refused unless the person may read `f`'s repository, as `/obeya/who`
+    /// `/annex/obeya/f/<factory>/<rest>` asked by the annex as itself, with
+    /// no person, once the key and its `factory.read` are known (#2271):
+    /// the reads of a factory that are no one person's, for a factory the
+    /// annex is on for. No person's token is used and no repository
+    /// access is asked: the grant is the admin's word that the annex may
+    /// read every factory it is on for.
+    pub(super) async fn obeya_as_annex<B>(
+        self: Arc<Self>,
+        method: &Method,
+        rest: &str,
+        req: Request<B>,
+    ) -> Response<Out> {
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some((f, tail)) = parts.split_first() else {
+            return not_found();
+        };
+        let f = *f;
+        let Some(o) = self.obeya.get() else {
+            return error(StatusCode::UNAUTHORIZED, KEY_REFUSED);
+        };
+        if !o.serves(f) || !self.board.tabs.contains_key(f) {
+            return error(StatusCode::NOT_FOUND, o.not_on());
+        }
+        let r = match (method, tail) {
+            (&Method::GET, ["tickets"]) => Arc::clone(&self).obeya_tickets(f),
+            (&Method::GET, ["queue"]) => match self.queue_json(f) {
+                Ok(v) => json_answer(StatusCode::OK, &v),
+                Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            },
+            (&Method::GET, ["releases"]) => self.obeya_releases(f).await,
+            (&Method::GET, ["activity"]) => self.obeya_activity(f, req.uri().query()),
+            _ => not_found(),
+        };
+        as_json(r)
+    }
+
+    /// Refused unless the person may read `f`'s repository, as `/annex/obeya/who`
     /// answers `can_read`, from what GitHub said of them lately. Obeya
     /// checks this too; here it is checked again, so a route never answers
     /// for a repository the person cannot see. What GitHub cannot tell
     /// refuses as well, and a sign-in it no longer takes ends the login's
-    /// sessions, as `/obeya/who` does.
+    /// sessions, as `/annex/obeya/who` does.
     async fn obeya_reader(&self, person: &auth::Person, f: &str) -> Result<(), Box<Response<Out>>> {
         let (Some(auth), Some(o)) = (self.auth.get(), self.obeya.get()) else {
             return Err(Box::new(error(StatusCode::UNAUTHORIZED, KEY_REFUSED)));
@@ -1280,7 +1323,7 @@ impl App {
         if pulls.is_empty() {
             pulls.extend(history.iter().flatten().rev().find_map(|c| {
                 c.pr.as_deref()
-                    .and_then(workshop_sync::progress::pr_of_url)
+                    .and_then(workshop_sync::pr_of_url)
                     .map(|p| p.number())
             }));
         }
@@ -1437,7 +1480,7 @@ impl App {
             return self.obeya_ticket_saying(f, n, person, Some(said)).await;
         }
         if let Err(r) = self
-            .press_on(t, setup, number, person, &action, None, |_| Ok(()))
+            .press_on(t, setup, number, person, &action, None, None, |_| Ok(()))
             .await
         {
             return *r;
@@ -1472,11 +1515,16 @@ impl App {
         self.obeya_ticket_saying(f, n, person, said).await
     }
 
-    /// `POST .../ticket/<n>/comment {"text", "answers_ask"}`: the person's
-    /// words, posted as theirs on the ticket. Where the millwright waits on
-    /// an answer, a comment would be taken as it, so it is posted only when
-    /// the request says it answers; otherwise the answer is 409 with the
-    /// ask, so Obeya can offer its choices.
+    /// `POST .../ticket/<n>/comment {"text", "answers_ask", "key"?}`: the
+    /// person's words, posted as theirs on the ticket. Where the millwright
+    /// waits on an answer, a comment would be taken as it, so it is posted
+    /// only when the request says it answers; otherwise the answer is 409
+    /// with the ask, so Obeya can offer its choices. With a `key`, Obeya's
+    /// own id for the press: a repeat of the same person, ticket and key
+    /// answers the first press's url and posts nothing more, a repeat of a
+    /// press with no end yet posts nothing while the claim is fresh and
+    /// answers 409, and a claim past the pending window presses again,
+    /// while a comment without a key presses every time, as before.
     async fn obeya_comment<B>(
         &self,
         f: &str,
@@ -1501,6 +1549,25 @@ impl App {
         if text.chars().count() > LOG_MAX {
             return error(StatusCode::BAD_REQUEST, "That is too long for one comment.");
         }
+        let key = match asked.get("key") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(k)) => {
+                let k = k.trim();
+                if k.is_empty() {
+                    return error(StatusCode::BAD_REQUEST, "The comment key is empty.");
+                }
+                if k.len() > COMMENT_KEY_MAX {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "That is too long for one comment key.",
+                    );
+                }
+                Some(k.to_owned())
+            }
+            Some(_) => {
+                return error(StatusCode::BAD_REQUEST, "The comment key is not a word.");
+            }
+        };
         let answers = asked["answers_ask"] == json!(true);
         let (t, setup, number) = match self.ticket_of(f, n) {
             Ok(x) => x,
@@ -1513,7 +1580,7 @@ impl App {
         // is now; one who commented since counts as not answering. The
         // person's own comment would count only if they may write; one who
         // may not posts an ordinary comment, which the millwright passes over.
-        let (writers, counts) = match self.read_issue(t, setup, number, Age::Now).await {
+        let (writers, counts, issue) = match self.read_issue(t, setup, number, Age::Now).await {
             Ok(Some(issue)) => {
                 let writers = self
                     .writers(
@@ -1525,11 +1592,77 @@ impl App {
                     Some(_) => self.would_answer(&setup.repo, &person.login).await,
                     None => false,
                 };
-                (writers, counts)
+                (writers, counts, issue)
             }
             Ok(None) => return not_found(),
             Err(e) => return error(StatusCode::BAD_GATEWAY, &e),
         };
+        // The cut the press was let through on, where the key route read
+        // it: the press below acts on this read rather than making a
+        // second one of the same cut. None lets the press read it itself,
+        // as the pages' press does.
+        let mut gate_cut: Option<Option<ticket_chat::Cut>> = None;
+        if let Some(key) = &key {
+            let login = person.login.as_str();
+            // The row is asked first, as a peek that writes nothing: a
+            // key that already posted answers its own address before any
+            // guard or wall, whatever the ticket state or the sign-in has
+            // since become, as the contract says. A row with no url yet
+            // answers nothing here.
+            match self.store.claim(f, number, login, key, now(), true) {
+                Ok(CommentKey::Posted(url)) => {
+                    return json_answer(StatusCode::OK, &json!({ "url": url }));
+                }
+                Ok(_) => {}
+                Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+            // The ask's guard, asked of the issue as read now and before
+            // any claim: a comment refused here leaves no key behind.
+            if counts
+                && !answers
+                && let Some(ask) = rules::item_open_ask(&issue, number, &setup.machine, &writers)
+            {
+                return json_answer(
+                    StatusCode::CONFLICT,
+                    &json!({ "error": ASK_WAITS, "ask": ask }),
+                );
+            }
+            // The press's own walls, asked before any claim like the
+            // ask's guard above: a press they refuse leaves no key behind.
+            if let Err(r) = self.press_local_refusal(f, setup, number, person, &action) {
+                return *r;
+            }
+            // The cut is read once: a press GitHub took part of finishes
+            // its own ending and the state is not asked of it, and the
+            // Pending answer below is decided by this same cut. The press
+            // below acts on this read, never a second one.
+            let cut = match self.cut_of(f, number, login, &action) {
+                Ok(c) => c,
+                Err(r) => return *r,
+            };
+            gate_cut = Some(cut.clone());
+            if cut.is_none()
+                && let Err(r) = self.state_refusal(f, number, setup, &issue, &action, login)
+            {
+                return *r;
+            }
+            match self.store.claim(f, number, login, key, now(), false) {
+                // The comment was posted: its own address answers, and
+                // GitHub is not pressed again.
+                Ok(CommentKey::Posted(url)) => {
+                    return json_answer(StatusCode::OK, &json!({ "url": url }));
+                }
+                // A press of this key ended without a url: only the press
+                // GitHub took part of may be finished, never a comment
+                // posted twice.
+                Ok(CommentKey::Pending) => match cut {
+                    Some(_) => {}
+                    None => return *refuse(StatusCode::CONFLICT, KEY_ON_WAY),
+                },
+                Ok(CommentKey::Claimed) => {}
+                Err(e) => return *refuse(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        }
         let guard = |issue: &WorkItem| match rules::item_open_ask(
             issue,
             number,
@@ -1543,10 +1676,19 @@ impl App {
             _ => Ok(()),
         };
         match self
-            .press_on(t, setup, number, person, &action, None, guard)
+            .press_on(t, setup, number, person, &action, None, gate_cut, guard)
             .await
         {
-            Ok(url) => json_answer(StatusCode::OK, &json!({ "url": url })),
+            Ok(url) => {
+                if let Some(key) = &key
+                    && let Err(e) = self
+                        .store
+                        .record(f, number, person.login.as_str(), key, &url)
+                {
+                    eprintln!("industry-workshop: {f}: #{number}: the comment key: {e}");
+                }
+                json_answer(StatusCode::OK, &json!({ "url": url }))
+            }
             Err(r) => *r,
         }
     }
@@ -1711,7 +1853,7 @@ impl App {
 
     /// `GET .../activity?issue=<n>`: what the millwright logged it did on
     /// ticket `n`, newest first, from the last read of its memory. That read
-    /// keeps each factory's latest actions (`activity::LATEST`), so an older
+    /// keeps each factory's latest actions (`workshop_sync::LATEST`), so an older
     /// one is not here. Not read yet: 503, never an empty list.
     fn obeya_activity(&self, f: &str, query: Option<&str>) -> Response<Out> {
         let issue = query
@@ -1728,9 +1870,9 @@ impl App {
                 "The millwright's actions have not been read yet.",
             );
         };
-        let mut mine: Vec<&activity::Act> = acts
+        let mut mine: Vec<&workshop_sync::Act> = acts
             .iter()
-            .filter(|a| a.factory == f && a.issue == issue && activity::is_action(a))
+            .filter(|a| a.factory == f && a.issue == issue && workshop_sync::is_action(a))
             .collect();
         mine.sort_by_key(|a| std::cmp::Reverse((a.at, a.seq)));
         let rows: Vec<Value> = mine

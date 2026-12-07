@@ -1079,9 +1079,9 @@ fn workshop_secrets(
             Some(k) => out.push((name.to_owned(), k)),
         }
     }
-    // With [obeya], the same for Obeya's key.
+    // With [annex.obeya], the same for Obeya's key.
     if obeya {
-        let name = settings::OBEYA_KEY;
+        let name = settings::view::annex::ANNEX_OBEYA_KEY;
         match value_of(tokens, name) {
             None => problems.push(missing(name)),
             Some(k) if k.len() < crate::wizard::KEY_MIN || !word(&k) => problems.push(format!(
@@ -1290,13 +1290,16 @@ fn read_or_empty(p: &Path) -> Result<String, Stop> {
     }
 }
 
-/// Make the workshop's container or bring it up to date. `repo` is the
-/// settings directory, `secrets` industry's secrets (the shared layer with
-/// millwright's over it), `skills` the skills to install.
+/// Make the workshop's container or bring it up to date. `loaded` holds the
+/// settings, loaded as root loads them ([`provision::layout::load_settings`]), whose
+/// files the container starts with are read from the tree they were read
+/// from, root's copy; `repo` is the settings checkout, as the gate names it,
+/// `secrets` industry's secrets (the shared layer with millwright's over
+/// it), `skills` the skills to install.
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
-    s: &settings::Settings,
+    loaded: &provision::layout::Loaded,
     repo: &Path,
     secrets: &Path,
     skills: Skills<'_>,
@@ -1306,6 +1309,7 @@ pub fn create<R: Runner>(
         dir: skills,
         installed,
     } = skills;
+    let s = &loaded.settings;
     let repo_skills = repo_skill_names(installed);
     let chat = s
         .workshop
@@ -1335,12 +1339,9 @@ pub fn create<R: Runner>(
         .find(|(n, _)| n == settings::GITHUB_APP_KEY)
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
-    let models = settings::view::push::relay_models(
-        &g.models,
-        &format!("http://{RELAY_LISTEN}"),
-        &chat.pool,
-    )
-    .map_err(Stop::Settings)?;
+    let models =
+        settings::view::relay_models(&g.models, &format!("http://{RELAY_LISTEN}"), &chat.pool)
+            .map_err(Stop::Settings)?;
 
     let bin = l.bin();
     for p in PROGRAMS {
@@ -1450,7 +1451,7 @@ pub fn create<R: Runner>(
         ),
         url: chat.url.as_deref(),
         start_settings: settings::workshop_files(
-            repo,
+            loaded.dir(),
             s.factories
                 .iter()
                 .map(|(name, f)| (name.as_str(), f.dir.as_path())),
@@ -1518,7 +1519,7 @@ pub(crate) fn names_again<R: Runner>(
     s: &settings::Settings,
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let Some(domain) = provision::layout::answers::load(l)
+    let Some(domain) = provision::layout::load(l)
         .ok()
         .flatten()
         .and_then(|a| a.names)
@@ -1526,7 +1527,7 @@ pub(crate) fn names_again<R: Runner>(
         return Ok(());
     };
     let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?;
-    let sites = settings::view::names::Sites::of(s, bridge.0);
+    let sites = settings::view::Sites::of(s, bridge.0);
     crate::names::apply(r, l, &domain, bridge, &sites, say)
         .map(|_| ())
         .map_err(Stop::Failed)

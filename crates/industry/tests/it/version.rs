@@ -53,6 +53,15 @@ fn main_gives_create_the_pinned_obeya() {
     );
 }
 
+/// The pair's Obeya is v1.1.0-beta.2, a release of tehas-obeya that serves
+/// the annex door (tehas-obeya#473; an older Obeya than v1.1.0-beta.1 asks
+/// `/obeya/...` with 2.0's key header, which this industry answers no more)
+/// and the first whose vipune memory works (tehas-obeya#272).
+#[test]
+fn the_pinned_obeya_serves_the_annex_door_and_a_working_vipune_memory() {
+    assert_eq!(industry::COMPATIBLE_OBEYA, "v1.1.0-beta.2");
+}
+
 /// `industry upgrade` compares a release with this program's version, the
 /// binary's: the host's commands give `upgrade::run` `crate::version()`.
 #[test]

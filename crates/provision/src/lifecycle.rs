@@ -11,13 +11,13 @@ use factory_api::factory::ReadFailure;
 use factory_api::{Limit, LimitState};
 
 use crate::archive;
-use crate::backend::{Backend, Factory};
 use crate::create::{self, Runner, as_user, ids, install, run_steps, staging};
 use crate::hold::{self, Hold};
+use crate::incus::factory::{Backend, Factory};
 use crate::machines::{
     Did, Fault, Force, GuestCommand, MachineState, Machines, Note, Run, Target, Who,
 };
-use settings::edit::{self, FactoryChange};
+use settings::FactoryChange;
 
 /// How long one `tehas drain --wait` waits. The backend's `RUN_TIMEOUT` covers
 /// the whole call, and while a cycle runs tehas waits all of this, so what is
@@ -382,6 +382,9 @@ async fn installed_tag<B: Backend>(backend: &B, name: &str) -> Result<Option<Str
 /// What `upgrade` acts on.
 #[derive(Clone, Copy)]
 pub struct Upgrade<'a> {
+    /// The host, on which the settings are loaded again after a bump as
+    /// root loads them ([`crate::layout::load_settings`]).
+    pub host: &'a crate::layout::Layout,
     pub repo: &'a Path,
     pub secrets: &'a Path,
     pub name: &'a str,
@@ -441,7 +444,7 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
     Ok(())
 }
 
-/// `--tag`: write the new tag into the factory's `factory.toml`. `edit::set`
+/// `--tag`: write the new tag into the factory's `factory.toml`. `settings::set`
 /// loads the settings again, so a change that leaves them malformed is put
 /// back and the machine is never touched for it.
 fn bump_tag<R: Runner>(
@@ -458,7 +461,7 @@ fn bump_tag<R: Runner>(
     }
     let file = settings::factory_file(name);
     checkout_is_clean(runner, repo, &file)?;
-    edit::set(
+    settings::set(
         repo,
         name,
         &FactoryChange {
@@ -614,7 +617,7 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("{at}: {e}")],
     };
-    let values = settings::envfile::parse(&settings::view::push::with_lines(&text, &lines));
+    let values = settings::envfile::parse(&settings::view::with_lines(&text, &lines));
     rules
         .unset_required(&values)
         .into_iter()
@@ -665,7 +668,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let Upgrade {
-        repo, name, tag, ..
+        host,
+        repo,
+        name,
+        tag,
+        ..
     } = target;
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
@@ -711,11 +718,14 @@ pub async fn upgrade<R: Runner, B: Backend>(
     }
     // The machine follows factory.toml, so the settings are read again after
     // a bump: `install` takes the tag from them too.
-    let current = match tag {
-        Some(_) => settings::load(repo)
-            .map_err(|p| Stop::Settings(format!("the settings now say:\n{p}")))?,
-        None => settings.clone(),
+    let again = match tag {
+        Some(_) => Some(
+            crate::layout::load_settings(host, repo)
+                .map_err(|p| Stop::Settings(format!("the settings now say:\n{p}")))?,
+        ),
+        None => None,
     };
+    let current = again.as_ref().map_or(settings, |a| &a.settings);
     let to = match tag {
         Some(tag) => tag,
         None => current
@@ -730,7 +740,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     let done = move_at(
         runner,
         backend,
-        &current,
+        current,
         target,
         to,
         job.as_ref().map(|job| (job, clock)),
@@ -930,7 +940,7 @@ async fn move_at<R: Runner, B: Backend>(
         // are checked names.
         let home = m.home();
         let update = factory_api::factory::update_args(to).join(" ");
-        let script = crate::backend::tehas_script(&home, &update);
+        let script = crate::incus::factory::tehas_script(&home, &update);
         let step = as_user(
             &m,
             ids,

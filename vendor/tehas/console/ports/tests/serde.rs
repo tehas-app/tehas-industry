@@ -140,7 +140,9 @@ fn bodies_and_bounds_read_back() {
 #[test]
 fn accounts_read_back() {
     round(Realm::CodeHost);
+    round(Realm::Issues);
     round(Realm::Tickets);
+    assert_eq!(to_node(&Realm::Issues).unwrap(), text("Issues"));
     for kind in [
         AccountKind::Ours,
         AccountKind::Bot,
@@ -891,6 +893,43 @@ fn a_digest_without_labels_reads_with_none() {
     let back: TicketDigest = from_node(before).expect("reads");
     assert!(back.labels.is_empty());
     assert_eq!(back.marks, digest().marks);
+}
+
+/// A node without its field `name`, as one stored before the field was.
+fn without(node: Node, name: &str) -> Node {
+    let Node::Map(entries) = node else {
+        panic!("not a map");
+    };
+    let held = entries.len();
+    let left: Vec<_> = (entries.into_iter())
+        .filter(|(k, _)| *k != text(name))
+        .collect();
+    assert_eq!(left.len() + 1, held, "{name} was written");
+    Node::Map(left)
+}
+
+/// The raw text reads back as it was: none, the empty text and a long one
+/// with its line ends. One stored before `raw` reads with none.
+#[test]
+fn a_raw_text_reads_back_and_a_missing_one_is_none() {
+    let long = format!("{}\r\nthe end\r\n", "word ".repeat(60));
+    let raws = [None, Some(String::new()), Some(long)];
+    let back = raws.clone().map(|raw| {
+        let (mut t, mut b) = (ticket(), blueprint());
+        (t.raw, b.raw) = (raw.clone(), raw);
+        let t: Ticket = from_node(to_node(&t).expect("writes")).expect("reads");
+        let b: Blueprint = from_node(to_node(&b).expect("writes")).expect("reads");
+        [t.raw, b.raw]
+    });
+    assert_eq!(back, raws.map(|raw| [raw.clone(), raw]));
+    let (mut t, mut b) = (ticket(), blueprint());
+    (t.raw, b.raw) = (Some("held".into()), Some("held".into()));
+    let t: Ticket = from_node(without(to_node(&t).expect("writes"), "raw")).expect("reads");
+    let b: Blueprint = from_node(without(to_node(&b).expect("writes"), "raw")).expect("reads");
+    assert_eq!(
+        [(t.text.as_str(), t.raw), (b.body.as_str(), b.raw)],
+        [("text", None), ("body", None)]
+    );
 }
 
 #[test]

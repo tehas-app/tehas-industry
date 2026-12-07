@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
-use industry_host::ops::Op;
+use industry_host::Op;
 use industry_loop::tick::{Memory, tick};
 use industry_loop::usage;
 use net::now;
-use provision::backend::Incus;
+use provision::Incus;
+use provision::layout::Loaded;
 use provision::lifecycle;
 use settings::{Backend, Settings};
 
@@ -45,10 +46,11 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
        industry disk guard --once --repo DIR --state DIR
        industry workshop create --repo DIR --secrets DIR [--skills DIR]
        industry wizard create --repo DIR --secrets DIR
-       industry obeya create --repo DIR --secrets DIR
+       industry annex apply [NAME] --repo DIR --secrets DIR
        industry remanufacture count <project> --repo DIR --clone DIR [--state DIR] [--json]
        industry remanufacture sent <project> <module> <backlog#> --repo DIR --clone DIR
                 --state DIR
+       industry usage reconcile --from TIME --tokens N --repo DIR --state DIR
 
   loop            every 30 seconds, read each factory's status, decide each
                   pool and set the factories' limits. A factory whose own
@@ -256,19 +258,23 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   secrets it needs missing or malformed exit 78 before any
                   machine is touched, a missing program exits 1. Safe to run
                   again
-  obeya create    make Obeya's container, or bring it up to date, as wizard
-                  create does: tehas-obeya from the release [obeya.release]
-                  pins, downloaded once into industry's home and checked
-                  against the public key it names on every run, its
-                  config.json, INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of
-                  mode 640, INDUSTRY_OBEYA_KEY in a file only root reads for
+  annex apply     make an annex's container, or bring it up to date: the
+                  annex NAME names, or with none every annex industry
+                  knows. A name the registry does not hold exits 78. For
+                  obeya, as wizard create does: tehas-obeya from the
+                  release [annex.obeya.release] pins, downloaded once into
+                  industry's home and checked against the public key it
+                  names on every run, its config.json,
+                  INDUSTRY_GATEWAY_KEY_MILLWRIGHT as a file of mode 640,
+                  INDUSTRY_ANNEX_OBEYA_KEY in a file only root reads for
                   its unit's environment, and its unit; then Caddy's names.
-                  The Obeya item reaches each dashboard where [workshop]
-                  obeya is on through the host bridge, so no factory is
-                  touched; a factory the running workshop does not serve
+                  The Obeya item reaches each dashboard whose [workshop]
+                  annexes hold obeya through the host bridge, so no factory
+                  is touched; a factory the running workshop does not serve
                   Obeya for yet is named and makes the exit 1. With it off
                   everywhere the container is turned off. Settings, secrets
-                  or a release key missing or malformed exit 78 before any
+                  or a release key missing or malformed, or a tag other than
+                  the Obeya release this industry runs, exit 78 before any
                   machine is touched or anything downloaded; a release that
                   is not signed with that key exits 1. Safe to run again
   remanufacture count
@@ -302,6 +308,40 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   exit 78 before anything is written; a module sent before
                   and unchanged since exits 3; a <backlog#> that is not a
                   positive integer exits 64
+  usage reconcile a person's account of a gap in the gateway's records:
+                  records it lost when it could not write them, or held
+                  when it stopped, from the time its failure began (--from,
+                  as the loop names it, RFC 3339) to when it wrote again.
+                  A gap that reaches into this month holds every budget,
+                  the day budgets too, until it is reconciled. Appends to
+                  gaps.jsonl beside the records the tokens the lost
+                  requests cost (--tokens, a count of 0 or more), who ran
+                  it (INDUSTRY_BY, then SUDO_USER, then USER) and when,
+                  with the file locked from its read to its append. They
+                  count against every factory's and pool's budget on the
+                  day the gap began, or the month's first day for a gap
+                  that began before the month, as a lost record names no
+                  one. Of two gaps that begin in the same second, the
+                  oldest still waiting is reconciled. --state is the
+                  loop's, and the records are found as the loop finds them.
+                  A --from that begins no gap in gaps.jsonl but one the
+                  loop holds in its state (loop.json), as a gap the
+                  gateway could not write, writes that gap, closed and
+                  stopped, with its reconcile.
+                  Nothing is written unless it exits 0. It exits
+                  78 for malformed settings, or settings that name no
+                  records file the loop reads;
+                  64 for a --from that is not a time, --tokens that is
+                  not a count, or a --from that begins no closed gap
+                  waiting to be reconciled and none the loop holds;
+                  75 for a gap still open, or for a gap the loop holds
+                  while live.json says the gateway's records fail or is
+                  stale: try again once it closes, or once the gateway
+                  writes its records again;
+                  1 for a gaps file that cannot be read or written, or is
+                  missing where the loop holds the gap, or whose lock
+                  (gaps.jsonl.lock, made by the gateway alone) another held
+                  for over 2 s
   pool set        change a pool in industry.toml, or add one
                   These three change files in --repo only, keeping their
                   comments. A change that leaves the settings malformed is
@@ -335,7 +375,7 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
 // statuses" holds the meanings; these are the numbers sysexits and tehas
 // have for the cases. They live in the file that ends with them: the
 // surface generator reads the consts of a file only when its text names
-// `ExitCode::`, and api/surface-2.0.txt freezes what it finds.
+// `ExitCode::`, and api/surface-2.1.txt lists what it finds.
 /// It failed: something could not be read, run or written.
 pub const EX_FAILED: u8 = 1;
 /// `remanufacture sent`: the module was sent before and is unchanged since.
@@ -368,7 +408,7 @@ enum Args {
     Edit {
         edit: Edit,
         repo: PathBuf,
-        change: settings::edit::FactoryChange,
+        change: settings::FactoryChange,
     },
     Loop {
         repo: PathBuf,
@@ -418,16 +458,25 @@ enum Args {
         repo: PathBuf,
         secrets: PathBuf,
     },
-    ObeyaCreate {
+    AnnexApply {
+        names: Vec<&'static str>,
         repo: PathBuf,
         secrets: PathBuf,
     },
+    /// A name on the command line the registry refuses: its sentence, 78.
+    AnnexRefused(String),
     Remanufacture {
         name: String,
         repo: PathBuf,
         clone: PathBuf,
         state: Option<PathBuf>,
         json: bool,
+    },
+    UsageReconcile {
+        from: DateTime<Utc>,
+        tokens: u64,
+        repo: PathBuf,
+        state: PathBuf,
     },
     RemanufactureSent {
         name: String,
@@ -574,18 +623,33 @@ fn args() -> Option<Args> {
                 secrets: credentials(secrets)?,
             });
         }
-        "obeya" if it.next().as_deref() == Some("create") => {
-            let (mut repo, mut secrets) = (None, None);
+        "annex" if it.next().as_deref() == Some("apply") => {
+            let (mut name, mut repo, mut secrets) = (None, None, None);
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--repo" => repo = Some(PathBuf::from(it.next()?)),
                     "--secrets" => secrets = Some(PathBuf::from(it.next()?)),
+                    _ if name.is_none() && !a.starts_with('-') => name = Some(a),
                     _ => return None,
                 }
             }
-            return Some(Args::ObeyaCreate {
-                repo: repo?,
-                secrets: credentials(secrets)?,
+            let (repo, secrets) = (repo?, credentials(secrets)?);
+            // With a name, that annex; with none, every annex industry
+            // knows, each by its own recipe: Obeya's today.
+            let names = match name {
+                None => settings::view::annex::KNOWN.to_vec(),
+                Some(n) => match settings::view::annex::name_refused(&n) {
+                    Some(why) => return Some(Args::AnnexRefused(why)),
+                    None => settings::view::annex::KNOWN
+                        .into_iter()
+                        .filter(|k| *k == n)
+                        .collect(),
+                },
+            };
+            return Some(Args::AnnexApply {
+                names,
+                repo,
+                secrets,
             });
         }
         "remanufacture" => {
@@ -626,6 +690,27 @@ fn args() -> Option<Args> {
                     state,
                     json,
                 },
+            });
+        }
+        "usage" if it.next().as_deref() == Some("reconcile") => {
+            let (mut from, mut tokens, mut repo, mut state) = (None, None, None, None);
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--from" => {
+                        let at = DateTime::parse_from_rfc3339(&it.next()?).ok()?;
+                        from = Some(at.with_timezone(&Utc));
+                    }
+                    "--tokens" => tokens = Some(it.next()?.parse::<u64>().ok()?),
+                    "--repo" => repo = Some(PathBuf::from(it.next()?)),
+                    "--state" => state = Some(PathBuf::from(it.next()?)),
+                    _ => return None,
+                }
+            }
+            return Some(Args::UsageReconcile {
+                from: from?,
+                tokens: tokens?,
+                repo: repo?,
+                state: state?,
             });
         }
         "pool" if it.next().as_deref() == Some("set") => return edit_args(None, it.next()?, it),
@@ -716,7 +801,7 @@ fn edit_args(
     name: String,
     mut it: impl Iterator<Item = String>,
 ) -> Option<Args> {
-    let mut change = settings::edit::FactoryChange::default();
+    let mut change = settings::FactoryChange::default();
     let (mut repo, mut instance, mut ceiling, mut max_wait) = (None, None, None, None);
     // A budget, as the flags gave it: `Some(..)` means the person asked for
     // one to be set or cleared. `none` says it was cleared.
@@ -772,7 +857,7 @@ fn edit_args(
         (Some(app_id), Some(slug), false) => Some(Some(settings::FactoryGithub { app_id, slug })),
         _ => return None,
     };
-    let change = settings::edit::FactoryChange {
+    let change = settings::FactoryChange {
         budget,
         app,
         ..change
@@ -798,6 +883,8 @@ fn edit_args(
 }
 
 fn log(line: &str) {
+    #[cfg(test)]
+    tests::said(line);
     eprintln!("industry: {line}");
 }
 
@@ -806,14 +893,21 @@ fn log(line: &str) {
 /// and changes nothing else: what was done is done.
 fn journal(tag: &str, prefix: &str, line: &str) {
     eprintln!("{prefix}: {line}");
-    let at = provision::journal::line(Utc::now(), line);
-    if let Err(e) = provision::journal::write(&provision::create::System, tag, &at) {
+    let at = provision::line(Utc::now(), line);
+    if let Err(e) = provision::journal_write(&provision::create::System, tag, &at) {
         eprintln!("{prefix}: {e}");
     }
 }
 
-fn settings(repo: &Path) -> Result<Settings, String> {
-    settings::load(repo).map_err(|p| p.to_string())
+/// The host the commands act on: the machine itself. A test of this
+/// program puts it in a folder of the test's ([`tests`]), whose owner the
+/// settings are then loaded as, as root loads them.
+fn host() -> provision::layout::Layout {
+    #[cfg(test)]
+    if let Some(l) = tests::host() {
+        return l;
+    }
+    provision::layout::Layout::system()
 }
 
 #[tokio::main]
@@ -862,7 +956,15 @@ async fn main() -> ExitCode {
             skills,
         } => workshop_create(&repo, &secrets, &skills),
         Args::WizardCreate { repo, secrets } => wizard_create(&repo, &secrets),
-        Args::ObeyaCreate { repo, secrets } => obeya_create(&repo, &secrets),
+        Args::AnnexApply {
+            names,
+            repo,
+            secrets,
+        } => annex_apply(&names, &repo, &secrets),
+        Args::AnnexRefused(why) => {
+            log(&why);
+            ExitCode::from(EX_CONFIG)
+        }
         Args::Remanufacture {
             name,
             repo,
@@ -878,6 +980,12 @@ async fn main() -> ExitCode {
             clone,
             state,
         } => remanufacture_sent(&name, &module, backlog, &repo, &clone, &state),
+        Args::UsageReconcile {
+            from,
+            tokens,
+            repo,
+            state,
+        } => usage_reconcile(from, tokens, &repo, &state),
         Args::Edit { edit, repo, change } => edit_settings(&edit, &repo, &change),
         Args::Factory {
             op,
@@ -921,11 +1029,12 @@ fn remanufacture_count(
     state: Option<&Path>,
     json: bool,
 ) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    match remanufacture::factory::count(&s, name, clone, state, now()) {
+    let s = &loaded.settings;
+    match remanufacture::factory::count(s, name, clone, state, now()) {
         Ok(report) if json => match serde_json::to_string_pretty(&report) {
             Ok(text) => {
                 println!("{text}");
@@ -964,10 +1073,11 @@ fn remanufacture_sent(
 ) -> ExitCode {
     use remanufacture::factory::NotSent;
     use remanufacture::read::Stop;
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     let lock = |dir: &Path, name: &str| {
         settings::lock_as(dir, name).map_err(|e| match e {
             settings::Locked::Held(p) => format!("{p}: another remanufacture sent holds it"),
@@ -979,7 +1089,7 @@ fn remanufacture_sent(
         module,
         backlog,
     };
-    match remanufacture::factory::record_sent(&s, order, clone, state, now(), lock) {
+    match remanufacture::factory::record_sent(s, order, clone, state, now(), lock) {
         Ok(sent) => {
             println!(
                 "{name} {module}: sent as #{backlog} at {} ({})",
@@ -1006,17 +1116,102 @@ fn remanufacture_sent(
     }
 }
 
+/// `industry usage reconcile`: 78 for the settings, 64 for a gap that is
+/// not one to reconcile, 75 for a gap still open, 1 for the gaps file
+/// failing.
+fn usage_reconcile(from: DateTime<Utc>, tokens: u64, repo: &Path, state: &Path) -> ExitCode {
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
+    let s = &loaded.settings;
+    let setting = s.gateway.as_ref().and_then(|g| g.records.as_deref());
+    let records = match usage::records_path(setting, Some(state))
+        .and_then(|r| industry_loop::check_records(&r, Some(state)).map(|()| r))
+    {
+        Ok(records) => records,
+        Err(e) => {
+            log(&format!("usage reconcile: {e}"));
+            return ExitCode::from(EX_CONFIG);
+        }
+    };
+    let by = asked_by();
+    // The gaps the loop holds that the file may lack. A loop.json that does
+    // not read stops the loop, which says so; here it gives none.
+    let held = industry_loop::load(state)
+        .map(|saved| saved.gaps)
+        .unwrap_or_default();
+    let now = Utc::now();
+    // Why the gateway's records are not trusted now, by live.json as the
+    // loop reads it: the loop's latch is not closed then.
+    let untrusted = match gateway::live::path(&records).map(|live| {
+        let text = std::fs::read_to_string(&live);
+        (live, text)
+    }) {
+        Ok((_, Err(e))) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok((live, Err(e))) => Some(format!("{}: {e}", live.display())),
+        Ok((live, Ok(text))) => {
+            usage::records_trusted(Some(&text), &live, Some(&[]), &mut Vec::new(), now, now).err()
+        }
+        Err(e) => Some(e),
+    };
+    match gateway::records::reconcile(
+        &records,
+        from,
+        tokens,
+        &by,
+        now,
+        &held,
+        untrusted.as_deref(),
+    ) {
+        Ok(gap) => {
+            println!(
+                "the gap from {} to {} ({} records lost) is reconciled: {tokens} tokens, by {by}",
+                gap.from,
+                gap.to.as_deref().unwrap_or("now"),
+                gap.lost
+            );
+            ExitCode::SUCCESS
+        }
+        Err(gateway::records::Refusal::NoGap(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_USAGE)
+        }
+        Err(gateway::records::Refusal::Open(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_BUSY)
+        }
+        Err(gateway::records::Refusal::Failed(why)) => {
+            log(&format!("usage reconcile: {why}"));
+            ExitCode::from(EX_FAILED)
+        }
+    }
+}
+
+/// Who asked, as the host command passes it through systemd-run, or as sudo
+/// or the login says.
+fn asked_by() -> String {
+    provision::who(
+        ["INDUSTRY_BY", "SUDO_USER", "USER"]
+            .iter()
+            .find_map(|v| std::env::var(v).ok())
+            .as_deref(),
+    )
+}
+
 /// Settings, or exit 78 as tehas does for missing or malformed ones: checked
 /// before anything touches a factory.
-fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
-    let s = settings(repo).map_err(|problems| {
-        for p in problems.lines() {
+/// The settings are loaded as root loads them ([`provision::layout::load_settings`]):
+/// run as root, from a copy of root's own, kept while they are.
+fn first_settings(repo: &Path) -> Result<Loaded, ExitCode> {
+    let loaded = provision::layout::load_settings(&host(), repo).map_err(|problems| {
+        for p in &problems.0 {
             log(p);
         }
         ExitCode::from(EX_CONFIG)
     })?;
-    s.notes.iter().for_each(|n| log(n));
-    Ok(s)
+    loaded.settings.notes.iter().for_each(|n| log(n));
+    Ok(loaded)
 }
 
 /// One turn of the disk guard: read, say, record, then take the safe
@@ -1026,10 +1221,11 @@ fn first_settings(repo: &Path) -> Result<Settings, ExitCode> {
 /// it runs, see [`provision::create::grow`]. One factory that cannot be
 /// grown is said and the others go on; the run then fails.
 fn grow(repo: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     let Backend::Incus {
         user,
         image,
@@ -1060,10 +1256,11 @@ fn grow(repo: &Path) -> ExitCode {
 }
 
 fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     let say = |line: &str| println!("industry disk: {line}");
     // A last finding that does not read is said in the finding, and its
     // steps count as unknown rather than off.
@@ -1075,7 +1272,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
     let runner = provision::create::OnProject::new(project.clone());
     let mut finding = provision::disk::read_after(
         &runner,
-        &s,
+        s,
         at,
         last.as_ref().map(Option::as_ref).map_err(String::as_str),
     );
@@ -1094,7 +1291,7 @@ fn disk_guard(repo: &Path, state: &Path) -> ExitCode {
         return code;
     }
     let before = finding.lines.clone();
-    let acted = provision::disk::act(&runner, &s, &mut finding);
+    let acted = provision::disk::act(&runner, s, &mut finding);
     finding
         .lines
         .iter()
@@ -1147,15 +1344,16 @@ async fn factory(
     }
     // Checked before anything touches a machine.
     if let Some(r) = reason
-        && let Err(e) = provision::hold::check_reason(r)
+        && let Err(e) = provision::check_reason(r)
     {
         log(&e);
         return ExitCode::from(EX_USAGE);
     }
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     if !s.factories.contains_key(name) {
         log(&format!(
             "no factory {name} in {}/factories",
@@ -1175,7 +1373,7 @@ async fn factory(
         }
     }
     if let Some((from, _)) = adopt
-        && !provision::adopt::valid_source(from)
+        && !provision::valid_source(from)
     {
         log(&format!("--from {from:?} is not user@host"));
         return ExitCode::from(EX_CONFIG);
@@ -1190,22 +1388,16 @@ async fn factory(
     // doctor and upgrade resolve it. Every machine line of the runner and
     // of the factory backend carries it, so a host whose client selected
     // another project still reads and makes industry's machines.
-    let project = industry::host::cli::want_project(want, Some(&s));
+    let project = industry::host::cli::want_project(want, Some(s));
     let backend = Incus {
         user: user.clone(),
         project: project.clone(),
     };
     let runner = provision::create::OnProject::new(project);
-    // The note a drain or stop keeps: who asked, as the host command passes
-    // it through systemd-run, or as sudo or the login says.
-    let hold = provision::hold::Hold {
+    // The note a drain or stop keeps: who asked.
+    let hold = provision::Hold {
         since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-        by: provision::hold::who(
-            ["INDUSTRY_BY", "SUDO_USER", "USER"]
-                .iter()
-                .find_map(|v| std::env::var(v).ok())
-                .as_deref(),
-        ),
+        by: asked_by(),
         reason: reason.map(str::to_owned),
         stopped: false,
     };
@@ -1221,9 +1413,8 @@ async fn factory(
     };
     let note = |outcome: &str| {
         let Some(verb) = verb else { return };
-        let line =
-            provision::journal::line(Utc::now(), &format!("factory {verb} {name}: {outcome}"));
-        if let Err(e) = provision::journal::write(&runner, provision::journal::FACTORY, &line) {
+        let line = provision::line(Utc::now(), &format!("factory {verb} {name}: {outcome}"));
+        if let Err(e) = provision::journal_write(&runner, provision::FACTORY, &line) {
             log(&format!("{name}: {e}"));
         }
     };
@@ -1255,7 +1446,7 @@ async fn factory(
                 .factories
                 .get(name)
                 .is_some_and(|f| !f.machine.ssh_keys.is_empty());
-            let moved = provision::adopt::adopt(&runner, &m, &tree, from, rehearse, &mut say);
+            let moved = provision::adopt(&runner, &m, &tree, from, rehearse, &mut say);
             moved
                 .map_err(lifecycle::Stop::Failed)
                 .map(|()| {
@@ -1284,7 +1475,7 @@ async fn factory(
                 .and_then(|()| {
                     provision::create::create(
                         &runner,
-                        &s,
+                        s,
                         repo,
                         secrets,
                         name,
@@ -1300,6 +1491,7 @@ async fn factory(
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
             let target = lifecycle::Upgrade {
+                host: &host(),
                 repo,
                 secrets,
                 name,
@@ -1308,7 +1500,7 @@ async fn factory(
                 industry_version: industry::version(),
             };
             // The clock is passed unread.
-            lifecycle::upgrade(&runner, &backend, &s, target, now, &mut say).await
+            lifecycle::upgrade(&runner, &backend, s, target, now, &mut say).await
         }
         Op::Drain => {
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
@@ -1338,7 +1530,7 @@ async fn factory(
         Op::Archive => {
             // Fail closed: the archive is the whole point of the command, so
             // without it nothing runs on the machine (AGENTS.md rule 2).
-            let job = match provision::archive::Job::new(&s, secrets) {
+            let job = match provision::Job::new(s, secrets) {
                 Ok(Some(job)) => job,
                 Ok(None) => {
                     log(&format!(
@@ -1346,11 +1538,11 @@ async fn factory(
                     ));
                     return ExitCode::from(EX_CONFIG);
                 }
-                Err(provision::archive::Unready::Settings(e)) => {
+                Err(provision::Unready::Settings(e)) => {
                     log(&format!("{name}: stopped: {e}"));
                     return ExitCode::from(EX_CONFIG);
                 }
-                Err(provision::archive::Unready::Failed(e)) => {
+                Err(provision::Unready::Failed(e)) => {
                     log(&format!("{name}: stopped: {e}"));
                     return ExitCode::from(EX_FAILED);
                 }
@@ -1375,7 +1567,7 @@ async fn factory(
             // and "each cycle is copied once" is only true while one run of
             // a project holds it. 75: try again later, as for a transient
             // failure, since the other run is doing the same work.
-            let _lock = match provision::archive::lock(dir, name) {
+            let _lock = match provision::archive_lock(dir, name) {
                 Ok(l) => l,
                 Err(settings::Locked::Held(path)) => {
                     log(&format!(
@@ -1391,7 +1583,7 @@ async fn factory(
             // The export of a factory's history takes longer than a command:
             // Runner, with no bound, as move_at runs tehas update.
             let now = u64::try_from(now()).unwrap_or(0);
-            provision::archive::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
+            provision::archive(&runner, &m, dir, now, job.post().as_ref(), &mut say)
                 .map_err(lifecycle::Stop::Failed)
         }
     };
@@ -1419,10 +1611,11 @@ async fn factory(
 /// each repository. 78 before GitHub is touched
 /// for settings or secrets; 1 when a draft or a call failed.
 async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
         return ExitCode::from(EX_CONFIG);
@@ -1444,7 +1637,7 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
     // The host programs' GitHub ledger, in industry's shared state root, as
     // the loop's (I4 slice 21).
     let program = github_client::ports::Program::new(state_root(state));
-    match industry::om::once(&s, repo, state, secrets, &program, &mut say).await {
+    match industry::om::once(s, repo, state, secrets, &program, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(EX_FAILED),
         Err(industry::om::Stop::Settings(e)) => {
@@ -1455,10 +1648,11 @@ async fn om_intake(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
 }
 
 async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let s = &loaded.settings;
     if let Err(e) = std::fs::create_dir_all(state) {
         log(&format!("{}: {e}", state.display()));
         return ExitCode::from(EX_CONFIG);
@@ -1477,7 +1671,7 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
         }
     };
     let mut say = |line: &str| log(&format!("millwright: {line}"));
-    match industry::millwright::once(&s, repo, secrets, &mut say).await {
+    match industry::millwright::once(s, repo, secrets, &mut say).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(EX_FAILED),
         Err(industry::millwright::Stop::Settings(e)) => {
@@ -1493,8 +1687,8 @@ async fn millwright(repo: &Path, state: &Path, secrets: &Path) -> ExitCode {
 
 /// `workshop create`: 78 for a setting or secret, before anything is touched.
 fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
     // The gate's forced command names the settings by an absolute path.
@@ -1505,16 +1699,18 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
-    let l = provision::layout::Layout::system();
+    let l = host();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("workshop: {line}"));
     // The host's record of the skills repositories is the host's to read.
-    let installed = industry_host::skill_repos::installed(skills);
+    let installed = industry_host::installed(skills);
     let skills = service_containers::workshop::Skills {
         dir: skills,
         installed: &installed,
     };
-    match service_containers::workshop::create(&runner, &l, &s, &repo, secrets, skills, &mut say) {
+    match service_containers::workshop::create(
+        &runner, &l, &loaded, &repo, secrets, skills, &mut say,
+    ) {
         Ok(()) => {
             say("workshop's container is up to date");
             ExitCode::SUCCESS
@@ -1532,14 +1728,15 @@ fn workshop_create(repo: &Path, secrets: &Path, skills: &Path) -> ExitCode {
 
 /// `wizard create`: 78 for a setting or secret, before any machine.
 fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let l = provision::layout::Layout::system();
+    let s = &loaded.settings;
+    let l = host();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("wizard: {line}"));
-    match service_containers::wizard::create(&runner, &l, &s, repo, secrets, &mut say) {
+    match service_containers::wizard::create(&runner, &l, s, repo, secrets, &mut say) {
         Ok(()) => {
             say("the wizard and its panels are up to date");
             ExitCode::SUCCESS
@@ -1555,25 +1752,41 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `obeya create`: 78 for a setting, a secret, the release key or a tag
-/// that is not the pinned Obeya release, before any machine.
-fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
-    let s = match first_settings(repo) {
-        Ok(s) => s,
+/// `annex apply`: each annex of `names` by its own recipe, in the
+/// registry's order; the first that does not end well ends the command
+/// with its status. Obeya's is the one recipe today.
+fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+    for name in names {
+        let code = match *name {
+            settings::view::annex::NAME => obeya_apply(repo, secrets),
+            _ => ExitCode::from(EX_FAILED),
+        };
+        if code != ExitCode::SUCCESS {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `annex apply obeya`: 78 for a setting, a secret, the release key or a
+/// tag that is not the pinned Obeya release, before any machine.
+fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
+    let loaded = match first_settings(repo) {
+        Ok(loaded) => loaded,
         Err(code) => return code,
     };
-    let l = provision::layout::Layout::system();
+    let l = host();
     let runner = provision::create::System;
     let mut say = |line: &str| log(&format!("obeya: {line}"));
     match service_containers::obeya::create(
         &runner,
         &l,
-        &s,
-        repo,
+        &loaded,
         secrets,
         service_containers::obeya::Pair {
             industry_version: industry::version(),
             obeya_pin: industry::COMPATIBLE_OBEYA,
+            vipune: &service_containers::obeya::VIPUNE_PIN,
         },
         &mut say,
     ) {
@@ -1601,11 +1814,11 @@ fn obeya_create(repo: &Path, secrets: &Path) -> ExitCode {
 async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
     use industry::gate::{Gated, REFUSED, parse, shown};
     let record = |line: &str| {
-        journal(provision::journal::GATE, "industry millwright-gate", line);
+        journal(provision::GATE, "industry millwright-gate", line);
     };
     // One factory's files refuse only the requests that name it.
-    let s = match settings::load_each(repo) {
-        Ok(s) => s,
+    let loaded = match provision::layout::load_settings_each(&host(), repo) {
+        Ok(loaded) => loaded,
         Err(problems) => {
             record(&format!(
                 "stopped: the settings are malformed: {}",
@@ -1614,6 +1827,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return ExitCode::from(EX_CONFIG);
         }
     };
+    let s = &loaded.settings;
     let Some(workshop) = &s.workshop else {
         record(&format!(
             "stopped: no [workshop] in {}/industry.toml",
@@ -1660,7 +1874,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 record(&format!("{asked}: stopped: status needs --state"));
                 return ExitCode::from(EX_CONFIG);
             };
-            return match status_json(state, Some(&s), &runner) {
+            return match status_json(state, Some(s), &runner) {
                 Ok(text) => {
                     println!("{text}");
                     record(&format!("{asked}: printed the status"));
@@ -1707,9 +1921,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         Gated::Drain(name) => {
             record(&format!("{asked}: started"));
             lifecycle::forget_upgrade_drain(&runner, name, &mut say);
-            let note = provision::hold::Hold {
+            let note = provision::Hold {
                 since: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
-                by: provision::hold::CHAT.to_owned(),
+                by: provision::CHAT.to_owned(),
                 reason: None,
                 stopped: false,
             };
@@ -1729,9 +1943,9 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             lifecycle::undrain_held(&runner, &backend, name, &mut say).await
         }
         Gated::Hold(name) => {
-            return match provision::hold::read(&runner, name) {
+            return match provision::hold_read(&runner, name) {
                 Ok(note) => {
-                    let line = provision::hold::shown(note.as_ref());
+                    let line = provision::shown(note.as_ref());
                     println!("{line}");
                     record(&format!("{asked}: {line}"));
                     ExitCode::SUCCESS
@@ -1743,11 +1957,11 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             };
         }
         Gated::Api(name) => {
-            let factory = provision::backend::Factory::new(&backend, name);
+            let factory = provision::Factory::new(&backend, name);
             return pass_through(factory.api().await, &asked, record);
         }
         Gated::Disk { name, full } => {
-            use provision::backend::read_disk;
+            use provision::read_disk;
             return match read_disk(&backend, name, *full).await {
                 Ok(lines) => {
                     for l in &lines {
@@ -1766,15 +1980,15 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
             return pass_through(backend.clean(name, *dry_run).await, &asked, record);
         }
         Gated::History(name) => {
-            return gate_history(&backend, name, &s, &asked, record).await;
+            return gate_history(&backend, name, s, &asked, record).await;
         }
         Gated::FactoryStatus(name) => {
-            let factory = provision::backend::Factory::new(&backend, name);
+            let factory = provision::Factory::new(&backend, name);
             return pass_through(factory.status().await, &asked, record);
         }
         Gated::IssueHistory { name, issue } => {
             // The gate's parse took only a number this builds arguments for.
-            let factory = provision::backend::Factory::new(&backend, name);
+            let factory = provision::Factory::new(&backend, name);
             let Some(issue_history) = factory.history_issue(*issue) else {
                 record(&format!("{asked}: refused: not an issue number"));
                 return ExitCode::from(industry::gate::REFUSED);
@@ -1802,7 +2016,7 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
         }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
-            let factory = provision::backend::Factory::new(&backend, name);
+            let factory = provision::Factory::new(&backend, name);
             let Some(order) = request.order_ask().and_then(|ask| factory.order(&ask)) else {
                 record(&format!("{asked}: refused: tehas would refuse this order"));
                 return ExitCode::from(industry::gate::REFUSED);
@@ -1827,14 +2041,13 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
 /// the workshop reads; what went wrong is the one line on stderr, and a history
 /// that cannot be read prints `lines: null` and exits 1 rather than an empty
 /// list, which the panel would read as a factory that did nothing.
-async fn gate_history<B: provision::backend::Backend>(
+async fn gate_history<B: provision::Backend>(
     backend: &B,
     name: &str,
     s: &Settings,
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
-    use provision::history;
     // Fail closed, as `factory archive` does: without the archive the lines
     // have nowhere to be kept, so the command does not read the factory.
     let Some(archive) = s.archive.as_ref() else {
@@ -1842,14 +2055,14 @@ async fn gate_history<B: provision::backend::Backend>(
         return ExitCode::from(EX_CONFIG);
     };
     let dir = &archive.dir;
-    if let Err(e) = provision::archive::check_dir(dir) {
+    if let Err(e) = provision::check_dir(dir) {
         record(&format!("{asked}: stopped: {e}"));
         return ExitCode::from(EX_CONFIG);
     }
     // One read per project, the way `factory archive` holds its lock: the
     // cursor is read, moved and written by this command alone. 75, as there:
     // try again later, since the other run is doing the same work.
-    let _lock = match history::lock(dir, name) {
+    let _lock = match provision::history_lock(dir, name) {
         Ok(l) => l,
         Err(settings::Locked::Held(path)) => {
             record(&format!(
@@ -1869,7 +2082,7 @@ async fn gate_history<B: provision::backend::Backend>(
             return ExitCode::from(EX_CONFIG);
         }
     };
-    match history::read(backend, name, dir, now).await {
+    match provision::history_read(backend, name, dir, now).await {
         // The lines kept and 0, or `lines: null` and 1: the panel says it has
         // no history for this factory, never 0 hours. The line on stderr tells
         // a person whether the factory has no history or did not answer.
@@ -1886,7 +2099,7 @@ async fn gate_history<B: provision::backend::Backend>(
         // `lines: null` either way, so the status is what tells a person to fix
         // the host rather than wait for the factory to finish something.
         Err(e) => {
-            println!("{}", history::no_answer());
+            println!("{}", provision::no_answer());
             record(&format!("{asked}: stopped: {e}"));
             ExitCode::from(EX_CONFIG)
         }
@@ -1896,7 +2109,7 @@ async fn gate_history<B: provision::backend::Backend>(
 /// What a command on the machine printed, for the workshop, and its exit status,
 /// which the cleaner's 3 (another run holds its lock) makes worth keeping.
 fn pass_through(
-    out: std::io::Result<provision::backend::Output>,
+    out: std::io::Result<provision::Output>,
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
@@ -1922,13 +2135,13 @@ fn pass_through(
 /// the command. That is settled here, since the gate's own 78 and 64 mean
 /// something else to the workshop.
 async fn gate_plugin_skills(
-    backend: &impl provision::backend::Backend,
+    backend: &impl provision::Backend,
     name: &str,
     chat: factory_api::ChatHost,
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
-    let factory = provision::backend::Factory::new(backend, name);
+    let factory = provision::Factory::new(backend, name);
     let out = match factory.plugin_skills(chat).await {
         Ok(out) => out,
         Err(e) => {
@@ -1958,13 +2171,13 @@ async fn gate_plugin_skills(
 /// the one asked, exits 1 and prints nothing: the workshop takes nothing as
 /// recorded that tehas did not say it recorded.
 async fn gate_answer(
-    backend: &impl provision::backend::Backend,
+    backend: &impl provision::Backend,
     name: &str,
     ask: &factory_api::factory::AnswerAsk,
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
-    let factory = provision::backend::Factory::new(backend, name);
+    let factory = provision::Factory::new(backend, name);
     let outcome = factory.answer(ask).run_answer(ask).await;
     match outcome.and_then(|o| {
         serde_json::to_string(&o)
@@ -1995,14 +2208,14 @@ async fn gate_answer(
 /// Any other exit, or a question that does not read, exits 1 and prints
 /// nothing, so the workshop offers no choice tehas did not.
 async fn gate_question(
-    backend: &impl provision::backend::Backend,
+    backend: &impl provision::Backend,
     name: &str,
     issue: u64,
     asked: &str,
     record: impl Fn(&str),
 ) -> ExitCode {
     use factory_api::factory::QuestionOutcome;
-    let factory = provision::backend::Factory::new(backend, name);
+    let factory = provision::Factory::new(backend, name);
     // The gate's parse took only a number this builds arguments for.
     let Some(question) = factory.question(issue) else {
         record(&format!("{asked}: refused: not an issue number"));
@@ -2061,9 +2274,10 @@ fn status_json<R: provision::create::Runner>(
 ) -> Result<String, String> {
     industry_loop::load_status(state).map(|snapshot| {
         let skills = provision::layout::Layout::system().skills();
-        let installed = industry_host::skill_repos::installed(&skills);
+        let installed = industry_host::installed(&skills);
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
+        view.annexes = industry_host::annexes(settings, &view.view_lists);
         json_value(&view, None)
     })
 }
@@ -2079,8 +2293,8 @@ fn usage_json(
 ) -> Result<String, String> {
     let gateway = gateway.ok_or("no [gateway] in the settings")?;
     let records = usage::records_path(gateway.records.as_deref(), state)?;
-    industry_loop::usage_db::check_records(&records, state)?;
-    let answer = industry_loop::usage_db::answer_at(&records, now, name)?;
+    industry_loop::check_records(&records, state)?;
+    let answer = industry_loop::answer_at(&records, now, name)?;
     Ok(serde_json::to_string(&answer).expect("an answer is JSON"))
 }
 
@@ -2114,29 +2328,27 @@ async fn live_lines(live: &Path, run_for: std::time::Duration) -> &'static str {
     }
 }
 
-fn edit_settings(edit: &Edit, repo: &Path, change: &settings::edit::FactoryChange) -> ExitCode {
+fn edit_settings(edit: &Edit, repo: &Path, change: &settings::FactoryChange) -> ExitCode {
     let done = match edit {
-        Edit::Add { name, instance } => {
-            settings::edit::add(repo, name, instance, change).map(|left| {
-                for file in left {
-                    log(&format!(
-                        "{name}: not copied: {file}, not a file a factory has"
-                    ));
-                }
+        Edit::Add { name, instance } => settings::add(repo, name, instance, change).map(|left| {
+            for file in left {
                 log(&format!(
-                    "{name}: added in {}/factories/{name}",
-                    repo.display()
+                    "{name}: not copied: {file}, not a file a factory has"
                 ));
-            })
-        }
-        Edit::Set { name } => settings::edit::set(repo, name, change)
+            }
+            log(&format!(
+                "{name}: added in {}/factories/{name}",
+                repo.display()
+            ));
+        }),
+        Edit::Set { name } => settings::set(repo, name, change)
             .map(|path| log(&format!("{name}: changed {}", path.display()))),
         Edit::Pool {
             name,
             ceiling,
             max_wait,
             budget,
-        } => settings::edit::pool_set(repo, name, *ceiling, *max_wait, *budget)
+        } => settings::pool_set(repo, name, *ceiling, *max_wait, *budget)
             .map(|path| log(&format!("pool {name}: changed {}", path.display()))),
     };
     match done {
@@ -2166,8 +2378,8 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // the command says no lists rather than fail on a machine that is no
     // host.
     let settings = match repo {
-        Some(repo) => match settings::load(repo) {
-            Ok(s) => Some(s),
+        Some(repo) => match provision::layout::load_settings(&host(), repo) {
+            Ok(loaded) => Some(loaded),
             Err(problems) => {
                 for problem in problems.0 {
                     log(&format!("the settings are malformed: {problem}"));
@@ -2176,7 +2388,7 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
                 return ExitCode::from(EX_CONFIG);
             }
         },
-        None => settings::load(&provision::layout::Layout::system().settings()).ok(),
+        None => provision::layout::load_settings(&host(), &host().settings()).ok(),
     };
     let snapshot = match industry_loop::load_status(state) {
         Ok(s) => s,
@@ -2188,16 +2400,17 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
     // The host's own record of what is installed, which the loop does not
     // keep: on a machine that is no host there is none, and nothing shows.
     let skills = provision::layout::Layout::system().skills();
-    let mut view =
-        industry_loop::status::view(snapshot, industry_host::skill_repos::installed(&skills));
+    let mut view = industry_loop::status::view(snapshot, industry_host::installed(&skills));
     // The parts' view lists the workshop's list poll wrote in the
     // workshop's own state, read at this edge as the skills are, on the
     // machine port: the loop does not keep them, the poll's file says them.
-    let runner = provision::create::OnProject::new(industry::host::cli::want_project(
-        None,
-        settings.as_ref(),
-    ));
-    view.view_lists = industry_host::load_view_lists(&runner, settings.as_ref());
+    let settings = settings.as_ref().map(|loaded| &loaded.settings);
+    let runner =
+        provision::create::OnProject::new(industry::host::cli::want_project(None, settings));
+    view.view_lists = industry_host::load_view_lists(&runner, settings);
+    // Each registered annex beside its view list: the settings say where
+    // it is on and its release, the list's entry whether it answered.
+    view.annexes = industry_host::annexes(settings, &view.view_lists);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -2238,7 +2451,7 @@ fn status_line(state: &Path) -> ExitCode {
         log("the status holds no line records: the loop reads them only with [workshop]");
         return ExitCode::from(EX_FAILED);
     }
-    let columns = industry_loop::line::columns(&snapshot.lines);
+    let columns = industry_loop::columns(&snapshot.lines);
     print!("{}", queue::line::table(&columns, now()));
     ExitCode::SUCCESS
 }
@@ -2277,22 +2490,20 @@ fn reviews_reader(
     secrets: &Path,
     repo: &Path,
     program: &Arc<github_client::ports::Program>,
-) -> Result<industry_loop::reviews::Reader, String> {
+) -> Result<industry_loop::Reader, String> {
     let shared = provision::create::shared_tokens(secrets, repo)?;
     let id = settings::app_id(settings)?;
     let app = github_client::App::from(id, &settings::app_key(&shared)?)?;
     let sites = Arc::clone(program);
-    Ok(industry_loop::reviews::Reader::new(
-        industry_loop::reviews::Wiring {
-            site_of: Box::new(move |repo: &str| {
-                sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
-            }),
-            tokens: program.tokens(),
-            caller: github_client::ports::LOOP,
-            bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
-            overrun: github_client::ports::LEDGER_WAIT,
-        },
-    ))
+    Ok(industry_loop::Reader::new(industry_loop::Wiring {
+        site_of: Box::new(move |repo: &str| {
+            sites.app_site(provision::github::AGENT, repo, app.clone(), None, None)
+        }),
+        tokens: program.tokens(),
+        caller: github_client::ports::LOOP,
+        bridge: Arc::new(|pass| Box::pin(github_client::ports::off_runtime(pass))),
+        overrun: github_client::ports::LEDGER_WAIT,
+    }))
 }
 
 /// industry's shared state root on the host, the trust domain of its host
@@ -2313,8 +2524,8 @@ fn state_root(state: &Path) -> &Path {
 async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool) -> ExitCode {
     // Industry's own problems stop the loop before it starts; one factory's
     // refuse that factory, each turn, below.
-    match settings::load_each(repo) {
-        Ok(s) => s.notes.iter().for_each(|n| log(n)),
+    match provision::layout::load_settings_each(&host(), repo) {
+        Ok(loaded) => loaded.settings.notes.iter().for_each(|n| log(n)),
         Err(problems) => {
             for p in &problems.0 {
                 log(p);
@@ -2346,7 +2557,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     };
 
     // The events the loop raises from its polls. The log listens first; the
-    // snapshot keeps the newest for the workshop's /obeya stream.
+    // snapshot keeps the newest for the workshop's /annex/obeya stream.
     let recent = industry_loop::status::Recent::default();
     let events = {
         let mut b = wire::events::Builder::new();
@@ -2355,9 +2566,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         b.build()
     };
 
-    let mut live = industry_loop::liveness::load(state).unwrap_or_else(|e| {
+    let mut live = industry_loop::liveness_load(state).unwrap_or_else(|e| {
         log(&format!("{e}; the liveness check starts afresh"));
-        industry_loop::liveness::State::default()
+        industry_loop::State::default()
     });
 
     // The App that reads the factories' pull requests awaiting review, for
@@ -2366,7 +2577,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
     // changed secret is taken by the restart `industry secrets set` does
     // (`host::creds::readers`); until the App can be made, it is tried
     // again each turn from the same files, with no network.
-    let mut reader: Result<industry_loop::reviews::Reader, String> =
+    let mut reader: Result<industry_loop::Reader, String> =
         Err("no secrets: the loop was started without --secrets".to_owned());
     // What every GitHub site of this program shares: the host programs'
     // ledger in industry's shared state root, its notices, and the
@@ -2393,8 +2604,8 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         // The settings are read again each turn, so a merged change applies
         // without a restart. Malformed ones stop the turn: no limit is set,
         // and the ones held expire.
-        let mut current = match settings::load_each(repo) {
-            Ok(s) => s,
+        let mut loaded = match provision::layout::load_settings_each(&host(), repo) {
+            Ok(loaded) => loaded,
             Err(problems) => {
                 log("the settings are malformed; no limits set this turn:");
                 for p in &problems.0 {
@@ -2406,13 +2617,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 continue;
             }
         };
+        let current = &mut loaded.settings;
         if current.refused != said_refused {
-            for line in industry_loop::refused::lines(&current.refused) {
+            for line in industry_loop::lines(&current.refused) {
                 log(&line);
             }
             said_refused.clone_from(&current.refused);
         }
-        if let Err(missing) = industry_loop::refused::keep_last(&mut current, last.as_ref()) {
+        if let Err(missing) = industry_loop::keep_last(current, last.as_ref()) {
             log(&format!(
                 "no limits set this turn: this loop has not loaded {} before, so what it runs cannot be counted",
                 missing.join(", ")
@@ -2445,7 +2657,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             && (current.factories.values().any(|f| f.wip.is_some())
                 || !memory.managed_names().is_empty())
         {
-            reader = reviews_reader(&current, dir, repo, &program);
+            reader = reviews_reader(current, dir, repo, &program);
         }
         let refresh = memory.managed_names();
         let busy = memory.busy_issues();
@@ -2455,7 +2667,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             // for them to expire.
             Ok(r) => {
                 r.read(
-                    &current,
+                    current,
                     &mut memory.reviews,
                     &memory.running_issues,
                     &refresh,
@@ -2465,7 +2677,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
                 .await;
             }
             Err(why) => {
-                industry_loop::reviews::unreadable(&current, &mut memory.reviews, &refresh, t, why);
+                industry_loop::unreadable(current, &mut memory.reviews, &refresh, t, why);
             }
         }
         let state_dir = industry_loop::tick::StateDir {
@@ -2476,9 +2688,9 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         // records (the loop runs as the gateway's user, so it can).
         for line in tick(
             &backend,
-            &current,
+            current,
             Some(state_dir),
-            &industry_loop::usage_db::UsageDb,
+            &industry_loop::UsageDb,
             &mut memory,
             t,
         )
@@ -2491,7 +2703,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         industry_loop::tick::send_refreshes(&backend, &mut memory);
         if once {
             industry_loop::tick::wait_refreshes(&mut memory).await;
-            for line in industry_loop::tick::land_refreshes(&current, &mut memory) {
+            for line in industry_loop::tick::land_refreshes(current, &mut memory) {
                 log(&line);
             }
         }
@@ -2502,13 +2714,12 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         }
         // After the turn, so a slow container never holds a limit back.
         let verdicts =
-            match industry_loop::liveness::gather(&industry::WorkshopProbe(&backend), &current)
-                .await
+            match industry_loop::liveness_gather(&industry::WorkshopProbe(&backend), current).await
             {
-                Some(reading) => industry_loop::liveness::verdicts(&reading, &mut live.restarts, t),
+                Some(reading) => industry_loop::verdicts(&reading, &mut live.restarts, t),
                 None => Vec::new(),
             };
-        for line in industry_loop::liveness::step(&mut live, &verdicts, t) {
+        for line in industry_loop::step(&mut live, &verdicts, t) {
             log(&line);
         }
         if let Err(e) = industry_loop::save_liveness(state, &live) {
@@ -2521,23 +2732,22 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             .as_ref()
             .map(|w| w.factories.clone())
             .unwrap_or_default();
-        let live_alerts =
-            industry_loop::liveness::factory_alerts(&live, &workshop_factories, |name| {
-                current.factories.get(name).map(|f| {
-                    industry_loop::alerts::Links {
-                        repo: &f.repo,
-                        domain: f.domain.as_deref(),
-                    }
-                    .page()
-                })
-            });
+        let live_alerts = industry_loop::factory_alerts(&live, &workshop_factories, |name| {
+            current.factories.get(name).map(|f| {
+                industry_loop::alerts::Links {
+                    repo: &f.repo,
+                    domain: f.domain.as_deref(),
+                }
+                .page()
+            })
+        });
         for line in industry_loop::alerts::write_all(&backend, &mut memory, &live_alerts).await {
             log(&line);
         }
         if let Err(e) = industry_loop::save(state, &memory.saved) {
             log(&format!("{}: {e}", state.display()));
         }
-        let mut snapshot = industry_loop::status::snapshot(&current, &memory, t);
+        let mut snapshot = industry_loop::status::snapshot(current, &memory, t);
         // Holds are machine notes: the loop reads them in the project the
         // settings name, as the factory commands do. The loop's other
         // machine reads ask no project yet.
@@ -2545,7 +2755,7 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
             Backend::Incus { project, .. } => project.clone(),
         });
         snapshot.set_holds(|name| {
-            provision::hold::read(&holds, name).unwrap_or_else(|e| {
+            provision::hold_read(&holds, name).unwrap_or_else(|e| {
                 log(&e);
                 None
             })
@@ -2553,19 +2763,14 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         if let Some(archive) = &current.archive {
             let warehouse = current.warehouse.is_some();
             snapshot.set_analytics(|name| {
-                provision::analytics::read_note(
-                    &archive.dir,
-                    name,
-                    warehouse,
-                    u64::try_from(t).unwrap_or(0),
-                )
+                provision::read_note(&archive.dir, name, warehouse, u64::try_from(t).unwrap_or(0))
             });
         }
         snapshot.events = recent.envelopes();
-        snapshot.liveness = industry_loop::liveness::parts(&live, &verdicts);
+        snapshot.liveness = industry_loop::parts(&live, &verdicts);
         snapshot.alerts.clone_from(&live.alerts);
         snapshot.lines =
-            industry_loop::line::gather(&industry::WorkshopProbe(&backend), &current).await;
+            industry_loop::line_gather(&industry::WorkshopProbe(&backend), current).await;
         if let Some(d) = &mut snapshot.disk {
             d.host = std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
@@ -2578,5 +2783,164 @@ async fn run_loop(repo: &Path, state: &Path, secrets: Option<&Path>, once: bool)
         if once {
             return ExitCode::SUCCESS;
         }
+    }
+}
+
+/// Every command that loads the settings, run as root runs it: the host
+/// in a folder of the test's, whose owner stands in for root, so the
+/// settings are loaded as root loads them ([`provision::layout::load_settings`]).
+/// The checkout holds its factories as a link to a folder outside it,
+/// which root must not read: each command stops with 78 and the link's
+/// path before anything else. A command that loaded the checkout itself
+/// would find no industry.toml there and say so instead.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOST: RefCell<Option<provision::layout::Layout>> = const { RefCell::new(None) };
+        static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn host() -> Option<provision::layout::Layout> {
+        HOST.with(|h| h.borrow().clone())
+    }
+
+    pub(super) fn said(line: &str) {
+        SAID.with(|s| s.borrow_mut().push(line.to_owned()));
+    }
+
+    /// `run` given the checkout and a folder for the rest, on the host as
+    /// root sees it; it must stop with 78 on the link.
+    fn refused(run: impl FnOnce(&Path, &Path) -> ExitCode) {
+        let root = testing::TestDir::new("industry-root-load");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let outside = root.join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("factories")).unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = run(&repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG)),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l.contains("factories is a symbolic link")),
+            "{said:#?}"
+        );
+    }
+
+    fn block_on<F: std::future::Future<Output = ExitCode>>(f: F) -> ExitCode {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn no_flags() -> Flags<'static> {
+        Flags {
+            delete_disk: false,
+            no_drain: false,
+            tag: None,
+            reason: None,
+            project: None,
+        }
+    }
+
+    #[test]
+    fn obeya_create_loads_the_settings_as_root() {
+        refused(|repo, other| annex_apply(&[settings::view::annex::NAME], repo, other));
+    }
+
+    #[test]
+    fn workshop_create_loads_the_settings_as_root() {
+        refused(|repo, other| workshop_create(repo, other, other));
+    }
+
+    #[test]
+    fn wizard_create_loads_the_settings_as_root() {
+        refused(wizard_create);
+    }
+
+    #[test]
+    fn factory_create_loads_the_settings_as_root() {
+        refused(|repo, other| {
+            block_on(factory(
+                Op::Create,
+                "a",
+                repo,
+                Some(other),
+                None,
+                no_flags(),
+            ))
+        });
+    }
+
+    #[test]
+    fn every_factory_command_loads_the_settings_as_root() {
+        for (op, name) in Op::ALL {
+            let adopt = matches!(op, Op::Adopt).then_some(("x", false));
+            refused(|repo, other| {
+                let code = block_on(factory(op, "a", repo, Some(other), adopt, no_flags()));
+                eprintln!("factory {name}: {code:?}");
+                code
+            });
+        }
+    }
+
+    #[test]
+    fn factory_grow_loads_the_settings_as_root() {
+        refused(|repo, _| grow(repo));
+    }
+
+    #[test]
+    fn disk_guard_loads_the_settings_as_root() {
+        refused(disk_guard);
+    }
+
+    #[test]
+    fn om_intake_loads_the_settings_as_root() {
+        refused(|repo, other| block_on(om_intake(repo, other, other)));
+    }
+
+    #[test]
+    fn millwright_loads_the_settings_as_root() {
+        refused(|repo, other| block_on(millwright(repo, other, other)));
+    }
+
+    #[test]
+    fn usage_reconcile_loads_the_settings_as_root() {
+        refused(|repo, other| usage_reconcile(Utc::now(), 1, repo, other));
+    }
+
+    #[test]
+    fn remanufacture_count_loads_the_settings_as_root() {
+        refused(|repo, other| remanufacture_count("a", repo, other, Some(other), false));
+    }
+
+    #[test]
+    fn remanufacture_sent_loads_the_settings_as_root() {
+        refused(|repo, other| remanufacture_sent("a", "m", 1, repo, other, other));
+    }
+
+    #[test]
+    fn status_with_a_repo_loads_the_settings_as_root() {
+        refused(|repo, other| status(other, None, Some(repo), false));
+    }
+
+    #[test]
+    fn the_loop_loads_the_settings_as_root() {
+        refused(|repo, other| block_on(run_loop(repo, other, None, true)));
     }
 }

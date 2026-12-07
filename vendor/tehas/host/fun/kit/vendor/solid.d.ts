@@ -62,3 +62,31 @@ export const Errored: Component;
 export function render(code: () => JSXElement, element: Node): () => void;
 /** A node, or an array of nodes when the template has several at the top. */
 export function html(strings: TemplateStringsArray, ...values: unknown[]): any;
+
+// The helpers Solid 2's compiler imports from @solidjs/web for a plugin
+// view's JSX, which the plugins' gate maps to this file. Compiled code calls
+// them; a page of the kit does not.
+export function template(html: string, flag?: 1 | 2): () => Element;
+export function insert<T>(
+  parent: Node,
+  accessor: (() => T) | T,
+  marker?: Node | null,
+  init?: JSXElement,
+  options?: { host?: () => Node | null; schedule?: boolean; name?: string; loc?: string },
+): JSXElement;
+export function createComponent<T extends Record<string, any>>(Comp: (props: T) => any, props: T, name?: string, loc?: string): any;
+export function delegateEvents(eventNames: string[]): void;
+export function spread(node: Element, sources: unknown, skipChildren?: boolean, skip?: (key: string) => boolean, name?: string, loc?: string): void;
+export function effect<T>(
+  fn: (prev?: T) => T,
+  effectFn: (value: T, prev?: T) => void | (() => void),
+  options?: { scope?: boolean; name?: string; loc?: string },
+): void;
+export function memo<T>(fn: () => T): () => T;
+export function mergeProps<T extends unknown[]>(...sources: T): any;
+export function ref(fn: () => ((element: Element) => void) | ((element: Element) => void)[], element: Element): void;
+export function setAttribute(node: Element, name: string, value: string): void;
+export function className(node: Element, value: unknown, prev?: unknown): void;
+export function setStyleProperty(node: Element, name: string, value: any): void;
+export const heldRead: () => number;
+export function readShallow(value: unknown): unknown;

@@ -4,7 +4,7 @@
   "config": "/etc/tehas-obeya/config.json",
   "secrets": "/etc/tehas-obeya/secrets",
   "key_file": "/etc/tehas-obeya/key.env",
-  "key_variable": "INDUSTRY_OBEYA_KEY",
+  "key_variable": "INDUSTRY_ANNEX_OBEYA_KEY",
   "gateway_key_file": "/etc/tehas-obeya/secrets/INDUSTRY_GATEWAY_KEY_MILLWRIGHT",
   "program": "tehas-obeya",
   "release": {

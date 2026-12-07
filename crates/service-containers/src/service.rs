@@ -87,6 +87,10 @@ pub(crate) struct Recipe<'a> {
     /// The workshop's served route and the header that carries the key.
     pub served_route: &'a str,
     pub header: &'a str,
+    /// The annex name the ask names itself with in the annex name header,
+    /// as the door asks of an annex's routes (#2261); None for a service
+    /// that is no annex.
+    pub names_itself: Option<&'a str>,
     /// The workshop's half of the names check, in the service's own words.
     pub workshop_calls_words: &'a str,
     pub workshop_needed_words: &'a str,
@@ -183,9 +187,10 @@ fn drop_old_secrets(r: &Recipe, puts: &[Put]) -> Built<Step> {
     in_root("remove the secrets the settings dropped", r.service, &cmd)
 }
 
-/// The secrets, the key, the config, the program and the unit, up to
-/// systemd reading it, each put by a rename.
-pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Built<Vec<Step>> {
+/// The secrets, the key, the config, the program, `more` (what the
+/// service gets besides its program: Obeya's vipune and its model) and the
+/// unit, up to systemd reading it, each put by a rename.
+pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put], more: &[Step]) -> Built<Vec<Step>> {
     let on = r.service;
     let ap = applied(r);
     let mut steps = vec![in_root(
@@ -200,6 +205,7 @@ pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put]) -> Built<Vec<Step>> {
         steps.push(put_read(r, p)?);
     }
     steps.push(machine::install(on, bin, r.program)?);
+    steps.extend(more.iter().cloned());
     steps.push(root_dir(r, r.drop_ins, "root", "0755")?);
     for p in units {
         steps.push(machine::put_in(on, p)?);
@@ -350,8 +356,9 @@ pub(crate) fn puts(
     out
 }
 
-/// The digest of everything [`steps`] writes: the files and the program.
-pub(crate) fn digest(r: &Recipe, puts: &[Put], bin: &Path) -> Result<String, String> {
+/// The digest of everything [`steps`] writes: the files, the program, and
+/// `more`, the record of what else the service gets (none is no part).
+pub(crate) fn digest(r: &Recipe, puts: &[Put], bin: &Path, more: &str) -> Result<String, String> {
     let mut h = Sha256::new();
     let mut part = |name: &str, bytes: &[u8]| {
         h.update(name.as_bytes());
@@ -368,6 +375,9 @@ pub(crate) fn digest(r: &Recipe, puts: &[Put], bin: &Path) -> Result<String, Str
     let path = bin.join(r.program);
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     part(r.program, &bytes);
+    if !more.is_empty() {
+        part("more", more.as_bytes());
+    }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -483,9 +493,10 @@ pub(crate) fn bring_up<R: Runner>(
     port: u16,
     files: Vec<Put>,
     bin: &Path,
+    more: (&[Step], &str),
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
-    let digest = digest(r, &files, bin).map_err(Stop::Failed)?;
+    let digest = digest(r, &files, bin, more.1).map_err(Stop::Failed)?;
     let made = container_steps(r, image, address).map_err(Stop::Failed)?;
     run_steps(run, &made, say).map_err(Stop::Failed)?;
     check_address(r, run, address)?;
@@ -493,7 +504,7 @@ pub(crate) fn bring_up<R: Runner>(
     if was.as_deref() == Some(digest.as_str()) && running(r, run) {
         say(r.applied_words);
     } else {
-        let put = steps(r, bin, &files).map_err(Stop::Failed)?;
+        let put = steps(r, bin, &files, more.0).map_err(Stop::Failed)?;
         run_steps(run, &put, say).map_err(Stop::Failed)?;
         let started =
             start_steps(r, &files, address, port).and_then(|start| run_steps(run, &start, say));
@@ -530,7 +541,13 @@ pub(crate) fn ask_served<R: Runner>(
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let authority = landing.split_once("://").map_or(landing, |(_, a)| a);
     let url = format!("http://127.0.0.1:{port}{}", r.served_route);
-    let headers = format!("Host: {authority}\n{}: {key}\n", r.header);
+    let mut headers = format!("Host: {authority}\n{}: {key}\n", r.header);
+    if let Some(name) = r.names_itself {
+        headers.push_str(&format!(
+            "{}: {name}\n",
+            settings::view::annex::ANNEX_HEADER
+        ));
+    }
     let curl = root(&[
         "curl",
         "-q",

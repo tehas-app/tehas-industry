@@ -12,9 +12,9 @@ use factory_api::factory::Choice;
 use gateway::records::{Record, Tokens};
 use gateway::usage::Usage;
 use industry::gate::{Gated, parse};
-use provision::backend::Incus;
+use provision::Incus;
 use provision::layout::Layout;
-use provision::layout::units::units;
+use provision::layout::units;
 use testing::TestDir;
 
 fn chat() -> settings::Workshop {
@@ -30,7 +30,7 @@ fn chat() -> settings::Workshop {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
+        annexes: Vec::new(),
         senders: Default::default(),
     }
 }
@@ -1467,7 +1467,7 @@ fn one_history_of_a_project_holds_its_lock() {
     // run does: the cursor of the lines is moved by one reader alone.
     let d = dir();
     let (repo, dir) = archive_repo(&d);
-    let held = provision::history::lock(&dir, "acme-web").unwrap();
+    let held = provision::history_lock(&dir, "acme-web").unwrap();
     let (code, out, err) = history_of(&repo);
     assert_eq!(code, 75, "{err}");
     assert!(out.is_empty(), "nothing printed: {out}");

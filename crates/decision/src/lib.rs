@@ -4,6 +4,11 @@
 //! A pure function (AGENTS.md rule 4). The caller reads the factories, the
 //! clock and the previous state, and keeps the state this returns for the
 //! next call. Times are Unix seconds.
+//!
+//! A sandbox, a person's own session on a factory's line (epic #1843),
+//! takes one cycle's room against the pool's ceiling: [`decide`] gives
+//! cycles only the room the sandboxes leave, and [`place`] says whether
+//! the pool has room for one more (#1848).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +65,9 @@ pub struct Factory {
     /// GitHub. None when they were not read: with a `wip` set, unknown counts
     /// as full (AGENTS.md rule 2).
     pub waiting_review: Option<u32>,
+    /// Sandboxes running on it. Each takes one cycle's room against the
+    /// pool's ceiling, as a cycle does, and none is a cycle of its limit.
+    pub sandboxes: u32,
 }
 
 impl Factory {
@@ -216,8 +224,7 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
         })
         .collect();
 
-    let running: u64 = factories.iter().map(|f| u64::from(f.running)).sum();
-    let mut free = u64::from(pool.ceiling).saturating_sub(running);
+    let mut free = u64::from(pool.ceiling).saturating_sub(taken(factories));
 
     let mut given = vec![0u32; factories.len()];
     let mut by_waiting_limit = vec![false; factories.len()];
@@ -330,5 +337,60 @@ pub fn decide(pool: &Pool, factories: &[Factory], previous: &State, now: Seconds
             factories: kept,
         },
         stuck,
+    }
+}
+
+/// The room the pool's factories take: their cycles running and their
+/// sandboxes, one place each.
+fn taken(factories: &[Factory]) -> u64 {
+    factories
+        .iter()
+        .map(|f| u64::from(f.running) + u64::from(f.sandboxes))
+        .sum()
+}
+
+/// Whether one more sandbox may start on a factory of the pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The pool has room for it.
+    Room,
+    /// The cycles and sandboxes running take every place: the person
+    /// waits, and the numbers say why.
+    Full {
+        ceiling: u32,
+        cycles: u32,
+        sandboxes: u32,
+    },
+    /// The host's disk guard holds every factory: nothing new starts.
+    DiskHeld,
+    /// The factory is not one of the pool's.
+    NotInPool,
+}
+
+/// Place a sandbox on `factory`, one of `factories`, the pool's: room when
+/// the cycles running and the sandboxes of every factory leave a place
+/// under the ceiling. A factory that did not answer still counts what
+/// runs, as [`decide`] counts it. A slot the last decision gave and no
+/// cycle has taken yet is not held against a sandbox: the next decision
+/// counts the sandbox and gives the rest.
+pub fn place(pool: &Pool, factories: &[Factory], factory: &str) -> Place {
+    let Some(f) = factories.iter().find(|f| f.name == factory) else {
+        return Place::NotInPool;
+    };
+    if f.disk_held {
+        return Place::DiskHeld;
+    }
+    if taken(factories) < u64::from(pool.ceiling) {
+        return Place::Room;
+    }
+    let sum = |count: fn(&Factory) -> u32| {
+        factories
+            .iter()
+            .fold(0u32, |n, f| n.saturating_add(count(f)))
+    };
+    Place::Full {
+        ceiling: pool.ceiling,
+        cycles: sum(|f| f.running),
+        sandboxes: sum(|f| f.sandboxes),
     }
 }

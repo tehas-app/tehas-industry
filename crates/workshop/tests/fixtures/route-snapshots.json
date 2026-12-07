@@ -24,7 +24,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Millwright chat len=2028>"
+  "body": "<html title=Millwright chat len=2843>"
  },
  {
   "name": "chat api factories",
@@ -43,7 +43,7 @@
     "nosniff"
    ]
   ],
-  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\"}]"
+  "body": "[{\"name\":\"acme-web\",\"waiting\":\"<time>\",\"repo\":\"acme/acme-web\",\"origin\":\"http://acme-web.example.org\",\"tickets\":\"http://industry.example.org/f/acme-web/t/\"}]"
  },
  {
   "name": "chat ticket page",
@@ -70,7 +70,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=2786>"
+  "body": "<html title=#1 · acme-web len=3581>"
  },
  {
   "name": "chat ticket page framed",
@@ -97,7 +97,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=2358>"
+  "body": "<html title=#1 · acme-web len=2360>"
  },
  {
   "name": "chat api ticket",
@@ -519,7 +519,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#1 · acme-web len=2358>"
+  "body": "<html title=#1 · acme-web len=2360>"
  },
  {
   "name": "chat post messages too big",
@@ -695,7 +695,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=example.org len=13962>"
+  "body": "<html title=example.org len=14716>"
  },
  {
   "name": "usage.json",
@@ -756,7 +756,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web tokens len=8533>"
+  "body": "<html title=acme-web tokens len=9245>"
  },
  {
   "name": "factory page gate",
@@ -783,7 +783,156 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=978>"
+  "body": "<html title=Sign in · tehas industry len=1635>"
+ },
+ {
+  "name": "shell ticket page",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=#1 · acme-web len=3473>"
+ },
+ {
+  "name": "shell ticket page gate",
+  "status": 200,
+  "headers": [
+   [
+    "content-type",
+    "text/html; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ],
+   [
+    "content-security-policy",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+   ],
+   [
+    "etag",
+    "<set>"
+   ]
+  ],
+  "body": "<html title=Sign in · tehas industry len=1637>"
+ },
+ {
+  "name": "shell ticket page letters",
+  "status": 400,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"the issue number is not a number from 1 to 999999999\"}"
+ },
+ {
+  "name": "shell ticket page unknown factory",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "shell ticket page framed",
+  "status": 404,
+  "headers": [
+   [
+    "content-type",
+    "text/plain; charset=utf-8"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "Not found.\n"
+ },
+ {
+  "name": "shell ticket api gate",
+  "status": 401,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"sign in first\"}"
+ },
+ {
+  "name": "shell ticket press from another site",
+  "status": 403,
+  "headers": [
+   [
+    "content-type",
+    "application/json"
+   ],
+   [
+    "cache-control",
+    "no-cache"
+   ],
+   [
+    "x-content-type-options",
+    "nosniff"
+   ]
+  ],
+  "body": "{\"error\":\"press from the site itself\"}"
  },
  {
   "name": "factory usage.json gate",
@@ -829,7 +978,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=960>"
+  "body": "<html title=Sign in · tehas industry len=1637>"
  },
  {
   "name": "landing usage.json gate",
@@ -894,7 +1043,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=991>"
+  "body": "<html title=Sign in · tehas industry len=1648>"
  },
  {
   "name": "factory milestones.json gate",
@@ -978,7 +1127,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=970>"
+  "body": "<html title=Sign in · tehas industry len=1627>"
  },
  {
   "name": "factory milestones page",
@@ -1005,7 +1154,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web milestones len=1767>"
+  "body": "<html title=acme-web milestones len=2474>"
  },
  {
   "name": "factory milestones.json",
@@ -1051,7 +1200,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=acme-web releases len=1868>"
+  "body": "<html title=acme-web releases len=1891>"
  },
  {
   "name": "factory releases.json",
@@ -1411,7 +1560,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1046>"
+  "body": "<html title=Sign in · tehas industry len=1049>"
  },
  {
   "name": "landing pass bad state",
@@ -1514,7 +1663,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=1073>"
+  "body": "<html title=Sign in · tehas industry len=1076>"
  },
  {
   "name": "landing take",
@@ -1541,7 +1690,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=971>"
+  "body": "<html title=Sign in · tehas industry len=1628>"
  },
  {
   "name": "landing take signed in",
@@ -1660,7 +1809,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=973>"
+  "body": "<html title=Sign in · tehas industry len=1630>"
  },
  {
   "name": "wizard no key",
@@ -2306,7 +2455,7 @@
     "nosniff"
    ]
   ],
-  "body": "{\"can\":false,\"repo\":\"tehas-app/tehas-obeya\",\"private\":true}"
+  "body": "{\"can\":false,\"repo\":\"tehas-app/tehas-annex-obeya\",\"private\":true}"
  },
  {
   "name": "obeya f POST report",
@@ -2607,7 +2756,7 @@
    ],
    [
     "location",
-    "http://acme-web-host.example.org/ticket/42"
+    "http://industry.example.org/f/acme-web/t/42"
    ],
    [
     "x-content-type-options",
@@ -2744,7 +2893,7 @@
    ],
    [
     "location",
-    "http://acme-web-host.example.org/ticket/42"
+    "http://industry.example.org/f/acme-web/t/42"
    ],
    [
     "x-content-type-options",
@@ -3071,7 +3220,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=#42 · acme-web len=2782>"
+  "body": "<html title=#42 · acme-web len=3577>"
  },
  {
   "name": "host ticket css",
@@ -3763,7 +3912,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=967>"
+  "body": "<html title=Sign in · tehas industry len=1624>"
  },
  {
   "name": "chat auth slash",
@@ -3844,7 +3993,7 @@
     "<set>"
    ]
   ],
-  "body": "<html title=Sign in · tehas industry len=964>"
+  "body": "<html title=Sign in · tehas industry len=1621>"
  },
  {
   "name": "landing signin get",

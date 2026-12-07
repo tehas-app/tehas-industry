@@ -1,0 +1,49 @@
+# on-2.0's settings in 2.1's names, after step 4 of deploy/README.md,
+# "Obeya from 2.0": the same values, so Obeya's config.json is the same.
+
+[github]
+app_id = 123456
+
+[backend]
+kind = "incus"
+user = "tehas"
+
+[pool.main]
+ceiling = 1
+servers = [{ url = "http://fleet.example/v1" }]
+
+[size.small]
+cpus = 4
+memory_gib = 16
+concurrency = 1
+
+[gateway]
+listen = "192.0.2.1:8480"
+url = "http://192.0.2.1:8480"
+
+[workshop]
+listen = "0.0.0.0:8490"
+url = "http://industry.tehas"
+factories = ["acme-web", "acme-api"]
+model = "qwen3.8-flash-next"
+pool = "main"
+annexes = ["obeya"]
+
+[annex.obeya]
+url = "http://obeya.tehas"
+listen = "0.0.0.0:8493"
+grants = ["person", "tickets.read", "tickets.write", "releases.read", "releases.write", "events"]
+
+[annex.obeya.plant]
+model = "qwen3.8-flash-next"
+pool = "main"
+attachments = true
+memory = "vipune"
+
+[annex.obeya.limits]
+messages_per_10_minutes = 12
+tokens_per_person_per_day = 90000
+
+[annex.obeya.release]
+tag = "v1.1.0-beta.2"
+key = "obeya-minisign.pub"

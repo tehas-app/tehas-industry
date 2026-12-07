@@ -7,7 +7,7 @@ use testing::TestDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
-use workshop_sessions::relay::{self, Relay};
+use workshop_sessions::Relay;
 
 const KEY: &str = "gw-key-0123456789abcdef0123456789abcdef";
 
@@ -243,27 +243,30 @@ async fn a_body_that_streams_past_the_bound_is_not_cut() {
 fn the_key_comes_from_a_private_file_and_a_bad_one_is_refused() {
     let d = scratch();
     let file = d.join("key");
-    assert!(relay::key(&file).is_err());
+    assert!(workshop_sessions::key(&file).is_err());
     // Not `write_exe`: the relay reads this file, never exec's it, so there is
     // no race here, and each mode below is the thing being asserted.
     for bad in ["", "short", "has a space in it 0123456789abcdef0123"] {
         std::fs::write(&file, bad).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let e = relay::key(&file).unwrap_err();
+        let e = workshop_sessions::key(&file).unwrap_err();
         assert!(bad.is_empty() || !e.contains(bad), "the key is in: {e}");
     }
     std::fs::write(&file, format!("{KEY}\n")).unwrap();
-    assert_eq!(relay::key(&file).unwrap(), KEY);
+    assert_eq!(workshop_sessions::key(&file).unwrap(), KEY);
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
-    assert!(relay::key(&file).is_err(), "a file others can read");
+    assert!(
+        workshop_sessions::key(&file).is_err(),
+        "a file others can read"
+    );
 }
 
 #[test]
 fn the_relay_listens_on_this_machine_only() {
-    assert!(relay::listen_addr("127.0.0.1:4000").is_ok());
-    assert!(relay::listen_addr("[::1]:4000").is_ok());
+    assert!(workshop_sessions::listen_addr("127.0.0.1:4000").is_ok());
+    assert!(workshop_sessions::listen_addr("[::1]:4000").is_ok());
     for bad in ["0.0.0.0:4000", "192.0.2.1:4000", "[::]:4000", "nowhere"] {
-        assert!(relay::listen_addr(bad).is_err(), "{bad}");
+        assert!(workshop_sessions::listen_addr(bad).is_err(), "{bad}");
     }
 }
 

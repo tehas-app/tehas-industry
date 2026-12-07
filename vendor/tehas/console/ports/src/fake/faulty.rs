@@ -15,17 +15,18 @@ use crate::{
     health, Access, AccountId, Actor, Applied, At, Attachment, AttachmentId, Blobs, Blocker,
     Blueprint, BlueprintDelta, BlueprintHit, BlueprintNo, BlueprintWrites, Blueprints, Board,
     BoardAsk, Bound, Branch, Caller, Change, ChangeAsk, ChangeDelta, ChangeDigest, ChangeEvent,
-    ChangeFilter, ChangeItem, ChangeNo, ChangeToken, ChangedFile, Checks, Cite, Cites, CloseReason,
-    Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId, CommitId, Compared, Cursor,
-    Depth, Did, Edit, Facts, FileName, Filed, Filter, Got, HappenedKind, HealthState, Holder,
-    HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark, MarkHeld, MarkSpec, Marker,
-    MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow, NewBlueprint, NewChange, NewRelease,
-    NewTicket, OpenWork, Outcome, Part, Passing, Pool, PortName, Posted, Priority, ProjectName,
-    Proposal, ProposalPart, Proposed, Realm, Refusal, Release, ReleaseId, Remote, RepoPath, Report,
-    Reports, Rev, Revision, Scope, Secret, Sent, SignInCode, SignInState, Site, SiteId, Standing,
-    Status, Step, StepPart, Sum, Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta,
-    TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread,
-    WebLink, Whole, Whose, Window, WithCloser, Within, WorkItem,
+    ChangeFilter, ChangeItem, ChangeNo, ChangeReview, ChangeToken, ChangedFile, Checks, Cite,
+    Cites, CloseReason, Closed, ClosedTicket, CodeHost, CodeHostWrites, Comment, CommentId,
+    CommitId, Compared, Cursor, Depth, Did, Edit, Facts, FileName, Filed, Filter, Got,
+    HappenedKind, HealthState, Holder, HolderId, HostId, Identity, Item, Kind, Ledger, Login, Mark,
+    MarkHeld, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MergeHow, MeterRow,
+    NewBlueprint, NewChange, NewRelease, NewTicket, OpenWork, Outcome, Part, Passing, Pool,
+    PortName, Posted, Priority, ProjectName, Proposal, ProposalPart, Proposed, Realm, Refusal,
+    Release, ReleaseId, Remote, RepoPath, Report, Reports, Rev, ReviewComment, Revision, Scope,
+    Secret, Sent, SignInCode, SignInState, Site, SiteId, Standing, Status, Step, StepPart, Sum,
+    Tag, TagName, Target, TargetEdit, TargetId, Ticket, TicketDelta, TicketDigest, TicketEvent,
+    TicketKey, TicketWrites, Tickets, Token, Took, Unprepared, Unread, WebLink, Whole, Whose,
+    Window, WithCloser, Within, WorkItem,
 };
 
 /// How many seconds of failures a `Faulty` asks its ledger to keep: the
@@ -187,6 +188,14 @@ pub enum CodeHostOp {
     ChangedFiles,
     /// `CodeHost::activity`.
     Activity,
+    /// `CodeHost::reviews`.
+    Reviews,
+    /// `CodeHost::review_comments`.
+    ReviewComments,
+    /// `CodeHost::conversation`.
+    Conversation,
+    /// `CodeHost::may_write`.
+    MayWrite,
     /// `CodeHost::checks`.
     Checks,
     /// `CodeHost::tags`.
@@ -1106,9 +1115,14 @@ impl<H: Tickets + ?Sized> Tickets for Wrap<H> {
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>> {
         self.call(Op::Tickets(T::Parts), Err, |h| h.parts(key))
     }
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>> {
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
         self.call(Op::Tickets(T::ClosedSince), Err, |h| {
-            h.closed_since(since, bound)
+            h.closed_since(filter, since, bound)
         })
     }
     fn search(
@@ -1309,6 +1323,16 @@ impl<H: Blueprints + ?Sized> Blueprints for Wrap<H> {
             h.body_edits_of(nos, bound)
         })
     }
+    /// As `body_edits_of`, under its `Op`; a fault fails the read.
+    fn body_edits_together(
+        &mut self,
+        nos: &[BlueprintNo],
+        bound: Bound,
+    ) -> Got<Vec<(BlueprintNo, Got<Whole<Edit>>)>> {
+        self.call(Op::Blueprints(B::BodyEditsOf), Err, |h| {
+            h.body_edits_together(nos, bound)
+        })
+    }
     fn comment_edits_of(
         &mut self,
         ids: &[CommentId],
@@ -1415,6 +1439,22 @@ impl<H: CodeHost + ?Sized> CodeHost for Wrap<H> {
     }
     fn activity(&mut self, no: ChangeNo, window: Window) -> Got<Took<ChangeEvent>> {
         self.call(Op::CodeHost(C::Activity), Err, |h| h.activity(no, window))
+    }
+    fn reviews(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ChangeReview>> {
+        self.call(Op::CodeHost(C::Reviews), Err, |h| h.reviews(no, bound))
+    }
+    fn review_comments(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<ReviewComment>> {
+        self.call(Op::CodeHost(C::ReviewComments), Err, |h| {
+            h.review_comments(no, bound)
+        })
+    }
+    fn conversation(&mut self, no: ChangeNo, bound: Bound) -> Got<Whole<Comment>> {
+        self.call(Op::CodeHost(C::Conversation), Err, |h| {
+            h.conversation(no, bound)
+        })
+    }
+    fn may_write(&mut self, who: &Login) -> Got<bool> {
+        self.call(Op::CodeHost(C::MayWrite), Err, |h| h.may_write(who))
     }
     fn checks(&mut self, at: &CommitId, name: Option<&str>) -> Got<Checks> {
         self.call(Op::CodeHost(C::Checks), Err, |h| h.checks(at, name))

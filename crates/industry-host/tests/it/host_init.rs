@@ -5,12 +5,12 @@ use crate::common;
 use std::path::{Path, PathBuf};
 
 use common::{Host, Script, gateway};
-use industry_host::check;
-use industry_host::creds::{elevate, elevate_obeya, elevate_wizard, elevate_workshop};
+use industry_host::Never;
+use industry_host::creds::{elevate, elevate_annex, elevate_wizard, elevate_workshop};
 use industry_host::init::{Outcome, Stop, run, take_away_left_behind, units_only};
-use industry_host::prompt::Never;
+use industry_host::{check_run, doctor};
 use provision::layout::Layout;
-use provision::layout::answers::{Answers, save};
+use provision::layout::{Answers, save};
 use provision::{
     Call, MachineName, Op, Presence, Reach, Refusal, Target, Times, refuses, times_out,
 };
@@ -372,7 +372,7 @@ fn asked_answers_are_kept() {
     p.lines
         .extend(["git@github.com:acme/settings.git".into(), String::new()]);
     run(&h, &l, None, &mut p, &mut quiet()).unwrap();
-    let kept = provision::layout::answers::load(&l).unwrap().unwrap();
+    let kept = provision::layout::load(&l).unwrap().unwrap();
     assert_eq!(kept, answers());
 }
 
@@ -387,7 +387,7 @@ fn check_collects_every_failure() {
     h.answer("systemctl is-active --quiet industry-loop.service", 3, "");
     h.port().reachable(&[gateway()]);
     let s = settings::load(&l.settings()).unwrap();
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(e.len() >= 3, "{e:#?}");
 }
 
@@ -395,7 +395,7 @@ fn check_collects_every_failure() {
 fn check_probes_github_and_the_gateway_from_a_container() {
     let (_r, l, h) = ready();
     let s = settings::load(&l.settings()).unwrap();
-    check::run(&h, &l, &s, &mut quiet()).unwrap();
+    check_run(&h, &l, &s, &mut quiet()).unwrap();
     let calls = h.port().calls();
     assert!(
         calls.contains(&Call::Reach(vec![Reach::GitHub, gateway()])),
@@ -411,7 +411,7 @@ fn check_says_why_the_probe_cannot_be_made() {
     h.port()
         .fail(Op::Reach, Times::Always, refuses(Refusal::Invalid));
     let s = settings::load(&l.settings()).unwrap();
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(e, ["refused"], "{e:#?}");
 }
 
@@ -420,14 +420,14 @@ fn check_with_a_probe_says_github_is_out_of_reach() {
     let (_r, l, h) = ready();
     h.port().reachable(&[gateway()]);
     let s = settings::load(&l.settings()).unwrap();
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
         vec!["a container on the bridge cannot reach https://github.com".to_owned()],
     );
     let (_r, l, h) = ready();
     h.port().reachable(&[Reach::GitHub]);
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(
         e,
         vec!["a container on the bridge cannot reach the gateway at 192.0.2.1:8480".to_owned()],
@@ -449,7 +449,7 @@ fn with_millwright(l: &Layout, factories: &[&str]) -> settings::Settings {
         factories: [("acme-web".to_owned(), decides)].into(),
     });
     let written: Vec<String> = factories.iter().map(|f| (*f).to_owned()).collect();
-    industry_host::machine::write_units(l, &l.settings(), Some(&written)).unwrap();
+    industry_host::write_units(l, &l.settings(), Some(&written)).unwrap();
     s
 }
 
@@ -462,7 +462,7 @@ fn check_passes_a_millwright_unit_that_matches_the_settings() {
         "success\n",
     );
     let s = with_millwright(&l, &["acme-web"]);
-    check::run(&h, &l, &s, &mut quiet()).unwrap();
+    check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
 #[test]
@@ -487,7 +487,7 @@ fn check_reports_a_millwright_unit_without_a_factory_layer_line() {
         have.replace("LoadCredentialEncrypted=acme-web.env\n", ""),
     )
     .unwrap();
-    let e = check::run(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = check_run(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter()
             .any(|x| x.contains("lacks LoadCredentialEncrypted=acme-web.env")),
@@ -509,7 +509,7 @@ fn check_fails_when_millwrights_last_run_failed_under_an_active_timer() {
         "exit-code\n",
     );
     let s = with_millwright(&l, &["acme-web"]);
-    let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
     assert_eq!(e.len(), 1, "{e:#?}");
     assert!(e[0].contains("last run failed: exit-code"), "{e:#?}");
 }
@@ -524,7 +524,7 @@ fn the_check_init_and_upgrade_end_with_says_millwrights_failed_last_run() {
     );
     let s = with_millwright(&l, &["acme-web"]);
     let mut said = Vec::new();
-    check::run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
+    check_run(&h, &l, &s, &mut |x: &str| said.push(x.to_owned())).unwrap();
     assert!(
         said.iter()
             .any(|x| x.contains("last run failed: exit-code")),
@@ -541,12 +541,12 @@ fn doctor_fails_when_millwrights_last_result_cannot_be_read() {
         "",
     );
     let s = with_millwright(&l, &["acme-web"]);
-    let e = check::doctor(&h, &l, &s, &mut quiet()).unwrap_err();
+    let e = doctor(&h, &l, &s, &mut quiet()).unwrap_err();
     assert!(
         e.iter().any(|x| x.contains("cannot read the last result")),
         "{e:#?}"
     );
-    check::run(&h, &l, &s, &mut quiet()).unwrap();
+    check_run(&h, &l, &s, &mut quiet()).unwrap();
 }
 
 #[test]
@@ -591,7 +591,7 @@ fn units_only_takes_away_the_program_left_out_with_its_prev() {
     std::fs::write(l.bin().join("industry-concierge.prev"), "x").unwrap();
     let mut said = Vec::new();
     units_only(&h, &l, &mut |m| said.push(m.to_owned())).unwrap();
-    let listed = industry_host::release::host_programs().unwrap();
+    let listed = industry_host::host_programs().unwrap();
     assert!(
         !listed.contains(&"industry-concierge"),
         "this release carries no concierge program"
@@ -707,24 +707,31 @@ fn elevate_wizard_runs_as_root_with_millwrights_layer_when_there() {
     );
 }
 
+/// `annex apply` on a host runs as root with millwright's layer when it is
+/// there, as `wizard create` does: Caddy's names are root's, and Obeya
+/// shares millwright's gateway key. The name the person gave, or none, is
+/// passed on as given.
 #[test]
-fn elevate_obeya_runs_as_root_with_millwrights_layer_when_there() {
+fn elevate_annex_runs_as_root_with_millwrights_layer_when_there() {
     let l = Layout::system();
-    let line = elevate_obeya(&l, &l.settings(), true).join(" ");
+    let line = elevate_annex(&l, &l.settings(), true, Some("obeya")).join(" ");
     assert!(
         line.starts_with("--pipe --wait --collect --quiet --uid=root -p"),
         "Caddy's names are root's: {line}"
     );
     assert!(line.contains("-p LoadCredentialEncrypted=millwright.env"));
     assert!(
-        line.ends_with("-- /usr/local/bin/industry obeya create --repo /var/lib/industry/settings"),
+        line.ends_with(
+            "-- /usr/local/bin/industry annex apply obeya --repo /var/lib/industry/settings"
+        ),
         "{line}"
     );
+    let every = elevate_annex(&l, &l.settings(), false, None).join(" ");
     assert!(
-        !elevate_obeya(&l, &l.settings(), false)
-            .join(" ")
-            .contains("millwright.env")
+        every.ends_with("-- /usr/local/bin/industry annex apply --repo /var/lib/industry/settings"),
+        "{every}"
     );
+    assert!(!every.contains("millwright.env"), "{every}");
 }
 
 #[test]
@@ -768,4 +775,63 @@ fn the_lxd_check_asks_the_packages_not_the_path() {
         "{lxd}"
     );
     drop(calls);
+}
+
+/// The checkout of `l` with `industry.toml` moved out of it, to a file of
+/// the test's folder `r`, and a link to it in its place: a file root may
+/// read and the industry user may not, as root would meet it.
+fn linked_out(r: &Path, l: &Layout) {
+    let toml = l.settings().join("industry.toml");
+    let outside = r.join("elsewhere.toml");
+    std::fs::rename(&toml, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &toml).unwrap();
+}
+
+/// No copy of the settings is left in root's folder once a load is done.
+fn no_copy_left(l: &Layout) {
+    let left: Vec<_> = std::fs::read_dir(l.upgrade())
+        .map(|it| it.map(|e| e.unwrap().file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Run as root, `--units-only`, which runs after every pull and at the end
+/// of every upgrade, loads the settings from a copy of root's own: a link
+/// in the checkout is refused with its path, and nothing is written from
+/// the file it names. The host is in a folder of the test's, whose owner
+/// stands in for root.
+#[test]
+fn units_only_refuses_a_link_in_the_checkout() {
+    let (r, l, h) = ready();
+    save(&l, &answers()).unwrap();
+    linked_out(&r, &l);
+    match units_only(&h, &l, &mut quiet()) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("industry.toml is a symbolic link"), "{e}");
+        }
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(!l.units().join("industry-pull.service").exists());
+    assert!(!h.ran("systemctl daemon-reload"));
+    no_copy_left(&l);
+    // The same checkout as it was, with the file in its place, loads.
+    std::fs::remove_file(l.settings().join("industry.toml")).unwrap();
+    std::fs::rename(r.join("elsewhere.toml"), l.settings().join("industry.toml")).unwrap();
+    assert!(units_only(&h, &l, &mut quiet()).unwrap());
+    no_copy_left(&l);
+}
+
+/// Run as root, `init` loads the settings from a copy of root's own: a link
+/// in the checkout is refused with its path.
+#[test]
+fn init_refuses_a_link_in_the_checkout() {
+    let (r, l, h) = ready();
+    linked_out(&r, &l);
+    match run(&h, &l, Some(answers()), &mut Never, &mut quiet()) {
+        Err(Stop::Settings(e)) => {
+            assert!(e.contains("industry.toml is a symbolic link"), "{e}");
+        }
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    no_copy_left(&l);
 }

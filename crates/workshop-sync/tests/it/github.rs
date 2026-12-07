@@ -1911,7 +1911,7 @@ async fn order_reserved(
 async fn stall_sync(
     pages: Vec<Value>,
     decisions: Option<Value>,
-    stalls: &queue::stall::Stalls,
+    stalls: &queue::Stalls,
 ) -> github::SyncReport {
     let orders = FakeOrders::default();
     let (q, _world) = support::queue_of(&support::issues_of_pages(&pages));
@@ -2278,7 +2278,7 @@ async fn an_order_the_factory_refuses_fails_the_sync() {
 #[tokio::test]
 async fn the_answer_backend_follows_the_factorys_features() {
     use std::sync::Arc;
-    use workshop_sync::watch::{Features, Ordering};
+    use workshop_sync::{Features, Ordering};
     let two = Ordering::new(Arc::new(FakeOrders {
         features: factory_api::NEEDED.to_vec(),
         ..Default::default()
@@ -2435,7 +2435,7 @@ fn the_queue_and_the_ticket_agree_on_a_plugins_phase() {
         }
         let marks = labels
             .iter()
-            .map(|l| github_client::ports::text::mark_of(l))
+            .map(|l| github_client::ports::mark_of(l))
             .collect::<Vec<_>>();
         assert_eq!(
             queue::ticket::read(&marks, &[], false, None),
@@ -2548,7 +2548,7 @@ impl FakeOrders {
     }
 }
 
-impl workshop_sync::ports::Orders for FakeOrders {
+impl workshop_sync::Orders for FakeOrders {
     fn api(&self) -> workshop_sync::ticket_chat::Fut<'_, factory_api::Api> {
         let features = self.features.clone();
         Box::pin(async move {

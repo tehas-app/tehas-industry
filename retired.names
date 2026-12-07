@@ -1601,3 +1601,39 @@ settings::obsolete	I12 GH_CYCLE_TOKEN
 \bapp::KEY\b	#2026
 gate::ORDER_REASON	#2026
 github::ORDER_REASON	#2026
+\bSECRET_ENV\b	#2011
+fn scrubbed	#2011
+
+# #2263 part 1: Obeya's settings are its annex entry, [annex.obeya] and its
+# plant table, with no alias period. 2.0's section, its pin and limits
+# tables and the [workshop] switch are refused by the load, through the
+# annex module's sentences; the consts that spelled them, the file shapes
+# that read them and the switch's field went. The section's own name is
+# not listed: the refusal and deploy/README.md's upgrade steps write it.
+\bOBEYA_SECTION\b	#2263
+\bOBEYA_RELEASE\b	#2263
+\bOBEYA_FLAG\b	#2263
+\bObeyaFile\b	#2263
+\bObeyaReleaseFile\b	#2263
+\bobeya_for\b	#2263
+\bobeya_limits\b	#2263
+obeya: Option<bool>	#2263
+
+# #2263 part 2: Obeya is served at its annex door, /annex/obeya/, with its
+# key in the annex key header and the annex key variable alone, with no
+# alias period. 2.0's key header and the consts that spelled it and the
+# 2.0 variable went, and the door's key table holds the one check of the
+# key (#2311). The 2.0 variable's own name is not listed: deploy/README.md
+# says to unset it, and the 2.0 routes are held by their 404 tests, since
+# /obeya/ is inside /annex/obeya/.
+x-industry-obeya	#2263
+\bOBEYA_HEADER\b	#2263
+\bOBEYA_KEY\b	#2263
+
+# #2263 part 3: industry annex apply takes the place of industry obeya
+# create, with no alias period. The verb's handler, its argument and its
+# host elevation went. The verb's own words are not listed: deploy/README.md
+# runs 2.0's command in the first step of "Obeya from 2.0", on 2.0.
+\belevate_obeya\b	#2263
+\bobeya_create\b	#2263
+\bObeyaCreate\b	#2263

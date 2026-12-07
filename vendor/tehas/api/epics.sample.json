@@ -1,0 +1,47 @@
+{
+  "epics": [
+    {
+      "completed": 2,
+      "more": 1,
+      "number": 20,
+      "subIssues": [
+        {
+          "number": 21,
+          "state": "closed",
+          "title": "Sub 21",
+          "url": "u21"
+        },
+        {
+          "number": 22,
+          "state": "open",
+          "title": "Sub 22",
+          "url": "u22"
+        }
+      ],
+      "title": "Issue 20",
+      "total": 3,
+      "url": "u20"
+    },
+    {
+      "completed": 0,
+      "more": 0,
+      "number": 9,
+      "subIssues": [
+        {
+          "number": 10,
+          "state": "open",
+          "title": "Sub 10",
+          "url": "u10"
+        }
+      ],
+      "title": "Issue 9",
+      "total": 1,
+      "url": "u9"
+    }
+  ],
+  "generatedAt": "2026-11-05T09:00:00Z",
+  "repo": "acme/widget",
+  "unlinked": [
+    13
+  ]
+}

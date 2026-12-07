@@ -5,8 +5,8 @@
 //! (over any `Site`) or `off_runtime`, the `Handles` a pass makes, its
 //! caller's name, `app_site`, the site of a program that acts as the App
 //! alone, `GhLogin`, the site of an operator's tool, `Program`, what a
-//! program's sites share, and `text`, the adapter's reading of its own
-//! wire text; the rest stays private.
+//! program's sites share, and `text`'s items, the adapter's reading of its
+//! own wire text, named here; the rest stays private.
 //!
 //! The foundation (I4, slice 2):
 //! - `site`: `GitHub`, the `Site` of one project, its meter and the
@@ -100,8 +100,8 @@
 //!
 //! Slice 23: `text`, the adapter's reading and writing of its own wire
 //! text (`mark_of`, `label_of`, `markers_of`, `read`, `blocked`, `write`),
-//! public for what still holds GitHub's text outside a port's read; it was
-//! the crate's `legacy` module.
+//! for what still holds GitHub's text outside a port's read; it was the
+//! crate's `legacy` module. Its items are named through `ports` (#1985).
 #![cfg_attr(
     not(test),
     expect(
@@ -142,6 +142,7 @@ pub(crate) mod marker_text;
 // tickets and blueprints ports (slice 8).
 mod marker_write;
 mod outcome;
+mod person_tokens;
 mod pools;
 mod replay;
 // The REST and GraphQL shapes the write and read modules share (IND-B65).
@@ -154,8 +155,9 @@ mod tickets;
 mod tokens;
 mod wire;
 // The adapter's reading and writing of its own wire text, for what holds
-// GitHub's text outside a port's read (I4 slice 23, from `legacy`).
-pub mod text;
+// GitHub's text outside a port's read (I4 slice 23, from `legacy`); its
+// readers name its items through `ports` (#1985).
+mod text;
 // `text` reads labels and the blocked marker's word through it (slice 6).
 pub(crate) mod words;
 // The ledger, its health and its notices, wired into every site a
@@ -183,7 +185,12 @@ pub use deltas::{Of as DeltaOf, resume_cursor};
 pub use gh_login::{GhLogin, api_root, gh_files};
 pub use handoff::{Handoff, handoff, names_handoff};
 pub use ledger::WAIT as LEDGER_WAIT;
+pub use person_tokens::{
+    DeviceClient, DeviceCode, Fresh, Kept, PersonTokens, Polled, RENEW_LEFT, TokenFault, due,
+    person_tokens,
+};
 pub use site::{People, Program, Reach, SignInClient, app_site, command_site, person_site};
+pub use text::{blocked, label_of, mark_of, markers_of, read, write};
 
 /// The most a page of GitHub's REST lists asks for.
 pub(crate) const REST_PAGE: u32 = 100;

@@ -100,7 +100,7 @@ fn a_view_s_news_are_the_events_the_last_view_did_not_hold() {
     let other = Envelope::new(started()).from(api);
     let bare = Envelope::new(ended());
     let view = |events: Vec<Envelope>| {
-        let mut v: wire::status::View = serde_json::from_value(serde_json::json!({
+        let mut v: wire::View = serde_json::from_value(serde_json::json!({
             "api": 2, "at": 0, "pools": [], "liveness": [], "alerts": [],
             "features": [], "lines": [], "disk": null, "skill_repos": [],
         }))
@@ -135,7 +135,7 @@ fn a_bad_or_unknown_envelope_is_dropped_not_the_view() {
         "features": ["workshop"], "lines": [], "disk": null, "skill_repos": [],
         "events": [malformed, good.clone(), unknown, "not an object"],
     });
-    let view: wire::status::View = serde_json::from_value(text).expect("the view reads");
+    let view: wire::View = serde_json::from_value(text).expect("the view reads");
     assert_eq!(view.at, 42);
     assert_eq!(view.features, ["workshop"]);
     assert_eq!(view.events.len(), 1);
@@ -202,10 +202,7 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
     let history = factory_api::History::parse(text).unwrap();
     let mut raised = 0;
     for line in &history.cycles {
-        for e in wire::events::witness::line_events(line)
-            .into_iter()
-            .flatten()
-        {
+        for e in wire::events::line_events(line).into_iter().flatten() {
             let env = wire::events::envelope(e).unwrap();
             let v = serde_json::to_value(&env).unwrap();
             fits(&v["data"], &schema(env.event.name()))
@@ -217,22 +214,23 @@ fn what_industry_raises_fits_tehas_s_event_schemas() {
     let _ = Event::Unknown;
 }
 
-/// The check `event-names` in architecture.toml holds every name tehas
+/// The check `event-names` in .tehas/architecture.toml holds every name tehas
 /// lists, so no event industry raises, today's four or one it raises later,
 /// can be written as a string outside tehas-ports unseen. A name tehas adds
 /// to `api/events.txt` fails here until the pattern takes it.
 #[test]
 fn the_event_names_check_holds_every_name_tehas_lists() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let rules: toml::Table =
-        toml::from_str(&std::fs::read_to_string(format!("{root}/architecture.toml")).unwrap())
-            .unwrap();
+    let rules: toml::Table = toml::from_str(
+        &std::fs::read_to_string(format!("{root}/.tehas/architecture.toml")).unwrap(),
+    )
+    .unwrap();
     let check = rules["check"]
         .as_array()
         .unwrap()
         .iter()
         .find(|c| c["id"].as_str() == Some("event-names"))
-        .expect("architecture.toml has the check event-names");
+        .expect(".tehas/architecture.toml has the check event-names");
     let pattern = regex::Regex::new(check["pattern"].as_str().unwrap()).unwrap();
     assert_eq!(
         check["max"].as_integer(),

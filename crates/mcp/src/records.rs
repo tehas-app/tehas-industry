@@ -26,8 +26,8 @@ pub const PRECEDENTS_MAX: usize = 10;
 pub const RECORDS_MAX: u64 = 50;
 
 /// The label of what is left to a person, the same one the millwright's
-/// checks put on an issue it cannot decide (`millwright::pulls::STOP_LABEL`).
-pub use queue::ticket::label::NEEDS_PERSON as STOP_LABEL;
+/// checks put on an issue it cannot decide (queue's `NEEDS_PERSON`).
+pub use queue::ticket::NEEDS_PERSON as STOP_LABEL;
 
 /// The kinds a decision may be filtered by: the words the index's
 /// `decision` column holds, read from millwright's marker on the comment

@@ -53,6 +53,8 @@ command industry settings
 command industry settings check
 command industry status
 command industry upgrade
+command industry usage
+command industry usage reconcile
 command industry version
 command industry wizard
 command industry wizard create
@@ -712,18 +714,19 @@ flag industry settings check --secrets
 flag industry status --json
 flag industry status --line
 flag industry status --records
-flag industry status --repo
 flag industry status --state
 flag industry upgrade --force
 flag industry upgrade --project
 flag industry upgrade --version
+flag industry usage reconcile --from
+flag industry usage reconcile --repo
+flag industry usage reconcile --state
+flag industry usage reconcile --tokens
 flag industry wizard create --repo
 flag industry wizard create --secrets
 flag industry workshop create --repo
 flag industry workshop create --secrets
 flag industry workshop create --skills
-gateway-content-type application/json
-gateway-content-type application/problem+json
 gateway-header authorization
 gateway-header x-tehas-issue
 gateway-passthrough model-status

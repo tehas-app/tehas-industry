@@ -13,16 +13,16 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{
+use workshop::pages;
+use workshop::web::App;
+use workshop::{
     CHAT_CSS, CHAT_JS, CHAT_JS_IMPORTS, INDUSTRY_CHAT_TALK_RENDER_JS, KIT_CSS, LANDING_JS,
     PAGES_CSS, SOLID_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS,
 };
-use workshop::pages;
-use workshop::web::App;
-use workshop_sessions::session::Sink;
-use workshop_sync::achievements;
-use workshop_sync::board::Known;
-use workshop_sync::store::Store;
+use workshop_sessions::Sink;
+
+use workshop_sync::Known;
+use workshop_sync::Store;
 
 use crate::support::{FACTORY, Quiet, seconds_now};
 
@@ -56,13 +56,13 @@ impl Feed for App {
     }
 
     fn feed_live(&self, v: &Value, at: i64) -> Result<(), String> {
-        let live = workshop_sync::board::read_live(&v.to_string())?;
+        let live = workshop_sync::read_live(&v.to_string())?;
         self.board().set_live(live, at);
         Ok(())
     }
 }
 
-fn snapshot(v: &Value) -> wire::status::View {
+fn snapshot(v: &Value) -> wire::View {
     serde_json::from_value(v.clone()).expect("a status")
 }
 
@@ -383,16 +383,14 @@ async fn scripts_and_styles_go_out_gzip_to_a_browser_that_takes_it() {
 async fn landing_opens_with_the_last_turn_and_the_pools() {
     let s = server().await;
     s.app.feed_status(status());
-    s.app
-        .board()
-        .set_activity(vec![workshop_sync::activity::Act {
-            seq: 1,
-            at: seconds_now() - 60,
-            factory: "acme-web".to_owned(),
-            issue: 42,
-            verb: "label".to_owned(),
-            detail: "owner priority: queued with tehas:ready".to_owned(),
-        }]);
+    s.app.board().set_activity(vec![workshop_sync::Act {
+        seq: 1,
+        at: seconds_now() - 60,
+        factory: "acme-web".to_owned(),
+        issue: 42,
+        verb: "label".to_owned(),
+        detail: "owner priority: queued with tehas:ready".to_owned(),
+    }]);
     s.app.feed_usage(usage(), seconds_now()).unwrap();
     let html = s.get("/", "industry.example.org").await.text();
     let turn = html
@@ -513,6 +511,7 @@ fn the_tag_on_the_page_is_what_the_loop_reports_not_the_startup_settings() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("v0.21.0"), "{html}");
@@ -534,6 +533,7 @@ fn the_landing_page_links_obeya_where_it_is_on() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let html = landing_value(
         Some(&status()),
@@ -581,6 +581,7 @@ fn a_reported_tag_is_escaped() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(
@@ -616,6 +617,7 @@ fn landing_without_a_domain_has_no_links() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("acme-web"));
@@ -834,6 +836,24 @@ fn with_error() -> Value {
     v
 }
 
+/// The landing page is not signed in: it shows the count of lines that did
+/// not read, and never their error text, which can come from any line of the
+/// records (#1133). The factory's page drops it by narrowing; the landing
+/// must not need narrowing to hide it.
+#[tokio::test]
+async fn the_landing_page_shows_the_count_and_not_the_error_text() {
+    let s = server().await;
+    s.app.feed_status(status());
+    s.app.feed_usage(with_error(), seconds_now()).unwrap();
+    let html = s.get("/", "industry.example.org").await.text();
+    assert!(html.contains("1 line did not read"), "{html}");
+    assert!(!html.contains(HIDDEN_ERROR), "{html}");
+    let a = s.get("/usage.json", "industry.example.org").await;
+    let text = String::from_utf8_lossy(&a.body).to_string();
+    assert!(text.contains("1 line did not read"), "{text}");
+    assert!(!text.contains(HIDDEN_ERROR), "{text}");
+}
+
 /// The last directive of a page's policy, the one that says who may frame it.
 fn frame_ancestors(csp: &str) -> &str {
     csp.rsplit(';').next().unwrap().trim()
@@ -859,6 +879,8 @@ async fn a_factorys_page_shows_only_that_factory() {
     }
 }
 
+/// The shell's bar is the only way off a factory's page (#2098): the page's
+/// own content links nothing else.
 #[tokio::test]
 async fn a_factorys_page_has_no_link_to_anything_else() {
     let s = server().await;
@@ -867,7 +889,13 @@ async fn a_factorys_page_has_no_link_to_anything_else() {
         .get("/factory/acme-web", "industry.example.org")
         .await
         .text();
-    assert!(!html.contains("<a "), "{html}");
+    let main = html
+        .split_once("<main")
+        .and_then(|(_, rest)| rest.split_once("</main>"))
+        .map(|(inside, _)| inside)
+        .expect("the page has its main");
+    assert!(!main.contains("<a "), "{html}");
+    assert!(html.contains("class=\"shell-bar\""), "{html}");
 }
 
 #[tokio::test]
@@ -1091,7 +1119,7 @@ async fn every_page_names_the_release_in_its_foot() {
 
 #[test]
 fn the_endpoints_show_each_pools_url_and_models_and_no_key() {
-    let html = pages::endpoints(&[settings::view::workshop::Endpoint {
+    let html = pages::endpoints(&[settings::view::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["qwen3.8-flash-next".to_owned(), "<x>".to_owned()],
@@ -1125,7 +1153,7 @@ fn with_liveness_and_line() -> Value {
 #[test]
 fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_features_disk() {
     let mut k = known();
-    k.endpoints = vec![settings::view::workshop::Endpoint {
+    k.endpoints = vec![settings::view::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
@@ -1142,6 +1170,7 @@ fn the_landing_page_shows_pools_tokens_line_and_liveness_activity_endpoints_feat
             usage: "<section id=\"usage-mark\"></section>".to_owned(),
             activity: "<section id=\"activity-mark\"></section>".to_owned(),
             achievements: "<section id=\"achievements-mark\"></section>".to_owned(),
+            shell: None,
         },
     );
     let at = |needle: &str| {
@@ -1176,6 +1205,7 @@ fn the_line_and_the_liveness_share_a_row() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     let pair = html
@@ -1226,6 +1256,7 @@ fn one_of_line_and_liveness_is_no_row() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(html.contains("id=\"liveness\""), "{html}");
@@ -1236,7 +1267,7 @@ fn one_of_line_and_liveness_is_no_row() {
 #[test]
 fn each_section_with_an_id_is_a_menu_item_in_page_order() {
     let mut k = known();
-    k.endpoints = vec![settings::view::workshop::Endpoint {
+    k.endpoints = vec![settings::view::Endpoint {
         pool: "main".to_owned(),
         url: "http://gateway.tehas/main/v1".to_owned(),
         models: vec!["m".to_owned()],
@@ -1257,6 +1288,7 @@ fn each_section_with_an_id_is_a_menu_item_in_page_order() {
             achievements:
                 "<section class=\"panel\" id=\"achievements\"><h2>Achievements</h2></section>"
                     .to_owned(),
+            shell: None,
         },
     );
     let nav = html
@@ -1319,6 +1351,7 @@ fn no_endpoints_draw_nothing() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(!html.contains("Endpoints"), "{html}");
@@ -1337,6 +1370,7 @@ fn landing_drawn(status: &Value) -> String {
             usage: String::new(),
             activity: "<section id=\"activity-mark\"></section>".to_owned(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -1513,7 +1547,7 @@ fn read_one(app: &App) {
     let now = seconds_now();
     app.board().closed_read(
         FACTORY,
-        achievements::Closed::read(
+        workshop_sync::Closed::read(
             crate::ports_fake::closed_items(&[closed_issue(31, "Rework the footer")]),
             now,
         ),
@@ -1546,7 +1580,7 @@ fn iso_ago(secs: i64) -> String {
     let at = seconds_now() - secs.max(0);
     // The gate prints RFC 3339; the panel reads only that, so the fixture must
     // print it too rather than lean on the panel's tolerance. chrono is the
-    // crate's own dependency and `achievements::time` is its mirror, so the
+    // crate's own dependency and `workshop_sync::time` is its mirror, so the
     // calendar is not hand-rolled here.
     chrono::DateTime::from_timestamp(at, 0)
         .expect("a moment the panel reads")
@@ -1701,6 +1735,7 @@ fn landing_has_a_sign_out_button_that_posts() {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     );
     assert!(
@@ -1709,9 +1744,29 @@ fn landing_has_a_sign_out_button_that_posts() {
     );
 }
 
+/// The landing page is drawn in the shell's view, as the prototype's
+/// shell holds every view (#2098): its own top bar and its panels are
+/// inside `#view`, and the page's script is not.
+#[test]
+fn the_landing_page_is_drawn_in_the_shells_view() {
+    let html = landing_drawn(&status());
+    let at = |needle: &str| {
+        html.find(needle)
+            .unwrap_or_else(|| panic!("{needle}: {html}"))
+    };
+    let view = at("<div class=\"shell-view\" id=\"view\">");
+    let end = view
+        + html[view..]
+            .find("</main>\n</div>")
+            .expect("the view ends after the page's main");
+    assert!(view < at("<header class=\"topbar\">"), "{html}");
+    assert!(at("<main class=\"landing\">") < end, "{html}");
+    assert!(!html[view..end].contains("<script"), "{html}");
+}
+
 #[test]
 fn the_sign_in_page_has_no_inline_style_the_policy_would_block() {
-    let html = pages::signin("/auth/signin?back=%2F");
+    let html = pages::signin("/auth/signin?back=%2F", None);
     assert!(!html.contains("<style"), "{html}");
     assert!(!html.contains("style="), "{html}");
     assert!(html.contains("width=\"120\" height=\"120\""), "{html}");
@@ -1727,6 +1782,7 @@ fn landing_says_who_is_signed_in_before_sign_out() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let html = landing_value(
         Some(&status()),
@@ -1751,14 +1807,14 @@ fn landing_says_who_is_signed_in_before_sign_out() {
 
 #[test]
 fn the_chat_page_hands_its_script_who_is_signed_in() {
-    let html = pages::chat(Some("octo-cat"));
+    let html = pages::chat(Some("octo-cat"), None);
     assert!(html.contains("data-login=\"octo-cat\""), "{html}");
-    let html = pages::chat(Some("\"><script>"));
+    let html = pages::chat(Some("\"><script>"), None);
     assert!(
         html.contains("data-login=\"&quot;&gt;&lt;script&gt;\""),
         "{html}"
     );
-    let html = pages::chat(None);
+    let html = pages::chat(None, None);
     assert!(html.contains("data-login=\"\""), "{html}");
     assert!(!html.contains("{{login}}"), "{html}");
 }
@@ -1776,6 +1832,7 @@ fn landing_of(s: &Value) -> String {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -1847,6 +1904,7 @@ fn landing_with_disk(disk: serde_json::Value) -> String {
             usage: String::new(),
             activity: String::new(),
             achievements: String::new(),
+            shell: None,
         },
     )
 }
@@ -1891,7 +1949,7 @@ fn a_partial_disk_hold_is_no_status() {
     let reads = |d: Value| {
         let mut s = status();
         s["disk"] = d;
-        serde_json::from_value::<wire::status::View>(s).is_ok()
+        serde_json::from_value::<wire::View>(s).is_ok()
     };
     assert!(reads(hold(true)));
     for key in ["holding", "why", "host", "stale", "fs"] {
@@ -2043,15 +2101,16 @@ fn every_page_writes_what_it_is_given_as_text() {
         usage: String::new(),
         activity: String::new(),
         achievements: String::new(),
+        shell: None,
     };
     let pages = [
-        pages::chat(Some(bad)),
-        pages::signin(bad),
-        pages::ticket(bad, 7, Some(bad)),
-        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad)),
+        pages::chat(Some(bad), None),
+        pages::signin(bad, None),
+        pages::ticket(bad, 7, Some(bad), None),
+        pages::ticket_at(pages::TicketHome::Host, bad, 7, Some(bad), None),
         pages::ticket_frame(bad, 7, bad),
-        pages::factory(bad, "", "", true),
-        pages::milestones(bad, Some(bad)),
+        pages::factory(bad, "", "", true, None),
+        pages::milestones(bad, Some(bad), None),
         landing_value(Some(&status()), &known(), &[FACTORY.to_owned()], &opts),
     ];
     for html in pages {
@@ -2076,7 +2135,7 @@ fn the_framed_ticket_page_has_no_top_bar_and_no_foot() {
     assert!(!html.contains("class=\"topbar\""), "{html}");
     assert!(!html.contains("class=\"foot"), "{html}");
     assert!(html.contains("data-login=\"\""), "{html}");
-    let html = pages::ticket(FACTORY, 7, None);
+    let html = pages::ticket(FACTORY, 7, None, None);
     assert!(html.contains("class=\"topbar\""), "{html}");
     assert!(html.contains("<footer class=\"foot slim\">"), "{html}");
     assert!(!html.contains("data-frame"), "{html}");

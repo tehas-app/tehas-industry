@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use industry::millwright::{act_as, factories};
-use provision::backend::Output;
+use provision::Output;
 use settings::{Decides, Millwright};
 use tehas_ports::Site;
 use tehas_ports::fake::{FakeSite, Fault, Faulty, IdentityOp, Op, World};
@@ -92,10 +92,16 @@ fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
     let line = industry::millwright::skipped(&at_tag("v0.37.0"), "acme-web").unwrap();
     assert_eq!(
         line,
-        "acme-web: skipped: tehas v0.37.0 is older than v2.0.0-alpha.1, the lowest release \
-         industry manages; set the factory's tag to v2.0.0-alpha.1 or later; upgrade the factory"
+        "acme-web: skipped: tehas v0.37.0 is older than v2.0.0-rc.1, the lowest release \
+         industry manages; set the factory's tag to v2.0.0-rc.1 or later; upgrade the factory"
     );
-    for tag in ["v1.0.0", "v1.2.0-beta.2", "v1.99.0"] {
+    for tag in [
+        "v1.0.0",
+        "v1.2.0-beta.2",
+        "v1.99.0",
+        "v2.0.0-alpha.1",
+        "v2.0.0-beta.1",
+    ] {
         assert!(
             industry::millwright::skipped(&at_tag(tag), "acme-web").is_some(),
             "{tag}"
@@ -105,12 +111,11 @@ fn a_factory_on_a_tehas_older_than_lowest_is_skipped_with_one_line() {
 
 #[test]
 fn a_factory_at_lowest_or_on_a_branch_is_trusted() {
-    // The 2.0.0 prereleases order by stage, then by number, so the lowest,
-    // v2.0.0-alpha.1, takes every one from it on.
+    // The 2.0.0 prereleases order by stage, then by number, so the floor,
+    // v2.0.0-rc.1, takes rc.1 and the later ones.
     for tag in [
-        "v2.0.0-alpha.1",
-        "v2.0.0-alpha.2",
-        "v2.0.0-beta.1",
+        "v2.0.0-rc.1",
+        "v2.0.0-rc.2",
         "v2.0.0",
         "v2.1.0",
         "main",
@@ -129,6 +134,7 @@ fn answered(status: i32, stdout: &str, stderr: &str) -> io::Result<Output> {
         status: Some(status),
         stdout: stdout.as_bytes().to_vec(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     })
 }
 
@@ -178,6 +184,7 @@ fn a_start_needs_host_start_in_the_factory_s_api() {
             status: None,
             stdout: Vec::new(),
             stderr: String::new(),
+            stderr_bytes: 0,
         })),
     ];
     for e in unread {
@@ -212,7 +219,7 @@ fn a_host_start_is_taken_only_from_an_answer_that_records_it() {
 /// `HOME`, as the refresh ask does.
 #[test]
 fn incus_runs_tehas_start_as_the_factory_s_user() {
-    let i = provision::backend::Incus {
+    let i = provision::Incus {
         user: "tehas".to_owned(),
         project: None,
     };

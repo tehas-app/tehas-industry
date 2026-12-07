@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/console.schema.json",
+  "title": "tehas console --json",
+  "description": "What tehas console --json prints, version 1. host/docs/api.md says what each field means. Every object is closed, so a field tehas adds must be added here too. console/tests/json_contract.rs checks the samples beside this file against it and against what the command prints.",
+  "type": "object",
+  "required": ["api", "ended", "issue", "lines", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {"const": 1},
+    "ended": {"type": "boolean"},
+    "issue": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+    "lines": {"type": "array", "maxItems": 200, "items": {"type": "string", "minLength": 1}},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+  }
+}

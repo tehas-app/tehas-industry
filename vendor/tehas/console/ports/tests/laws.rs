@@ -130,6 +130,128 @@ fn tickets_removing_an_absent_mark_is_done() {
 }
 
 #[test]
+fn tickets_two_project_marks_that_differ_only_in_case_are_one_label() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let third = MarkName::new("ReAdY").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    for split in [false, true] {
+        let make = |title: &str| {
+            let w = if split {
+                World::split()
+            } else {
+                World::same_item()
+            };
+            w.ticket(1, |t| t.title(title).mark(Mark::Project(ready.clone())))
+        };
+        // On and off, in both setups: the plain site and Faulty.
+        for faulty in [false, true] {
+            let w = make("a ticket");
+            let key = w.key(1);
+            let plain = FakeSite::new(&w);
+            let wrapped = Faulty::new(FakeSite::new(&w));
+            let site: &dyn Site = if faulty { &wrapped } else { &plain };
+            // Put on the other case of a name already on: done, and the
+            // one mark keeps the case it was put on with.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.mark(&key, &Mark::Project(other.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert_eq!(d.marks, vec![Mark::Project(ready.clone())]);
+            // Take it off naming the third case: the mark was on.
+            let mut wr = site.ticket_writes(&full(), C).unwrap();
+            wr.unmark(&key, &Mark::Project(third.clone())).unwrap();
+            drop(wr);
+            let mut h = site.tickets(&full(), C).unwrap();
+            let d = h.several(std::slice::from_ref(&key)).remove(0).1.unwrap();
+            assert!(d.marks.is_empty(), "{:?}", d.marks);
+        }
+        // Rename naming the other case renames the mark that is on.
+        let w = make("renamed");
+        w.rename_mark(
+            &Mark::Project(other.clone()),
+            &Mark::Project(shipped.clone()),
+        );
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(shipped.clone())]);
+    }
+}
+
+#[test]
+fn tickets_a_rename_onto_a_name_the_ticket_holds_keeps_one_mark() {
+    let ready = MarkName::new("ready").unwrap();
+    let shipped = MarkName::new("shipped").unwrap();
+    let other = MarkName::new("SHIPPED").unwrap();
+    for split in [false, true] {
+        let w = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        // A World builder holds both names, so no put-on dedup is on the way.
+        let w = w.ticket(1, |t| {
+            t.title("renamed onto")
+                .mark(Mark::Project(shipped.clone()))
+                .mark(Mark::Project(ready.clone()))
+        });
+        // Rename onto the other case of the name already on: the old mark
+        // goes and the one held stays with the case it was put on with.
+        w.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&w);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[w.key(1)]).remove(0).1.unwrap();
+        assert_eq!(
+            d.marks,
+            vec![Mark::Project(shipped.clone())],
+            "{:?}",
+            d.marks
+        );
+    }
+}
+
+#[test]
+fn tickets_a_rename_naming_only_the_case_of_the_held_mark_renames_it() {
+    let ready = MarkName::new("ready").unwrap();
+    let other = MarkName::new("READY").unwrap();
+    let same = MarkName::new("ready").unwrap();
+    for split in [false, true] {
+        // Rename onto the other case of its own name: a site's rename
+        // renames, it does not delete: the mark stays, named READY.
+        let a = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let a = a.ticket(1, |t| {
+            t.title("case only").mark(Mark::Project(ready.clone()))
+        });
+        a.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(other.clone()));
+        let site = FakeSite::new(&a);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[a.key(1)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(other.clone())], "{:?}", d.marks);
+        // Rename onto its own name, the same case: still a rename, not a
+        // delete: the mark stays.
+        let b = if split {
+            World::split()
+        } else {
+            World::same_item()
+        };
+        let b = b.ticket(2, |t| {
+            t.title("identity").mark(Mark::Project(ready.clone()))
+        });
+        b.rename_mark(&Mark::Project(ready.clone()), &Mark::Project(same.clone()));
+        let site = FakeSite::new(&b);
+        let mut h = site.tickets(&full(), C).unwrap();
+        let d = h.several(&[b.key(2)]).remove(0).1.unwrap();
+        assert_eq!(d.marks, vec![Mark::Project(ready.clone())], "{:?}", d.marks);
+    }
+}
+
+#[test]
 fn tickets_closing_a_closed_ticket_is_done() {
     for w in both() {
         let w = w.ticket(1, |t| t.title("done").closed(CloseReason::Done));
@@ -213,6 +335,408 @@ fn tickets_carrying_any_takes_any_of_the_marks() {
             .collect();
         assert_eq!(keys, vec![w.key(1), w.key(3), w.key(4)]);
     }
+}
+
+/// One call of a spec's builder. `NoRaw` is the blueprint spec's alone.
+#[derive(Debug, Clone, Copy)]
+enum Give {
+    Title,
+    Text(&'static str),
+    Marker,
+    Raw(&'static str),
+    NoRaw,
+    Link,
+}
+
+/// One change of an item: a spec, a write through its port, or another
+/// account's edit.
+#[derive(Debug, Clone, Copy)]
+enum Next {
+    Spec(&'static [Give]),
+    WriteTitle,
+    WriteText(&'static str),
+    WriteMarker,
+    Elsewhere(&'static str),
+}
+
+/// The port an item is made, changed and read through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Through {
+    Ticket,
+    Blueprint,
+}
+
+/// What a read's raw text is.
+#[derive(Debug, Clone, Copy)]
+enum Want {
+    /// The item's whole text now: its text, and after it its markers.
+    Whole,
+    /// The text a spec's `raw` set.
+    Set(&'static str),
+    /// None through the blueprints port, `Whole` through the tickets port.
+    NoBody,
+}
+
+/// `w` after `step`, on its ticket 1 or its blueprint `n`.
+fn stepped(w: World, n: u64, through: Through, step: Next) -> World {
+    let (title, text, markers) = match step {
+        Next::Spec(given) if through == Through::Ticket => {
+            return w.ticket(1, |spec| {
+                given.iter().fold(spec, |t, g| match g {
+                    Give::Title => t.title("a title"),
+                    Give::Text(text) => t.text(text),
+                    Give::Marker => t.marker(Marker::HoldCleared),
+                    Give::Raw(raw) => t.raw(raw),
+                    Give::NoRaw => unreachable!("a ticket's spec has no no_raw"),
+                    Give::Link => t.attachment("a.txt", b"a"),
+                })
+            })
+        }
+        Next::Spec(given) => {
+            return w.blueprint(n, |spec| {
+                given.iter().fold(spec, |b, g| match g {
+                    Give::Title => b.title("a title"),
+                    Give::Text(text) => b.body(text),
+                    Give::Marker => b.marker(Marker::HoldCleared),
+                    Give::Raw(raw) => b.raw(raw),
+                    Give::NoRaw => b.no_raw(),
+                    Give::Link => b.attachment("a.txt", b"a"),
+                })
+            })
+        }
+        Next::Elsewhere(text) => {
+            w.edit_elsewhere(&w.key(1), text, "alice");
+            return w;
+        }
+        Next::WriteTitle => (Some("new"), None, MarkerEdit::default()),
+        Next::WriteText(text) => (None, Some(text), MarkerEdit::default()),
+        Next::WriteMarker => (
+            None,
+            None,
+            MarkerEdit {
+                set: vec![Marker::HoldCleared],
+                drop: Vec::new(),
+            },
+        ),
+    };
+    let site = FakeSite::new(&w);
+    match through {
+        Through::Ticket => {
+            let mut h = site.ticket_writes(&full(), C).unwrap();
+            let since = h.ticket(&w.key(1), Depth::All, None).unwrap().digest;
+            h.edit(&w.key(1), title, text, &markers, &since.revision)
+                .unwrap();
+        }
+        Through::Blueprint => {
+            let mut h = site.blueprint_writes(&full(), C).unwrap();
+            let since = h.blueprint(bp(n), Depth::All).unwrap().revision;
+            h.edit(bp(n), title, text, &markers, &since).unwrap();
+        }
+    }
+    w
+}
+
+/// The raw text, the text and the markers of `w`'s ticket 1 or blueprint
+/// `n`, read at `depth`.
+fn read_at(
+    w: &World,
+    n: u64,
+    through: Through,
+    depth: Depth,
+) -> (Option<String>, String, Vec<Marker>) {
+    let site = FakeSite::new(w);
+    match through {
+        Through::Ticket => {
+            let mut h = site.tickets(&full(), C).unwrap();
+            let t = h.ticket(&w.key(1), depth, None).unwrap();
+            (t.raw, t.text, t.markers)
+        }
+        Through::Blueprint => {
+            let mut h = site.blueprints(&full(), C).unwrap();
+            let b = h.blueprint(bp(n), depth).unwrap();
+            (b.raw, b.body, b.markers)
+        }
+    }
+}
+
+/// The raw text of `w`'s ticket 1 or blueprint `n`, at `depth`.
+fn raw_at(w: &World, n: u64, through: Through, depth: Depth) -> Option<String> {
+    read_at(w, n, through, depth).0
+}
+
+/// Whether `raw`, read through `port`, is what `want` says of an item
+/// with `text` and `markers`. The fake writes the markers in its own words
+/// after the text, so a whole raw text with markers is the text and more.
+fn holds(want: Want, port: Through, raw: Option<&str>, text: &str, markers: &[Marker]) -> bool {
+    let whole = match raw {
+        Some(r) if markers.is_empty() => r == text,
+        Some(r) => r.len() > text.len() && r.starts_with(text),
+        None => false,
+    };
+    match want {
+        Want::Set(set) => raw == Some(set),
+        Want::NoBody if port == Through::Blueprint => raw.is_none(),
+        Want::NoBody | Want::Whole => whole,
+    }
+}
+
+/// The raw text after each case's steps, for a ticket and for a blueprint,
+/// where they are one item and where they are two. It is the item's whole
+/// text now, markers in it, after every write and attachment's link, and
+/// the same at `Depth::Cut` as at `Depth::All`. A spec's `raw` lasts until
+/// the text or the markers change. A blueprint spec's `no_raw` gives no
+/// raw text through the blueprints port alone, until a spec sets one. The
+/// answer names each case that differs.
+#[test]
+fn the_raw_text_of_the_fake_after_each_change() {
+    use Give::{Link, Marker, NoRaw, Raw, Text, Title};
+    use Next::{Elsewhere, Spec, WriteMarker, WriteText, WriteTitle};
+    use Want::{NoBody, Set, Whole};
+    type Case = (&'static [Next], Want);
+    let cases: &[Case] = &[
+        // Given, or set, in one spec.
+        (&[Spec(&[Text("t")])], Whole),
+        (&[Spec(&[Text("a\r\nb\r\n")])], Whole),
+        (&[Spec(&[Title])], Whole),
+        (&[Spec(&[Text("t"), Raw("r")])], Set("r")),
+        (&[Spec(&[Raw("r"), Text("t")])], Set("r")),
+        (&[Spec(&[Text("t"), Raw("")])], Set("")),
+        (&[Spec(&[Raw("r"), Marker, Text("t")])], Set("r")),
+        (&[Spec(&[Text("t"), Marker, Raw("r")])], Set("r")),
+        // Markers apart from the text.
+        (&[Spec(&[Marker])], Whole),
+        (&[Spec(&[Text("t"), Marker])], Whole),
+        (&[Spec(&[Marker, Text("t")])], Whole),
+        (&[Spec(&[Marker]), Spec(&[Text("t")])], Whole),
+        (&[Spec(&[Text("t")]), Spec(&[Marker])], Whole),
+        // An attachment in the spec, and after it.
+        (&[Spec(&[Text("t"), Link])], Whole),
+        (&[Spec(&[Text("t"), Marker, Link])], Whole),
+        (&[Spec(&[Text("t"), Raw("r"), Link])], Set("r")),
+        (&[Spec(&[Link, Raw("r"), Text("t")])], Set("r")),
+        (&[Spec(&[Text("t")]), Spec(&[Link])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Link])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Link, Raw("s")])], Set("s")),
+        (&[Spec(&[Text("t"), Link]), Spec(&[Text("u")])], Whole),
+        // A change of a given text.
+        (&[Spec(&[Text("t")]), WriteTitle], Whole),
+        (&[Spec(&[Text("t")]), WriteText("u")], Whole),
+        (&[Spec(&[Text("t")]), WriteMarker], Whole),
+        (&[Spec(&[Text("t"), Marker]), WriteText("u")], Whole),
+        (&[Spec(&[Text("t")]), Elsewhere("u")], Whole),
+        (&[Spec(&[Text("t"), Marker]), Elsewhere("u")], Whole),
+        (&[Spec(&[Text("t")]), Spec(&[Text("u")])], Whole),
+        // A change after a set one.
+        (&[Spec(&[Raw("r")]), WriteTitle], Set("r")),
+        (&[Spec(&[Raw("r")]), Spec(&[Title])], Set("r")),
+        (&[Spec(&[Raw("r")]), WriteText("u")], Whole),
+        (&[Spec(&[Raw("r")]), WriteMarker], Whole),
+        (&[Spec(&[Raw("r")]), Elsewhere("u")], Whole),
+        (&[Spec(&[Raw("r"), Marker]), Elsewhere("u")], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u")])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u"), Marker])], Whole),
+        (&[Spec(&[Raw("r"), Marker]), Spec(&[Text("u")])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Marker])], Whole),
+        (&[Spec(&[Raw("r")]), Spec(&[Text("u"), Raw("s")])], Set("s")),
+        (&[Spec(&[Raw("r")]), Spec(&[Marker, Raw("s")])], Set("s")),
+        // After a write.
+        (
+            &[Spec(&[Raw("r")]), WriteText("u"), Spec(&[Raw("s")])],
+            Set("s"),
+        ),
+        (
+            &[Spec(&[Text("t")]), WriteText("u"), Spec(&[Text("v")])],
+            Whole,
+        ),
+        (&[Spec(&[Text("t")]), WriteText("u"), Elsewhere("v")], Whole),
+        // A blueprint read with no body, set so through every change.
+        (&[Spec(&[NoRaw])], NoBody),
+        (&[Spec(&[Text("t"), NoRaw])], NoBody),
+        (&[Spec(&[NoRaw, Text("t")])], NoBody),
+        (&[Spec(&[NoRaw, Marker])], NoBody),
+        (&[Spec(&[NoRaw, Raw("r")])], Set("r")),
+        (&[Spec(&[Raw("r"), NoRaw])], NoBody),
+        (&[Spec(&[Text("t"), NoRaw, Link])], NoBody),
+        (&[Spec(&[Link, NoRaw, Text("t")]), Elsewhere("u")], NoBody),
+        (&[Spec(&[NoRaw]), WriteTitle], NoBody),
+        (&[Spec(&[NoRaw]), WriteText("u")], NoBody),
+        (&[Spec(&[NoRaw]), WriteMarker], NoBody),
+        (&[Spec(&[NoRaw]), Elsewhere("u")], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Title])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Text("u")])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Marker])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Link])], NoBody),
+        (&[Spec(&[NoRaw]), WriteText("u"), Elsewhere("v")], NoBody),
+        (&[Spec(&[NoRaw]), WriteMarker, Spec(&[Text("v")])], NoBody),
+        (&[Spec(&[NoRaw]), Spec(&[Raw("s")])], Set("s")),
+        (&[Spec(&[NoRaw]), Spec(&[Raw("s")]), Elsewhere("v")], Whole),
+    ];
+    let mut wrong = Vec::new();
+    for make in [World::same_item, World::split] {
+        for through in [Through::Ticket, Through::Blueprint] {
+            let n = first_blueprint(&make());
+            // Where they are one item, each port reads it.
+            let ports = match n {
+                1 => vec![Through::Ticket, Through::Blueprint],
+                _ => vec![through],
+            };
+            for (at, (steps, want)) in cases.iter().enumerate() {
+                // Another account's edit is made by the ticket.
+                let elsewhere = steps.iter().any(|s| matches!(s, Elsewhere(_)));
+                if elsewhere && through == Through::Blueprint && n != 1 {
+                    continue;
+                }
+                let no_raw = steps
+                    .iter()
+                    .any(|s| matches!(s, Spec(g) if g.iter().any(|g| matches!(g, NoRaw))));
+                if no_raw && through == Through::Ticket {
+                    continue;
+                }
+                let w = (steps.iter()).fold(make(), |w, s| stepped(w, n, through, *s));
+                for port in &ports {
+                    let (raw, text, markers) = read_at(&w, n, *port, Depth::All);
+                    let cut = raw_at(&w, n, *port, Depth::Cut { notes: 0 });
+                    if !holds(*want, *port, raw.as_deref(), &text, &markers) || cut != raw {
+                        wrong.push(format!(
+                            "{at} {n} {through:?} {port:?} {steps:?}: {raw:?}, cut {cut:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// At `Depth::Cut` a ticket's raw text is whole, one past the cut too, as
+/// a blueprint's is at every depth. So is each ticket's of open work at
+/// that depth.
+#[test]
+fn the_raw_text_of_the_fake_where_a_read_cuts() {
+    let (at, past) = ("x".repeat(200), "x".repeat(201));
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for make in [World::same_item, World::split] {
+        let n = first_blueprint(&make());
+        let given = |t: &str| make().ticket(1, |s| s.text(t)).blueprint(n, |s| s.body(t));
+        let set = (given(&at).ticket(1, |s| s.raw(&past))).blueprint(n, |s| s.raw(&past));
+        for (w, whole) in [(given(&at), &at), (given(&past), &past), (set, &past)] {
+            let read = |through, depth| raw_at(&w, n, through, depth);
+            let cut = Depth::Cut { notes: 0 };
+            let site = FakeSite::new(&w);
+            let mut board = site.board(&full(), C).unwrap();
+            let work = board.open_work(&board_ask(), b(5)).unwrap();
+            let (_, item) = (work.items.items().iter())
+                .find(|(k, _)| *k == w.key(1))
+                .unwrap();
+            got.push([
+                read(Through::Ticket, cut),
+                read(Through::Ticket, Depth::All),
+                read(Through::Blueprint, cut),
+                item.as_ref().unwrap().ticket.raw.clone(),
+            ]);
+            want.push([(); 4].map(|_| Some(whole.clone())));
+        }
+    }
+    assert_eq!(got, want);
+}
+
+/// Where a ticket and a blueprint are one item, either's spec sets its raw
+/// text, and the last one counts. Where they are two, linked too, each has
+/// its own. A blueprint's `no_raw` leaves the ticket's.
+#[test]
+fn the_raw_text_of_the_fake_is_the_item_s() {
+    let both = |w: &World, n| {
+        [Through::Ticket, Through::Blueprint].map(|through| raw_at(w, n, through, Depth::All))
+    };
+    let same = || World::same_item().ticket(1, |t| t.text("t"));
+    let two = || {
+        World::split()
+            .ticket(1, |t| t.text("t"))
+            .blueprint(101, |b| b.body("b"))
+            .link(1, 101)
+    };
+    let got = [
+        both(&same().ticket(1, |t| t.raw("r")), 1),
+        both(&same().blueprint(1, |b| b.raw("r")), 1),
+        both(
+            &same()
+                .ticket(1, |t| t.raw("r"))
+                .blueprint(1, |b| b.raw("s")),
+            1,
+        ),
+        both(
+            &same()
+                .blueprint(1, |b| b.no_raw())
+                .ticket(1, |t| t.raw("r")),
+            1,
+        ),
+        both(
+            &same()
+                .ticket(1, |t| t.raw("r"))
+                .blueprint(1, |b| b.body("u")),
+            1,
+        ),
+        both(&same().blueprint(1, |b| b.no_raw()), 1),
+        both(&two().ticket(1, |t| t.raw("r")), 101),
+        both(&two().blueprint(101, |b| b.no_raw()), 101),
+    ];
+    let want = [
+        [Some("r"), Some("r")],
+        [Some("r"), Some("r")],
+        [Some("s"), Some("s")],
+        [Some("r"), Some("r")],
+        [Some("u"), Some("u")],
+        [Some("t"), None],
+        [Some("r"), Some("b")],
+        [Some("t"), None],
+    ]
+    .map(|of| of.map(|raw| raw.map(str::to_string)));
+    assert_eq!(got, want);
+}
+
+/// A ticket or a blueprint a write makes has its whole text as its raw
+/// text, the markers written in it.
+#[test]
+fn what_a_write_makes_on_the_fake_has_its_text_as_raw() {
+    let site = FakeSite::new(&World::same_item());
+    let mut h = site.blueprint_writes(&full(), C).unwrap();
+    let mut got = Vec::new();
+    for markers in [vec![], vec![Marker::HoldCleared]] {
+        let opened = h
+            .open(&NewBlueprint {
+                title: "a plan".into(),
+                body: Body::Text("written".into()),
+                markers: markers.clone(),
+            })
+            .unwrap();
+        let b = h.blueprint(opened.id, Depth::All).unwrap();
+        got.push(holds(
+            Want::Whole,
+            Through::Blueprint,
+            b.raw.as_deref(),
+            "written",
+            &markers,
+        ));
+        got.push(b.markers == markers);
+    }
+    let mut h = site.ticket_writes(&full(), C).unwrap();
+    for markers in [vec![], vec![Marker::HoldCleared]] {
+        let mut new = new_ticket();
+        new.text = Body::Text("filed".into());
+        new.markers = markers.clone();
+        let filed = h.file(&new).unwrap();
+        let t = h.ticket(&filed.id, Depth::All, None).unwrap();
+        got.push(holds(
+            Want::Whole,
+            Through::Ticket,
+            t.raw.as_deref(),
+            "filed",
+            &markers,
+        ));
+        got.push(t.markers == markers);
+    }
+    assert_eq!(got, [true; 8]);
 }
 
 #[test]
@@ -675,6 +1199,85 @@ fn board_as_blockers_faults_each_number() {
 }
 
 #[test]
+fn board_the_marks_an_ask_reads_no_events_of_stand_where_the_adapter_leaves_them() {
+    // Mirrors the adapter's end-to-end pin in
+    // console/dispatch/tests/dispatch_poll.rs,
+    // `the_page_gave_no_timelines_and_the_issue_a_cycle_holds_is_not_re_read`:
+    // the queue names the running mark in `marks_not_read` and pays no
+    // apart read for its events. On the adapter that exemption moves no
+    // field of the answer: it drops the mark from the labels the page
+    // must vouch for (`carried`) and from the marks the apart read must
+    // vouch for, but the digest is read unfiltered, so the mark stands
+    // for presence and its events keep their actors. The fake must
+    // answer the same ask with the same data, field for field.
+    for w in both() {
+        let running = Mark::State(State::Running);
+        let approve = Mark::Act(Act::Approve);
+        let w = w
+            .ticket(1, |t| {
+                t.title("held by a cycle")
+                    .marked(approve.clone(), OPERATOR)
+                    .marked(running.clone(), FACTORY)
+            })
+            .ticket(2, |t| t.title("control").marked(running.clone(), FACTORY));
+        let control = w.key(2);
+        let site = FakeSite::new(&w);
+        let mut board = site.board(&full(), C).unwrap();
+        let ask = |not_read: Vec<Mark>| {
+            let mut ask = BoardAsk::new(Depth::Cut { notes: 0 });
+            ask.history_by_kind = vec![
+                (HappenedKind::Marked, Window::Whole(ALL_MAX)),
+                (HappenedKind::Unmarked, Window::Whole(ALL_MAX)),
+                (HappenedKind::Retitled, Window::Last(n32(1))),
+            ];
+            ask.control = Some(control.clone());
+            ask.marks_not_read = not_read;
+            ask
+        };
+        let plain = board.open_work(&ask(vec![]), b(5)).unwrap();
+        let exempt = board.open_work(&ask(vec![running.clone()]), b(5)).unwrap();
+        assert_eq!(
+            plain, exempt,
+            "the exemption moves no data, only the adapter's reads"
+        );
+        let item = plain
+            .items
+            .items()
+            .iter()
+            .find(|(k, _)| *k == w.key(1))
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap();
+        assert!(
+            item.ticket.digest.marks.contains(&running),
+            "the exempt mark stands where presence is read, as the adapter's unfiltered digest leaves it"
+        );
+        assert!(
+            item.ticket.digest.marks.contains(&approve),
+            "a mark the ask does read stands too"
+        );
+        let marked = item
+            .ticket
+            .history
+            .items
+            .iter()
+            .find(|e| e.what == Happened::Marked(running.clone()))
+            .expect("the exempt mark's event survives");
+        assert_eq!(
+            marked.by.as_ref().map(|a| a.login.as_str()),
+            Some(FACTORY),
+            "events of an exempt mark keep their actors"
+        );
+        let control = plain.control.as_ref().unwrap().as_ref().unwrap();
+        assert!(
+            control.digest.marks.contains(&running),
+            "the control ticket is not held to the list, whatever it says"
+        );
+    }
+}
+
+#[test]
 fn board_a_window_per_kind_cuts_no_other() {
     for w in both() {
         let at = w.now();
@@ -956,6 +1559,39 @@ fn code_host_two_suites_runs_of_one_name_are_both_held() {
 }
 
 #[test]
+fn code_host_branch_checks_are_the_branch_then_its_checks() {
+    let run = |status: CheckStatus| Check::new("gate".into(), status);
+    let main = Branch::new("main").unwrap();
+    let gone = Branch::new("gone").unwrap();
+    for w in both() {
+        let at = w.head("main").unwrap();
+        let w = w
+            .check(&at, run(CheckStatus::Done(Conclusion::Failed)))
+            .check_by("other", &at, run(CheckStatus::Done(Conclusion::Passed)));
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(
+            laws::code_host::branch_checks_are_the_branch_then_its_checks(
+                h.as_mut(),
+                &main,
+                &gone,
+                "gate",
+            ),
+        );
+        let (head, checks) = h.branch_checks(&main, Some("gate")).unwrap().unwrap();
+        assert_eq!(head, at);
+        assert_eq!(checks.overall, Overall::Fail);
+        // A failure of either read fails the whole: never a head without
+        // its checks.
+        for op in [CodeHostOp::Branch, CodeHostOp::Checks] {
+            let faulty = Faulty::new(FakeSite::new(&w)).on(Op::CodeHost(op), Fault::Timeout);
+            let mut h = faulty.code_host(&full(), C).unwrap();
+            assert!(h.branch_checks(&main, Some("gate")).is_err(), "{op:?}");
+        }
+    }
+}
+
+#[test]
 fn code_host_a_failed_status_beside_a_passing_run_fails() {
     let status = |name: &str, state: StatusState| Status {
         name: name.into(),
@@ -1061,6 +1697,83 @@ fn code_host_carrying_takes_changes_with_every_mark() {
             h.as_mut(),
             &[refreshing],
         ));
+    }
+}
+
+#[test]
+fn code_host_a_change_gives_its_reviews_and_notes() {
+    for w in both() {
+        let n = first_change(&w);
+        let at = At::new(900_000);
+        let w = w.change(n, "work", |c| {
+            c.title("work")
+                .review(11, "alice", at, "looks well done")
+                .review(12, "bob", at, "one thing to fix")
+                .note(21, "alice", at, "use the port here", "src/main.rs", 7)
+                .note(22, "bob", at, "and name it once", "src/lib.rs", 3)
+        });
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(laws::code_host::a_change_gives_its_reviews_and_notes(
+            h.as_mut(),
+            cn(n),
+            &[
+                (11, "alice", at, "looks well done"),
+                (12, "bob", at, "one thing to fix"),
+            ],
+            &[
+                (21, "alice", at, "use the port here", "src/main.rs", 7),
+                (22, "bob", at, "and name it once", "src/lib.rs", 3),
+            ],
+        ));
+    }
+}
+
+#[test]
+fn code_host_a_change_without_reviews_gives_none() {
+    for w in both() {
+        let n = first_change(&w);
+        let w = w.change(n, "work", |c| c.title("work"));
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(laws::code_host::a_change_without_reviews_gives_none(
+            h.as_mut(),
+            cn(n),
+        ));
+    }
+}
+
+#[test]
+fn code_host_conversation_is_the_changes_conversation() {
+    for w in both() {
+        let n = first_change(&w);
+        let w = w.change(n, "work", |c| {
+            c.title("work")
+                .comment("alice", "go on")
+                .comment("bob", "wait")
+        });
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(laws::code_host::conversation_is_the_changes_conversation(
+            h.as_mut(),
+            cn(n),
+        ));
+    }
+}
+
+#[test]
+fn code_host_may_write_never_guesses_a_name_it_does_not_know() {
+    for w in both() {
+        let w = w.with_account("alice", AccountKind::Person, Standing::Write);
+        let site = FakeSite::new(&w);
+        let mut h = site.code_host(&full(), C).unwrap();
+        ok(
+            laws::code_host::may_write_never_guesses_a_name_it_does_not_know(
+                h.as_mut(),
+                &Login::new("alice"),
+                &Login::new("nobody-here"),
+            ),
+        );
     }
 }
 
@@ -1618,12 +2331,15 @@ fn faulty_passes_the_plural_edit_reads_whole_and_fails_each_item() {
     let site = Faulty::new(FakeSite::new(&w));
     let mut h = site.blueprints(&full(), C).unwrap();
     assert_eq!(h.body_edits_of(&nos, ALL_MAX), want);
+    assert_eq!(h.body_edits_together(&nos, ALL_MAX), Ok(want));
     let site = Faulty::new(FakeSite::new(&w))
         .on(Op::Blueprints(BlueprintsOp::BodyEditsOf), Fault::Timeout);
     let mut h = site.blueprints(&full(), C).unwrap();
     let got = h.body_edits_of(&nos, ALL_MAX);
     assert_eq!(got.len(), 2);
     assert!(got.iter().all(|(_, a)| a.is_err()), "{got:?}");
+    // The read together fails whole.
+    assert!(h.body_edits_together(&nos, ALL_MAX).is_err());
     let ids = [CommentId::new("c1"), CommentId::new("c2")];
     let site = Faulty::new(FakeSite::new(&w))
         .on(Op::Blueprints(BlueprintsOp::CommentEditsOf), Fault::Timeout);
@@ -3855,10 +4571,11 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         bl.blueprint(bp(1), Depth::All).map(|_| ()),
         Err(Outcome::NotFound)
     );
-    // The setup the world gives a split's two sites joins through its links.
+    // The setup the world gives a split's three sites joins through its links.
     let w = w.link(1, 101);
     let setup = Setup::Split(Split {
         code_host: Arc::new(FakeSite::realm(&w, Realm::CodeHost)),
+        issues: Arc::new(FakeSite::realm(&w, Realm::Issues)),
         tickets: Arc::new(FakeSite::realm(&w, Realm::Tickets)),
         links: Arc::new(w.clone()),
     });
@@ -3869,6 +4586,70 @@ fn a_split_world_keeps_its_three_number_spaces_apart() {
         .unwrap();
     assert_eq!(item.blueprints.len(), 1);
     assert_eq!(item.blueprints[0].no, bp(101));
+}
+
+/// A split world's three sites, one for each role: each makes its own
+/// role's handles and refuses another role's, so a caller that asks a
+/// role's handles of the wrong site fails (Decided 132).
+#[test]
+fn a_split_worlds_site_of_one_role_refuses_the_handles_of_another() {
+    let w = World::split();
+    let unsupported = Err(Outcome::Refused(Refusal::Unsupported));
+    let code_host = FakeSite::realm(&w, Realm::CodeHost);
+    let issues = FakeSite::realm(&w, Realm::Issues);
+    let tickets = FakeSite::realm(&w, Realm::Tickets);
+    assert_eq!(code_host.realms(), [Realm::CodeHost]);
+    assert_eq!(issues.realms(), [Realm::Issues]);
+    assert_eq!(tickets.realms(), [Realm::Tickets]);
+
+    assert!(code_host.code_host(&full(), C).is_ok());
+    assert!(code_host.code_host_writes(&full(), C).is_ok());
+    assert_eq!(code_host.blueprints(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(
+        code_host.blueprint_writes(&full(), C).map(|_| ()),
+        unsupported
+    );
+    assert_eq!(code_host.tickets(&full(), C).map(|_| ()), unsupported);
+
+    assert!(issues.blueprints(&full(), C).is_ok());
+    assert!(issues.blueprint_writes(&full(), C).is_ok());
+    assert_eq!(issues.code_host(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.code_host_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.tickets(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.ticket_writes(&full(), C).map(|_| ()), unsupported);
+    assert_eq!(issues.board(&full(), C).map(|_| ()), unsupported);
+
+    assert!(tickets.tickets(&full(), C).is_ok());
+    assert_eq!(tickets.blueprints(&full(), C).map(|_| ()), unsupported);
+
+    // While issues come from the code host, an issue's accounts are the
+    // code host's: the issues site writes as the code host's account.
+    let mut bl = issues.blueprint_writes(&full(), C).unwrap();
+    bl.open(&NewBlueprint {
+        title: "b".into(),
+        body: Body::Text(String::new()),
+        markers: vec![],
+    })
+    .unwrap();
+    let wrote = w.wrote();
+    assert_eq!(wrote.len(), 1);
+    assert_eq!(wrote[0].by.realm, Realm::CodeHost);
+    assert_eq!(wrote[0].by.login.as_str(), FACTORY);
+    // And so is its identity's: the issues site's own account is the code
+    // host's, the tickets site's the ticket realm's.
+    let me = issues.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::CodeHost);
+    let me = tickets.identity(&full(), C).unwrap().me().unwrap();
+    assert_eq!(me.realm, Realm::Tickets);
+
+    // The one site of a same-item world serves all three roles.
+    let one = FakeSite::new(&World::same_item());
+    assert_eq!(
+        one.realms(),
+        [Realm::CodeHost, Realm::Issues, Realm::Tickets]
+    );
+    assert!(one.blueprints(&full(), C).is_ok());
+    assert!(one.board(&full(), C).is_ok());
 }
 
 // `Faulty`, through the resilience cases.

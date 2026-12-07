@@ -44,7 +44,7 @@
 //! leaves them out until tehas says why it does not start one.
 
 /// A const text with each `{label::NAME}` replaced, when it is built, by
-/// the label of that const of [`ticket::label`]: a usage, a question or a
+/// the label of that const of [`ticket`]: a usage, a question or a
 /// model's prompt names a label and the word stays in `ticket.rs`.
 ///
 /// ```
@@ -74,8 +74,8 @@
 macro_rules! fill {
     ($text:expr) => {{
         const TEXT: &str = $text;
-        const LEN: usize = $crate::ticket::label::filled_len(TEXT);
-        const BYTES: [u8; LEN] = $crate::ticket::label::filled::<LEN>(TEXT);
+        const LEN: usize = $crate::ticket::filled_len(TEXT);
+        const BYTES: [u8; LEN] = $crate::ticket::filled::<LEN>(TEXT);
         match ::core::str::from_utf8(&BYTES) {
             Ok(s) => s,
             Err(_) => panic!("a filled text is not UTF-8"),
@@ -84,22 +84,38 @@ macro_rules! fill {
 }
 
 mod awaiting;
-pub mod blocked;
-pub mod budget;
-pub mod epic;
-pub mod fields;
-pub mod graph;
+mod blocked;
+mod budget;
+mod epic;
+mod fields;
+mod graph;
 pub mod line;
 pub mod login;
 pub mod milestone;
 mod order;
-pub mod paths;
+mod paths;
 mod pick;
-pub mod pull;
+mod pull;
 pub mod release;
-pub mod stall;
+mod stall;
 pub mod ticket;
 
 pub use awaiting::awaiting;
+pub use blocked::{
+    Held, Link as BlockedLink, Linked, Links, Note, Reads, Says, held_by, last_marker,
+    link_numbers, links, marker, named,
+};
+pub use budget::{
+    Asked, FIELDS_EVERY_SECS, SYNC_FLOOR_SECS, WRITES_PER_PASS, first, may_write, sync_wait,
+};
+pub use epic::{Read, titled, to_label};
+pub use fields::{
+    Changes, Fields, Link as FieldsLink, Options, Place, REFUSED_HOLD_SECS, Refused, fields,
+    retract, type_of,
+};
+pub use graph::{Graph, would_cycle};
 pub use order::{Move, apply, describe, held_back, reconcile, settle};
+pub use paths::{meets, path, paths, shared};
 pub use pick::{Epic, Item, Order, Overlap, Picked, Pin, State, Unnamed, View, pick, rank};
+pub use pull::{Mark, STATE_LABELS, STATE_MARKS, bare, issue_of, mark, mark_of, wanted, wanted_of};
+pub use stall::{Decided, SYNCS, Said, Seen, Stall, Stalls};

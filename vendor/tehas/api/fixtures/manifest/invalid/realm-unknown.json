@@ -1,0 +1,24 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r8",
+  "name": "forge",
+  "label": "Forge",
+  "kind": "adapter",
+  "runtime": "component",
+  "asks": [
+    "http",
+    "feed:advisories"
+  ],
+  "adapter": {
+    "world": "tehas:adapter@1.0.0",
+    "component": "dist/wasm/forge.wasm",
+    "realms": [
+      "code-host",
+      "forge"
+    ],
+    "ports": [
+      "https"
+    ],
+    "credential": "token"
+  }
+}

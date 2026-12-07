@@ -7,7 +7,7 @@
 //!   with it the payloads, the dispatcher and the witness that builds the
 //!   events from the loop's reads. They sit here so that the three crates
 //!   that name them, industry-loop (which raises), the industry binary
-//!   (which wires the dispatcher) and the workshop (whose `/obeya` stream
+//!   (which wires the dispatcher) and the workshop (whose `/annex/obeya` stream
 //!   relays the envelopes the status view carries), share one copy below
 //!   them all.
 //! - The words the workshop's wizard routes and the wizard's client of
@@ -22,15 +22,26 @@
 pub mod alerts;
 pub mod disk;
 pub mod events;
-pub mod hold;
-pub mod line;
-pub mod liveness;
+mod hold;
+mod line;
+mod liveness;
 pub mod refreshes;
-pub mod status;
-pub mod usage;
+mod status;
+mod usage;
 pub mod view_list;
 mod wizard;
 
+pub use hold::Hold;
+pub use line::Line;
+pub use liveness::{Alert, Part};
+pub use status::{API, Annex, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
+// The usage rows keep their declared name in usage.rs. The root names the
+// struct UsageSeconds, because the root has long held the Seconds alias of
+// seconds; consumers keep the name they use through their own re-export.
+pub use usage::{
+    Answer, Flight, Flow, Group, IssueTokens, LIVE_SECONDS, LiveLine, NO_PERSON,
+    Seconds as UsageSeconds, SecondsRow,
+};
 pub use wizard::Visibility;
 
 /// Seconds since the epoch, or a span of them, as `decision::Seconds` is.

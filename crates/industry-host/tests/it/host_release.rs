@@ -5,9 +5,9 @@
 use crate::common::line;
 use std::path::Path;
 
-use industry_host::bootstrap::{init_command, install_steps};
-use industry_host::release::{PUBLIC_KEY, verify};
-use provision::layout::release::{arch, files, is_key, obeya_files};
+use industry_host::{PUBLIC_KEY, verify};
+use industry_host::{bootstrap_install_steps as install_steps, init_command};
+use provision::layout::{arch, files, is_key, obeya_files};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -144,7 +144,7 @@ fn sorted(names: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
 
 #[test]
 fn the_release_programs_list_reads_and_names_each_program_once() {
-    let programs = industry_host::release::programs().unwrap();
+    let programs = industry_host::programs().unwrap();
     let names = sorted(programs.iter().map(|(p, _)| *p));
     let mut unique = names.clone();
     unique.dedup();
@@ -158,7 +158,7 @@ fn the_release_programs_list_reads_and_names_each_program_once() {
 fn the_upgrade_puts_in_place_the_programs_the_release_gives_a_host() {
     assert_eq!(
         sorted(industry_host::upgrade::programs().unwrap()),
-        sorted(industry_host::release::host_programs().unwrap()),
+        sorted(industry_host::host_programs().unwrap()),
     );
 }
 
@@ -173,7 +173,7 @@ fn the_packer_stages_the_programs_of_the_list() {
             .flatten()
     }));
     let listed = sorted(
-        industry_host::release::programs()
+        industry_host::programs()
             .unwrap()
             .into_iter()
             .map(|(p, _)| p),
@@ -195,10 +195,7 @@ fn the_install_script_installs_the_programs_of_a_host() {
         .find_map(|l| l.strip_prefix("PROGRAMS=\""))
         .and_then(|l| l.strip_suffix('"'))
         .expect("a PROGRAMS line in deploy/install");
-    assert_eq!(
-        line,
-        industry_host::release::host_programs().unwrap().join(" ")
-    );
+    assert_eq!(line, industry_host::host_programs().unwrap().join(" "));
 }
 
 /// The programs the host's own code runs or pushes into the workshop's
@@ -206,7 +203,7 @@ fn the_install_script_installs_the_programs_of_a_host() {
 /// added there and not to the list would be neither installed nor upgraded.
 #[test]
 fn the_programs_the_host_runs_are_in_the_list() {
-    let host = industry_host::release::host_programs().unwrap();
+    let host = industry_host::host_programs().unwrap();
     for p in service_containers::workshop::PROGRAMS
         .iter()
         .chain([&service_containers::wizard::PROGRAM])

@@ -2,10 +2,10 @@
 //! and each change in the chat, once.
 
 use serde_json::{Value, json};
-use wire::status::View;
-use workshop::liveness_panel::panel;
-use workshop_sessions::session::Beat;
-use workshop_sync::liveness::due;
+use wire::View;
+use workshop::panel;
+use workshop_sessions::{Beat, carried};
+use workshop_sync::due;
 
 const T: i64 = 1_763_000_000;
 
@@ -75,6 +75,46 @@ fn no_parts_is_no_panel() {
     assert_eq!(panel(Some(&empty), T), "");
 }
 
+/// The health panel lists each annex after the parts (#2272): the
+/// factories it is on for, its release, whether it answered and the age
+/// of its view list, as the text status says them, its words escaped. One that did not answer counts as
+/// failing; one whose answer cannot be told does not.
+#[test]
+fn the_panel_lists_each_annex() {
+    let mut v = serde_json::to_value(status()).unwrap();
+    v["annexes"] = json!([
+        {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
+         "reachable": true, "view_list_at": T - 600, "fault": null},
+        {"name": "yard", "factories": [], "release": null,
+         "reachable": false, "view_list_at": null, "fault": "<timeout>"},
+        {"name": "dock", "factories": ["acme-api"], "release": null,
+         "reachable": null, "view_list_at": null, "fault": null}
+    ]);
+    let s: View = serde_json::from_value(v).unwrap();
+    let html = panel(Some(&s), T);
+    assert!(html.contains("2 of 5 failing"), "{html}");
+    for row in [
+        "<tr><td>annex obeya</td><td>on for acme-web, acme-api; release v1.1.0; \
+         reachable; view list 10 min old</td></tr>",
+        "<tr><td>annex yard</td><td>on for no factory; no release run here; \
+         <span class=\"problem\">not reachable: &lt;timeout&gt;</span>; no view list read</td></tr>",
+        "<tr><td>annex dock</td><td>on for acme-api; no release run here; \
+         reachable not known; no view list read</td></tr>",
+    ] {
+        assert!(html.contains(row), "{row} not in {html}");
+    }
+    // Annexes alone still make the panel.
+    let alone: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": [],
+        "annexes": [{"name": "obeya", "factories": [], "release": null,
+                     "reachable": true, "view_list_at": T, "fault": null}]}))
+    .unwrap();
+    assert!(
+        panel(Some(&alone), T).contains("every part working"),
+        "{}",
+        panel(Some(&alone), T)
+    );
+}
+
 #[test]
 fn the_landing_page_carries_the_panel() {
     let opts = workshop::pages::Landing {
@@ -85,8 +125,9 @@ fn the_landing_page_carries_the_panel() {
         activity: String::new(),
         achievements: String::new(),
         login: None,
+        shell: None,
     };
-    let known = workshop_sync::board::Known::default();
+    let known = workshop_sync::Known::default();
     let html = workshop::pages::landing(Some(&status()), &known, &[], &opts);
     assert!(html.contains("<h2>Liveness</h2>"), "{html}");
     assert!(html.contains("href=\"#liveness\""), "a tab for it: {html}");
@@ -122,7 +163,6 @@ fn each_change_after_the_mark_goes_to_the_chat_it_is_about() {
 
 #[test]
 fn a_restart_carries_the_last_pass_the_wait_and_a_start_with_no_pass() {
-    use workshop_sessions::session::carried;
     let fresh = Beat {
         started: T,
         pass: None,

@@ -1,7 +1,7 @@
 //! The drawing of the Achievements panel: what the factories finished in the
 //! last 7 days, as the landing page's panel and as each factory's own
 //! (`docs/specs/2026-11-03-achievements.md`, "The panel"). The cards are
-//! [`workshop_sync::achievements::cards`]; this only draws them, per request, as
+//! [`workshop_sync::cards`]; this only draws them, per request, as
 //! `activity_panel::section` is drawn.
 //!
 //! Every value the panel shows goes through `pages::escape`: an issue's title
@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use crate::pages::{self, escape};
 use crate::usage::{self, ago};
-use workshop_sync::achievements::{Card, Cards, Factory, Head, Kept, Mark, RATE_WHOLE};
+use workshop_sync::{AchievementsKept as Kept, Card, Cards, Factory, Head, Mark, RATE_WHOLE};
 
 /// The most cards one group draws. The rest are named in a line under it.
 pub const GROUP_MAX: usize = 24;
@@ -37,7 +37,7 @@ pub enum Panel<'a> {
     /// No factory of the page has been read yet.
     Unread,
     Read {
-        /// The cards of every factory the page shows, from [`workshop_sync::achievements::cards`].
+        /// The cards of every factory the page shows, from [`workshop_sync::cards`].
         cards: &'a Cards,
         /// The same set as it was read, for "read N ago" and the failures.
         kept: &'a Kept,

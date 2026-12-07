@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::pages::{self, escape};
-use workshop_sync::activity::{Act, Kept, latest};
+use workshop_sync::{Act, ActivityKept as Kept, latest};
 
 /// How long a row's why may run before it is cut, in characters. Every row
 /// reads as one short line; the whole text stays in the row's title.

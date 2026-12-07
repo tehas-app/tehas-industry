@@ -32,9 +32,48 @@ fn same_label(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Two marks the site would hold as one label: the same name whatever
+/// the case. A mark that names no word matches itself alone.
+fn same_mark(a: &crate::Mark, b: &crate::Mark) -> bool {
+    let (na, nb) = (site::mark_name(a), site::mark_name(b));
+    if na.is_empty() || nb.is_empty() {
+        a == b
+    } else {
+        same_label(&na, &nb)
+    }
+}
+
 // Here, not in `state`, so that every port of the fake may call them
 // and nothing outside the fake may.
 impl state::ItemRec {
+    /// The raw text a read gives, whole at every depth: the one a spec
+    /// set, else the text with its markers. A blueprint read
+    /// (`blueprint`) gives none after a spec's `no_raw`.
+    fn raw_text(&self, blueprint: bool) -> Option<String> {
+        if blueprint && self.no_body {
+            return None;
+        }
+        Some(self.raw.clone().unwrap_or_else(|| self.whole_text()))
+    }
+
+    /// The text, then a blank line and each marker on its line, in the
+    /// fake's own words: the site's are the adapter's.
+    fn whole_text(&self) -> String {
+        let markers: Vec<String> = (self.markers.iter())
+            .map(|m| format!("<!-- {m:?} -->"))
+            .collect();
+        match (self.text.is_empty(), markers.is_empty()) {
+            (_, true) => self.text.clone(),
+            (true, false) => markers.join("\n"),
+            (false, false) => format!("{}\n\n{}", self.text, markers.join("\n")),
+        }
+    }
+
+    /// The text or the markers changed, so a raw text a spec set is gone.
+    fn text_changed(&mut self) {
+        self.raw = None;
+    }
+
     /// Whether the ticket holds a label of this name, by a mark or by
     /// name alone. The site holds a name once.
     fn holds_label(&self, name: &str) -> bool {
@@ -52,10 +91,17 @@ impl state::ItemRec {
         }
     }
 
+    /// Where this mark sits among the ticket's, as the site counts one
+    /// label: by name whatever the case; a mark naming no word sits by
+    /// its whole self.
+    fn mark_at(&self, m: &crate::Mark) -> Option<usize> {
+        self.marks.iter().position(|x| same_mark(x, m))
+    }
+
     /// Put a mark on, once: whether it was not on before. A label of its
     /// name put on by name alone becomes the mark, where it stood.
     fn put_mark(&mut self, m: &crate::Mark) -> bool {
-        if self.marks.contains(m) {
+        if self.mark_at(m).is_some() {
             return false;
         }
         let name = site::mark_name(m);
@@ -77,7 +123,7 @@ impl state::ItemRec {
     /// Take a mark off: whether it was on. The labels put on by name
     /// alone keep their places.
     fn take_mark(&mut self, m: &crate::Mark) -> bool {
-        let Some(i) = self.marks.iter().position(|x| x == m) else {
+        let Some(i) = self.mark_at(m) else {
             return false;
         };
         self.marks.remove(i);

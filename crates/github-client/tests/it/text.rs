@@ -1,12 +1,13 @@
-//! The adapter's reading of its own wire text (`github_client::ports::text`):
+//! The adapter's reading of its own wire text (`ports::text`, its items
+//! named through `github_client::ports`):
 //! 1.0's blocked marker rules, 1.0's hold comment as a project marker, and
 //! labels as marks. A hold comment, a label and a marker an install wrote
 //! before still read.
 
 use std::num::NonZeroU64;
 
-use github_client::ports::text::{blocked, label_of, mark_of, read, write};
-use queue::ticket::{industry, label};
+use github_client::ports::{blocked, label_of, mark_of, read, write};
+use queue::ticket;
 use tehas_ports::{Act, Choice, Mark, MarkName, Marker, MarkerKind, Ref, State, TicketKey, laws};
 
 fn on(ns: &[u64]) -> Marker {
@@ -204,28 +205,33 @@ fn labels_read_as_their_marks() {
 #[test]
 fn the_queues_labels_are_the_adapters_words() {
     let pairs = [
-        (label::READY, Mark::Act(Act::Approve)),
-        (label::RUNNING, Mark::State(State::Running)),
-        (label::AWAITING_MERGE, Mark::State(State::AwaitingMerge)),
-        (label::SHIPPED, Mark::State(State::Shipped)),
-        (label::PAUSE, Mark::Act(Act::Pause)),
-        (label::NEEDS_PERSON, Mark::State(State::NeedsPerson)),
-        (label::QUESTION, Mark::State(State::Question)),
-        (label::PLAN, Mark::Act(Act::Plan)),
-        (label::REFINE, Mark::Act(Act::Refine)),
-        (label::PLANNING, Mark::State(State::Planning)),
-        (label::REPLACED, Mark::State(State::Replaced)),
-        (label::REFINED, Mark::State(State::Refined)),
-        (label::ESCALATED, Mark::State(State::Escalated)),
-        (label::LEAN, Mark::Choice(Choice::Lean)),
-        (label::CLASSIC, Mark::Choice(Choice::Classic)),
-        (label::BLOCKED, Mark::Act(Act::Block)),
-        (label::REFRESHING, Mark::State(State::Refreshing)),
-        (label::EPIC, Mark::Epic),
-        (label::FINISH, Mark::Act(Act::Finish)),
-        (label::IMPROVEMENT, Mark::State(State::Proposal)),
+        (ticket::READY, Mark::Act(Act::Approve)),
+        (ticket::RUNNING, Mark::State(State::Running)),
+        (ticket::AWAITING_MERGE, Mark::State(State::AwaitingMerge)),
+        (ticket::SHIPPED, Mark::State(State::Shipped)),
+        (ticket::PAUSE, Mark::Act(Act::Pause)),
+        (ticket::NEEDS_PERSON, Mark::State(State::NeedsPerson)),
+        (ticket::QUESTION, Mark::State(State::Question)),
+        (ticket::PLAN, Mark::Act(Act::Plan)),
+        (ticket::REFINE, Mark::Act(Act::Refine)),
+        (ticket::PLANNING, Mark::State(State::Planning)),
+        (ticket::REPLACED, Mark::State(State::Replaced)),
+        (ticket::REFINED, Mark::State(State::Refined)),
+        (ticket::ESCALATED, Mark::State(State::Escalated)),
+        (ticket::LEAN, Mark::Choice(Choice::Lean)),
+        (ticket::CLASSIC, Mark::Choice(Choice::Classic)),
+        (ticket::BLOCKED, Mark::Act(Act::Block)),
+        (ticket::REFRESHING, Mark::State(State::Refreshing)),
+        (ticket::EPIC, Mark::Epic),
+        (ticket::FINISH, Mark::Act(Act::Finish)),
+        (ticket::IMPROVEMENT, Mark::State(State::Proposal)),
     ];
     for (l, m) in &pairs {
+        if *m == Mark::Act(Act::Pause) {
+            // rc.1 stopped creating the pause label; the act still parses
+            // and is still named, so the adapter has no row for it.
+            continue;
+        }
         assert_eq!(label_of(m), *l, "{m:?}");
         assert_eq!(&mark_of(l), m, "{l}");
     }
@@ -237,16 +243,16 @@ fn the_queues_labels_are_the_adapters_words() {
 }
 
 /// Industry's own labels are no label of tehas's: each reads as a project's
-/// own mark, the one `queue::ticket::industry::mark` makes.
+/// own mark, the one `queue::ticket::mark` makes.
 #[test]
 fn industry_labels_are_apart_from_the_vendored_table() {
     for l in [
-        industry::OM,
-        industry::FROM_MILLWRIGHT,
-        industry::UNTRIAGED,
-        industry::SECURITY,
+        ticket::INDUSTRY_OM,
+        ticket::FROM_MILLWRIGHT,
+        ticket::UNTRIAGED,
+        ticket::SECURITY,
     ] {
-        assert_eq!(mark_of(l), industry::mark(l), "{l}");
+        assert_eq!(mark_of(l), ticket::mark(l), "{l}");
         assert!(matches!(mark_of(l), Mark::Project(_)), "{l}");
     }
 }
@@ -255,7 +261,7 @@ fn industry_labels_are_apart_from_the_vendored_table() {
 /// as a phase by its name.
 #[test]
 fn a_plugins_phase_label_is_a_project_mark() {
-    let phase = format!("{}audit-review", label::PHASE);
+    let phase = format!("{}audit-review", ticket::PHASE);
     let m = [mark_of(&phase)];
-    assert_eq!(queue::ticket::label::phase(&m), Some(phase.as_str()));
+    assert_eq!(queue::ticket::phase(&m), Some(phase.as_str()));
 }

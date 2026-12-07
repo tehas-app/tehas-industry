@@ -33,7 +33,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
 # Obeya's repository, the one a debug output is filed in, from its owner
-# (`provision::layout::release::OBEYA_REPO`).
+# (`provision::layout::OBEYA_REPO`).
 provision = { path = "../provision" }
 queue = { path = "../queue" }
 serde.workspace = true
@@ -64,6 +64,9 @@ serde.workspace = true
 # The prototype's oracle kit is checked against its hash list.
 sha2.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
+# The gated-route test reads the surface's own route table, the one owner
+# of the route list (#2189).
+xtask = { path = "../xtask" }
 
 [lints]
 workspace = true

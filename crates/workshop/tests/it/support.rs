@@ -1,9 +1,10 @@
 //! The fixtures and stubs the workshop's test files share.
 
 use queue::{Item, State};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Sink};
+use workshop_sync::obeya::{AnnexKeys, Grant, Grants};
 
 /// The factory most tests run.
 pub const FACTORY: &str = "acme-web";
@@ -14,6 +15,21 @@ pub const LANDING: &str = "industry.example.org";
 pub const OFF: &str = "acme-api";
 pub const OBEYA: &str = "http://obeya.tehas";
 pub const OBEYA_KEY: &str = "obeya-key-not-real";
+
+/// The grants the rigs give Obeya: every one a person's route asks, so
+/// a route's test meets the route and not a grant's refusal (#2271).
+/// `factory.read` is left out: an annex reading as itself is its own test.
+pub fn person_grants() -> Grants {
+    Grants::of(Grant::ALL.into_iter().filter(|g| *g != Grant::FactoryRead))
+}
+
+/// The door's table as the rigs serve Obeya: its key and
+/// [`person_grants`].
+pub fn obeya_keys() -> AnnexKeys {
+    AnnexKeys::new()
+        .with_key("obeya".into(), OBEYA_KEY.into())
+        .with_grants("obeya".into(), person_grants())
+}
 pub const WIZARD: &str = "http://wizard.tehas";
 pub const WIZARD_KEY: &str = "wizard-key-not-real";
 
@@ -132,4 +148,17 @@ pub fn seconds() -> i64 {
 
 pub fn seconds_now() -> i64 {
     net::now()
+}
+
+/// The fields of `base` with a `pad` string whose size makes the
+/// serialized body exactly `want` bytes. The size gates refuse only past
+/// their cap, so a boundary test needs the exact count: the cap passes
+/// and the cap and one is refused, where an estimate past the cap would
+/// also pass a gate that had slipped.
+pub fn padded(mut base: Value, want: usize) -> Value {
+    base["pad"] = json!("");
+    let room = want - base.to_string().len();
+    base["pad"] = json!("x".repeat(room));
+    assert_eq!(base.to_string().len(), want, "the pad math");
+    base
 }

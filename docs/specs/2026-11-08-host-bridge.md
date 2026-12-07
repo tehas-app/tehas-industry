@@ -188,6 +188,11 @@ GitHub, as on that branch. The chat page's queue, pills and waits use the
 factory's origin too, from `/api/factories`, which gains each factory's
 dashboard origin. Pull requests stay on GitHub.
 
+Since #2098 these links go straight to the ticket's page in the shell,
+`<landing origin>/f/<factory>/t/<n>` (spec `2026-12-01-ui-layer.md`);
+`/host/ticket/<n>` stays for the dashboard's `ticketLink` and redirects
+there.
+
 ### 5b. The host site (2026-11-11, tehas-industry#815)
 
 Section 3 left the session on the factory's origin, so industry's security
@@ -398,7 +403,7 @@ and serving it would put ticket pages in front of the internet.
 Parts 1 to 4 do not need the tehas release: industry's own pages link to the
 factory URL as soon as industry ships. The factory dashboard's own links
 change once the factory runs a tehas release with the bridge, adopted
-through tehas-e2e as AGENTS.md says.
+through the end-to-end repository as AGENTS.md says.
 
 ## Constraints
 

@@ -1,0 +1,19 @@
+{
+  "about": "The oracle fixture's sample of the prototype's default world (prototype/index.html, world()): what the landing page's alert and acme-web's chat hold. Times are seconds before the world is built.",
+  "alert": {
+    "factory": "acme-web",
+    "kind": "paused",
+    "ago": 10800,
+    "text": "The queue is paused: a label could not be read.",
+    "link": "https://github.com/acme/acme-web/issues/31"
+  },
+  "lines": [
+    { "kind": "factory", "ago": 3000, "text": "acme-web started #1 Add the snapshot.", "links": [] },
+    { "kind": "admin", "ago": 2400, "text": "What is #3 waiting on?", "links": [] },
+    { "kind": "millwright", "ago": 2350, "text": "**#3** needs approval before it is built. Its plan touches the payment step, so a person reads it first.", "links": [] },
+    { "kind": "question", "ago": 2300, "text": "Approve the plan of #3?", "links": ["https://github.com/acme/acme-web/issues/3"] }
+  ],
+  "waits": [
+    { "issue": 3, "question": "Approve the plan of #3?", "options": ["Approve", "Hold it"], "link": "acme/acme-web/issues/3" }
+  ]
+}

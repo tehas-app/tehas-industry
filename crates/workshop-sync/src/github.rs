@@ -20,12 +20,11 @@ use std::sync::Arc;
 use factory_api::OrderShow;
 use factory_api::mcp::StatusAnswer;
 use github_client::app::epoch_of;
-use github_client::ports::text;
-use github_client::ports::{self, KeptReads, WORKSHOP_SYNC};
+use github_client::ports::{self, KeptReads, WORKSHOP_SYNC, label_of, mark_of};
 pub use github_client::{agent_scope, split_repo};
-use queue::blocked::{Held, Link, Linked, Note, Says, held_by, last_marker, links};
-use queue::pull::{self, Mark as PullMark};
+use queue::Mark as PullMark;
 use queue::ticket::{self, Hold, Said};
+use queue::{BlockedLink, Held, Linked, Note, Says, held_by, last_marker, links};
 use queue::{Epic, Item, Order, Overlap, Picked, State, Unnamed, View};
 use tehas_ports::{
     Account, Actor, BlockerState, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeNo, ChangeStates,
@@ -36,7 +35,7 @@ use tehas_ports::{
 use crate::ports::Orders;
 use crate::tickets::{LabelEvent, Read};
 
-use queue::ticket::label::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
+use queue::ticket::{BLOCKED, EPIC, PLANNING, READY, REFRESHING, RUNNING};
 
 /// How many of a ticket's newest notes the queue reads: the dispatcher
 /// reads the newest marker among an issue's last 100 comments, so the same
@@ -302,7 +301,7 @@ fn is_open(item: &WorkItem) -> bool {
 fn labels_of_marks(marks: &[Mark]) -> BTreeSet<String> {
     marks
         .iter()
-        .map(text::label_of)
+        .map(label_of)
         .filter(|l| !l.is_empty())
         .collect()
 }
@@ -313,7 +312,7 @@ pub fn labels_of(item: &WorkItem) -> BTreeSet<String> {
 }
 
 fn carries(item: &WorkItem, label: &str) -> bool {
-    item.ticket.digest.marks.contains(&text::mark_of(label))
+    item.ticket.digest.marks.contains(&mark_of(label))
 }
 
 /// How many events of `kind` a ticket's history holds.
@@ -437,11 +436,11 @@ fn stuck_pull(item: &WorkItem) -> Option<u64> {
     item.changes
         .items
         .iter()
-        .filter(|c| pull::issue_of(c.head.as_str()) == Some(n))
+        .filter(|c| queue::issue_of(c.head.as_str()) == Some(n))
         .find(|c| {
             let theirs = labels_of_marks(&c.marks);
             let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            pull::mark(&issue, &pull) == PullMark::Halt
+            queue::mark(&issue, &pull) == PullMark::Halt
         })
         .map(|c| c.no.get())
 }
@@ -520,7 +519,7 @@ fn linked(item: &WorkItem, repo: &str) -> Linked {
             .map(|b| {
                 let open = Some(b.state == BlockerState::Open);
                 match &b.on {
-                    Ref::Here(on) => Link {
+                    Ref::Here(on) => BlockedLink {
                         number: match on {
                             PortItem::Ticket(key) => number_of(key),
                             PortItem::Change(no) => Some(no.get()),
@@ -528,7 +527,7 @@ fn linked(item: &WorkItem, repo: &str) -> Linked {
                         open,
                         repo: Some(repo.to_owned()),
                     },
-                    Ref::Elsewhere { project, .. } => Link {
+                    Ref::Elsewhere { project, .. } => BlockedLink {
                         number: Some(0),
                         open,
                         repo: Some(format!("elsewhere:{}", project.as_str())),
@@ -541,7 +540,7 @@ fn linked(item: &WorkItem, repo: &str) -> Linked {
 }
 
 /// The links of a ticket as the field writer reads them (`fields`).
-pub fn links_of(item: &WorkItem, repo: &str) -> Vec<Link> {
+pub fn links_of(item: &WorkItem, repo: &str) -> Vec<BlockedLink> {
     linked(item, repo).links
 }
 
@@ -630,7 +629,7 @@ pub fn state_live(
     if let Some(held) = marker_says {
         return held;
     }
-    if ticket::label::starts(|m| marks.contains(m)) {
+    if ticket::starts(|m| marks.contains(m)) {
         State::CanStart
     } else {
         State::NeedsApproval
@@ -648,10 +647,10 @@ pub fn has_sub_issues(item: &WorkItem) -> bool {
 }
 
 /// What the read of `item` says of its `epic` mark, for
-/// [`queue::epic::to_label`]. A history either of whose windows may be cut
+/// [`queue::to_label`]. A history either of whose windows may be cut
 /// is not whole.
-pub fn epic_read(item: &WorkItem) -> queue::epic::Read<'_> {
-    let epic = text::mark_of(EPIC);
+pub fn epic_read(item: &WorkItem) -> queue::Read<'_> {
+    let epic = mark_of(EPIC);
     let events = item
         .ticket
         .history
@@ -659,7 +658,7 @@ pub fn epic_read(item: &WorkItem) -> queue::epic::Read<'_> {
         .iter()
         .filter(|e| matches!(&e.what, Happened::Marked(m) | Happened::Unmarked(m) if *m == epic))
         .count();
-    queue::epic::Read {
+    queue::Read {
         title: &item.ticket.digest.title,
         labelled: carries(item, EPIC),
         events,
@@ -669,7 +668,7 @@ pub fn epic_read(item: &WorkItem) -> queue::epic::Read<'_> {
 
 /// Whether industry marks this open ticket `epic` now.
 pub fn epic_to_label(item: &WorkItem) -> bool {
-    is_open(item) && queue::epic::to_label(&epic_read(item))
+    is_open(item) && queue::to_label(&epic_read(item))
 }
 
 /// Whether a ticket is an epic: sub-tickets, the mark `epic`, or a title
@@ -761,7 +760,7 @@ pub fn view_live(
     let refreshing = by_number
         .iter()
         .filter_map(|(&n, i)| {
-            let refreshing = text::mark_of(REFRESHING);
+            let refreshing = mark_of(REFRESHING);
             let pr = i
                 .changes
                 .items
@@ -810,7 +809,7 @@ fn cycle_works(item: &WorkItem) -> bool {
         || item.changes.items.iter().any(|c| {
             let theirs = labels_of_marks(&c.marks);
             let pull: BTreeSet<&str> = theirs.iter().map(String::as_str).collect();
-            pull::mark(&issue, &pull) == PullMark::Wip
+            queue::mark(&issue, &pull) == PullMark::Wip
         })
 }
 
@@ -887,7 +886,7 @@ pub fn label_events(item: &WorkItem) -> Vec<LabelEvent> {
                 Happened::Unmarked(m) => (m, false),
                 _ => return None,
             };
-            let label = text::label_of(mark);
+            let label = label_of(mark);
             if label.is_empty() {
                 return None;
             }
@@ -994,7 +993,7 @@ pub struct SyncReport {
     pub skipped: BTreeMap<u64, String>,
     /// What this sync learnt of the issues the factory keeps refusing, for
     /// the next sync's [`Rules::stalls`].
-    pub stalls: queue::stall::Stalls,
+    pub stalls: queue::Stalls,
     /// Why the factory's decisions were not read, when they were not: then
     /// nothing is stalled.
     pub decisions_unread: Option<String>,
@@ -1053,7 +1052,7 @@ pub struct Rules<'a> {
     pub milestones: settings::Milestones,
     /// What the last sync learnt of the issues the factory keeps refusing
     /// (`queue::stall`).
-    pub stalls: &'a queue::stall::Stalls,
+    pub stalls: &'a queue::Stalls,
 }
 
 /// How many cycles the factory says are running, from `factory_status`.
@@ -1079,9 +1078,9 @@ const DECISIONS: u32 = 200;
 
 /// The newest decision of each issue the factory's dispatcher logged, as
 /// the stall rule reads it (`queue::stall`).
-async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::stall::Decided>, String> {
+async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::Decided>, String> {
     use factory_api::mcp::DecisionKind;
-    use queue::stall::{Decided, Said};
+    use queue::{Decided, Said};
     let read = mcp
         .decisions(DECISIONS)
         .await
@@ -1113,7 +1112,7 @@ async fn decisions(mcp: &mcp::Client) -> Result<BTreeMap<u64, queue::stall::Deci
 pub fn stalled_says(reason: &str) -> String {
     format!(
         "the factory refused it on {} syncs running while it was first and a lane was free: {reason}",
-        queue::stall::SYNCS
+        queue::SYNCS
     )
 }
 
@@ -1284,7 +1283,7 @@ pub fn issue_paths(items: &[WorkItem]) -> BTreeMap<u64, Vec<String>> {
         .iter()
         .filter_map(|i| {
             let n = number(i)?;
-            let named = queue::paths::paths(&i.ticket.text);
+            let named = queue::paths(&i.ticket.text);
             (!named.is_empty()).then_some((n, named))
         })
         .collect()
@@ -1292,7 +1291,7 @@ pub fn issue_paths(items: &[WorkItem]) -> BTreeMap<u64, Vec<String>> {
 
 /// The most changed files of one pull request the start hold reads. Past
 /// it the pull request may change anything, as the refresh hold reads it
-/// (`industry_loop::reviews::FILES_MAX`).
+/// (`industry_loop::FILES_MAX`).
 pub const FILES_MAX: u32 = 100;
 
 /// The files each of `prs` changes, by change, for the start hold (#824;
@@ -1429,7 +1428,7 @@ fn reserved_starts(items: &[WorkItem], reserved: &BTreeSet<u64>) -> bool {
     items.iter().any(|i| {
         number(i).is_some_and(|n| {
             let marks = &i.ticket.digest.marks;
-            reserved.contains(&n) && ticket::label::starts(|m| marks.contains(m))
+            reserved.contains(&n) && ticket::starts(|m| marks.contains(m))
         })
     })
 }
@@ -1447,7 +1446,7 @@ async fn mark_epics(q: &QueueSite, numbers: Vec<u64>) -> Vec<(u64, Result<(), Ou
     let all = numbers.clone();
     let got = ports::blocking(&q.site, WORKSHOP_SYNC, move |h| {
         let mut w = h.ticket_writes(&QUEUE_ACTOR)?;
-        let epic = text::mark_of(EPIC);
+        let epic = mark_of(EPIC);
         // The one mark this pass writes is made sure of first (Decided
         // 127), never the project's whole set; a mark that cannot be made
         // sure of is still put on, and its own answer says what failed.
@@ -1560,7 +1559,7 @@ pub async fn sync(
         picked
     };
     let mut picked = rank(&rules.stalls.stalled());
-    let stalls = rules.stalls.step(&queue::stall::Seen {
+    let stalls = rules.stalls.step(&queue::Seen {
         decided,
         first: picked.ranked.first().copied(),
         free: running < rules.lanes,

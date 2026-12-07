@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use provision::layout::Layout;
-use provision::layout::units::{ENABLE, units};
+use provision::layout::{ENABLE, units};
 
 fn all(millwright: bool) -> Vec<(String, String)> {
     let l = Layout::system();

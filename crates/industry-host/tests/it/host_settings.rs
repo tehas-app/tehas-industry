@@ -6,11 +6,11 @@ use crate::common;
 use std::path::Path;
 
 use common::{Host, Script};
+use industry_host::Never;
 use industry_host::preflight::Facts;
-use industry_host::prompt::Never;
-use industry_host::settings_phase::run;
+use industry_host::settings_phase_run as run;
 use provision::layout::Layout;
-use provision::layout::answers::{Answers, parse};
+use provision::layout::{Answers, parse};
 use provision::{Bridge, BridgeSpec, Call, NameSuffix, Op, Times, times_out};
 
 fn facts() -> Facts {
@@ -477,21 +477,28 @@ fn init_generates_the_wizard_s_key() {
     assert!(said.iter().any(|m| m == "generated INDUSTRY_WIZARD_KEY"));
 }
 
-#[test]
-fn init_generates_obeyas_key() {
-    let (_root, l) = host();
+/// Settings with Obeya in 2.1's names: its entry, its plant table and
+/// the workshop's annex list.
+fn obeya_in_2_1_names(l: &Layout) {
     let dir = l.settings();
     let toml = dir.join("industry.toml");
     let mut text = std::fs::read_to_string(&toml).unwrap();
     text.push_str(
         "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\nobeya = true\n\
-         \n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
-         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\nannexes = [\"obeya\"]\n\
+         \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+         \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n",
     );
     std::fs::write(&toml, text).unwrap();
-    let factory = dir.join("factories/acme-web");
-    std::fs::write(factory.join("millwright.env"), "").unwrap();
+    std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+#[test]
+fn init_generates_obeyas_key() {
+    // #2263 part 2: the key Obeya and the workshop share is the annex's
+    // variable, INDUSTRY_ANNEX_OBEYA_KEY; 2.0's is generated no more.
+    let (_root, l) = host();
+    obeya_in_2_1_names(&l);
     let h = Host::default();
     absent_bridge(&h);
     let mut said = Vec::new();
@@ -500,20 +507,156 @@ fn init_generates_obeyas_key() {
     })
     .unwrap();
     assert!(
-        !needs.secrets.iter().any(|s| s == "INDUSTRY_OBEYA_KEY"),
+        !needs.secrets.iter().any(|s| s.contains("OBEYA")),
         "generated, not asked: {:?}",
         needs.secrets
     );
     let written = h
         .input_text("systemd-creds encrypt --name=industry.env")
         .unwrap();
-    let key = settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY")
+    let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
         .unwrap_or_else(|| panic!("no Obeya key in {written}"));
     assert!(key.len() >= service_containers::wizard::KEY_MIN, "{key}");
-    assert!(said.iter().any(|m| m == "generated INDUSTRY_OBEYA_KEY"));
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY")
+    );
+    assert!(
+        settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").is_none(),
+        "2.0's variable is not generated: {written}"
+    );
     assert!(
         settings::envfile::value_of(&written, "INDUSTRY_WIZARD_KEY").is_none(),
         "no wizard, no wizard key: {written}"
+    );
+}
+
+#[test]
+fn a_second_init_generates_the_annex_key_and_leaves_the_2_0_line() {
+    // A second init on a host that came from 2.0 by the guide ("Obeya
+    // from 2.0"), which holds 2.0's INDUSTRY_OBEYA_KEY in its shared
+    // layer: the init on 2.1 generates the annex's key and says so, and
+    // leaves 2.0's line as it was. The guide's last step unsets it by
+    // hand.
+    let (_root, l) = host();
+    obeya_in_2_1_names(&l);
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+         INDUSTRY_OBEYA_KEY=legacy-0123456789abcdef0123456789abcdef\n",
+    );
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, "INDUSTRY_ANNEX_OBEYA_KEY")
+        .unwrap_or_else(|| panic!("no annex key in {written}"));
+    assert_ne!(key, "legacy-0123456789abcdef0123456789abcdef", "a new key");
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_ANNEX_OBEYA_KEY"),
+        "{said:?}"
+    );
+    assert_eq!(
+        settings::envfile::value_of(&written, "INDUSTRY_OBEYA_KEY").as_deref(),
+        Some("legacy-0123456789abcdef0123456789abcdef"),
+        "2.0's line is left: {written}"
+    );
+}
+
+/// With `[sandbox]`, init generates the key the people's kept refresh
+/// tokens are sealed with (#1846): 32 random bytes as hex, in industry's
+/// secrets, which only root reads. A second init keeps it, since a new key
+/// would open none of the tokens kept.
+#[test]
+fn init_generates_the_sandbox_tokens_key_with_sandbox() {
+    let (_root, l) = host();
+    let toml = l.settings().join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("\n[sandbox]\n");
+    std::fs::write(&toml, text).unwrap();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    let needs = run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !needs.secrets.iter().any(|s| s.contains("SANDBOX")),
+        "generated, not asked: {:?}",
+        needs.secrets
+    );
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap();
+    let key = settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY)
+        .unwrap_or_else(|| panic!("no sandbox tokens key in {written}"));
+    assert_eq!(key.len(), 64, "{key}");
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert!(
+        said.iter()
+            .any(|m| m == "generated INDUSTRY_SANDBOX_TOKENS_KEY"),
+        "{said:?}"
+    );
+
+    // A second init on a host that holds the key leaves it as it is.
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer(
+        "systemd-creds decrypt",
+        0,
+        &format!(
+            "INDUSTRY_GITHUB_APP_KEY=a\nINDUSTRY_MODEL_TOKEN_MAIN=b\nINDUSTRY_MODEL_TOKEN_BACKUP=c\n\
+             INDUSTRY_SANDBOX_TOKENS_KEY={key}\n"
+        ),
+    );
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(
+        !said.iter().any(|m| m.contains("SANDBOX_TOKENS_KEY")),
+        "{said:?}"
+    );
+    if let Some(written) = h.input_text("systemd-creds encrypt --name=industry.env") {
+        assert_eq!(
+            settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY)
+                .as_deref(),
+            Some(key.as_str())
+        );
+    }
+}
+
+/// Without `[sandbox]` no sandbox runs, and no key is made for it.
+#[test]
+fn init_without_sandbox_generates_no_sandbox_tokens_key() {
+    let (_root, l) = host();
+    let h = Host::default();
+    absent_bridge(&h);
+    let mut said = Vec::new();
+    run(&h, &l, &answers(), &facts(), &mut Never, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    let written = h
+        .input_text("systemd-creds encrypt --name=industry.env")
+        .unwrap_or_default();
+    assert!(
+        settings::envfile::value_of(&written, industry_host::creds::SANDBOX_TOKENS_KEY).is_none(),
+        "{written}"
+    );
+    assert!(
+        !said.iter().any(|m| m.contains("SANDBOX_TOKENS_KEY")),
+        "{said:?}"
     );
 }
 

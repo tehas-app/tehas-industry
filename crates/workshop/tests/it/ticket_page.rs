@@ -19,22 +19,21 @@ use serde_json::{Value, json};
 use testing::TestDir;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
-use workshop::assets::{
+use workshop::pages;
+use workshop::web::{self, App};
+use workshop::{
     KIT_JS, LANDING_JS, STREAM_JS, SWAP_JS, THEME_BEESKNEES26_CSS, THEME_INDUSTRY_CSS, TICKET_CSS,
     TICKET_JS,
 };
-use workshop::pages;
-use workshop::ticket_parts;
-use workshop::web::{self, App};
 use workshop_auth::{Auth, COOKIE, HOST_COOKIE, HOST_NONCE, Person, Sites};
-use workshop_sessions::session::Sink;
+use workshop_sessions::Sink;
+use workshop_sync::Floor;
 use workshop_sync::assistant::{self, Answer, Ask, Call, Message, Runs, Tool};
-use workshop_sync::ports::Floor;
 
 use crate::ports_fake;
 use crate::support::{Quiet, item, seconds};
-use workshop_sync::store::{ChatKind, ChatRow, HistoryRow, Store};
 use workshop_sync::ticket_chat::{self, Fut, Setup};
+use workshop_sync::{ChatKind, ChatRow, HistoryRow, Store};
 
 const MANAGED: &str = "acme-web";
 const LABELS: &str = "acme-api";
@@ -187,7 +186,7 @@ impl Fake {
                 TicketKey::Number(n) => n.get(),
                 _ => 0,
             };
-            let label = github_client::ports::text::label_of;
+            let label = github_client::ports::label_of;
             match w.what {
                 Write::TicketNote {
                     ticket,
@@ -310,6 +309,7 @@ impl Floor for Floors {
                     .replace(r#""issue": 12"#, &format!(r#""issue": {n}"#))
                     .into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             factory_api::factory::QuestionOutcome::read(n, &out)
         })
@@ -321,7 +321,7 @@ impl Floor for Floors {
         &'a self,
         _: &'a str,
         ask: &'a factory_api::factory::AnswerAsk,
-    ) -> workshop_sync::ports::Answering<'a> {
+    ) -> workshop_sync::Answering<'a> {
         self.0.answers.lock().unwrap().push(ask.clone());
         Box::pin(async move {
             use factory_api::factory::Choice;
@@ -347,9 +347,10 @@ impl Floor for Floors {
                 status: Some(0),
                 stdout: printed.into_bytes(),
                 stderr: String::new(),
+                stderr_bytes: 0,
             };
             ask.outcome(&out)
-                .map_err(workshop_sync::ports::AnswerFault::Failed)
+                .map_err(workshop_sync::AnswerFault::Failed)
         })
     }
 }
@@ -634,7 +635,7 @@ impl Stream {
     /// a first one, whose every part drops the first's mark.
     async fn view(&mut self) -> BTreeMap<String, String> {
         let mut parts = BTreeMap::new();
-        while parts.len() < ticket_parts::PARTS.len() {
+        while parts.len() < workshop::PARTS.len() {
             let (name, data) = self.event().await;
             let html = data.as_str().expect("a part is HTML").to_owned();
             assert!(parts.insert(name.clone(), html).is_none(), "{name} twice");
@@ -1111,7 +1112,7 @@ async fn add_to_logbook_posts_one_comment_as_the_person() {
     // The World's link to the note is not GitHub's, so the page links no
     // way out to it; the words are there.
     assert!(chat.contains("In the logbook as jules"), "{chat}");
-    for part in ticket_parts::PARTS {
+    for part in workshop::PARTS {
         assert!(after["parts"][part].is_string(), "{part}");
     }
     // The logbook has it, as jules's.
@@ -1441,11 +1442,8 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
     asked["url"] = json!("https://github.com/acme/acme-web/issues/398#issuecomment-4002");
     s.fake
         .put(issue(398, &["tehas:question"], vec![asked.clone()]));
-    s.fake.put(issue(
-        399,
-        &[queue::ticket::label::NEEDS_PERSON],
-        vec![asked],
-    ));
+    s.fake
+        .put(issue(399, &[queue::ticket::NEEDS_PERSON], vec![asked]));
     let proposed = json!({"kind": "answer", "choice": "end"});
     s.store
         .chat_turn(
@@ -1471,7 +1469,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
             .unwrap_or_else(|| panic!("#{n}: the question's comment is marked"));
         assert_eq!(question["id"], "4002", "#{n}");
         assert_eq!(question["html"], "<p>How was this cycle?</p>", "#{n}");
-        let chat = ticket_parts::chat(&v);
+        let chat = workshop::chat(&v);
         // The block holds no button, and its note says why.
         let drawn = format!(
             "<div class=\"tk-choices\"></div><div class=\"tk-note\">{}</div>",
@@ -1537,7 +1535,7 @@ async fn the_choices_are_tehas_question_s_and_press_their_words() {
     assert_eq!(mine["question"], json!({"answers": offered, "why": null}));
     assert!(s.fake.questions.lock().unwrap().iter().all(|n| *n == 398));
     // The button's press is the new press of its word.
-    let chat = ticket_parts::chat(&mine);
+    let chat = workshop::chat(&mine);
     let press = json!({"issue": 398, "choice": "update", "by": "jules"}).to_string();
     let escaped = press.replace('"', "&quot;");
     assert!(chat.contains(&escaped), "{chat}");
@@ -1609,7 +1607,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
     let s = server().await;
     *s.fake.asks.lock().unwrap() = Some(QUESTION_PARK);
     s.fake
-        .put(issue(398, &[queue::ticket::label::NEEDS_PERSON], vec![]));
+        .put(issue(398, &[queue::ticket::NEEDS_PERSON], vec![]));
     let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(v["question"], Value::Null);
     assert_eq!(
@@ -1620,7 +1618,7 @@ async fn a_stop_offers_its_choices_from_tehas_question() {
             {"label": "Leave it parked", "choice": "park"},
         ], "why": null})
     );
-    let chat = ticket_parts::chat(&v);
+    let chat = workshop::chat(&v);
     let press = json!({"issue": 398, "choice": "park", "by": "jules"})
         .to_string()
         .replace('"', "&quot;");
@@ -1813,7 +1811,7 @@ async fn the_logbook_has_no_box_and_no_buttons() {
         );
     }
     // The server renders the logbook as a list with no form, box or button.
-    let logbook = ticket_parts::logbook(&v);
+    let logbook = workshop::logbook(&v);
     assert_eq!(logbook.matches("<li>").count(), 2, "{logbook}");
     for control in ["<button", "<textarea", "<input", "<form", "<select"] {
         assert!(!logbook.contains(control), "the logbook has a {control}");
@@ -1936,7 +1934,7 @@ async fn a_shaped_answer_never_goes_to_the_logbook() {
     let chat = after["parts"]["chat"].as_str().unwrap();
     let reason = format!(
         "<span class=\"tk-nolog\">{}</span>",
-        ticket_parts::SHAPED_NO_LOG
+        workshop::SHAPED_NO_LOG
     );
     assert!(chat.contains(&reason), "{chat}");
     assert!(!chat.contains(&format!("data-log=\"{shaped}\"")), "{chat}");
@@ -1958,7 +1956,7 @@ fn a_store_from_before_shaped_answers_gains_the_column() {
         )
         .unwrap();
     }
-    let store = workshop_sync::store::Store::open(&path).unwrap();
+    let store = workshop_sync::Store::open(&path).unwrap();
     store
         .chat_answer("acme", 398, "jules", 2, "New.", true)
         .unwrap();
@@ -2792,7 +2790,7 @@ async fn a_clipped_logbook_entry_says_so_and_reads_whole() {
     assert_eq!(book[1]["id"], "77");
     assert_eq!(book[1]["more"], 3000);
     assert_eq!(book[2]["more"], 0);
-    let html = ticket_parts::logbook(&view);
+    let html = workshop::logbook(&view);
     assert_eq!(html.matches("class=\"tk-more\"").count(), 1, "{html}");
     assert!(
         html.contains(
@@ -3419,7 +3417,7 @@ async fn the_page_names_its_home_on_each_site() {
 
     // The host site's page has its files and sign-out at the root, and its
     // API without the factory in the path.
-    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("jules"));
+    let page = pages::ticket_at(pages::TicketHome::Host, MANAGED, 398, Some("jules"), None);
     for want in [
         "data-api=\"/api/ticket/398\"",
         &format!("src=\"{TICKET_JS}\""),
@@ -3464,7 +3462,7 @@ async fn the_page_reads_its_ticket_from_one_stream_alone() {
         "import { PressError, press } from \"../../../vendor/tehas/host/fun/kit/press.js\";"
     ));
     assert!(js.contains("import { Kit } from \"./kit.js\";"));
-    let page = pages::ticket(MANAGED, 398, None);
+    let page = pages::ticket(MANAGED, 398, None, None);
     for preload in [
         "/kit.js",
         "/vendor/tehas/host/fun/kit/stream.js",
@@ -3829,7 +3827,7 @@ async fn with_host_sites_a_factory_site_holds_no_session_and_links_on() {
     assert_eq!(status, 303, "{body}");
     assert_eq!(
         h["location"].to_str().unwrap(),
-        format!("{HOST_ORIGIN}/ticket/398")
+        "https://industry.example.org/f/acme-web/t/398"
     );
     assert!(cookies(&h).is_empty() && !body.contains("acme"), "{body}");
     // The bridge still answers, without a session and without tokens, and
@@ -4001,7 +3999,7 @@ fn file(name: &str, bytes: &[u8]) -> Value {
 /// An image reader that answers with fixed words, or not at all.
 struct Sees(Result<&'static str, &'static str>);
 
-impl workshop::attach::See for Sees {
+impl workshop::See for Sees {
     fn see<'a>(&'a self, _: &'a str, _: &'a [u8]) -> Fut<'a, String> {
         let r = self.0.map(str::to_owned).map_err(str::to_owned);
         Box::pin(async move { r })
@@ -4024,7 +4022,7 @@ async fn say_files(s: &Server, text: &str, files: Vec<Value>) -> (u16, Value) {
 async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_message() {
     let model = Script::new(vec![says("The CSV has one row.")]);
     let s = server_with(Some((model.clone(), status()))).await;
-    s.app.keep_images(workshop::attach::Images {
+    s.app.keep_images(workshop::Images {
         vision: Some(Box::new(Sees(Err("the vision model did not answer")))),
         ocr: Box::new(Sees(Ok("Sign in failed"))),
     });
@@ -4077,7 +4075,7 @@ async fn files_are_read_into_the_chat_and_the_assistant_reads_them_with_the_mess
     );
     assert!(content.ends_with("\n\nWhat do these say?"), "{content}");
     // The page shows chips, not the text.
-    let chat = ticket_parts::chat(&s.view(&s.jules, MANAGED, 398).await);
+    let chat = workshop::chat(&s.view(&s.jules, MANAGED, 398).await);
     assert!(
         chat.contains("<b>data.csv</b>") && !chat.contains("runner,42"),
         "{chat}"
@@ -4181,7 +4179,7 @@ const ODD: &str = r#"{"api": 1, "issue": 12, "question": {"id": 1, "kind": "plan
 #[test]
 fn an_answer_goes_by_tehas_answer_or_nowhere() {
     use ticket_chat::{AnswerRefused, answer_route};
-    use workshop_sync::watch::Features;
+    use workshop_sync::Features;
     assert_eq!(answer_route(Some(Features::Manageable)), Ok(()));
     assert_eq!(answer_route(None), Err(AnswerRefused::Unread));
     assert_eq!(
@@ -4256,7 +4254,7 @@ fn a_pending_press_clears_when_someone_else_moves_the_ticket() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::text::write(&text, &[marker]).unwrap()
+    github_client::ports::write(&text, &[marker]).unwrap()
 }
 
 /// The marks ticket `n` carries now, as the board reads them.
@@ -4289,7 +4287,7 @@ async fn a_hold_cut_after_its_note_is_finished_by_the_next_press() {
     let writes = s.fake.writes();
     assert_eq!(writes.len(), 1, "one note: {writes:?}");
     assert_eq!(writes[0].1.remove, vec!["tehas:ready".to_owned()]);
-    let ready = github_client::ports::text::mark_of("tehas:ready");
+    let ready = github_client::ports::mark_of("tehas:ready");
     assert!(!marks_of(&s, 398).contains(&ready));
     assert_eq!(s.store.cut(MANAGED, 398, "reader").unwrap(), None);
 }
@@ -4336,7 +4334,7 @@ async fn a_press_whose_note_may_have_posted_is_settled_by_a_read() {
         assert_eq!(status, 200, "{landed}: {why}");
         let notes = s.fake.writes().len();
         assert_eq!(notes, if landed { 1 } else { 2 }, "{landed}");
-        let ready = github_client::ports::text::mark_of("tehas:ready");
+        let ready = github_client::ports::mark_of("tehas:ready");
         assert!(!marks_of(&s, 398).contains(&ready), "{landed}");
     }
 }
@@ -4399,7 +4397,7 @@ fn in_process(
     s: &Server,
     queue: workshop_sync::github::QueueSite,
 ) -> (
-    workshop_sync::watch::Watched,
+    workshop_sync::Watched,
     std::path::PathBuf,
     testing::fake_mcp::Fake,
 ) {
@@ -4415,11 +4413,11 @@ fn in_process(
         "echo \"$*\" >>'{log}'\ncase \"$*\" in\n*'factory api '*) echo '{{\"api\":1,\"repo\":\"acme/acme-web\",\"features\":[\"status\",\"limit\",\"start-order\",\"host-message\",\"refresh-pr\",\"host-start\",\"history\",\"mcp-dashboard-keys\",\"state-move\",\"clean\",\"disk\",\"cycle-writes\",\"settings-rules\",\"status-previews\",\"answer\",\"question\"]}}' ;;\n*'factory order '*) i=$(printf '%s' \"$*\" | sed -n 's/.*--issues \\([0-9,]*\\).*/\\1/p'); echo \"{{\\\"api\\\":1,\\\"state\\\":\\\"ok\\\",\\\"issues\\\":[$i],\\\"only\\\":true,\\\"reason\\\":\\\"industry queue\\\"}}\" ;;\n*) echo '{{\"pools\":[]}}' ;;\nesac\n",
         log = log.display(),
     );
-    let gate = workshop_sync::watch::Gate {
+    let gate = workshop_sync::Gate {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), script, "sh".into()],
     };
-    let watched = workshop_sync::watch::Watched {
+    let watched = workshop_sync::Watched {
         name: MANAGED.into(),
         repo: "acme/acme-web".into(),
         project: MANAGED.into(),
@@ -4431,7 +4429,7 @@ fn in_process(
         login: "tehas-app[bot]".into(),
         mcp: Arc::new(mcp::Client::new(&mcp_fake.url, fake_mcp::KEY.into()).unwrap()),
         queue,
-        ordering: workshop_sync::watch::Ordering::new(Arc::new(workshop_sync::watch::GateOrders {
+        ordering: workshop_sync::Ordering::new(Arc::new(workshop_sync::GateOrders {
             gate,
             project: MANAGED.into(),
         })),
@@ -4459,7 +4457,7 @@ async fn a_sync_through_the_queue_site_reaches_the_view_the_gate_and_the_first_v
     let (watched, log, _mcp) = in_process(&s, queue);
     tokio::time::timeout(
         Duration::from_secs(30),
-        workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+        workshop_sync::queue_pass(&*s.app, &s.store, &watched),
     )
     .await
     .expect("the queue pass ends")
@@ -4545,7 +4543,7 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
     let pass = || async {
         tokio::time::timeout(
             Duration::from_secs(30),
-            workshop_sync::watch::queue_pass(&*s.app, &s.store, &watched),
+            workshop_sync::queue_pass(&*s.app, &s.store, &watched),
         )
         .await
         .expect("the queue pass ends")
@@ -4575,4 +4573,428 @@ async fn a_sync_asks_for_the_apps_account_until_it_reads_and_tells_the_app_by_it
         Source::Bot("tehas-app[bot]".into()),
         "{rows:?}"
     );
+}
+
+// --- inside the shell, on the landing site (#2098, spec 2026-12-01-ui-layer.md, section 5)
+
+/// The landing site of [`server`], where the shell's pages are.
+const LANDING: &str = "industry.example.org";
+const LANDING_ORIGIN: &str = "http://industry.example.org";
+const CHAT_ORIGIN: &str = "http://chat.example.org";
+
+impl Server {
+    /// A request to the landing site, with jules's session when `signed`,
+    /// from the page at `origin` when given.
+    async fn shell(
+        &self,
+        method: &str,
+        path: &str,
+        signed: bool,
+        origin: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, hyper::HeaderMap, String) {
+        let cookie = format!("{COOKIE}={}", self.jules);
+        let mut headers = Vec::new();
+        if signed {
+            headers.push(("cookie", cookie.as_str()));
+        }
+        if let Some(o) = origin {
+            headers.push(("origin", o));
+        }
+        self.on(LANDING, method, path, &headers, body).await
+    }
+}
+
+/// Signed in, `/f/<factory>/t/<n>` is the ticket page inside the shell:
+/// the shell's bar, the page as the chat site draws it, and its API on the
+/// same site, which reads the view, follows the stream and takes a line
+/// from the site itself.
+#[tokio::test]
+async fn signed_in_the_shell_serves_a_ticket_page() {
+    let s = server().await;
+    let (status, h, page) = s
+        .shell("GET", &format!("/f/{MANAGED}/t/398"), true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(cookies(&h).is_empty(), "{h:?}");
+    for want in [
+        "<title>#398 · acme-web</title>",
+        "<header class=\"shell-bar\">",
+        "data-factory=\"acme-web\"",
+        "data-issue=\"398\"",
+        "data-login=\"jules\"",
+        "data-api=\"/api/acme-web/ticket/398\"",
+        &format!("src=\"{TICKET_JS}\""),
+        "action=\"/auth/signout\"",
+    ] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    // The bar's entries are the landing site's own: no origin before them.
+    assert!(page.contains("href=\"/factory/acme-web\""), "{page}");
+    assert!(!page.contains("data-frame"), "{page}");
+
+    let (status, _, body) = s
+        .shell(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/398"),
+            true,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v,
+        s.view(&s.jules, MANAGED, 398).await,
+        "the chat site's view"
+    );
+
+    let (status, _, body) = s
+        .shell(
+            "POST",
+            &format!("/api/{MANAGED}/ticket/398/say"),
+            true,
+            Some(LANDING_ORIGIN),
+            Some(json!({"text": "From the shell."})),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    assert!(rows.iter().any(|r| r.text == "From the shell."), "{rows:?}");
+
+    // The labels factory's tickets open there too.
+    let (status, _, page) = s
+        .shell("GET", &format!("/f/{LABELS}/t/398"), true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(
+        page.contains("data-api=\"/api/acme-api/ticket/398\""),
+        "{page}"
+    );
+}
+
+/// Signed out, the shell's ticket page is the sign-in, which comes back to
+/// it, and its API is 401: nothing of the ticket is drawn or read, and
+/// nothing is written.
+#[tokio::test]
+async fn signed_out_the_shell_ticket_page_is_the_sign_in() {
+    let s = server().await;
+    let path = format!("/f/{MANAGED}/t/398");
+    let (status, _, page) = s.shell("GET", &path, false, None, None).await;
+    assert_eq!(status, 200, "{page}");
+    assert!(
+        page.contains("href=\"/auth/signin?back=%2Ff%2Facme-web%2Ft%2F398\""),
+        "{page}"
+    );
+    assert!(
+        !page.contains("data-api") && !page.contains("#398"),
+        "{page}"
+    );
+    // A session that is not one is no session.
+    let (status, _, page) = s
+        .on(
+            LANDING,
+            "GET",
+            &path,
+            &[("cookie", &format!("{COOKIE}=not-a-session"))],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(!page.contains("data-api"), "{page}");
+    for (method, api) in [
+        ("GET", "/api/acme-web/ticket/398"),
+        ("GET", "/api/acme-web/ticket/398/events"),
+        ("POST", "/api/acme-web/ticket/398/say"),
+        ("POST", "/api/acme-web/ticket/398/act"),
+    ] {
+        let (status, _, body) = s
+            .shell(
+                method,
+                api,
+                false,
+                Some(LANDING_ORIGIN),
+                Some(json!({"text": "x", "kind": "top"})),
+            )
+            .await;
+        assert_eq!(status, 401, "{method} {api}: {body}");
+    }
+    assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
+    assert!(s.fake.writes().is_empty());
+}
+
+/// The shell's ticket page keeps every check the host site's page has
+/// past the sign-in: a person's standing on the repository decides a
+/// press as it does on the chat site, a session GitHub no longer takes
+/// ends there too, and a press from another site, the chat's among them,
+/// or from none, is refused before it is read.
+#[tokio::test]
+async fn without_standing_the_shell_refuses_as_the_chat_site_does() {
+    let s = server().await;
+    let api = format!("/api/{MANAGED}/ticket/398");
+    // Only a comment: the hold is cut after its note, as on the chat site.
+    let (status, _, body) = s
+        .on(
+            LANDING,
+            "POST",
+            &format!("{api}/act"),
+            &[
+                ("cookie", &format!("{COOKIE}={}", s.reader)),
+                ("origin", LANDING_ORIGIN),
+            ],
+            Some(json!({"kind": "hold", "reason": "not yet"})),
+        )
+        .await;
+    assert_eq!(status, 502, "{body}");
+    let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
+    assert!(body.contains(&says), "{body}");
+    let writes = s.fake.writes();
+    assert!(writes.iter().all(|w| w.1.remove.is_empty()), "{writes:?}");
+    // A token GitHub no longer takes: 401, and the session is gone.
+    let s = server().await;
+    let ghost = format!("{COOKIE}={}", s.ghost);
+    let row = s.say(&s.ghost, 398, "Noted.").await["chat"][0]["id"].clone();
+    let (status, _, body) = s
+        .on(
+            LANDING,
+            "POST",
+            &format!("{api}/act"),
+            &[("cookie", &ghost), ("origin", LANDING_ORIGIN)],
+            Some(json!({"kind": "log", "row": row})),
+        )
+        .await;
+    assert_eq!(status, 401, "{body}");
+    let (status, _, page) = s
+        .on(
+            LANDING,
+            "GET",
+            &format!("/f/{MANAGED}/t/398"),
+            &[("cookie", &ghost)],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(!page.contains("data-api"), "the sign-in again: {page}");
+    // A press from another site, or with no Origin at all.
+    for origin in [
+        Some(CHAT_ORIGIN),
+        Some(HOST_ORIGIN),
+        Some("http://industry.example.org.evil.example"),
+        None,
+    ] {
+        let (status, _, body) = s
+            .shell(
+                "POST",
+                &format!("{api}/say"),
+                true,
+                origin,
+                Some(json!({"text": "From elsewhere."})),
+            )
+            .await;
+        assert_eq!(status, 403, "{origin:?}: {body}");
+    }
+    let rows = s.store.chat(MANAGED, 398, "jules").unwrap();
+    assert!(rows.iter().all(|r| r.text != "From elsewhere."), "{rows:?}");
+    // The shell has no frame form: the frame's session header signs in
+    // nothing there.
+    for path in [
+        format!("/f/{MANAGED}/t/398?frame=1"),
+        format!("{api}?frame=1"),
+        format!("{api}/events?frame=1"),
+    ] {
+        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
+        assert_eq!(status, 404, "{path}: {body}");
+    }
+}
+
+/// The factory's name in the address is a factory of `[workshop]` with
+/// ticket pages, as the raw path spells it: anything else is not found,
+/// and a path that climbs or hides a slash is refused before it routes.
+#[tokio::test]
+async fn the_shell_ticket_page_takes_only_a_factory_with_ticket_pages() {
+    let s = server().await;
+    for (path, want) in [
+        ("/f/acme-other/t/398", 404),
+        ("/f/ACME-WEB/t/398", 404),
+        ("/f/acme%2Dweb/t/398", 404),
+        ("/f/api/t/398", 404),
+        ("/f/chat/t/398", 404),
+        ("/f//t/398", 404),
+        ("/f/acme-web/x/398", 404),
+        ("/f/acme-web/ticket/398", 404),
+        ("/f/acme-web", 404),
+        ("/f/acme-web/t/398/x", 404),
+        ("/f/acme-web/../t/398", 400),
+        ("/f/acme-web%2Ft/398", 400),
+        ("/f/%2e%2e/t/398", 400),
+        ("/api/acme-other/ticket/398", 404),
+    ] {
+        let (status, _, body) = s.shell("GET", path, true, None, None).await;
+        assert_eq!(status, want, "{path}: {body}");
+        assert!(!body.contains("data-api"), "{path}: {body}");
+    }
+    // Another method than GET is no page.
+    for method in ["POST", "PUT", "DELETE"] {
+        let (status, _, body) = s
+            .shell(
+                method,
+                "/f/acme-web/t/398",
+                true,
+                Some(LANDING_ORIGIN),
+                None,
+            )
+            .await;
+        assert_eq!(status, 404, "{method}: {body}");
+    }
+}
+
+/// The number in the address is an issue's, digits from 1 to the most an
+/// issue may have: anything else is a 400 that names no ticket, and the
+/// trailing slash is no number at all.
+#[tokio::test]
+async fn the_shell_ticket_page_takes_only_an_issue_number() {
+    let s = server().await;
+    for n in [
+        "0",
+        "abc",
+        "-1",
+        "+1",
+        "1e3",
+        "1000000000",
+        "%34%32",
+        "398x",
+    ] {
+        let path = format!("/f/{MANAGED}/t/{n}");
+        let (status, _, body) = s.shell("GET", &path, true, None, None).await;
+        assert_eq!(status, 400, "{path}: {body}");
+        assert!(body.contains("the issue number is not a number"), "{body}");
+    }
+    let (status, _, _) = s
+        .shell("GET", &format!("/f/{MANAGED}/t/"), true, None, None)
+        .await;
+    assert_eq!(status, 404);
+    // A number with no ticket draws the page, whose read says not found.
+    let (status, _, body) = s
+        .shell(
+            "GET",
+            &format!("/api/{MANAGED}/ticket/97"),
+            true,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404, "{body}");
+}
+
+/// The factory site's old address keeps answering: a 303 to the ticket's
+/// page in the shell, its whole target from the settings (the landing
+/// origin), the factory the site is and the checked number, whatever the
+/// request carried, and never a cookie. A number that is no issue's, or a
+/// factory with no ticket pages, leads nowhere.
+#[tokio::test]
+async fn the_old_ticket_address_leads_into_the_shell_and_nowhere_else() {
+    let s = server().await;
+    for (host, path) in [
+        ("acme-web.example.org", "/host/ticket/398"),
+        ("acme-web.example.org:8443", "/host/ticket/398"),
+        ("ACME-WEB.example.org", "/host/ticket/398"),
+        ("acme-web.evil.example", "/host/ticket/398"),
+        (
+            "acme-web.example.org",
+            "/host/ticket/398?back=//evil.example",
+        ),
+    ] {
+        let (status, h, body) = s
+            .on(
+                host,
+                "GET",
+                path,
+                &[("origin", "https://evil.example")],
+                None,
+            )
+            .await;
+        assert_eq!(status, 303, "{host} {path}: {body}");
+        assert_eq!(
+            h["location"].to_str().unwrap(),
+            format!("{LANDING_ORIGIN}/f/acme-web/t/398"),
+            "{host} {path}"
+        );
+        assert!(cookies(&h).is_empty(), "{host} {path}");
+    }
+    for path in [
+        "/host/ticket/0",
+        "/host/ticket/0398",
+        "/host/ticket/abc",
+        "/host/ticket/1000000000",
+        "/host/ticket/%2F%2Fevil.example",
+        "/host/ticket/%34%32",
+        "/host/ticket/",
+    ] {
+        let (status, h, body) = s.on("acme-web.example.org", "GET", path, &[], None).await;
+        assert!(status == 404 || status == 400, "{path}: {status} {body}");
+        assert!(h.get("location").is_none(), "{path}");
+    }
+    // The labels factory leads into the shell as well; a host that names
+    // no factory has no site at all.
+    let (status, h, _) = s
+        .on("acme-api.example.org", "GET", "/host/ticket/7", &[], None)
+        .await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        h["location"].to_str().unwrap(),
+        format!("{LANDING_ORIGIN}/f/acme-api/t/7")
+    );
+    let (status, _, _) = s
+        .on("acme-other.example.org", "GET", "/host/ticket/7", &[], None)
+        .await;
+    assert_eq!(status, 404);
+    // The chat's queue links there too, through /api/factories.
+    let (status, body) = s.ask("GET", "/api/factories", Some(&s.jules), None).await;
+    assert_eq!(status, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    let web = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == MANAGED)
+        .unwrap();
+    assert_eq!(web["tickets"], format!("{LANDING_ORIGIN}/f/acme-web/t/"));
+}
+
+/// The milestones and the Releases view the dashboard frames link an issue
+/// straight to its page in the shell, `/f/<factory>/t/<n>` on the landing
+/// site, and not to the factory site's old address, which only redirects
+/// there (#2098).
+#[tokio::test]
+async fn the_milestones_and_the_releases_link_a_ticket_into_the_shell() {
+    let s = server().await;
+    s.app.keep_milestones(
+        vec![workshop_sync::milestones::Setup {
+            factory: MANAGED.to_owned(),
+            repo: "acme/acme-web".to_owned(),
+            release: None,
+            mode: settings::Milestones::Industry,
+            control: None,
+        }],
+        Default::default(),
+    );
+    let tickets = format!("data-tickets=\"{LANDING_ORIGIN}/f/acme-web/t/\"");
+    let (status, _, page) = s
+        .shell("GET", "/factory/acme-web/milestones", true, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(&tickets), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
+    // The Releases view has no sign-in, as the dashboard has none.
+    let (status, _, page) = s
+        .shell("GET", "/factory/acme-web/releases", false, None, None)
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page.contains(&tickets), "{page}");
+    assert!(!page.contains("/host/ticket"), "{page}");
+    // The script puts the number after that address, and has no other.
+    let js = include_str!("../../assets/milestones.js");
+    assert!(js.contains("? tickets + n"), "{js}");
+    assert!(!js.contains("/host/"), "{js}");
 }

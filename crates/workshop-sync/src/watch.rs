@@ -14,7 +14,7 @@ use queue::View;
 use serde_json::Value;
 use tehas_ports::Site;
 use tokio::sync::Notify;
-use wire::status::View as Status;
+use wire::View as Status;
 
 use crate::achievements;
 use crate::activity;
@@ -27,9 +27,7 @@ use crate::store::Store;
 use crate::ticket_chat::Fut;
 use crate::tickets;
 use redact::Known;
-use workshop_sessions::pacer::Input;
-use workshop_sessions::scratch::{self, Reading};
-use workshop_sessions::session::Sink;
+use workshop_sessions::{Input, Reading, Sink};
 
 /// How often the factory's events are read.
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
@@ -165,7 +163,7 @@ pub trait Hub: Send + Sync {
     /// What `industry status --json` printed last.
     fn set_status(&self, status: Status);
     /// What the gate's `usage --json` printed, read at `at`.
-    fn set_usage(&self, answer: wire::usage::Answer, at: i64) -> Result<(), String>;
+    fn set_usage(&self, answer: wire::Answer, at: i64) -> Result<(), String>;
     /// What wakes `factory`'s milestones pass, when it has one.
     fn milestones_wanted(&self, factory: &str) -> Option<Arc<Notify>>;
     /// What `factory`'s milestones pass read last.
@@ -254,13 +252,13 @@ pub async fn watch(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>, sink:
 
 /// Hands the queue rule's ranking for `f` to the factory: now, at once after
 /// every person's move, and after events and every `SYNC_EVERY` no sooner
-/// than `queue::budget::sync_wait` lets: the events and the timer share a
-/// floor of `queue::budget::SYNC_FLOOR_SECS` between syncs, since each sync
+/// than `queue::sync_wait` lets: the events and the timer share a
+/// floor of `queue::SYNC_FLOOR_SECS` between syncs, since each sync
 /// reads every open issue from GitHub's shared budget. A sync that fails
 /// changes nothing, and the tab says the queue is paused and why. The start
 /// order (`tehas order set`) is the one signal of order the factory gets
 /// (#822, #1001, #1029). For a managed factory, a sync that worked is followed by a pass over GitHub's own
-/// fields, at most once in `queue::budget::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
+/// fields, at most once in `queue::FIELDS_EVERY_SECS`; one that fails is logged and leaves the queue as it is, since the
 /// order is what tehas reads. While GitHub's rate limit holds the App's
 /// requests, or GitHub cannot be reached, the log says so when it starts
 /// and when it ends, not on every sync; the loop keeps syncing.
@@ -277,7 +275,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
     let mut unsure_said = BTreeMap::new();
     let mut decisions_said: Option<String> = None;
     let mut fields_at: Option<i64> = None;
-    let mut refused = queue::fields::Refused::default();
+    let mut refused = queue::Refused::default();
     loop {
         let began = net::now();
         match queue_pass(&*app, &store, &f).await {
@@ -313,9 +311,7 @@ pub async fn keep_queue(app: Arc<impl Hub>, store: Arc<Store>, f: Arc<Watched>) 
                 // limit is spent at the pace `queue::budget` sets. A try that
                 // failed counts too, so a refusal is not retried at once.
                 let now = net::now();
-                if f.tickets == settings::Tickets::Managed
-                    && queue::budget::may_write(fields_at, now)
-                {
+                if f.tickets == settings::Tickets::Managed && queue::may_write(fields_at, now) {
                     fields_at = Some(now);
                     match fields::keep(&f.queue, &work, &f.repo, &view, &mut refused, now).await {
                         Ok(report) => {
@@ -356,10 +352,10 @@ async fn next_sync(wanted: &tokio::sync::Notify, events: &tokio::sync::Notify, b
     tokio::pin!(timer);
     let mut evented = false;
     loop {
-        let floor = u64::try_from(queue::budget::sync_wait(
+        let floor = u64::try_from(queue::sync_wait(
             Some(began),
             net::now(),
-            queue::budget::Asked::Event,
+            queue::Asked::Event,
         ))
         .unwrap_or(0);
         tokio::select! {
@@ -524,11 +520,7 @@ pub fn held_says(
 /// factory took, as `status` (the loop's last snapshot) says at `now`
 /// (`wire::refreshes::Ask::pending`). None without a snapshot: then only a
 /// pull request's `tehas:refreshing` holds an issue.
-pub fn refreshes_asked(
-    status: Option<&wire::status::View>,
-    factory: &str,
-    now: i64,
-) -> BTreeSet<u64> {
+pub fn refreshes_asked(status: Option<&wire::View>, factory: &str, now: i64) -> BTreeSet<u64> {
     status
         .into_iter()
         .flat_map(|s| &s.pools)
@@ -1061,10 +1053,10 @@ pub async fn keep_activity(app: Arc<impl Hub>, memory: PathBuf) {
 
 /// Measures `tmp`, the container's memory-backed `/tmp`, and the scratch
 /// under `root` every `SCRATCH_EVERY`, off the async threads. When `/tmp`
-/// passes `scratch::TMP_WARN`, and when it is back under, the log and every
+/// passes `workshop_sessions::TMP_WARN`, and when it is back under, the log and every
 /// factory's chat hear it once: any session may have filled it.
 pub async fn keep_scratch(app: Arc<impl Hub>, tmp: PathBuf, root: PathBuf) {
-    let mut watch = scratch::Watch::default();
+    let mut watch = workshop_sessions::Watch::default();
     loop {
         let (t, r) = (tmp.clone(), root.clone());
         if let Ok(reading) = tokio::task::spawn_blocking(move || Reading::take(&t, &r)).await

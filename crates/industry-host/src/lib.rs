@@ -4,28 +4,52 @@
 //! the commands to run, as `create` does, so the tests run them against a
 //! fake. The binary's `host::cli` parses the commands and runs them here,
 //! and gives the parts what only it has, such as this program's version.
+//!
+//! Readers name the items of the crate-private modules at the root, not by
+//! module path. The kept five stay modules because their items share words
+//! (`run`, `Stop`, `Report`, `check`, `read`): the secrets, the GitHub
+//! setup, init, the preflight and the upgrade. Where two private modules
+//! share a word, the root spelling carries the module's word:
+//! `check_run`, `settings_phase_run`, `bootstrap_install_steps` and
+//! `skill_repos_install_steps`.
 
-pub mod bootstrap;
-pub mod check;
 pub mod creds;
-pub mod front;
 pub mod github_setup;
 pub mod init;
-pub mod machine;
+pub mod preflight;
+pub mod upgrade;
+
+mod bootstrap;
+mod check;
+mod front;
+mod machine;
 /// The factory commands, as `industry factory <op>` names them: the
 /// binary's main.rs parses them and its `host::cli` takes its host command
 /// set from the same list (`host::cli::factory_ops`).
-pub mod ops;
-pub mod preflight;
-pub mod prompt;
-pub mod release;
-pub mod settings_phase;
-pub mod skill_repos;
-pub mod upgrade;
+mod ops;
+mod prompt;
+mod release;
+mod settings_phase;
+mod skill_repos;
+
+pub use bootstrap::{
+    download, init_command, install_steps as bootstrap_install_steps, remote_preseed,
+};
+pub use check::{doctor, extra_milestones, fits, run as check_run, sizes};
+pub use front::{Pin, dir, install, parse, pinned};
+pub use machine::{PART_PROGRAM, steps, write_fix_files, write_part_link, write_units};
+pub use ops::Op;
+pub use prompt::{Never, Prompt, Terminal};
+pub use release::{PUBLIC_KEY, host_programs, programs, verify};
+pub use settings_phase::{Needs, load, run as settings_phase_run, settings_dir};
+pub use skill_repos::{
+    Fetched, clashes, fetch, install_steps as skill_repos_install_steps, installed, pending,
+    resolve, skills_dir, skills_in,
+};
 
 use std::io;
 
-use provision::backend::Output;
+use provision::Output;
 use provision::create::{Runner, System};
 use provision::{
     BridgeProbe, GuestPath, IncusMachines, Local, MachineHost, Machines, Service, Target,
@@ -98,4 +122,46 @@ pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view
         Ok(None) => Vec::new(),
         Err(_) => vec![wire::view_list::unreadable()],
     }
+}
+
+/// Each registered annex as `industry status` lists it (#2272, epic
+/// #2155 item 9): the factories it is on for and the release industry
+/// runs of it, from the settings, and whether it answered and when its
+/// view list last read, from `lists`, the entries [`load_view_lists`]
+/// read. An annex the lists hold no entry for says not known. No
+/// settings list no annexes. Pure: the reads are the caller's.
+pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wire::Annex> {
+    let Some(s) = s else {
+        return Vec::new();
+    };
+    settings::view::annex::KNOWN
+        .iter()
+        .filter_map(|name| Some((*name, settings::view::annex::registered(s, name)?)))
+        .map(|(name, annex)| {
+            let entry = lists.iter().find(|e| e.part == name);
+            wire::Annex {
+                name: name.to_owned(),
+                factories: on_for(s, name),
+                release: annex.release.as_ref().map(|r| r.tag.clone()),
+                reachable: entry.and_then(wire::view_list::reached),
+                view_list_at: entry.and_then(|e| e.at),
+                fault: entry.and_then(|e| e.fault.clone()),
+            }
+        })
+        .collect()
+}
+
+/// The factories annex `name` is on for, by name in the settings' order:
+/// each one whose listed annexes, its own `[workshop] annexes` else
+/// industry's, hold it.
+fn on_for(s: &Settings, name: &str) -> Vec<String> {
+    s.factories
+        .keys()
+        .filter(|f| {
+            settings::view::annex::listed(s, f)
+                .iter()
+                .any(|a| a == name)
+        })
+        .cloned()
+        .collect()
 }

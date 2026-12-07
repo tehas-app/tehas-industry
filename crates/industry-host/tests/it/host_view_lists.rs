@@ -10,7 +10,7 @@ use std::io;
 use std::path::Path;
 
 use industry_host::load_view_lists;
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::{
     Call, FakeMachines, GuestPath, Machines, Op, Presence, Service, Target, Times, times_out,
@@ -66,6 +66,7 @@ fn with_workshop() -> settings::Settings {
     let mut s = example();
     assert!(s.workshop.is_none(), "the example now holds a workshop");
     s.workshop = Some(settings::Workshop {
+        annexes: Vec::new(),
         listen: "0.0.0.0:8490".parse().unwrap(),
         factories: vec!["acme-web".to_owned()],
         pass_minutes: 10,
@@ -77,7 +78,6 @@ fn with_workshop() -> settings::Settings {
         url: None,
         tickets: settings::Tickets::Labels,
         wizard: false,
-        obeya: false,
         senders: Default::default(),
     });
     s

@@ -34,6 +34,11 @@
       "since": "2026-10-17T11:20:00Z",
       "how": "approved",
       "by": "alice",
+      "status": "running",
+      "statusText": "Reviewing the change.",
+      "console": "console-12.txt",
+      "updatedAt": "2026-10-17T13:58:00Z",
+      "attempt": 3,
       "progress": {
         "step": "review",
         "stepNumber": 7,
@@ -47,9 +52,31 @@
       "issue": 15,
       "cycle": "15-1",
       "since": "2026-10-17T13:59:00Z",
-      "how": "hand"
+      "how": "hand",
+      "updatedAt": "2026-10-17T13:59:00Z",
+      "attempt": 1
     }
   ],
+  "last": {
+    "issue": 11,
+    "cycle": "11-2",
+    "since": "2026-10-17T09:05:00Z",
+    "how": "approved",
+    "by": "alice",
+    "status": "merged",
+    "statusText": "The change merged.",
+    "console": "console-11.txt",
+    "updatedAt": "2026-10-17T11:15:00Z",
+    "attempt": 2,
+    "progress": {
+      "step": "end",
+      "stepNumber": 9,
+      "stepTotal": 9,
+      "round": 3,
+      "roundLimit": 3,
+      "stepSince": "2026-10-17T11:12:00Z"
+    }
+  },
   "planning": [
     {
       "issue": 7,
@@ -88,6 +115,11 @@
     "slice": 2,
     "limit": 1
   },
+  "capacity": {
+    "maxCycles": 2,
+    "sliceContainers": 4,
+    "ceilingBytes": 8589934592
+  },
   "versions": {
     "platform": {
       "release": "v0.11.0",
@@ -96,9 +128,14 @@
       "behind": false
     },
     "rukas": {
+      "image": "9b3e7d1",
       "version": "v0.14.53",
       "latest": "v0.14.54",
       "behind": true
+    },
+    "manager": {
+      "name": null,
+      "version": null
     }
   },
   "previews": [
@@ -111,5 +148,52 @@
       "number": 30,
       "state": "building"
     }
-  ]
+  ],
+  "queued": [
+    {
+      "number": 7,
+      "title": "The queue says what it is waiting for",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/7",
+      "updatedAt": "2026-10-17T12:00:00Z"
+    },
+    {
+      "number": 9,
+      "title": "The dashboard shows the queue too",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/9",
+      "updatedAt": "2026-10-17T13:00:00Z"
+    }
+  ],
+  "awaiting": [
+    {
+      "number": 8,
+      "title": "An issue waits for its merge",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/8",
+      "updatedAt": "2026-10-17T11:00:00Z"
+    }
+  ],
+  "stopped": [
+    {
+      "number": 6,
+      "title": "An issue waiting for a person",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/6",
+      "updatedAt": "2026-10-16T18:00:00Z"
+    }
+  ],
+  "completed": [
+    {
+      "number": 4,
+      "title": "A closed issue",
+      "url": "https://github.com/tehas-app/tehas-factory/issues/4",
+      "updatedAt": "2026-10-15T10:00:00Z",
+      "closedAt": "2026-10-15T10:00:00Z"
+    }
+  ],
+  "links": {
+    "queued": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aready",
+    "awaiting": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Atehas%3Aawaiting-merge",
+    "stopped": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aopen%20label%3Aneeds-human-attention",
+    "completed": "https://github.com/tehas-app/tehas-factory/issues?q=is%3Aissue%20is%3Aclosed%20label%3Atehas%3Ashipped",
+    "all": "https://github.com/tehas-app/tehas-factory/issues"
+  },
+  "noResources": false
 }

@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use decision::Priority;
 use factory_api::factory::{Backend, Output};
+use industry_loop::UsageDb;
 use industry_loop::tick::{API_EVERY, Ledger, Memory, Saved, StateDir, Totals, tick};
 use industry_loop::usage;
-use industry_loop::usage_db::UsageDb;
 use serde_json::{Value, json};
 use settings::Settings;
 use wire::disk;
@@ -36,6 +37,7 @@ pub(super) fn ok(json: &Value) -> Output {
         status: Some(0),
         stdout: json.to_string().into_bytes(),
         stderr: String::new(),
+        stderr_bytes: 0,
     }
 }
 
@@ -44,6 +46,7 @@ fn failed(status: i32, stderr: &str) -> Output {
         status: Some(status),
         stdout: Vec::new(),
         stderr: stderr.to_owned(),
+        stderr_bytes: 0,
     }
 }
 
@@ -88,6 +91,10 @@ pub(super) fn shown(limit: &Value) -> Output {
 pub(super) struct Fake {
     machines: Mutex<BTreeMap<String, Machine>>,
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// The seconds each factory's `tehas limit set` takes, on tokio's clock.
+    slow: Mutex<BTreeMap<String, u64>>,
+    /// When each factory's last `tehas limit set` returned, on tokio's clock.
+    landed: Mutex<BTreeMap<String, tokio::time::Instant>>,
 }
 
 impl Fake {
@@ -98,6 +105,20 @@ impl Fake {
 
     pub(super) fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
+    }
+
+    /// The factories sent a limit since the last take, in the order sent.
+    pub(super) fn set_order(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, a)| {
+                a.first().map(String::as_str) == Some("limit")
+                    && a.get(1).map(String::as_str) == Some("set")
+            })
+            .map(|(f, _)| f.clone())
+            .collect()
     }
 
     /// The calls since the last take, as "factory: args".
@@ -120,6 +141,16 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .push((factory.to_owned(), args.to_vec()));
+        if args.first().map(String::as_str) == Some("limit")
+            && args.get(1).map(String::as_str) == Some("set")
+        {
+            let slow = self.slow.lock().unwrap().get(factory).copied().unwrap_or(0);
+            tokio::time::sleep(Duration::from_secs(slow)).await;
+            self.landed
+                .lock()
+                .unwrap()
+                .insert(factory.to_owned(), tokio::time::Instant::now());
+        }
         let machines = self.machines.lock().unwrap();
         let Some(m) = machines.get(factory) else {
             return Err(io::Error::new(io::ErrorKind::NotFound, "no such container"));
@@ -142,7 +173,7 @@ fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let s = settings::load(&root).unwrap();
     assert!(!s.obeya_on());
-    assert!(settings::view::fleet::Fleet::of(&s).is_err());
+    assert!(settings::view::Fleet::of(&s).is_err());
     s
 }
 
@@ -174,6 +205,7 @@ fn settings_with(
             (
                 (*name).to_owned(),
                 settings::Factory {
+                    annexes: None,
                     models: Default::default(),
                     name: (*name).to_owned(),
                     dir: PathBuf::from(format!("factories/{name}")),
@@ -193,7 +225,6 @@ fn settings_with(
                     budget: budget(spent.contains(name).then_some(BUDGET_TOKENS)),
                     tickets: None,
                     wizard: None,
-                    obeya: None,
                     milestones: None,
                     release: None,
                     alerts: settings::Alerts::default(),
@@ -201,6 +232,7 @@ fn settings_with(
                     domain: None,
                     remanufacture: settings::Remanufacture::default(),
                     om_outbox: None,
+                    sandbox: None,
                     app: None,
                 },
             )
@@ -401,6 +433,590 @@ async fn a_gateway_that_cannot_write_its_records_holds_the_budgets() {
     );
 }
 
+/// Records the gateway lost and wrote again without leave a gap. A gap that
+/// overlaps the month holds the budgets, named, until a person reconciles
+/// it, and then the tokens they name count. A gap before the month holds
+/// nothing (#2170).
+#[tokio::test]
+async fn a_gap_in_the_records_holds_the_budgets_until_it_is_reconciled() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = |gaps: &str| {
+        std::fs::write(
+            d.join("live.json"),
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{{\"lost\":0,\"gaps\":[{gaps}]}}}}",
+                today(T)
+            ),
+        )
+        .unwrap();
+    };
+    let held = |log: &[String]| {
+        log.iter()
+            .any(|l| l == "spent: 0 cycles, plan on, token budget spent")
+    };
+
+    live(r#"{"from":"2026-12-20T10:00:00Z","to":"2026-12-20T11:00:00Z","lost":3}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(!held(&log), "a gap before the month: {log:?}");
+
+    let (from, to) = (today(T - 7200), today(T - 3600));
+    live(&format!(r#"{{"from":"{from}","to":"{to}","lost":4}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(held(&log), "{log:?}");
+    let named = format!(
+        "records lost from {from} to {to} (4): the budget is held until the gap is reconciled"
+    );
+    assert!(log.iter().any(|l| l.contains(&named)), "{log:?}");
+
+    // The gateway's lines of the gap, then a person's account of it. The
+    // gateway lets a reconciled gap go from live.json.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":4}}\n"
+        ),
+    )
+    .unwrap();
+    gateway::records::prepare_gaps(&records).unwrap();
+    let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
+    let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
+    gateway::records::reconcile(&records, start, BUDGET_TOKENS - 2, "ann", at, &[], None).unwrap();
+    live("");
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(!held(&log), "1 + 998 is under 1000: {log:?}");
+    assert!(!log.iter().any(|l| l.contains("records lost")), "{log:?}");
+    let mut more = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&records)
+        .unwrap();
+    std::io::Write::write_all(&mut more, record(&today(T), "spent", 1).as_bytes()).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut Memory::default(), T).await;
+    assert!(held(&log), "2 + 998 is the budget: {log:?}");
+}
+
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost
+/// `lost` records, as the gateway writes them.
+fn gap_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+         {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":{lost}}}\n"
+    )
+}
+
+/// Whether the last turn held `name` at its token budget.
+fn budget_held(m: &Memory, name: &str) -> bool {
+    m.allowed
+        .get(name)
+        .is_some_and(|a| a.why == decision::Why::BudgetSpent)
+}
+
+/// A gap waiting to be reconciled that the loop has seen holds the budgets
+/// after `gaps.jsonl` is deleted: the loop keeps it in its own state until
+/// the file shows it reconciled (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_holds_after_the_gaps_file_is_deleted() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(
+        budget_held(&m, "spent"),
+        "a deleted file lets nothing go: {log:?}"
+    );
+}
+
+/// The gaps the loop has seen are saved with its state, so they hold after
+/// the loop restarts with the gaps file gone (#2211).
+#[tokio::test]
+async fn the_gaps_the_loop_saw_outlast_its_restart() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    std::fs::write(&gaps, gap_lines(&today(T - 7200), &today(T - 3600), 4)).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let state = dir();
+    industry_loop::save(&state, &m.saved).unwrap();
+    let mut m = Memory::default();
+    m.saved = industry_loop::load(&state).unwrap();
+    std::fs::remove_file(&gaps).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A gap the loop keeps is let go once the file shows it reconciled, and
+/// its tokens count (#2211).
+#[tokio::test]
+async fn a_gap_the_loop_saw_lifts_once_it_is_reconciled() {
+    let d = dir();
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let gaps = d.join("gaps.jsonl");
+    let lines = gap_lines(&today(T - 7200), &today(T - 3600), 4);
+    std::fs::write(&gaps, &lines).unwrap();
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    std::fs::remove_file(&gaps).unwrap();
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+    assert_eq!(m.saved.gaps.len(), 1, "{:?}", m.saved.gaps);
+
+    std::fs::write(&gaps, &lines).unwrap();
+    let at = chrono::DateTime::from_timestamp(T, 0).unwrap();
+    let start = chrono::DateTime::from_timestamp(T - 7200, 0).unwrap();
+    gateway::records::reconcile(&records, start, 10, "ann", at, &[], None).unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// A `loop.json` an older loop left has no gaps: it loads with none, and a
+/// loop with none saves the file as an older loop would (#2211).
+#[test]
+fn an_old_loop_json_reads_with_no_gaps() {
+    let state = dir();
+    std::fs::write(
+        state.join(industry_loop::SAVED),
+        r#"{"pools":{},"running":{}}"#,
+    )
+    .unwrap();
+    let saved = industry_loop::load(&state).unwrap();
+    assert!(saved.gaps.is_empty());
+    industry_loop::save(&state, &saved).unwrap();
+    let text = std::fs::read_to_string(state.join(industry_loop::SAVED)).unwrap();
+    assert!(!text.contains("gaps"), "{text}");
+}
+
+/// A mesh with one budgeted factory reading the records in `d`, an empty
+/// gaps file beside them as the gateway makes it, and a writer of
+/// `live.json` at `at` with `records` as its records object.
+fn latch_mesh(d: &std::path::Path) -> (Fake, Settings, impl Fn(i64, &str) + use<>) {
+    let records = d.join("records.jsonl");
+    std::fs::write(&records, record(&today(T), "spent", 1)).unwrap();
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let fake = Fake::default().with("spent", machine());
+    let mut s = settings_with(4, &[("spent", Priority::High)], None, &["spent"]);
+    s.gateway = Some(gateway(&records));
+    let live = d.join("live.json");
+    let write = move |at: i64, records: &str| {
+        std::fs::write(
+            &live,
+            format!(
+                "{{\"at\":\"{}\",\"in_flight\":[],\"records\":{records}}}",
+                today(at)
+            ),
+        )
+        .unwrap();
+    };
+    (fake, s, write)
+}
+
+/// A failure the loop saw whose gap the gateway never wrote, as on a full
+/// disk, holds the budgets after the gateway restarts: the loop latched it
+/// in its own state, and the new gateway cannot vouch for the old one
+/// (#2211).
+#[tokio::test]
+async fn a_failure_never_written_as_a_gap_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {since}"))),
+        "{log:?}"
+    );
+}
+
+/// A `live.json` gone stale latches the same way: a full disk stops that
+/// file first (#2211).
+#[tokio::test]
+async fn a_stale_live_file_holds_after_the_gateway_restarts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// The gateway that saw the failure still runs, but has not written every
+/// gap line: a stop now would lose one, so the hold stays (#2211).
+#[tokio::test]
+async fn a_failure_with_lines_unsaved_still_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let started = today(T - 3600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{}","held":3,"lost":0,"started":"{started}"}}"#,
+            today(T - 600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{started}","unsaved":1}}"#),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A gateway older than the latch names no start: the loop lets go only
+/// once `gaps.jsonl` holds a gap for that time (#2211).
+#[tokio::test]
+async fn an_older_gateway_lifts_only_on_a_gap_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    live(T + 30, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 2)).unwrap();
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
+    live(T + 60, r#"{"lost":0}"#);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
+/// A failure that ended with every held record written leaves a gap that
+/// holds nothing: the gateway that saw it still runs and has written every
+/// gap line, so the latch lifts with no person (#2211).
+#[tokio::test]
+async fn a_failure_the_same_gateway_ended_with_every_line_written_lifts() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let (since, started) = (today(T - 600), today(T - 3600));
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{started}"}}"#
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    std::fs::write(d.join("gaps.jsonl"), gap_lines(&since, &today(T + 10), 0)).unwrap();
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{started}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// After a restart the latch lifts once `gaps.jsonl` holds a gap for that
+/// time: the gap then holds until it is reconciled, as any gap does (#2211).
+#[tokio::test]
+async fn a_failure_written_as_a_gap_lifts_once_the_gap_is_in_the_file() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let since = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{since}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+
+    // The new gateway closed the gap the old one left open.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{since}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{since}\",\"to\":\"{}\",\"lost\":0,\"stopped\":true}}\n",
+            today(T + 20)
+        ),
+    )
+    .unwrap();
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "the gap holds: {log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("records lost from {since}"))),
+        "{log:?}"
+    );
+    assert!(
+        m.saved.gaps.iter().all(|g| g.to.is_some()),
+        "the latch is lifted: {:?}",
+        m.saved.gaps
+    );
+
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", at, &[], None).unwrap();
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+}
+
+/// A latch no gap in the file covers lets the budgets go once a person
+/// reconciles it: the reconcile writes the gap the loop holds, and the
+/// tokens they name count (#2211).
+#[tokio::test]
+async fn a_latch_a_person_reconciles_lets_the_budgets_go() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    let at = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    let gap = gateway::records::reconcile(
+        &records,
+        from,
+        BUDGET_TOKENS - 2,
+        "ann",
+        at,
+        &m.saved.gaps,
+        None,
+    )
+    .unwrap();
+    assert!(gap.stopped, "{gap:?}");
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 20)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "1 + 998 is under 1000: {log:?}");
+    assert!(m.saved.gaps.is_empty(), "{:?}", m.saved.gaps);
+    append(&records, &record(&today(T), "spent", 1));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 90).await;
+    assert!(
+        budget_held(&m, "spent"),
+        "2 + 998 is the budget: {:?}",
+        m.allowed
+    );
+}
+
+/// A gateway that names its start made `gaps.jsonl` then: the file gone
+/// since is a doubt, and the budgets hold until it is back. Beside an older
+/// gateway's `live.json`, no file still reads as no gaps (#2211).
+#[tokio::test]
+async fn a_missing_gaps_file_after_the_gateway_started_holds() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    std::fs::remove_file(d.join("gaps.jsonl")).unwrap();
+    live(T, r#"{"lost":0}"#);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(!budget_held(&m, "spent"), "an older gateway: {log:?}");
+
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains("gaps.jsonl") && l.contains("missing")),
+        "{log:?}"
+    );
+
+    std::fs::write(d.join("gaps.jsonl"), "").unwrap();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
+/// The lines of `gaps.jsonl` for a gap from `from` to `to` that lost `lost`
+/// records, and a person's reconcile of it.
+fn reconciled_lines(from: &str, to: &str, lost: u64) -> String {
+    format!(
+        "{}{{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+        gap_lines(from, to, lost)
+    )
+}
+
+/// A gap that began after the latch does not cover it: gateway A failed at
+/// T1 and died with a gap line unwritten, gateway B started at T3, failed
+/// at T10 and wrote its gap T10 to T11. The latch from T1 still holds, and
+/// says T1 (#2211).
+#[tokio::test]
+async fn a_later_gap_does_not_lift_an_earlier_latch() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let t1 = today(T - 600);
+    live(
+        T,
+        &format!(
+            r#"{{"failing":"cannot write records.jsonl: No space left on device","since":"{t1}","held":3,"lost":0,"started":"{}"}}"#,
+            today(T - 3600)
+        ),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    let b = today(T - 300);
+    live(T + 30, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {t1}"))),
+        "{log:?}"
+    );
+
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        reconciled_lines(&today(T - 200), &today(T - 100), 2),
+    )
+    .unwrap();
+    live(T + 60, &format!(r#"{{"lost":0,"started":"{b}"}}"#));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        m.saved.gaps.iter().any(|g| g.from == t1 && g.to.is_none()),
+        "the latch from T1 holds: {:?}",
+        m.saved.gaps
+    );
+}
+
+/// A stale `live.json` latches from its own `at`, the earlier of that and
+/// the failure's `since`. The gap the next gateway closes for the old one
+/// begins later, when its first record was held, so it does not cover the
+/// latch: the budgets hold until a person reconciles the latch (#2211).
+#[tokio::test]
+async fn a_stale_latch_holds_until_a_person_reconciles_it() {
+    let d = dir();
+    let (fake, s, live) = latch_mesh(&d);
+    let records = d.join("records.jsonl");
+    let at = today(T - 600);
+    live(
+        T - 600,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T - 3600)),
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(budget_held(&m, "spent"), "{:?}", m.allowed);
+
+    // The old gateway opened a gap after its last live.json; the new one
+    // closed it, stopped, and it was reconciled.
+    std::fs::write(
+        d.join("gaps.jsonl"),
+        format!(
+            "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":0}}\n\
+             {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"{to}\",\"lost\":0,\"stopped\":true}}\n\
+             {{\"event\":\"reconciled\",\"from\":\"{from}\",\"tokens\":10,\"by\":\"ann\",\"at\":\"{to}\"}}\n",
+            from = today(T - 500),
+            to = today(T + 10)
+        ),
+    )
+    .unwrap();
+    live(
+        T + 30,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    assert!(budget_held(&m, "spent"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.contains(&format!("may miss requests from {at}"))),
+        "{log:?}"
+    );
+
+    let from = chrono::DateTime::from_timestamp(T - 600, 0).unwrap();
+    let now = chrono::DateTime::from_timestamp(T + 40, 0).unwrap();
+    gateway::records::reconcile(&records, from, 10, "ann", now, &m.saved.gaps, None).unwrap();
+    live(
+        T + 60,
+        &format!(r#"{{"lost":0,"started":"{}"}}"#, today(T + 10)),
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    assert!(!budget_held(&m, "spent"), "{log:?}");
+}
+
 /// The token budgets (spec, "Limits, later"): a factory at its budget is
 /// limited to what runs, and one whose totals cannot be read is held the
 /// same way, because industry starts nothing it cannot pay for.
@@ -531,7 +1147,12 @@ impl FakeLedger {
 }
 
 impl Ledger for FakeLedger {
-    fn month(&self, _records: &std::path::Path, _at: chrono::DateTime<chrono::Utc>) -> Totals {
+    fn month(
+        &self,
+        _records: &std::path::Path,
+        _at: chrono::DateTime<chrono::Utc>,
+        _seen: &mut Vec<gateway::records::Gap>,
+    ) -> Totals {
         *self.asked.lock().unwrap() += 1;
         self.answer
             .lock()
@@ -1518,11 +2139,16 @@ fn limit(cycles: u32, reason: &str) -> String {
 
 pub(super) const T: i64 = 1_800_000_000;
 
+/// Neither factory holds a limit yet. (Two that each hold 1 under a
+/// ceiling of 1 are already over it: see
+/// `an_increase_is_cut_below_what_it_holds_while_a_reduction_fails`.)
 #[tokio::test]
 async fn priority_gets_the_slot_and_both_get_a_limit() {
+    let mut none = machine();
+    none.shown = shown(&json!({"state": "none"}));
     let fake = Fake::default()
-        .with("high", machine())
-        .with("normal", machine());
+        .with("high", none.clone())
+        .with("normal", none);
     let s = settings(1, &[("high", Priority::High), ("normal", Priority::Normal)]);
     let mut m = Memory::default();
 
@@ -2048,6 +2674,1234 @@ async fn a_limit_that_was_not_set_is_tried_again_next_turn() {
     assert_eq!(m.sent["a"].at, T + 30);
 }
 
+/// Pool ceiling 1. a holds a limit of 1 until `until` and has nothing
+/// waiting, so it is reduced to 0, and setting it fails. b holds a limit of
+/// 0 and has an issue waiting, so it would get the slot.
+fn a_reduction_that_fails(until: &str) -> Fake {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    fake.set("a", |m| {
+        m.status = status(|v| v["demand"]["waiting"] = json!(0));
+        m.shown = shown(&json!({"state": "ok", "cycles": 1, "plan": true, "until": until}));
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| {
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
+    });
+    fake
+}
+
+/// The limits set on `name` above 0 cycles.
+fn raised(calls: &[String], name: &str) -> Vec<String> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .filter(|c| c.strip_prefix(&set).is_some_and(|r| !r.starts_with("0 ")))
+        .cloned()
+        .collect()
+}
+
+/// The issue's case: a's reduction failed and its limit of 1 lasts, so the
+/// one slot is not given to b as well.
+#[tokio::test]
+async fn an_unconfirmed_reduction_holds_the_increase_it_would_pay_for() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(raised(&calls, "b").is_empty(), "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"), "b's limit is given next turn");
+}
+
+#[tokio::test]
+async fn a_reduction_confirmed_next_turn_gives_the_increase() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    fake.set("a", |m| {
+        m.limit = ok(&json!({}));
+        m.shown = shown(
+            &json!({"state": "ok", "cycles": 0, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+        );
+    });
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
+#[tokio::test]
+async fn a_reduction_that_keeps_failing_frees_its_cycles_when_its_limit_expires() {
+    // T + 60.
+    let fake = a_reduction_that_fails("2027-01-15T08:01:00Z");
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert!(raised(&fake.take(), "b").is_empty());
+
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    assert!(
+        log.contains(&"a: limit not set: exit 1: tehas: limit: cannot write".to_owned()),
+        "{log:?}"
+    );
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that holds a limit of `cycles` and has `waiting` issues in line.
+fn holding(cycles: u32, waiting: u32) -> Machine {
+    let mut m = machine();
+    m.status = status(|v| v["demand"]["waiting"] = json!(waiting));
+    m.shown = shown(
+        &json!({"state": "ok", "cycles": cycles, "plan": true, "until": "2030-01-01T00:00:00Z"}),
+    );
+    m
+}
+
+/// A reduction is a limit below the one the factory holds, and it is sent
+/// before the rest: z is reduced from 1 to 0, b raised from 0 to 1, and y
+/// keeps the 1 it holds, which is no reduction.
+#[tokio::test]
+async fn a_reduction_is_sent_before_the_rest() {
+    let fake = Fake::default()
+        .with("b", holding(0, 1))
+        .with("y", holding(1, 1))
+        .with("z", holding(1, 0));
+    let s = settings(
+        2,
+        &[
+            ("b", Priority::Normal),
+            ("y", Priority::Normal),
+            ("z", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(fake.set_order(), ["z", "b", "y"]);
+    let calls = fake.take();
+    for (name, cycles, reason) in [
+        ("b", 1, "room given"),
+        ("y", 1, "room given"),
+        ("z", 0, "nothing waiting"),
+    ] {
+        assert!(
+            calls.contains(&format!("{name}: {}", limit(cycles, reason))),
+            "{calls:?}"
+        );
+    }
+}
+
+/// b holds 1 and would get 2; a's reduction from 2 failed. The pool is 1
+/// over even at the 1 b holds, so b is cut below it, to the 0 it runs, and
+/// its limit of 1 is not renewed.
+#[tokio::test]
+async fn an_increase_is_cut_below_what_it_holds_while_a_reduction_fails() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(1, 2));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    assert!(!m.sent.contains_key("b"));
+}
+
+/// Two increases and one slot left after a's failed reduction: the slot
+/// goes in the decision's order, priority first, so x of lower priority is
+/// the one cut, though its name sorts first.
+#[tokio::test]
+async fn the_last_in_the_decision_s_order_is_cut_first() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("x", holding(0, 1))
+        .with("y", holding(0, 1));
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("x", Priority::Low),
+            ("y", Priority::High),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("y: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&format!("x: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.contains("held at"))
+            .collect::<Vec<_>>(),
+        ["x: limit held at 0: a's reduction not confirmed"]
+    );
+    assert_eq!(m.sent["y"].cycles, 1);
+    assert!(!m.sent.contains_key("x"));
+}
+
+/// Free capacity is given in the same turn as before, whatever failed.
+#[tokio::test]
+async fn an_increase_that_fits_beside_a_failed_reduction_is_sent_at_once() {
+    let fake = a_reduction_that_fails("2030-01-01T00:00:00Z");
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert!(
+        calls.contains(&format!("b: {}", limit(1, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+    assert_eq!(m.sent["b"].cycles, 1);
+}
+
+/// The cycles of the limit set on `name`, if one was.
+fn cycles_set(calls: &[String], name: &str) -> Option<u32> {
+    let set = format!("{name}: limit set --cycles ");
+    calls
+        .iter()
+        .find_map(|c| c.strip_prefix(&set)?.split(' ').next()?.parse().ok())
+}
+
+/// A machine that runs one cycle and is drained: its limit lasts until
+/// cleared, so the loop sends it none.
+fn drained_running_one() -> Machine {
+    let mut m = machine();
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["limit"] = json!({"state": "ok", "cycles": 0, "plan": false});
+    });
+    m
+}
+
+/// A machine that lacks "limit", so the loop does not manage it.
+fn unmanaged() -> Machine {
+    let mut api: Value = serde_json::from_str(API).unwrap();
+    api["features"] = json!(["status"]);
+    Machine {
+        api: ok(&api),
+        ..machine()
+    }
+}
+
+/// The loop's first turn, at `at`. For 90 s and a period after it the loop
+/// sends no increase beside a factory it cannot read; a test of what comes
+/// after starts the loop that long before.
+async fn started_at(fake: &Fake, s: &Settings, at: i64) -> Memory {
+    let mut m = Memory::default();
+    tick(fake, s, None, &UsageDb, &mut m, at).await;
+    fake.take();
+    m
+}
+
+/// Ceiling 3. a's reduction from 2 failed, b goes from 0 to 2, and c runs
+/// 1 and was not read, so it is sent nothing. The cut lands on b, the one
+/// being sent a limit, so what runs and what is sent stay within 3.
+#[tokio::test]
+async fn a_cut_lands_only_on_a_limit_being_sent() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 2))
+        .with("c", machine());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    m.saved.running.insert("c".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. a's reduction from 1 failed, b goes from 0 to 1, and c is
+/// drained with 1 running. c is sent nothing, so b waits.
+#[tokio::test]
+async fn a_drained_factory_running_a_cycle_is_not_cut() {
+    let fake = Fake::default()
+        .with("a", holding(1, 0))
+        .with("b", holding(0, 1))
+        .with("c", drained_running_one());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    let s = settings(
+        2,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = Memory::default();
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "c"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 5. a's reduction from 2 failed and b goes from 0 to 1. Last in
+/// the decision's order come d, down, e, drained, and u, unmanaged, each
+/// running 1 and sent nothing. The cut passes over them to b.
+#[tokio::test]
+async fn factories_sent_nothing_after_the_increase_are_passed_over() {
+    let fake = Fake::default()
+        .with("a", holding(2, 0))
+        .with("b", holding(0, 1))
+        .with("d", machine())
+        .with("e", drained_running_one())
+        .with("u", unmanaged());
+    fake.set("a", |m| m.limit = failed(1, "tehas: limit: cannot write"));
+    fake.set("d", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(
+        5,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::High),
+            ("d", Priority::Low),
+            ("e", Priority::Low),
+            ("u", Priority::Low),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    m.saved.running.insert("d".to_owned(), 1);
+    m.saved.running.insert("u".to_owned(), 1);
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    for name in ["d", "e", "u"] {
+        assert_eq!(cycles_set(&calls, name), None, "{calls:?}");
+    }
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. d was sent 0 ten seconds ago, so it is not sent again, but it
+/// shows a limit of 2. That limit counts, and b waits for it.
+#[tokio::test]
+async fn a_limit_not_sent_again_counts_at_what_it_holds() {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("d", holding(2, 0));
+    let s = settings(2, &[("b", Priority::Normal), ("d", Priority::Normal)]);
+    let mut m = Memory::default();
+    m.sent.insert(
+        "d".to_owned(),
+        industry_loop::control::Sent {
+            cycles: 0,
+            plan: true,
+            at: T - 10,
+        },
+    );
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "d"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: d's limit not yet expired".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// Ceiling 2. At `T - ago` a is sent a limit of 2, which `takes` or
+/// fails, and b, with nothing waiting, 0. At `T` a's status does not read
+/// and b has two issues waiting.
+async fn beside_an_unread_limit(ago: i64, takes: bool) -> (Vec<String>, Vec<String>) {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0));
+    if !takes {
+        fake.set("a", |m| m.limit = failed(1, "no answer in time"));
+    }
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = started_at(&fake, &s, T - ago - 121).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T - ago).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    fake.set("b", |m| *m = holding(0, 2));
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    (fake.take(), log)
+}
+
+/// b is sent nothing beside a's limit of 2, as the log says.
+fn held_for_a(calls: &[String], log: &[String]) {
+    assert_eq!(cycles_set(calls, "a"), None, "{calls:?}");
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: a's status not read".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// a's limit of 2 still lasts, so the pool is full and b is sent nothing.
+#[tokio::test]
+async fn an_unread_factory_counts_at_its_last_limit_while_it_lasts() {
+    let (calls, log) = beside_an_unread_limit(30, true).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit whose send failed may have arrived, so it counts as well.
+#[tokio::test]
+async fn a_limit_whose_send_failed_counts_while_it_may_last() {
+    let (calls, log) = beside_an_unread_limit(30, false).await;
+    held_for_a(&calls, &log);
+}
+
+/// A limit counts for its 90 seconds and one turn more, so a clock a
+/// little off does not free its cycles early.
+#[tokio::test]
+async fn a_limit_counts_for_a_turn_past_its_time() {
+    let (calls, log) = beside_an_unread_limit(120, true).await;
+    held_for_a(&calls, &log);
+}
+
+/// a's limit has expired, so it counts as nothing sent.
+#[tokio::test]
+async fn an_unread_factory_whose_last_limit_expired_counts_as_none() {
+    let (calls, log) = beside_an_unread_limit(121, true).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// A machine that runs one cycle, holds a limit of 1 and has nothing
+/// waiting.
+fn running_one() -> Machine {
+    let mut m = holding(1, 0);
+    m.status = status(|v| {
+        v["running"] = json!([{"issue": 1, "since": "2026-10-17T11:20:00Z", "step": "review"}]);
+        v["demand"]["waiting"] = json!(0);
+    });
+    m
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`. At `T + 30` its reduction to 0
+/// fails and b is cut. At `T + 60` a is not read: the limit of 2 it took at
+/// `T` may still last, so b is sent nothing and the pool stays within 3.
+#[tokio::test]
+async fn a_failed_reduction_does_not_forget_the_limit_before_it() {
+    let fake = Fake::default()
+        .with("a", holding(0, 2))
+        .with("b", holding(0, 0))
+        .with("c", running_one());
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut m = started_at(&fake, &s, T - 121).await;
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    assert_eq!(cycles_set(&fake.take(), "a"), Some(2));
+
+    fake.set("a", |m| {
+        *m = holding(2, 0);
+        m.limit = failed(1, "tehas: limit: cannot write");
+    });
+    fake.set("b", |m| *m = holding(0, 2));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
+    let calls = fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert_eq!(cycles_set(&calls, "b"), Some(0), "{calls:?}");
+
+    fake.set("a", |m| m.status = failed(1, "no answer in time"));
+    tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = fake.take();
+    assert_eq!(
+        sets(&calls),
+        [
+            format!("b: {}", limit(0, "the pool is full")),
+            format!("c: {}", limit(1, "nothing waiting")),
+        ],
+    );
+}
+
+/// Ceiling 2. a runs 1 and is sent 2 at `T`. At `T + 30` its reduction to
+/// 1 is taken and its status shows it, so b is given the one free slot of
+/// the two it wants at once. At
+/// `T + 60` a is not read and counts at the 2 it was sent, but b's limit is
+/// fresh and nothing is sent.
+#[tokio::test]
+async fn a_reduction_taken_frees_its_slot_at_once() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("a").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 3] = [
+        (
+            0,
+            1,
+            0,
+            &[],
+            vec![a(2, "room given"), b(0, "nothing waiting")],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(1, "nothing waiting"), b(1, "the pool is full")],
+        ),
+        (60, 0, 2, &["a"], vec![]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 2, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// Ceiling 3, c runs 1. a is sent 2 at `T`, its reduction to 0 is taken at
+/// `T + 30`, and at `T + 60` it is not read. b is given 2 at `T + 30`, and at
+/// `T + 60` only c's limit is due, which is not cut below what c runs.
+#[tokio::test]
+async fn a_reduction_taken_then_unread_keeps_the_pool_within_its_ceiling() {
+    let s = settings(
+        3,
+        &[
+            ("a", Priority::Normal),
+            ("b", Priority::Normal),
+            ("c", Priority::Normal),
+        ],
+    );
+    let mut pool = Pool::new(&["a", "b", "c"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("c").unwrap().running = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let c = |cycles, why| format!("c: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 3] = [
+        (
+            0,
+            2,
+            0,
+            &[],
+            vec![
+                a(2, "room given"),
+                b(0, "nothing waiting"),
+                c(1, "nothing waiting"),
+            ],
+        ),
+        (
+            30,
+            0,
+            2,
+            &[],
+            vec![a(0, "nothing waiting"), b(2, "room given")],
+        ),
+        (60, 0, 2, &["a"], vec![c(1, "nothing waiting")]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 3, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// Ceiling 2, a fresh loop. c holds 2 and is not read: the loop cannot know
+/// what it sent c before it started, so b is not raised.
+async fn beside_an_unread_factory_at_the_start(
+    fake: &Fake,
+    s: &Settings,
+    m: &mut Memory,
+    at: i64,
+) -> (Vec<String>, Vec<String>) {
+    let log = tick(fake, s, None, &UsageDb, m, at).await;
+    (fake.take(), log)
+}
+
+/// The fake and settings of that case.
+fn an_unread_factory_at_the_start() -> (Fake, Settings) {
+    let fake = Fake::default()
+        .with("b", holding(0, 2))
+        .with("c", holding(2, 0));
+    fake.set("c", |m| m.status = failed(1, "no answer in time"));
+    let s = settings(2, &[("b", Priority::Normal), ("c", Priority::Normal)]);
+    (fake, s)
+}
+
+#[tokio::test]
+async fn no_increase_goes_beside_an_unread_factory_as_the_loop_starts() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    assert!(
+        log.contains(&"b: limit held at 0: c's status not read since the loop started".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// The hold lasts 90 s and one period from the first turn; then the
+/// normal rules give b its slots.
+#[tokio::test]
+async fn the_start_hold_ends_after_90_seconds_and_a_period() {
+    let (fake, s) = an_unread_factory_at_the_start();
+    let mut m = Memory::default();
+    beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T).await;
+    let (calls, _) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 120).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(0, "the pool is full"))),
+        "{calls:?}"
+    );
+    let (calls, log) = beside_an_unread_factory_at_the_start(&fake, &s, &mut m, T + 121).await;
+    assert!(
+        calls.contains(&format!("b: {}", limit(2, "room given"))),
+        "{calls:?}"
+    );
+    assert!(!log.iter().any(|l| l.contains("held at")), "{log:?}");
+}
+
+/// What a factory really holds and runs, which the loop sees only through
+/// its reads: the limits that arrived, the cycles it runs and the issues
+/// in line.
+#[derive(Clone, Debug, Default)]
+struct Real {
+    arrived: Vec<(u32, i64)>,
+    running: u32,
+    waiting: u32,
+}
+
+impl Real {
+    /// The last limit that had arrived by `t`, and when it arrived.
+    fn landed(&self, t: i64) -> Option<(u32, i64)> {
+        self.arrived.iter().rev().find(|(_, at)| *at <= t).copied()
+    }
+
+    /// The limit in force at `t`: the last that arrived, for its 90 s.
+    fn limit(&self, t: i64) -> u32 {
+        match self.landed(t) {
+            Some((cycles, at)) if at + 90 > t => cycles,
+            _ => 0,
+        }
+    }
+
+    /// Start cycles from the issues in line while the limit at `t` has room.
+    fn start(&mut self, t: i64) {
+        while self.running < self.limit(t) && self.waiting > 0 {
+            self.running += 1;
+            self.waiting -= 1;
+        }
+    }
+
+    /// The machine that answers for it at `t`. Its status fails when it is
+    /// not `readable`.
+    fn machine(&self, t: i64, readable: bool) -> Machine {
+        let limit = match self.landed(t) {
+            Some((cycles, at)) if at + 90 > t => {
+                let until = chrono::DateTime::from_timestamp(at + 90, 0)
+                    .unwrap()
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                json!({"state": "ok", "cycles": cycles, "plan": true, "until": until})
+            }
+            Some(_) => json!({"state": "expired"}),
+            None => json!({"state": "none"}),
+        };
+        let running: Vec<Value> = (0..self.running)
+            .map(|i| json!({"issue": i + 100, "since": "2026-10-17T11:20:00Z", "step": "review"}))
+            .collect();
+        let mut m = machine();
+        let (waiting, shows) = (self.waiting, limit.clone());
+        m.status = status(move |v| {
+            v["running"] = json!(running);
+            v["demand"]["waiting"] = json!(waiting);
+            v["limit"] = shows;
+        });
+        m.shown = shown(&limit);
+        if !readable {
+            m.status = failed(1, "no answer in time");
+        }
+        m
+    }
+}
+
+/// A pool of factories driven through the loop turn by turn, with what
+/// each really holds.
+struct Pool {
+    fake: Fake,
+    real: BTreeMap<String, Real>,
+}
+
+impl Pool {
+    fn new(names: &[&str]) -> Self {
+        let mut fake = Fake::default();
+        for n in names {
+            fake = fake.with(n, machine());
+        }
+        let real = names
+            .iter()
+            .map(|n| ((*n).to_owned(), Real::default()))
+            .collect();
+        Pool { fake, real }
+    }
+
+    /// One turn at `t`. The factories in `unread` do not answer, and the
+    /// limits sent to those in `fail` do not arrive. Returns the calls.
+    async fn turn(
+        &mut self,
+        s: &Settings,
+        m: &mut Memory,
+        t: i64,
+        unread: &[&str],
+        fail: &[&str],
+    ) -> Vec<String> {
+        self.turn_inside(s, m, t, unread, fail, &[]).await
+    }
+
+    /// The same, where the factories in `starts` start cycles on the limit
+    /// they hold between their read and the new limit's arrival. A limit
+    /// arrives when its send returned, on tokio's clock, in whole seconds
+    /// after `t`.
+    async fn turn_inside(
+        &mut self,
+        s: &Settings,
+        m: &mut Memory,
+        t: i64,
+        unread: &[&str],
+        fail: &[&str],
+        starts: &[&str],
+    ) -> Vec<String> {
+        for (n, r) in &self.real {
+            let mut machine = r.machine(t, !unread.contains(&n.as_str()));
+            if fail.contains(&n.as_str()) {
+                machine.limit = failed(1, "tehas: limit: cannot write");
+            }
+            self.fake.set(n, |x| *x = machine);
+        }
+        let began = tokio::time::Instant::now();
+        tick(&self.fake, s, None, &UsageDb, m, t).await;
+        let calls = self.fake.take();
+        for n in starts {
+            self.real.get_mut(*n).unwrap().start(t);
+        }
+        let landed = self.fake.landed.lock().unwrap().clone();
+        for (n, r) in &mut self.real {
+            if let Some(cycles) = cycles_set(&calls, n)
+                && !fail.contains(&n.as_str())
+            {
+                let late = landed
+                    .get(n)
+                    .map_or(0, |at| at.duration_since(began).as_secs());
+                r.arrived.push((cycles, t + i64::try_from(late).unwrap()));
+            }
+        }
+        calls
+    }
+
+    /// The cycles the pool really takes at `t`: each factory's limit or what
+    /// it runs, whichever is more.
+    fn used(&self, t: i64) -> u32 {
+        self.real.values().map(|r| r.running.max(r.limit(t))).sum()
+    }
+}
+
+/// One turn of a pool: its time after `T`, the issues a and b have
+/// waiting, the factories not read, and the limits the loop sets.
+type Turn<'a> = (i64, u32, u32, &'a [&'a str], Vec<String>);
+
+/// The limits set in `calls`.
+fn sets(calls: &[String]) -> Vec<&str> {
+    calls
+        .iter()
+        .filter(|c| c.contains(": limit set "))
+        .map(String::as_str)
+        .collect()
+}
+
+/// Ceiling 1, nothing fails. a takes 1 at `T` and its reduction to 0 at
+/// `T + 30`, so b is given the slot at once. At `T + 120` a wants it back
+/// while b is not read: the limits sent to b may still last, so a is held
+/// at 0 and not raised to the limit it had before.
+#[tokio::test]
+async fn a_slot_freed_is_given_once_and_not_back_beside_an_unread_factory() {
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+    let turns: [Turn<'_>; 5] = [
+        (
+            0,
+            1,
+            0,
+            &[],
+            vec![a(1, "room given"), b(0, "nothing waiting")],
+        ),
+        (
+            30,
+            0,
+            1,
+            &[],
+            vec![a(0, "nothing waiting"), b(1, "room given")],
+        ),
+        (60, 0, 1, &[], vec![]),
+        (
+            90,
+            0,
+            1,
+            &[],
+            vec![a(0, "nothing waiting"), b(1, "room given")],
+        ),
+        (120, 1, 1, &["b"], vec![a(0, "the pool is full")]),
+    ];
+    for (at, a_waits, b_waits, unread, want) in turns {
+        pool.real.get_mut("a").unwrap().waiting = a_waits;
+        pool.real.get_mut("b").unwrap().waiting = b_waits;
+        let calls = pool.turn(&s, &mut m, T + at, unread, &[]).await;
+        assert_eq!(sets(&calls), want, "at T + {at}");
+        assert!(pool.used(T + at) <= 1, "at T + {at}: {:?}", pool.real);
+    }
+}
+
+/// A fixed sequence of numbers, the same on every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// True `pct` times in a hundred.
+    fn chance(&mut self, pct: u64) -> bool {
+        self.next() % 100 < pct
+    }
+
+    /// A number below `n`.
+    fn below(&mut self, n: u32) -> u32 {
+        u32::try_from(self.next() % u64::from(n)).unwrap()
+    }
+}
+
+/// What a run of [`fuzz`] draws beside demand, failed sends and factories
+/// not read. Each is off at its default, and then draws nothing, so the
+/// sequence of a seed stays the same.
+#[derive(Clone, Copy, Default)]
+struct Draws {
+    /// Each factory's priority, else all Normal.
+    priorities: bool,
+    /// The chance in a hundred that a factory starts cycles inside a turn,
+    /// on the limit it held before.
+    starts: u64,
+    /// The chance in a hundred that a factory's `limit set` takes up to a
+    /// minute; the next turn starts once the turn ends. Needs tokio's clock
+    /// paused.
+    slow: u64,
+    /// The chance in a hundred that the pool's ceiling changes before a
+    /// turn.
+    ceilings: u64,
+}
+
+/// Fixed seeds drive turns of changing demand, failed sends and factories
+/// not read, and what `draws` adds. Between turns cycles end, and start
+/// while a factory's limit has room. Returns the first second at which what
+/// the pool really takes goes over its ceiling, if any.
+///
+/// After the ceiling is lowered, a limit that landed before cannot be
+/// taken back, and cycles started on it run on. While what runs is over the
+/// ceiling, the decision gives each factory a limit of what it runs, which
+/// lets a cycle that ends be replaced. So the pool may take what those
+/// limits and the running cycles come to, and no more.
+async fn fuzz(seeds: u64, draws: Draws) -> Option<String> {
+    for seed in 1..=seeds {
+        let mut dice = Dice(seed.wrapping_mul(2_654_435_761) | 1);
+        let ceiling = 1 + dice.below(3);
+        let names: Vec<String> = (0..2 + dice.below(2)).map(|i| format!("f{i}")).collect();
+        let named: Vec<(&str, Priority)> = names
+            .iter()
+            .map(|n| {
+                let p = if draws.priorities {
+                    [Priority::Low, Priority::Normal, Priority::High][dice.below(3) as usize]
+                } else {
+                    Priority::Normal
+                };
+                (n.as_str(), p)
+            })
+            .collect();
+        let mut ceiling = ceiling;
+        let mut s = settings(ceiling, &named);
+        let mut lowered = None;
+        // What each factory ran when it was read, by when its limit landed.
+        let mut ran: BTreeMap<String, BTreeMap<i64, u32>> = BTreeMap::new();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut pool = Pool::new(&refs);
+        let mut m = Memory::default();
+        let mut t = T;
+        for _ in 0..30 {
+            if draws.ceilings > 0 && dice.chance(draws.ceilings) {
+                let next = 1 + dice.below(3);
+                if next < ceiling {
+                    lowered = Some(t);
+                }
+                ceiling = next;
+                s = settings(ceiling, &named);
+            }
+            let mut unread = Vec::new();
+            let mut fail = Vec::new();
+            let mut starts = Vec::new();
+            for n in &refs {
+                let r = pool.real.get_mut(*n).unwrap();
+                if dice.chance(30) {
+                    r.waiting = dice.below(4);
+                }
+                if dice.chance(15) {
+                    unread.push(*n);
+                }
+                if dice.chance(15) {
+                    fail.push(*n);
+                }
+                if draws.starts > 0 && dice.chance(draws.starts) {
+                    starts.push(*n);
+                }
+                let slow = if draws.slow > 0 && dice.chance(draws.slow) {
+                    u64::from(dice.below(61))
+                } else {
+                    0
+                };
+                pool.fake.slow.lock().unwrap().insert((*n).to_owned(), slow);
+            }
+            let read: BTreeMap<String, (u32, usize)> = pool
+                .real
+                .iter()
+                .map(|(n, r)| (n.clone(), (r.running, r.arrived.len())))
+                .collect();
+            let began = tokio::time::Instant::now();
+            pool.turn_inside(&s, &mut m, t, &unread, &fail, &starts)
+                .await;
+            let took = i64::try_from(began.elapsed().as_secs()).unwrap();
+            let next = t + took.max(30);
+            for (n, r) in &pool.real {
+                let (running, sent) = read[n];
+                for (_, at) in &r.arrived[sent..] {
+                    ran.entry(n.clone()).or_default().insert(*at, running);
+                }
+            }
+            let before = |at: i64| -> u32 {
+                pool.real
+                    .iter()
+                    .map(|(n, r)| {
+                        let old = r
+                            .landed(at)
+                            .filter(|(cycles, when)| {
+                                lowered.is_some_and(|c| {
+                                    *when < c
+                                        || ran
+                                            .get(n)
+                                            .and_then(|by| by.get(when))
+                                            .is_some_and(|running| cycles <= running)
+                                })
+                            })
+                            .map_or(0, |_| r.limit(at));
+                        r.running.max(old)
+                    })
+                    .sum()
+            };
+            if let Some(at) = (t..next).find(|at| pool.used(*at) > ceiling.max(before(*at))) {
+                return Some(format!(
+                    "seed {seed} at T + {}, ceiling {ceiling}, lowered at {:?}: {:?}",
+                    at - T,
+                    lowered.map(|c| c - T),
+                    pool.real
+                ));
+            }
+            for r in pool.real.values_mut() {
+                for _ in 0..r.running {
+                    if dice.chance(15) {
+                        r.running -= 1;
+                    }
+                }
+                r.start(next);
+            }
+            t = next;
+        }
+    }
+    None
+}
+
+/// The ceiling stays, the clock steps 30 s and a turn takes no time, which
+/// leaves out the cases of #2213.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling() {
+    let over = fuzz(60, Draws::default()).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
+/// Ceiling 2. a holds 2, runs 1 and has 2 in line; b, higher, has 1. The
+/// free slot goes to b and a is lowered to 1, but a starts its second
+/// cycle on the 2 it held before the 1 lands. So b waits for a's next read,
+/// which shows a running 2 and raises it back to that. When one of a's
+/// cycles ends, a is lowered again and b waits one more turn: once for
+/// each reduction.
+#[tokio::test]
+async fn a_slot_a_busy_factory_gives_up_waits_for_its_read() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::High)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    *pool.real.get_mut("a").unwrap() = Real {
+        arrived: vec![(2, T - 30)],
+        running: 1,
+        waiting: 2,
+    };
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    let a = |cycles, why| format!("a: {}", limit(cycles, why));
+    let b = |cycles, why| format!("b: {}", limit(cycles, why));
+
+    let calls = pool.turn_inside(&s, &mut m, T, &[], &[], &["a"]).await;
+    assert_eq!(
+        sets(&calls),
+        [
+            a(1, "held for a higher-priority project"),
+            b(0, "the pool is full"),
+        ],
+    );
+    assert_eq!(pool.real["a"].running, 2);
+    assert!(pool.used(T) <= 2, "{:?}", pool.real);
+
+    let log = tick_logged(&mut pool, &s, &mut m, T + 30).await;
+    assert!(pool.used(T + 30) <= 2, "{:?}", pool.real);
+    assert_eq!(cycles_set(&log.0, "b"), Some(0), "{:?}", log.0);
+
+    pool.real.get_mut("a").unwrap().running = 1;
+    let calls = pool.turn(&s, &mut m, T + 60, &[], &[]).await;
+    assert_eq!(
+        sets(&calls),
+        [
+            a(1, "held for a higher-priority project"),
+            b(0, "the pool is full"),
+        ],
+    );
+    assert!(pool.used(T + 60) <= 2, "{:?}", pool.real);
+
+    let calls = pool.turn(&s, &mut m, T + 90, &[], &[]).await;
+    assert_eq!(sets(&calls), [b(1, "room given")]);
+    assert!(pool.used(T + 90) <= 2, "{:?}", pool.real);
+}
+
+/// The log of the slot a busy factory gave up, on the turn that lowers it.
+#[tokio::test]
+async fn the_log_says_a_lowered_factory_has_not_shown_its_reduction() {
+    let s = settings(2, &[("a", Priority::Normal), ("b", Priority::High)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    *pool.real.get_mut("a").unwrap() = Real {
+        arrived: vec![(2, T - 30)],
+        running: 1,
+        waiting: 2,
+    };
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    let (_, log) = tick_logged(&mut pool, &s, &mut m, T).await;
+    assert!(
+        log.contains(&"b: limit held at 0: a's reduction not yet shown".to_owned()),
+        "{log:?}"
+    );
+}
+
+/// One turn of `pool` at `t` with nothing unread or failing: the calls and
+/// the log.
+async fn tick_logged(
+    pool: &mut Pool,
+    s: &Settings,
+    m: &mut Memory,
+    t: i64,
+) -> (Vec<String>, Vec<String>) {
+    for (n, r) in &pool.real {
+        let machine = r.machine(t, true);
+        pool.fake.set(n, |x| *x = machine);
+    }
+    let log = tick(&pool.fake, s, None, &UsageDb, m, t).await;
+    let calls = pool.fake.take();
+    for (n, r) in &mut pool.real {
+        if let Some(cycles) = cycles_set(&calls, n) {
+            r.arrived.push((cycles, t));
+        }
+    }
+    (calls, log)
+}
+
+/// With priorities drawn, factories start cycles inside a turn on the
+/// limit they held before. A factory lowered while it has issues in line
+/// keeps its slot until a read shows the lower limit.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling_when_cycles_start_in_the_turn() {
+    let draws = Draws {
+        priorities: true,
+        starts: 50,
+        ..Draws::default()
+    };
+    let over = fuzz(120, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
+/// Ceiling 1. a's limit of 1 takes 70 s to set, so it lands at T + 70 and
+/// lasts until T + 160; a is not read after. The loop counts it from when
+/// its send returned, so b is not given the slot while it may last.
+#[tokio::test(start_paused = true)]
+async fn a_limit_counts_from_when_its_send_returned() {
+    let s = settings(1, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &s, T - 300).await;
+    pool.real.get_mut("a").unwrap().waiting = 1;
+    pool.fake.slow.lock().unwrap().insert("a".to_owned(), 70);
+    let calls = pool.turn(&s, &mut m, T, &[], &[]).await;
+    assert_eq!(cycles_set(&calls, "a"), Some(1), "{calls:?}");
+    assert_eq!(pool.real["a"].arrived, [(1, T + 70)]);
+    pool.fake.slow.lock().unwrap().clear();
+    pool.real.get_mut("b").unwrap().waiting = 1;
+    for at in [70, 100, 130, 160, 190] {
+        let calls = pool.turn(&s, &mut m, T + at, &["a"], &[]).await;
+        assert_eq!(cycles_set(&calls, "b"), Some(0), "at T + {at}: {calls:?}");
+        assert!(pool.used(T + at) <= 1, "at T + {at}: {:?}", pool.real);
+    }
+    let calls = pool.turn(&s, &mut m, T + 220, &["a"], &[]).await;
+    assert_eq!(cycles_set(&calls, "b"), Some(1), "{calls:?}");
+}
+
+/// Sends that take up to a minute, so a turn can run past its period and
+/// its limits land late.
+#[tokio::test(start_paused = true)]
+async fn the_pool_never_takes_more_than_its_ceiling_when_sends_are_slow() {
+    let draws = Draws {
+        slow: 30,
+        ..Draws::default()
+    };
+    let over = fuzz(160, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
+/// Ceiling 4, then 2, and b's sends fail from then on. a, higher, keeps its
+/// 2. When a's limit is sent again at T + 60, it is cut below the 2 it holds,
+/// to what it runs, since b's reduction is not confirmed.
+///
+/// Known issue (#2213): at T + 30 a's limit is fresh, so a is sent nothing
+/// and is not cut, and the pool takes 4 until T + 60.
+#[tokio::test]
+async fn a_lowered_ceiling_cuts_a_limit_sent_while_a_reduction_fails() {
+    let named = [("a", Priority::High), ("b", Priority::Normal)];
+    let mut pool = Pool::new(&["a", "b"]);
+    let mut m = started_at(&pool.fake, &settings(4, &named), T - 300).await;
+    pool.real.get_mut("a").unwrap().waiting = 2;
+    pool.real.get_mut("b").unwrap().waiting = 2;
+    pool.turn(&settings(4, &named), &mut m, T, &[], &[]).await;
+    assert_eq!(pool.used(T), 4);
+
+    let s = settings(2, &named);
+    pool.turn(&s, &mut m, T + 30, &[], &["b"]).await;
+    for (n, r) in &pool.real {
+        let mut machine = r.machine(T + 60, true);
+        if n == "b" {
+            machine.limit = failed(1, "tehas: limit: cannot write");
+        }
+        pool.fake.set(n, |x| *x = machine);
+    }
+    let log = tick(&pool.fake, &s, None, &UsageDb, &mut m, T + 60).await;
+    let calls = pool.fake.take();
+    assert_eq!(cycles_set(&calls, "a"), Some(0), "{calls:?}");
+    assert!(
+        log.contains(&"a: limit held at 0: b's reduction not confirmed".to_owned()),
+        "{log:?}"
+    );
+    pool.real.get_mut("a").unwrap().arrived.push((0, T + 60));
+    assert!(pool.used(T + 60) <= 2, "{:?}", pool.real);
+}
+
+/// The ceiling changes as the pool runs.
+#[tokio::test]
+async fn the_pool_never_takes_more_than_its_ceiling_when_it_changes() {
+    let draws = Draws {
+        ceilings: 10,
+        ..Draws::default()
+    };
+    let over = fuzz(120, draws).await;
+    assert!(over.is_none(), "{over:?}");
+}
+
 #[tokio::test]
 async fn no_container_is_no_answer() {
     let fake = Fake::default();
@@ -2481,7 +4335,7 @@ async fn the_snapshot_carries_the_features_the_settings_derive() {
     );
 
     s.gateway = Some(gateway(&d.join("records.jsonl")));
-    s.archive = Some(settings::view::archive::Section {
+    s.archive = Some(settings::view::ArchiveSection {
         dir: d.join("archive"),
     });
     let snap = industry_loop::status::snapshot(&s, &m, T);
@@ -3362,10 +5216,8 @@ fn with_wip(mut s: Settings, name: &str, cap: u32) -> Settings {
 }
 
 fn reviewed(m: &mut Memory, name: &str, at: i64, count: Result<u32, String>) {
-    m.reviews.insert(
-        name.to_owned(),
-        industry_loop::reviews::Read::new(at, count),
-    );
+    m.reviews
+        .insert(name.to_owned(), industry_loop::Read::new(at, count));
 }
 
 #[tokio::test]
@@ -3430,7 +5282,7 @@ async fn a_stale_count_is_no_count() {
     let s = with_wip(settings(4, &[("a", Priority::Normal)]), "a", 3);
     let mut m = Memory::default();
     reviewed(&mut m, "a", T, Ok(0));
-    let later = T + industry_loop::reviews::STALE_AFTER + 1;
+    let later = T + industry_loop::STALE_AFTER + 1;
     let log = tick(&fake, &s, None, &UsageDb, &mut m, later).await;
     assert_eq!(
         log,
@@ -3449,12 +5301,12 @@ async fn no_wip_reads_no_pull_requests() {
     let mut m = Memory::default();
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
     assert_eq!(log, ["a: 1 cycles, plan on, given"]);
-    assert!(industry_loop::reviews::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
+    assert!(industry_loop::due(&s, &m.reviews, &BTreeSet::new(), T).is_empty());
 }
 
 #[test]
 fn only_a_factory_with_a_wip_is_read_and_then_every_so_often() {
-    use industry_loop::reviews::{EVERY, Read, due};
+    use industry_loop::{EVERY, Read, due};
     let s = with_wip(
         settings(4, &[("a", Priority::Normal), ("b", Priority::Normal)]),
         "a",
@@ -3507,22 +5359,14 @@ async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
     );
 
     // The next read sees #2's pull request; the cap still holds.
-    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(1));
+    let mut read = industry_loop::Read::new(T + industry_loop::EVERY, Ok(1));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
-    let log = tick(
-        &fake,
-        &s,
-        None,
-        &UsageDb,
-        &mut m,
-        T + industry_loop::reviews::EVERY,
-    )
-    .await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + industry_loop::EVERY).await;
     assert!(log.is_empty(), "{log:?}");
 
     // A review done frees the slot.
-    reviewed(&mut m, "a", T + 2 * industry_loop::reviews::EVERY, Ok(0));
+    reviewed(&mut m, "a", T + 2 * industry_loop::EVERY, Ok(0));
     m.reviews.get_mut("a").unwrap().ran = [1].into();
     let log = tick(
         &fake,
@@ -3530,7 +5374,7 @@ async fn a_cycle_that_ends_between_reads_still_fills_its_slot() {
         None,
         &UsageDb,
         &mut m,
-        T + 2 * industry_loop::reviews::EVERY,
+        T + 2 * industry_loop::EVERY,
     )
     .await;
     assert_eq!(log, ["a: 2 cycles, plan on, given"]);
@@ -3567,21 +5411,13 @@ async fn a_cycle_that_ends_before_the_read_of_its_turn_is_not_lost() {
     running(&fake, "a", &[1, 2]);
     reviewed(&mut m, "a", T, Ok(0));
     tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-    // #2 ended, and the read at T + industry_loop::reviews::EVERY did not see its pull request
+    // #2 ended, and the read at T + industry_loop::EVERY did not see its pull request
     // labelled yet.
-    let mut read = industry_loop::reviews::Read::new(T + industry_loop::reviews::EVERY, Ok(0));
+    let mut read = industry_loop::Read::new(T + industry_loop::EVERY, Ok(0));
     read.ran = m.running_issues["a"].clone();
     m.reviews.insert("a".to_owned(), read);
     running(&fake, "a", &[1]);
-    let log = tick(
-        &fake,
-        &s,
-        None,
-        &UsageDb,
-        &mut m,
-        T + industry_loop::reviews::EVERY,
-    )
-    .await;
+    let log = tick(&fake, &s, None, &UsageDb, &mut m, T + industry_loop::EVERY).await;
     assert_eq!(log, ["a: 1 cycles, plan on, wip full"], "still full");
 }
 

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use millwright::reserved::{self, NotDropped, Settings};
+use millwright::{NotDropped, ReservedSettings, added, reserved_dropped, rewritten, settings};
 use testing::TestDir;
 use testing::fake_http::{Answer, Fake};
 
@@ -379,8 +379,8 @@ fn a_bad_verb_or_count_exits_64() {
 
 // The rules beneath the verbs.
 
-fn loaded(words: &str) -> Settings {
-    reserved::settings(|k| match k {
+fn loaded(words: &str) -> ReservedSettings {
+    settings(|k| match k {
         "MW_RESERVED" => Some(words.to_owned()),
         "MW_FACTORY" => Some("f1".to_owned()),
         "HOME" => Some("/home/t".to_owned()),
@@ -396,7 +396,7 @@ fn the_local_file_is_found_as_mw_env_finds_it() {
         s.local.as_deref(),
         Some(Path::new("/home/t/.config/millwright/f1.env"))
     );
-    let s = reserved::settings(|k| match k {
+    let s = settings(|k| match k {
         "MW_RESERVED" => Some(String::new()),
         "MW_FACTORY" => Some("f1".into()),
         "MW_CONFIG_DIR" => Some("/etc/mw".into()),
@@ -404,7 +404,7 @@ fn the_local_file_is_found_as_mw_env_finds_it() {
     })
     .unwrap();
     assert_eq!(s.local.as_deref(), Some(Path::new("/etc/mw/f1.env")));
-    let s = reserved::settings(|k| match k {
+    let s = settings(|k| match k {
         "MW_RESERVED" => Some(String::new()),
         "MW_FACTORY_FILE" => Some("/x/a.env".into()),
         "MW_FACTORY" => Some("f1".into()),
@@ -416,19 +416,19 @@ fn the_local_file_is_found_as_mw_env_finds_it() {
 
 #[test]
 fn unset_or_malformed_is_refused() {
-    assert!(reserved::settings(|_| None).is_err());
-    assert!(reserved::settings(|k| (k == "MW_RESERVED").then(|| "x".to_owned())).is_err());
+    assert!(settings(|_| None).is_err());
+    assert!(settings(|k| (k == "MW_RESERVED").then(|| "x".to_owned())).is_err());
 }
 
 #[test]
 fn added_and_dropped() {
     let s = loaded("5 10-12");
-    assert_eq!(reserved::added(&s, &[12, 30, 30]), ["5", "10-12", "30"]);
-    assert_eq!(reserved::dropped(&s, 5), Ok(vec!["10-12".to_owned()]));
-    assert_eq!(reserved::dropped(&s, 11), Err(NotDropped::InRange));
-    assert_eq!(reserved::dropped(&s, 7), Err(NotDropped::NotListed));
+    assert_eq!(added(&s, &[12, 30, 30]), ["5", "10-12", "30"]);
+    assert_eq!(reserved_dropped(&s, 5), Ok(vec!["10-12".to_owned()]));
+    assert_eq!(reserved_dropped(&s, 11), Err(NotDropped::InRange));
+    assert_eq!(reserved_dropped(&s, 7), Err(NotDropped::NotListed));
     let s = loaded("5 5-6");
-    assert_eq!(reserved::dropped(&s, 5), Err(NotDropped::InRange));
+    assert_eq!(reserved_dropped(&s, 5), Err(NotDropped::InRange));
     assert_eq!(s.list, BTreeSet::from([5, 6]));
 }
 
@@ -436,7 +436,7 @@ fn added_and_dropped() {
 fn rewritten_keeps_every_other_line() {
     let text = "A=1\nMW_RESERVED=\"1\"\nB=2\nMW_RESERVED=2\n";
     assert_eq!(
-        reserved::rewritten(text, &["3".into(), "4-5".into()]),
+        rewritten(text, &["3".into(), "4-5".into()]),
         "A=1\nB=2\nMW_RESERVED=\"3 4-5\"\n"
     );
 }
@@ -445,5 +445,5 @@ fn rewritten_keeps_every_other_line() {
 /// the adapter's words, as a 1.0.x install wrote it too.
 fn hold_comment(by: &str, reason: &str, waited_on: &[u64]) -> String {
     let (text, marker) = queue::ticket::hold(by, reason, waited_on);
-    github_client::ports::text::write(&text, &[marker]).unwrap()
+    github_client::ports::write(&text, &[marker]).unwrap()
 }

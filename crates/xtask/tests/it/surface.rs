@@ -1,16 +1,31 @@
-//! The API stability test: `api/surface-2.0.txt` lists every public name of
-//! industry 2.x, and this fails when one of them is gone from the code. It
-//! also fails when the file is not what `cargo xtask surface` writes, when
-//! a name on it is also in `retired.names`, and when an entry of the
+//! The API stability test, in three rules (#2263). `api/surface-2.0.txt`
+//! is the list industry 2.0 released, never written again; every name on
+//! it is in the code or has its line in `api/surface-2.1-departures.txt`,
+//! which names, by hand, each 2.0 name 2.1 removes and the issue that
+//! removes it; no departure is in the code; and `api/surface-2.1.txt` is
+//! what `cargo xtask surface` writes. The test also fails when a name on
+//! the surface is also in `retired.names`, and when an entry of the
 //! generator's `NOT_PUBLIC` matches nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use xtask::root;
-use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage};
+use xtask::surface::{FILE, NOT_PUBLIC, Surface, Why, generate, glob, names, text, usage_commands};
+use xtask::{root, sha256_hex};
 
 use super::retired;
+
+/// The list industry 2.0 released, kept as that release has it.
+const FROZEN: &str = "api/surface-2.0.txt";
+
+/// The SHA-256 of `api/surface-2.0.txt` as industry v2.0.2, the latest
+/// 2.0.x release, has it. The file is never written again: a line taken out
+/// or added by hand changes the hash, and a 2.0 name leaves only by its
+/// line in the departures file.
+const FROZEN_SHA256: &str = "10dc30746434540a37d04475ebd05093634545ea27d306ccd456f93a50bb57d8";
+
+/// The 2.0 names 2.1 removes, each with its issue, written by hand.
+const DEPARTURES: &str = "api/surface-2.1-departures.txt";
 
 /// The surface the code has, read once for every test here.
 fn found() -> &'static Surface {
@@ -18,26 +33,124 @@ fn found() -> &'static Surface {
     FOUND.get_or_init(|| generate(&root()).unwrap_or_else(|e| panic!("cargo xtask surface: {e}")))
 }
 
-fn listed() -> String {
-    std::fs::read_to_string(root().join(FILE)).unwrap_or_else(|e| panic!("{FILE}: {e}"))
+fn read(file: &str) -> String {
+    std::fs::read_to_string(root().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
 
+fn listed() -> String {
+    read(FILE)
+}
+
+/// The departures file's lines, each name with its issue: `<name>`, a tab,
+/// `#<number>`. Lines that are empty or start with `#` are its words.
+fn departures(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, issue)) = line.split_once('\t') else {
+            return Err(format!("{DEPARTURES}:{}: no tab: {line:?}", n + 1));
+        };
+        let number = issue.strip_prefix('#').unwrap_or("");
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("{DEPARTURES}:{}: {issue:?} is no issue", n + 1));
+        }
+        if out.insert(name.to_owned(), issue.to_owned()).is_some() {
+            return Err(format!("{DEPARTURES}:{}: {name} twice", n + 1));
+        }
+    }
+    Ok(out)
+}
+
+fn departed() -> BTreeMap<String, String> {
+    departures(&read(DEPARTURES)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The 2.0 list is the one 2.0 released, byte for byte: rule 1 holds
+/// against it only while nobody edits it.
+#[test]
+fn the_2_0_list_is_as_released() {
+    let bytes = std::fs::read(root().join(FROZEN)).unwrap_or_else(|e| panic!("{FROZEN}: {e}"));
+    assert!(
+        sha256_hex(&bytes) == FROZEN_SHA256,
+        "{FROZEN} is not the list industry 2.0 released: it is never written \
+         again; a 2.0 name 2.1 removes goes in {DEPARTURES} with its issue"
+    );
+}
+
+/// Rule 1: every name 2.0 released is in the code, or 2.1 removes it by a
+/// line in the departures file. Nothing else leaves the list.
 #[test]
 fn no_public_name_is_gone() {
-    let gone: Vec<String> = names(&listed())
+    let departed = departed();
+    let gone: Vec<String> = names(&read(FROZEN))
         .difference(&found().names)
+        .filter(|n| !departed.contains_key(*n))
         .cloned()
         .collect();
     assert!(
         gone.is_empty(),
-        "public names gone from the code, a breaking change in 2.x:\n{}\n\
-         A listed name is removed only before v2.0.0-beta.1 or in the next \
-         major release, as docs/contract.md says; such a removal runs cargo \
-         xtask surface and adds the name to retired.names",
+        "public names of 2.0 gone from the code, a breaking change:\n{}\n\
+         A released name leaves only in the next major release, or by its \
+         line in {DEPARTURES} with the issue that removes it, as \
+         docs/contract.md says; such a removal runs cargo xtask surface and \
+         adds the name to retired.names",
         gone.join("\n")
     );
 }
 
+/// Rule 2: a departure is gone from the code. A name listed as removed and
+/// still found is a departure that did not happen, or one that came back.
+#[test]
+fn no_departure_is_in_the_code() {
+    let back: Vec<String> = departed()
+        .into_keys()
+        .filter(|n| found().names.contains(n))
+        .collect();
+    assert!(
+        back.is_empty(),
+        "names in {DEPARTURES} that the code still has: {back:?}"
+    );
+}
+
+/// Each departure is a name 2.0 released: the file cannot list a name that
+/// was never public, which would hide a removal of nothing.
+#[test]
+fn each_departure_is_a_released_name() {
+    let frozen = names(&read(FROZEN));
+    let stray: Vec<String> = departed()
+        .into_keys()
+        .filter(|n| !frozen.contains(n))
+        .collect();
+    assert!(
+        stray.is_empty(),
+        "names in {DEPARTURES} that {FROZEN} does not hold: {stray:?}"
+    );
+}
+
+/// The departures file's own form: a line with no tab, an issue that is
+/// not `#<number>`, or a name written twice is refused, not skipped.
+#[test]
+fn a_departure_line_needs_its_tab_and_its_issue() {
+    assert_eq!(
+        departures("# words\n\nsection industry.toml [x]\t#12\n")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [("section industry.toml [x]".to_owned(), "#12".to_owned())]
+    );
+    for bad in [
+        "section industry.toml [x] #12\n",
+        "section industry.toml [x]\t12\n",
+        "section industry.toml [x]\t#\n",
+        "section industry.toml [x]\t#1\nsection industry.toml [x]\t#2\n",
+    ] {
+        assert!(departures(bad).is_err(), "{bad:?} taken");
+    }
+}
+
+/// Rule 3, below: the 2.1 list is what the generator writes.
 #[test]
 fn the_list_is_what_the_generator_writes() {
     assert!(
@@ -120,7 +233,7 @@ fn the_list_holds_every_kind() {
 /// puts the line back.
 #[test]
 fn the_pass_through_needs_a_relayed_sample() {
-    let code = xtask::surface::code::Code::load(
+    let code = xtask::surface::Code::load(
         &root(),
         &[
             xtask::surface::PROXY,
@@ -209,7 +322,7 @@ fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
         "// the limit fixture: no status the gateway does not answer\n",
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(
+    let code = xtask::surface::Code::load(
         &dir,
         &[
             xtask::surface::PROXY,
@@ -240,8 +353,12 @@ fn route_of(gw: Gateway, path: &str, headers: &HeaderMap) -> Response {{
 // nowhere guards nothing; a refusal that is not the check's own answer
 // answers nothing; any unguarded accepting arm accepts another pool's
 // key, and a guard on other names than the bound caller and the request
-// pool guards nothing. Each absent case below keeps the names and drops
-// one tie of the check.
+// pool guards nothing; a refusal that only a nested `if` returns answers
+// the branch, not the arm, and where the gate binds `pool` it binds it
+// once, its initializer the pools lookup, for a shadowed or foreign
+// `pool` leaves the guard comparing fields of a value the source cannot
+// name. Each absent case below keeps the names and drops one tie of the
+// check.
 
 /// The pool's server-key call alone: `bearer` is called and no caller
 /// is looked up, so the header is not on the surface.
@@ -330,6 +447,25 @@ fn the_authorization_entry_goes_without_the_limit_layer_on_the_table() {
     assert!(
         !all.contains(entry),
         "{entry} with the bound off the table: {all:?}"
+    );
+}
+
+/// Both names are there and neither is on the route: the bound's layer
+/// rides a `.layer` argument and the gate's name is a handler, so they
+/// meet the check only in the receiver chain of the last `route_layer`
+/// call, which adds no layer over the arm (#2219).
+#[test]
+fn the_authorization_entry_goes_for_layers_named_off_the_route() {
+    let entry = "gateway-header authorization";
+    let all = route_surface(
+        CALLER_CHECK,
+        "let _ = Router::new()\n        .layer(middleware::from_fn(limit::layer))\n        \
+         .route(\"/x\", axum::routing::get(h_gate))\n        \
+         .route_layer(middleware::from_fn(plain));\n    ",
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} with both layers off the route: {all:?}"
     );
 }
 
@@ -652,6 +788,459 @@ fn the_authorization_entry_goes_when_the_name_side_is_not_the_request_pool() {
     );
 }
 
+/// An accepting arm that returns the check's refusal only inside an `if`
+/// still accepts another pool's key on every path that skips the `if`:
+/// the arm is not the check's refusal arm, so it needs the guard too. A
+/// reader that searches the whole arm body for the refusal lets it stand
+/// unguarded.
+#[test]
+fn the_authorization_entry_goes_when_the_refusal_is_hidden_in_an_if() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                Some(c) => {
+                    if req.has_marker() {
+                        return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                    }
+                    c.clone()
+                }
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when an unguarded accepting arm hides the refusal in an if: {all:?}"
+    );
+}
+
+/// The guard compares the caller's pool with `pool.name`, so whatever
+/// `route_of` binds to `pool` decides what the guard means. A `pool`
+/// bound by a plain `let` from another value makes the comparison
+/// unknowable: the guarded arm may accept another pool's key. The
+/// cheaper pin the reader can make is the binding itself: one binding of
+/// `pool` in the gate, its initializer the pools lookup.
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_a_plain_let() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let pool = gw.label();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is a plain let from another value: {all:?}"
+    );
+}
+
+/// A second binding shadows the lookup's `pool`: past it the guard
+/// compares against a different value, so the caller check above no
+/// longer stands on the guard. A shadowed `pool` is as unknowable as one
+/// bound from another value.
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_bound_twice() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let pool = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is bound twice: {all:?}"
+    );
+}
+
+/// The proxy's own gate shape: the guard's `pool` is the one binding
+/// the pools lookup gives, the refusal is the arm's own top-level
+/// answer, and the check stands.
+#[test]
+fn the_authorization_entry_stands_with_the_pool_bound_once_by_the_pools_lookup() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        all.contains(entry),
+        "{entry} missing with the pool bound once by the pools lookup: {all:?}"
+    );
+}
+
+/// A `mut pool` reassigned after the lookup replaces the guarded value:
+/// the reassignment is not a binding, so a reader that only counts
+/// bindings still sees one pool and lets a foreign pool keep the header
+/// line (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_reassigned_after_the_lookup() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    pool = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is reassigned after the lookup: {all:?}"
+    );
+}
+
+/// A `.get` on any receiver ending in `pools` is not the pools lookup:
+/// `gw.other_cfg.pools` is another map, so the guard's request-pool side
+/// compares a value the gate never read from its own pools (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_read_from_another_pools() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.other_cfg.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is read from another pools: {all:?}"
+    );
+}
+
+/// A `.get` with a constant key is not the lookup by the name the
+/// request gave: `pools.get("default")` answers for a pool the caller
+/// never named, so the guard stands on the wrong pool (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_pools_lookup_key_is_not_the_named_pool() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get("default") else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pools lookup key is not the named pool: {all:?}"
+    );
+}
+
+/// A reassignment through a parenthesized place, `(pool) = x`, replaces
+/// what the one binding looked up just as a plain one does. The place is
+/// still the name `pool`, only wrapped (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_assigned_in_parentheses() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    (pool) = gw.fallback();
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is assigned in parentheses: {all:?}"
+    );
+}
+
+/// A call that writes through a mutable borrow replaces what the one
+/// binding looked up: `mem::replace(&mut pool, x)` puts another value in
+/// `pool`, so the guard stands on a name the source no longer reads from
+/// the pools map (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_replaced_by_a_call() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    mem::replace(&mut pool, gw.fallback());
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is replaced by a call: {all:?}"
+    );
+}
+
+/// `mem::swap(&mut pool, &mut other)` writes through a mutable borrow of
+/// the same name, so it replaces the binding like an assignment (#2228).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_swapped_by_a_call() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let mut other = gw.fallback();
+    mem::swap(&mut pool, &mut other);
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is swapped by a call: {all:?}"
+    );
+}
+
+/// `mem::swap` writes either place, so the pool in the SECOND argument
+/// is written just as in the first (#2236).
+#[test]
+fn the_authorization_entry_goes_when_the_pool_is_swapped_in_second_place() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let mut other = gw.fallback();
+    mem::swap(&mut other, &mut pool);
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when the pool is swapped in second place: {all:?}"
+    );
+}
+
+/// The mirror case: `mem::replace(&mut other, pool)` writes another
+/// place and only READS pool, so the pin must keep the line (#2236).
+#[test]
+fn the_authorization_entry_stands_when_the_replace_target_is_another() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(mut pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let mut other = gw.fallback();
+    mem::replace(&mut other, pool);
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        all.contains(entry),
+        "{entry} missing when replace only reads the pool: {all:?}"
+    );
+}
+
+/// An arm whose body carries a value-bearing labelled `break` before
+/// its top-level refusal forwards a caller out of the arm: the refusal
+/// is not the arm's own answer on that path, so the arm is an accepting
+/// arm without the guard. A reader that only looks for the return lets
+/// it stand (#2221).
+#[test]
+fn the_authorization_entry_goes_when_the_refusal_arm_forwards_first() {
+    let entry = "gateway-header authorization";
+    let all = authorization_surface(
+        r#"    let Some(pool) = gw.config.pools.get(pool_name) else {
+        return refuse(StatusCode::NOT_FOUND, "no such pool");
+    };
+    let method = req.method().clone();
+    let rest = "models";
+    if method == Method::GET && rest == "models" {
+            let caller = match site::bearer(req.headers())
+                .and_then(|k| gw.config.caller(k))
+            {
+                Some(c) if c.pool == pool.name => c.clone(),
+                Some(c) => 'l: {
+                    if req.has_marker() {
+                        break 'l c.clone();
+                    }
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                },
+                _ => {
+                    return refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool");
+                }
+            };
+            gw.record(&caller, "models");
+        return refuse(StatusCode::OK, "ok");
+    }
+    refuse(StatusCode::UNAUTHORIZED, "no valid key for this pool")
+"#,
+    );
+    assert!(
+        !all.contains(entry),
+        "{entry} when a refusal arm forwards through a labelled break: {all:?}"
+    );
+}
+
 #[test]
 fn a_usage_text_names_its_commands_and_flags() {
     let text = "usage: tool loop --repo DIR [--once]
@@ -663,7 +1252,7 @@ fn a_usage_text_names_its_commands_and_flags() {
 
   loop     the description, with --not-a-flag
 ";
-    let found = usage::commands("tool", text);
+    let found = usage_commands("tool", text);
     let flags = |c: &str| -> Vec<&str> { found[c].iter().map(String::as_str).collect() };
     assert_eq!(
         found.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -715,7 +1304,7 @@ fn a_star_matches_any_text() {
 
 #[test]
 fn a_template_is_filled_from_consts_and_names() {
-    use xtask::surface::code::fill;
+    use xtask::surface::fill;
     let consts = [("MARK".to_owned(), "<!-- x".to_owned())]
         .into_iter()
         .collect();
@@ -759,8 +1348,8 @@ fn serve(method: &Method, path: &str, parts: &[&str], get: bool) {
 "#,
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/p/").unwrap();
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    let found = xtask::surface::routes(&code, "web.rs", "serve", "/p/").unwrap();
     assert_eq!(
         found.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -780,8 +1369,8 @@ fn serve(method: &Method, path: &str, parts: &[&str], get: bool) {
 fn route_read_err(body: &str) -> String {
     let dir = testing::TestDir::new("xtask-surface-unreadable");
     std::fs::write(dir.join("web.rs"), body).unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    xtask::surface::routes::routes(&code, "web.rs", "serve", "/")
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    xtask::surface::routes(&code, "web.rs", "serve", "/")
         .err()
         .unwrap_or_else(|| panic!("read what it must not: {body}"))
 }
@@ -852,8 +1441,8 @@ fn route_table_registrations_are_read() {
          }\n",
     )
     .unwrap();
-    let code = xtask::surface::code::Code::load(&dir, &["web.rs"]).unwrap();
-    let found = xtask::surface::routes::routes(&code, "web.rs", "serve", "/").unwrap();
+    let code = xtask::surface::Code::load(&dir, &["web.rs"]).unwrap();
+    let found = xtask::surface::routes(&code, "web.rs", "serve", "/").unwrap();
     assert_eq!(
         found.iter().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -877,8 +1466,8 @@ fn the_landing_and_handle_sources_list_no_public_routes() {
         .iter()
         .filter(|r| r.func == "landing_router" || r.func == "dispatch")
     {
-        let code = xtask::surface::code::Code::load(&root, &[r.file]).unwrap();
-        let found = xtask::surface::routes::routes(&code, r.file, r.func, r.prefix)
+        let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
+        let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
             .unwrap_or_else(|e| panic!("{}: {e}", r.func));
         assert!(!found.is_empty(), "{} reads no routes", r.func);
         let public: Vec<&String> = found
@@ -907,7 +1496,7 @@ fn the_landing_and_handle_sources_list_no_public_routes() {
 
 #[test]
 fn a_factory_api_module_it_does_not_read_stops_it() {
-    use xtask::surface::factory_api::{MODULES, lines};
+    use xtask::surface::{MODULES, lines};
     let dir = testing::TestDir::new("xtask-surface-api");
     std::fs::create_dir_all(dir.join("crates/factory-api/src")).unwrap();
     let files: Vec<&str> = MODULES.iter().map(|(f, _)| *f).collect();
@@ -916,7 +1505,7 @@ fn a_factory_api_module_it_does_not_read_stops_it() {
             std::fs::write(dir.join(f), "pub const A: u8 = 1;\n").unwrap();
         }
         std::fs::write(dir.join(files[0]), lib).unwrap();
-        xtask::surface::code::Code::load(&dir, &files).unwrap()
+        xtask::surface::Code::load(&dir, &files).unwrap()
     };
     let read = "pub mod disk;\npub mod mcp;\npub mod settings_rules;\npub const A: u8 = 1;\n";
     assert!(lines(&write(read)).is_ok());
@@ -963,7 +1552,7 @@ fn a_key_2_0_ignores_is_not_on_the_surface() {
 /// crates use them, and they ship together. The names stay `pub` in the
 /// code, so no retired.names entry; `each_name_left_out_is_one_the_code_has`
 /// is what fails when an entry matches no generated name. `refresh_pr_args`
-/// stays on the surface: e2e's refresh seam runs its words against a real
+/// stays on the surface: the end-to-end repository's refresh seam runs its words against a real
 /// tehas.
 #[test]
 fn host_step_builders_are_internal_not_public() {

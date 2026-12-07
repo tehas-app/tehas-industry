@@ -12,7 +12,7 @@ use tehas_ports::{
     Account, AccountKind, At, Branch, ChangeDigest, ChangeNo, ChangeState, CommitId, Login, Realm,
     WebLink,
 };
-use workshop_sync::progress::{self, Change, Facts, Place};
+use workshop_sync::{Facts, Place, ProgressChange as Change};
 
 const T0: i64 = 1_762_300_000;
 
@@ -136,7 +136,7 @@ fn pr() -> ChangeDigest {
 }
 
 fn shown(f: &Facts<'_>) -> Value {
-    serde_json::to_value(progress::line(f)).unwrap()
+    serde_json::to_value(workshop_sync::line(f)).unwrap()
 }
 
 fn marks(v: &Value) -> Vec<String> {
@@ -278,7 +278,7 @@ fn ordinals_read_as_english() {
         (102, "102nd"),
         (111, "111th"),
     ] {
-        assert_eq!(progress::ordinal(n), word);
+        assert_eq!(workshop_sync::ordinal(n), word);
     }
 }
 
@@ -520,7 +520,7 @@ fn every_step_of_the_driver_has_words() {
         "merged",
         "review",
     ] {
-        assert!(progress::doing(step).is_some(), "{step} has no words");
+        assert!(workshop_sync::doing(step).is_some(), "{step} has no words");
     }
 }
 
@@ -922,21 +922,25 @@ fn the_place_is_the_start_order_of_what_can_start() {
         loose: vec![1, 2, 3, 4, 5],
     };
     assert_eq!(
-        progress::place_of(&order, &view, 3),
+        workshop_sync::place_of(&order, &view, 3),
         Some(Place {
             at: 3,
             ahead: vec![4, 1]
         })
     );
     assert_eq!(
-        progress::place_of(&order, &view, 4),
+        workshop_sync::place_of(&order, &view, 4),
         Some(Place {
             at: 1,
             ahead: vec![]
         })
     );
-    assert_eq!(progress::place_of(&order, &view, 2), None, "it runs");
-    assert_eq!(progress::place_of(&order, &view, 5), None, "not assigned");
+    assert_eq!(workshop_sync::place_of(&order, &view, 2), None, "it runs");
+    assert_eq!(
+        workshop_sync::place_of(&order, &view, 5),
+        None,
+        "not assigned"
+    );
 }
 
 /// Ticket 1 as the board reads it: closed or open, with `marks`, in the
@@ -952,7 +956,7 @@ fn issue(open: bool, marks: &[&str], prs: &[(u64, ChangeState)]) -> tehas_ports:
     let world = world.ticket(1, |t| {
         let mut t = t.target("t1");
         for m in marks {
-            t = t.mark(github_client::ports::text::mark_of(m));
+            t = t.mark(github_client::ports::mark_of(m));
         }
         if !open {
             let closed = || Happened::Closed {
@@ -986,7 +990,7 @@ fn the_pull_request_is_the_merged_one_else_the_open_one() {
         ticket_chat::milestone(&i).as_deref(),
         Some("0.9 Ripeä Ilves")
     );
-    let line = progress::line(&Facts {
+    let line = workshop_sync::line(&Facts {
         shipped: true,
         pr: Some(Change::Read(pr)),
         ..facts(&Ticket::Done)
@@ -1038,7 +1042,7 @@ fn a_plan_label_is_a_planning_flow() {
 
 #[test]
 fn a_pull_request_from_the_history_is_one_on_github_only() {
-    let pr = progress::pr_of_url("https://github.com/acme/widget/pull/9").unwrap();
+    let pr = workshop_sync::pr_of_url("https://github.com/acme/widget/pull/9").unwrap();
     assert_eq!(
         (pr.number(), pr.url()),
         (9, "https://github.com/acme/widget/pull/9")
@@ -1052,7 +1056,7 @@ fn a_pull_request_from_the_history_is_one_on_github_only() {
         "https://github.com/acme/wid get/pull/9",
         "https://github.com/acme/widget/pull/",
     ] {
-        assert_eq!(progress::pr_of_url(bad), None, "{bad}");
+        assert_eq!(workshop_sync::pr_of_url(bad), None, "{bad}");
     }
 }
 

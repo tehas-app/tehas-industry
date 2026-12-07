@@ -82,12 +82,27 @@ export const Chat = (() => {
       ),
     );
 
-    // Opens tab `name`, at line `seq` when one is given.
-    function open(name, seq) {
+    // Opens tab `name`, at line `seq` when one is given. A tab the person
+    // opens adds an address to the history (`push`); an open the address
+    // itself asked for (the first one at boot, back or forward, a pasted
+    // link) only rewrites the address it is on, so back leaves in one step
+    // and forward is kept.
+    function open(name, seq, push) {
       try {
         env.local.setItem("tab", name);
       } catch (_) {
         // The last tab is a convenience; without storage the first one opens.
+      }
+      // The tab is an address the shell owns (spec 5's table, #2285's
+      // trail): the path names the open factory, so an address copied or
+      // reloaded comes back to this tab and not to the first one.
+      try {
+        const hash = seq ? Talk.hashOf(name, seq) : "";
+        const to = "/chat/" + encodeURIComponent(name) + hash;
+        if (push) window.history.pushState(null, "", to);
+        else window.history.replaceState(null, "", to);
+      } catch (_) {
+        // A host that takes no path keeps the tab open all the same.
       }
       actions.opened(name, seq);
       // A linked line is read from a little before it, however old it is.
@@ -96,7 +111,7 @@ export const Chat = (() => {
     }
 
     // A tab pressed in the bar.
-    root.addEventListener("industry-chat-bar:open", (e) => open(/** @type {CustomEvent} */ (e).detail.name));
+    root.addEventListener("industry-chat-bar:open", (e) => open(/** @type {CustomEvent} */ (e).detail.name, undefined, true));
 
     // A choice whose message failed: the talk island asks what waits again,
     // and the page reads it, so the island reads nothing from the server.
@@ -140,9 +155,19 @@ export const Chat = (() => {
       } catch (_) {
         kept = null;
       }
+      // The address first: a path under /chat/ names the tab to open
+      // (the shell's own spelling for a tab, spec 5's table).
+      const named = tabOfPath(env.location.pathname);
       if (names.includes(linked.name)) open(linked.name, linked.seq);
+      else if (names.includes(named)) open(named);
       else open(names.includes(kept) ? kept : names[0]);
       env.every(refreshDots, 30000);
+      // The address owns the tab the other way too: back and forward walk
+      // the tabs the bar pushed (spec 5's table, #2285's trail).
+      window.addEventListener("popstate", () => {
+        const name = tabOfPath(env.location.pathname);
+        if (names.includes(name) && name !== state.current) open(name);
+      });
       // A link to a line of this page, followed or pasted in the address bar.
       env.onHash(() => {
         const t = Talk.target(env.location.hash);
@@ -157,6 +182,18 @@ export const Chat = (() => {
     })();
 
     return { ready };
+  }
+
+  // The tab a /chat/<name> path names, or "" when it names none. A
+  // malformed escape (/chat/%) names no tab rather than stopping the page.
+  function tabOfPath(pathname) {
+    const m = /^\/chat\/([^/?]+)/.exec((pathname || "").replace(/^\/w(?=\/|$)/, ""));
+    if (!m) return "";
+    try {
+      return decodeURIComponent(m[1]);
+    } catch (_) {
+      return "";
+    }
   }
 
   const { WARNING, SHOWN_MAX, WAITS_HEAD, CHOICES, parseWaits, waitsOf, answerText } = Talk;

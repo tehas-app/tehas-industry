@@ -8,9 +8,21 @@
 //! release names, and keeps no copy. The services' addresses on the bridge
 //! are `settings::bridge`'s, since the workshop reads them too.
 
-pub mod answers;
-pub mod release;
-pub mod units;
+mod answers;
+mod release;
+mod root_settings;
+mod units;
+
+/// The answers `init` keeps, the names of a release's files and the
+/// system units: their modules are this one's own, and the items their
+/// readers name are named here.
+pub use answers::{Answers, load, parse, save};
+pub use release::{
+    OBEYA_PROGRAM, OBEYA_REPO, ROOT, arch, download, files, is_key, latest, obeya_files,
+    obeya_tarball, read_latest, sum_matches, tarball, url, verify_industry, verify_obeya,
+};
+pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
+pub use units::{ENABLE, units};
 
 use std::path::{Path, PathBuf};
 
@@ -66,6 +78,22 @@ impl Layout {
     /// The industry user's home, which holds the deploy key.
     pub fn home(&self) -> PathBuf {
         self.at("var/lib/industry")
+    }
+
+    /// Where `industry upgrade` downloads and unpacks a release and copies
+    /// the settings for its check: root's alone. Root runs the programs it
+    /// unpacks, so the folder is not in [`Layout::home`], whose owner, the
+    /// industry user, could rename a folder there and put another in its
+    /// place.
+    pub fn upgrade(&self) -> PathBuf {
+        self.at("var/lib/industry-upgrade")
+    }
+
+    /// Where `industry obeya create` keeps Obeya's releases, a folder per
+    /// tag: root's alone, for the reason [`Layout::upgrade`] is. Root reads
+    /// the program it unpacks there and installs it in Obeya's container.
+    pub fn obeya_releases(&self) -> PathBuf {
+        self.at("var/lib/industry-obeya")
     }
 
     /// The gate user's home, which holds only its `authorized_keys`.
@@ -128,4 +156,60 @@ impl Layout {
     pub fn loop_stale(&self) -> PathBuf {
         self.at("etc/industry/loop-stale")
     }
+}
+
+/// Whether only root can change `path` on the host `l`, right before root
+/// acts on it: from the host's root down, the path and every folder above
+/// it is root's, is not a link, and is written by nobody else, and the
+/// path itself is a file. A user who could rename or write any of them
+/// could put another file at that path between a check of its bytes and
+/// their use. On the host, root is the owner of `/`; in the tests, the
+/// owner of the folder the host is put under. The error is the first path
+/// that fails and why.
+pub fn roots_alone(l: &Layout, path: &Path) -> Result<(), (PathBuf, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let below = path
+        .strip_prefix(&l.root)
+        .map_err(|_| (path.to_owned(), "is not on this host".to_owned()))?;
+    let owner = std::fs::metadata(&l.root)
+        .map_err(|e| (l.root.clone(), e.to_string()))?
+        .uid();
+    let mut at = l.root.clone();
+    let mut parts = below.components();
+    loop {
+        let m = std::fs::symlink_metadata(&at).map_err(|e| (at.clone(), e.to_string()))?;
+        let why = if m.file_type().is_symlink() {
+            Some("is a link")
+        } else if m.uid() != owner {
+            Some("is not root's")
+        } else if m.mode() & 0o022 != 0 {
+            Some("can be written by others than root")
+        } else if at == path && !m.is_file() {
+            Some("is not a file")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err((at, why.to_owned()));
+        }
+        if at == path {
+            return Ok(());
+        }
+        match parts.next() {
+            Some(std::path::Component::Normal(n)) => at.push(n),
+            _ => return Err((path.to_owned(), "is not a plain path".to_owned())),
+        }
+    }
+}
+
+/// A folder only root can change, made if it is not there, at mode 700:
+/// one under [`Layout::upgrade`], under `/var/lib`, which the industry
+/// user cannot write. The upgrade's work folder, the copy a root-run
+/// `industry settings check` judges and the copies root loads the
+/// settings from ([`load_settings`]) are kept in one.
+pub fn root_only(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|e| format!("{}: {e}", dir.display()))
 }

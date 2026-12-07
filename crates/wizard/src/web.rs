@@ -239,18 +239,18 @@ struct Page<'a> {
     issue: &'a str,
 }
 /// Where the page links an open issue the wizard offers to go to instead,
-/// with `{n}` for its number: the ticket page on the factory's own site
-/// (spec `docs/specs/2026-11-08-host-bridge.md`), as the workshop's pages
-/// link a ticket, or, when the landing site gives no factory site, the issue
-/// on GitHub. Empty when neither is a safe address, and the page then offers
-/// no link.
+/// with `{n}` for its number: the ticket's page in the shell,
+/// `<landing origin>/f/<factory>/t/<n>` (#2098, spec
+/// `docs/specs/2026-12-01-ui-layer.md`), as the workshop's pages link a
+/// ticket, and not the factory site's `/host/ticket/<n>`, which only
+/// redirects there; or, when the landing site is no origin or the factory's
+/// name no part of that address, the issue on GitHub. Empty when neither is a
+/// safe address, and the page then offers no link.
 pub fn issue_link(factory: &str, repo: &str, landing: &str) -> String {
-    let site = settings::is_name(factory)
-        .then(|| settings::dashboard_origin(landing.trim_end_matches('/'), factory))
-        .flatten()
-        .filter(|o| settings::is_origin(o));
-    match site {
-        Some(origin) => format!("{origin}/host/ticket/{{n}}"),
+    let landing = landing.trim_end_matches('/');
+    let shell = settings::is_name(factory) && settings::is_origin(landing);
+    match shell.then_some(landing) {
+        Some(origin) => format!("{origin}/f/{factory}/t/{{n}}"),
         // A dot in a segment could walk the link off GitHub's repository.
         None if queue::login::is_repo(repo) && repo.split('/').all(|part| !part.contains('.')) => {
             format!("https://github.com/{repo}/issues/{{n}}")
@@ -931,28 +931,21 @@ impl<M: Model + 'static> App<M> {
         .await
     }
 
+    /// Answers one request through the route table: the entry the
+    /// tests call. The wire goes through [`App::serve`], which hands
+    /// its connections to the same table, so what the arms answer is
+    /// what the wire carries (#2091, #2191).
     pub async fn handle<B>(self: Arc<Self>, req: Request<B>) -> Response<Out>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let method = req.method().clone();
-        let path = req.uri().path().to_owned();
-        let parts = site::segments(&path);
-        // A HEAD on the page side answers here, before the table: every
-        // arm takes GET and gives the rest the page 404, and axum's
-        // route future empties the body of any HEAD it answers at the
-        // top level (its RouteFuture poll), while the kept sample pins
-        // the body in-process. hyper never sent a HEAD body on the wire,
-        // so what the client sees does not change. A HEAD on the api
-        // side is an api answer, not a page answer, and goes to the
-        // table with the rest.
-        if method == Method::HEAD && !api_shape(&parts) {
-            return page_gone();
-        }
-        // Everything else answers from the route table (#2091): the page
+        // Everything answers from the route table (#2091): the page
         // arms, and every api path through one arm that hands the call
-        // to [`App::api`].
+        // to [`App::api`]. A HEAD on the page side rides with the rest:
+        // no arm takes it, the page 404 answers it, and the table's
+        // route future empties the HEAD body, as hyper never sent one
+        // on the wire (#2191).
         let mut svc = Arc::unwrap_or_clone(self.table());
         let (parts, body) = req.into_parts();
         let areq = AxumRequest::from_parts(parts, axum::body::Body::new(body));

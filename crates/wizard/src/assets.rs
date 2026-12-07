@@ -40,7 +40,7 @@ pub const PRESS_JS: &str = "/assets/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/assets/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
-pub const SOLID_JS: &str = "/assets/solid.445e62f1.js";
+pub const SOLID_JS: &str = "/assets/solid.9bbcf36b.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/assets/state.b369a912.js";
 /// `stream.js` as the pages name it.
@@ -48,7 +48,7 @@ pub const STREAM_JS: &str = "/assets/stream.832ae2f5.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/assets/theme-beesknees26.b7015abb.css";
 /// `theme-industry.css` as the pages name it.
-pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.e350442f.css";
+pub const THEME_INDUSTRY_CSS: &str = "/assets/theme-industry.9b64e109.css";
 /// `wizard.css` as the pages name it.
 pub const WIZARD_CSS: &str = "/assets/wizard.98f0203f.css";
 /// `wizard.js` as the pages name it.

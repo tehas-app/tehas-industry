@@ -9,8 +9,8 @@
 //! against it, so within [`LIST`] a field or a value is only added. The
 //! typed shape is `wire`'s `view_list` module, which the status view
 //! shares; reading a part's body into it is this module's, and stays
-//! `pub(crate)` until the shell (#2098) reads the lists from outside the
-//! workshop.
+//! the shell (#2098) draws from: the keeper hands it the read lists, so
+//! no reader outside this module touches a part's body.
 //!
 //! Fail closed, per view and per list (rules 3 and 4 of the spec).
 //! [`read`] refuses a list of another version, not guessed, and answers
@@ -195,7 +195,7 @@ pub(crate) fn read(body: &[u8]) -> Result<Read, Refused> {
 mod tests {
     use super::{LIST, Refused, ViewList, read};
     use serde_json::{Value, json};
-    use testing::schema::check;
+    use testing::check;
     use wire::view_list::{Audience, PlaceKind, SourceKind};
 
     const SCHEMA: &str = include_str!("../../../api/view-list.schema.json");
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn the_reader_round_trips_the_sample() {
         let list: ViewList = serde_json::from_str(SAMPLE).expect("a list");
-        assert_eq!(list.part, "obeya");
+        assert_eq!(list.part, settings::view::annex::NAME);
         assert_eq!(list.views[0].place.kind, PlaceKind::FactoryTab);
         assert_eq!(list.views[0].source.kind, SourceKind::Surface);
         assert_eq!(list.views[0].audience, Audience::RepositoryReaders);

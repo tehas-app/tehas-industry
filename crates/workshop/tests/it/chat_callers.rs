@@ -18,10 +18,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use workshop::web::{App, NOT_AN_OPERATOR};
 use workshop_auth::{Auth, Person, Sites};
-use workshop_sessions::line::Kind;
-use workshop_sessions::pacer::Input;
-use workshop_sessions::session::Sink;
-use workshop_sync::store::Store;
+use workshop_sessions::{Input, Kind, Sink};
+use workshop_sync::Store;
 
 use crate::support::{Double, FACTORY, LANDING};
 
@@ -160,7 +158,7 @@ impl Rig {
         .await
     }
 
-    fn admin_lines(&self) -> Vec<workshop_sessions::line::Line> {
+    fn admin_lines(&self) -> Vec<workshop_sessions::Line> {
         self.store
             .since(FACTORY, 0, 1000)
             .unwrap()

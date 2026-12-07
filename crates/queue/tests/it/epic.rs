@@ -1,4 +1,4 @@
-use queue::epic::{Read, titled, to_label};
+use queue::{Read, titled, to_label};
 
 #[test]
 fn a_title_is_marked_by_the_word_epic_and_what_follows_it() {

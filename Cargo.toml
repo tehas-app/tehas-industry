@@ -23,6 +23,7 @@ members = [
     "crates/queue",
     "crates/redact",
     "crates/remanufacture",
+    "crates/sandbox",
     "crates/service-containers",
     "crates/settings",
     "crates/site",
@@ -48,7 +49,7 @@ askama = { version = "0.14", default-features = false, features = ["config", "de
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 bytes = "1"
-calamine = { version = "0.38.0", default-features = false }
+calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 # Pinned: github-client's marker oracle holds its reader to a corpus
 # recorded with this comrak (src/ports/tests/markers_oracle.rs).
@@ -60,6 +61,10 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+# The open flags the settings copy asks of the kernel (O_NOFOLLOW,
+# O_NONBLOCK and O_NOCTTY) and the error it names (ELOOP), named for
+# each target; no call of its own is made.
+libc = "0.2"
 minisign-verify = "0.2"
 pdf-extract = "0.12.1"
 # `span-locations`: the surface reader names the line of what it cannot read.
@@ -83,11 +88,14 @@ toml_edit = "0.22"
 tower-service = "0.3"
 unicode-general-category = "1.1.0"
 zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
+# Wipes a buffer that held a secret before its memory is freed: the
+# person's tokens' requests, answers and sealed files (#1846).
+zeroize = "1"
 
 [workspace.package]
 edition = "2024"
 rust-version = "1.100"
-license = "UNLICENSED"
+license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]

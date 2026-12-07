@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use industry_host::HostRunner;
-use industry_host::prompt::Prompt;
-use provision::backend::Output;
+use industry_host::Prompt;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::Reach;
 use provision::{
@@ -155,6 +155,8 @@ pub struct Host(
     /// Who and what `ask_as` was asked to run, in order: the user and the
     /// command, its first word the program.
     RefCell<Vec<(String, Vec<String>)>>,
+    /// The Incus project the run names, as a `--project` flag gives it.
+    std::cell::OnceCell<String>,
 );
 
 /// The bridge of the example's `[gateway] listen`.
@@ -177,6 +179,7 @@ impl Default for Host {
             FakeMachines::new(),
             RefCell::default(),
             RefCell::default(),
+            std::cell::OnceCell::new(),
         );
         h.incus(true, true)
             .with_bridge(Some(BRIDGE_AT))
@@ -204,6 +207,11 @@ impl Host {
         self.4.borrow_mut().push(starts.to_owned());
     }
 
+    /// The run names the Incus project `name`, as `--project` does.
+    pub fn on_project(&self, name: &str) {
+        self.6.set(name.to_owned()).unwrap();
+    }
+
     /// Who and what the host was asked to run as a user, in order: each
     /// ask's user and command, its first word the program.
     pub fn asked_as(&self) -> Vec<(String, Vec<String>)> {
@@ -228,6 +236,7 @@ fn out(reply: Reply) -> io::Result<Output> {
             "failed".to_owned()
         },
         stdout: reply.stdout,
+        stderr_bytes: 0,
     })
 }
 
@@ -238,6 +247,10 @@ impl Runner for Host {
 
     fn machines(&self) -> impl Machines + '_ {
         &self.3
+    }
+
+    fn project(&self) -> Option<&str> {
+        self.6.get().map(String::as_str)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {

@@ -21,14 +21,14 @@ use std::sync::Arc;
 
 use millwright::Said;
 use millwright::facts::Factory;
-use millwright::run::{self, HostStart};
 use millwright::tickets::Index;
+use millwright::{DELTA_MAX, HostStart, gateway, run, sync};
 use settings::Settings;
 use tehas_ports::Site;
 
-use provision::backend::{Backend, Incus, Output};
 use provision::create;
 use provision::github::App;
+use provision::{Backend, Incus, Output};
 
 /// The lock that lets only one run go at a time.
 pub const LOCK: &str = "millwright.lock";
@@ -142,11 +142,7 @@ pub fn can_start(answer: io::Result<Output>) -> Result<(), String> {
 /// Ask factory `project` whether millwright may start work there, by its
 /// `tehas api --json`.
 pub async fn ask_can_start<B: Backend>(backend: &B, project: &str) -> Result<(), String> {
-    can_start(
-        provision::backend::Factory::new(backend, project)
-            .api()
-            .await,
-    )
+    can_start(provision::Factory::new(backend, project).api().await)
 }
 
 /// Whether what `tehas start <n> --json` gave records the host's approval
@@ -163,7 +159,7 @@ pub struct ByBackend<'a, B>(pub &'a B);
 
 impl<B: Backend + Sync> HostStart for ByBackend<'_, B> {
     async fn start(&self, project: &str, issue: u64) -> Result<(), String> {
-        let factory = provision::backend::Factory::new(self.0, project);
+        let factory = provision::Factory::new(self.0, project);
         started(factory.start(issue).await, issue)
     }
 }
@@ -211,7 +207,7 @@ pub async fn once(
     let host = ByBackend(&backend);
 
     let mut index = Index::open(&b.tickets).map_err(Stop::Settings)?;
-    let model = run::gateway(&g.url, &b.pool, key, &b.model);
+    let model = gateway(&g.url, &b.pool, key, &b.model);
     let mut all = true;
     for f in &mut factories {
         if let Some(line) = skipped(s, &f.project) {
@@ -228,7 +224,7 @@ pub async fn once(
         }
         let site = site_of(&app, &f.repo)?;
         let said = Said::default();
-        let synced = run::sync(&site, &said, &mut index, &f.project, run::DELTA_MAX).await;
+        let synced = sync(&site, &said, &mut index, &f.project, DELTA_MAX).await;
         let ran = match synced {
             Ok(n) => {
                 let more = if n.more { "; more next run" } else { "" };
@@ -236,7 +232,7 @@ pub async fn once(
                     "{}: index: {} tickets, {} comments new or changed{more}",
                     f.project, n.tickets, n.comments
                 ));
-                Some(run::run(&site, &said, &model, &index, f, &host).await)
+                Some(run(&site, &said, &model, &index, f, &host).await)
             }
             Err(e) => {
                 say(&format!("{}: failed: the index: {e}", f.project));

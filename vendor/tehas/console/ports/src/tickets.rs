@@ -57,6 +57,17 @@ pub struct TicketDigest {
     /// empty.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The marks it carries now, each with the id the board read saw, as
+    /// `Tickets::marks` answers them: the credit judge checks the pin
+    /// against these too (#4020). The answer names each mark the ticket
+    /// carries with the id the board saw: on a ticket that carries marks,
+    /// a list present and empty is refused as malformed (#4112), unlike a
+    /// withheld field, which enforces nothing. Missing, it reads as empty,
+    /// so it is refused there too. A decision input unlike `labels`, and a
+    /// second look at the same labels: the board's own view, not a new
+    /// read.
+    #[serde(default)]
+    pub marks_held: Vec<MarkHeld>,
     /// The target, with its title as the site names it now.
     pub target: Option<TargetName>,
     /// Who filed it; None where the site names nobody.
@@ -93,6 +104,7 @@ new!(
     priority,
     marks,
     labels,
+    marks_held,
     target,
     author,
     parent
@@ -136,6 +148,16 @@ pub struct Ticket {
     /// blueprint are one item, the blueprint's body; a caller reads it from
     /// the port it means.
     pub text: String,
+    /// The text as the site holds it, our markers in it, whole at every
+    /// `Depth`. None when the site or the reader gives none. Missing, it
+    /// reads as None. An adapter may fill it from more than one read of the
+    /// site, and two reads of one item may differ in line ends. A rule that
+    /// compares raw texts from two reads compares their sums with carriage
+    /// returns dropped, as core's `approval::body_sum` does, never the
+    /// bytes. The fake keeps one text for every read, so no test on it can
+    /// show the difference.
+    #[serde(default)]
+    pub raw: Option<String>,
     /// When it closed, if it is closed.
     pub closed: Option<At>,
     /// What closed it, from the newest close in its history.
@@ -166,6 +188,7 @@ new!(
         digest: TicketDigest
     },
     text,
+    raw,
     closed,
     closer,
     parts,
@@ -281,9 +304,16 @@ pub struct TicketEvent {
     /// refused. Missing, it reads as None.
     #[serde(default)]
     pub mark_id: Option<MarkId>,
+    /// The site's own id of this event, None where the site gave none. A
+    /// caller that credits an approval treats None as no proof. Two reads
+    /// of one event may give different ids where the site keeps an older
+    /// form of id, so a rule that compares ids from two reads treats a
+    /// mismatch as no proof and refuses. Missing, it reads as None.
+    #[serde(default)]
+    pub event_id: Option<crate::EventId>,
 }
 
-new!(TicketEvent { what: Happened }, by, at, mark_id);
+new!(TicketEvent { what: Happened }, by, at, mark_id, event_id);
 
 /// What happened to a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -698,8 +728,19 @@ pub trait Tickets: Reports + Cites {
     fn blockers(&mut self, key: &TicketKey) -> Got<Whole<Blocker>>;
     /// A ticket's parts.
     fn parts(&mut self, key: &TicketKey) -> Got<Whole<Part>>;
-    /// The tickets closed since a time, in list order.
-    fn closed_since(&mut self, since: At, bound: Bound) -> Got<Whole<ClosedTicket>>;
+    /// The tickets closed since a time, in list order. The filter narrows
+    /// the read: `open` must not ask for open tickets (this read is of
+    /// closed ones: `Refused(Invalid)`), a kind or a target is
+    /// `Refused(Unsupported)` where the read cannot express one, and the
+    /// marks narrow at the site when the adapter can, so a read bounded by
+    /// what the marks name fits its bound when the whole window would not.
+    /// A caller that wants every close passes the default filter.
+    fn closed_since(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>>;
     /// The first `first` hits in the site's order of relevance, with
     /// `more`: a search is never a whole list, and a common word is not
     /// `Unread(Cut)`. `within` asks for titles alone or everything.

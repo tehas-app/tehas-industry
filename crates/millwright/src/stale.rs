@@ -9,7 +9,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use chrono::DateTime;
-use queue::pull;
 use tehas_ports::{
     Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
     Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
@@ -343,7 +342,7 @@ fn issue_item(w: &WorkItem) -> Option<Item> {
 /// requests that close that issue.
 fn pull_item(p: &ChangeItem) -> Option<Item> {
     let c = &p.change;
-    let number = pull::issue_of(c.head.as_str())?;
+    let number = queue::issue_of(c.head.as_str())?;
     let activity = p.activity.as_ref()?;
     let mut touches: Vec<Touch> = activity
         .items
@@ -493,7 +492,7 @@ pub async fn read(
 /// --json` prints. A snapshot that does not read, or does not name the
 /// factory, is an error: no ask read is no takeover, never a guess.
 pub fn asks(snapshot: &str, factory: &str) -> Result<Vec<Ask>, String> {
-    let s: wire::status::View =
+    let s: wire::View =
         serde_json::from_str(snapshot).map_err(|e| format!("industry status --json: {e}"))?;
     s.pools
         .into_iter()

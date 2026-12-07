@@ -4,7 +4,7 @@
 //! meaning into or asks a model about what it lists.
 //!
 //! Every function here is pure. The reads are the route's
-//! (`GET /obeya/f/<factory>/ticket/<n>/debug`).
+//! (`GET /annex/obeya/f/<factory>/ticket/<n>/debug`).
 
 use factory_api::mcp::{SessionLines, StatusAnswer};
 use mcp::FactoryTool;
@@ -513,7 +513,7 @@ pub fn answer(n: u64, events: &[Event], max: usize) -> Value {
 mod tests {
     use super::*;
     use crate::store::ChatKind;
-    use queue::ticket::label::READY;
+    use queue::ticket::READY;
     use tehas_ports::fake::{FakeSite, World};
     use tehas_ports::{
         Actor, At, BoardAsk, Caller, Comment, CommentId, Depth, Login, Realm, Revision, Scope,

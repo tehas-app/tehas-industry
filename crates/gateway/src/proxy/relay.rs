@@ -218,8 +218,9 @@ struct Metered {
     strip_usage: bool,
     /// A JSON answer, kept up to `USAGE_READ_MAX`.
     answer: Vec<u8>,
-    /// The JSON answer passed `USAGE_READ_MAX`: `answer` is not all of it,
-    /// so it is never read for usage.
+    /// The answer passed its read bound, `USAGE_READ_MAX` for a JSON one
+    /// or `EVENT_READ_MAX` for a stream: it was not all kept, so it is
+    /// never read for usage, and the record says `Unread::TooBig`.
     too_big: bool,
     /// The server's body ended with an error.
     broke: bool,
@@ -245,16 +246,40 @@ impl Metered {
             }
             return data;
         };
+        if events.too_big() {
+            // Past the event bound: the answer goes to the caller untouched
+            // and its usage is not read, as a JSON answer past
+            // `USAGE_READ_MAX` is not. A usage read before the bound is a
+            // part of an answer not all read: not trusted.
+            self.too_big = true;
+            self.usage = None;
+            return data;
+        }
         let mut out = Vec::with_capacity(data.len());
-        for event in events.push(&data) {
-            let json = usage::event_json(&event);
-            if let Some(u) = json.as_ref().and_then(usage::usage_of) {
-                self.usage = Some(u);
+        for piece in events.push_pieces(&data) {
+            match piece {
+                usage::Piece::Whole(event) => {
+                    let json = usage::event_json(&event);
+                    if let Some(u) = json.as_ref().and_then(usage::usage_of) {
+                        self.usage = Some(u);
+                    }
+                    if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
+                        continue;
+                    }
+                    out.extend_from_slice(&event);
+                }
+                usage::Piece::Flushed(bytes) => {
+                    // The flush of the unfinished event: bytes, not an
+                    // event, out as they are. Only it escapes the reading
+                    // and the strip: a stream that ends at the bound
+                    // leaves no later call to say so. A usage read before
+                    // the bound is a part of an answer not all read: not
+                    // trusted.
+                    self.too_big = true;
+                    self.usage = None;
+                    out.extend_from_slice(&bytes);
+                }
             }
-            if self.strip_usage && json.as_ref().is_some_and(usage::is_usage_only) {
-                continue;
-            }
-            out.extend_from_slice(&event);
         }
         Bytes::from(out)
     }
@@ -364,5 +389,242 @@ impl Drop for Metered {
             record.tokens
         );
         let _ = self.records.send(record);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper_util::rt::TokioIo;
+
+    use super::*;
+    use crate::live::InFlight;
+    use crate::usage::Usage;
+
+    /// The bytes of a chunk that carries only usage.
+    fn usage_event(id: &str) -> Vec<u8> {
+        format!(
+            "data: {{\"id\":\"{id}\",\"choices\":[],\"usage\":\
+             {{\"prompt_tokens\":7,\"completion_tokens\":3}}}}\n\n"
+        )
+        .into_bytes()
+    }
+
+    /// `Incoming` for a body that is never polled: hyper's client takes a
+    /// bare answer head over a pipe, and the test feeds `pass` directly.
+    fn open_incoming() -> Incoming {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        rt.block_on(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut server = server_io;
+            // The answer is written only once the request has arrived: a
+            // response read before its request is an UnexpectedMessage.
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                loop {
+                    let mut buf = [0u8; 512];
+                    let n = server.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                    if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let _ = server
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                          transfer-encoding: chunked\r\n\r\n",
+                    )
+                    .await;
+            });
+            let (mut conn, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(client_io))
+                    .await
+                    .expect("the handshake");
+            // The connection task drives the reads that answer the request.
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri("/v1/chat/completions")
+                .body(Full::new(Bytes::new()))
+                .expect("a request");
+            conn.send_request(req)
+                .await
+                .expect("the answer head")
+                .into_body()
+        })
+    }
+
+    /// A stream body that records on drop, as the proxy makes it.
+    fn metered(strip_usage: bool) -> (Metered, mpsc::UnboundedReceiver<Record>) {
+        let (records, received) = mpsc::unbounded_channel();
+        let m = Metered {
+            inner: open_incoming(),
+            events: Some(Events::default()),
+            strip_usage,
+            answer: Vec::new(),
+            too_big: false,
+            broke: false,
+            usage: None,
+            finished: false,
+            record: Some(Record {
+                time: chrono::Utc::now(),
+                caller: "tester".into(),
+                project: None,
+                issue: None,
+                pool: "pool".into(),
+                model: None,
+                status: 200,
+                stream: true,
+                tokens: Tokens::None,
+                ended: None,
+            }),
+            records,
+            open: InFlight::default().open("tester", None, "pool", None),
+        };
+        (m, received)
+    }
+
+    /// The usage chunk the gateway asked for must not reach the caller even
+    /// when its whole event shares the read call whose bytes cross
+    /// `EVENT_READ_MAX` (issue #2206): the flush is the unfinished bytes,
+    /// and only the flush escapes the strip.
+    #[test]
+    fn the_usage_chunk_strips_when_the_call_crosses_the_event_bound() {
+        let (mut m, mut received) = metered(true);
+        let mut v = usage_event("cross");
+        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
+        v.extend_from_slice(&flush);
+        let out = m.pass(Bytes::from(v));
+        assert_eq!(
+            &out[..],
+            &flush[..],
+            "the whole events of a crossing call strip and read as usual, \
+             and only the flush of the unfinished event passes as it is"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
+    }
+
+    /// The bytes of a call after the one that crossed the bound pass
+    /// through untouched, and the answer stays unmetered even when such a
+    /// call holds a usage event.
+    #[test]
+    fn the_call_after_the_bound_passes_through_unmetered() {
+        let (mut m, mut received) = metered(true);
+        let raw = vec![b'y'; usage::EVENT_READ_MAX + 1];
+        let out = m.pass(Bytes::from(raw.clone()));
+        assert_eq!(&out[..], &raw[..]);
+        let later = usage_event("later");
+        let out = m.pass(Bytes::from(later.clone()));
+        assert_eq!(&out[..], &later[..], "the call after the bound");
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(rec.tokens, Tokens::unknown(Unread::TooBig));
+    }
+
+    /// The bound is strict: an unfinished event of exactly
+    /// `EVENT_READ_MAX` bytes is buffered, not flushed, and the same event
+    /// completed in the next call strips and meters as any whole one.
+    /// A `>` to `>=` edit in `push_pieces` would flush these bytes to the
+    /// caller here and say too big, and both asserts below would fail.
+    #[test]
+    fn the_unfinished_event_of_exactly_the_bound_waits_and_strips_when_whole() {
+        let (mut m, mut received) = metered(true);
+        let head = b"data: {\"id\":\"";
+        let tail = b"\",\"choices\":[],\"usage\":\
+                     {\"prompt_tokens\":5,\"completion_tokens\":6}}\n\n";
+        let mut full = head.to_vec();
+        full.extend_from_slice(&vec![b'a'; usage::EVENT_READ_MAX + 64]);
+        full.extend_from_slice(tail);
+        let cut = usage::EVENT_READ_MAX;
+        let out = m.pass(Bytes::from(full[..cut].to_vec()));
+        assert!(
+            out.is_empty(),
+            "the unfinished event of exactly EVENT_READ_MAX bytes stays \
+             buffered: no flush escapes it and its usage is not yet lost"
+        );
+        let out = m.pass(Bytes::from(full[cut..].to_vec()));
+        assert!(
+            out.is_empty(),
+            "the same event, whole in the next call, strips and is read \
+             as any other usage event"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::Counted(Usage {
+                input: 5,
+                output: 6,
+                cached: None
+            }),
+            "the waited event meters as the server said"
+        );
+    }
+
+    /// Two usage chunks share one stream: the caller receives neither, and
+    /// the meter keeps the last usage the server reported.
+    #[test]
+    fn two_usage_chunks_strip_and_the_last_one_meters() {
+        let (mut m, mut received) = metered(true);
+        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+        let second = b"data: {\"id\":\"second\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":3,\"completion_tokens\":4}}\n\n";
+        let mut v = first.to_vec();
+        v.extend_from_slice(second);
+        let out = m.pass(Bytes::from(v));
+        assert!(
+            out.is_empty(),
+            "the caller receives neither usage chunk of the stream"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::Counted(Usage {
+                input: 3,
+                output: 4,
+                cached: None
+            }),
+            "the meter keeps the last usage the server reported"
+        );
+    }
+
+    /// A usage chunk in a crossing call beside another one: both whole
+    /// events strip, only the flush passes, and the flush keeps its
+    /// `too_big` semantics whatever was read whole before it.
+    #[test]
+    fn usage_chunks_strip_inside_a_crossing_call_and_the_flush_keeps_too_big() {
+        let (mut m, mut received) = metered(true);
+        let first = b"data: {\"id\":\"first\",\"choices\":[],\"usage\":\
+                       {\"prompt_tokens\":1,\"completion_tokens\":2}}\n\n";
+        let second = usage_event("second");
+        let flush = vec![b'x'; usage::EVENT_READ_MAX + 1];
+        let mut v = first.to_vec();
+        v.extend_from_slice(&second);
+        v.extend_from_slice(&flush);
+        let out = m.pass(Bytes::from(v));
+        assert_eq!(
+            &out[..],
+            &flush[..],
+            "both whole events of the crossing call strip, and only the \
+             flush of the unfinished event passes as it is"
+        );
+        drop(m);
+        let rec = received.try_recv().expect("the record on drop");
+        assert_eq!(
+            rec.tokens,
+            Tokens::unknown(Unread::TooBig),
+            "the flush says too big whatever whole events were read first"
+        );
     }
 }

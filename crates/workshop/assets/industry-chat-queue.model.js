@@ -73,13 +73,14 @@ export function epicState(epic) {
 
 // --- links --------------------------------------------------------------
 
-// An issue links to its ticket page on the factory's own site, which
-// links on to GitHub. Without that site, as when no sign-in is set up,
-// the issue on GitHub. Only a factory with a repository has either. `f`
-// is the open factory as /api/factories names it.
+// An issue links to its ticket page in the shell, `tickets` and the
+// number (#2098: `/f/<factory>/t/<n>` on the landing site), which links on
+// to GitHub. Without it, as when no sign-in is set up or the factory has
+// no ticket pages, the issue on GitHub. Only a factory with a repository
+// has either. `f` is the open factory as /api/factories names it.
 export function issueUrl(f, n) {
   if (!f || !f.repo) return null;
-  return f.origin ? f.origin + "/host/ticket/" + n : "https://github.com/" + f.repo + "/issues/" + n;
+  return f.tickets ? f.tickets + n : "https://github.com/" + f.repo + "/issues/" + n;
 }
 
 // A pull request has no ticket page: it links to GitHub.

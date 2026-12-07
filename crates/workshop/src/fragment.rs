@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 /// The fragment's own version, not tehas's `bridge`.
 pub const VERSION: u64 = 1;
 /// The id of Obeya's menu item, the one item it may add.
-pub const ITEM: &str = "obeya";
+pub const ITEM: &str = settings::view::annex::NAME;
 /// Where a ticket note's link goes: the workshop answers it with a 303 to
 /// the ticket's chat in Obeya, since tehas takes a note link only as a path
 /// under `/host/` or an `https://` address.
@@ -190,7 +190,7 @@ pub fn read(body: &[u8], factory: &str, at: i64) -> Option<Kept> {
 /// go to the dashboard at `now`: Obeya's menu item after industry's while
 /// there are fewer than four, and its ticket notes after industry's own,
 /// each linked to [`NOTE_LINK`], one of [`NOTE_TEXTS`] and at most three a
-/// ticket. `obeya` is `[obeya] url`. No fragment, or
+/// ticket. `obeya` is `[annex.obeya] url`. No fragment, or
 /// one older than [`MAX_AGE`] or not for `factory`: `answer` as it is.
 pub fn merge(answer: Value, kept: Option<&Kept>, obeya: &str, factory: &str, now: i64) -> Value {
     merge_as(answer, kept, obeya, factory, now, vendored_opens())

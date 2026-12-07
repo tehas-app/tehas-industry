@@ -2,11 +2,11 @@
 //! problem, and every problem is listed.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use decision::Priority;
-use settings::view::fleet::Fleet;
-use settings::view::obeya::{self, Obeya};
-use settings::view::push::model_key_env;
+use settings::view::annex;
+use settings::view::{Fleet, Memory, Obeya, ObeyaSection, Sandbox, Workshop, model_key_env};
 use settings::{
     Backend, FactoryMachine, Instance, Settings, Source, env_value, instance_in_env, is_name, load,
 };
@@ -1144,9 +1144,9 @@ fn slice_containers_are_industrys_with_cycles() {
 
 #[test]
 fn the_pushed_env_carries_the_slice_containers_of_cycles() {
-    let with = settings::view::push::instance_env(
+    let with = settings::view::instance_env(
         "TEHAS_REPO=a/b\n",
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models: &[],
             app_id: 5,
             millwright: None,
@@ -2035,6 +2035,7 @@ fn workshop_loads() {
     assert_eq!(
         s.workshop,
         Some(settings::Workshop {
+            annexes: Vec::new(),
             listen: "0.0.0.0:8490".parse().unwrap(),
             factories: vec!["acme-web".to_owned()],
             pass_minutes: 10,
@@ -2046,7 +2047,6 @@ fn workshop_loads() {
             url: None,
             tickets: settings::Tickets::Labels,
             wizard: false,
-            obeya: false,
             senders: Default::default(),
         })
     );
@@ -3145,7 +3145,7 @@ fn archive_loads_an_absolute_dir() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}"));
     assert_eq!(
         repo.load().unwrap().archive,
-        Some(settings::view::archive::Section {
+        Some(settings::view::ArchiveSection {
             dir: PathBuf::from("/var/lib/industry/archive")
         })
     );
@@ -3547,6 +3547,7 @@ fn the_reserved_factory_names_are_refused_whatever_the_settings_hold() {
         "gateway",
         "wizard",
         "obeya",
+        "sandbox",
         "millwright",
         "mcp-caller",
     ] {
@@ -3610,7 +3611,7 @@ fn no_factory_may_be_called_gateway() {
 fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
     let repo = workshop_repo();
     assert!(
-        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::endpoints(&repo.load().unwrap()).is_empty(),
         "no person"
     );
     with_developer(
@@ -3618,7 +3619,7 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "name = \"alice\"\nproject = \"acme-web\"\npool = \"main\"\n",
     );
     assert!(
-        settings::view::workshop::endpoints(&repo.load().unwrap()).is_empty(),
+        settings::view::endpoints(&repo.load().unwrap()).is_empty(),
         "no [workshop] url"
     );
     rewrite_industry(
@@ -3626,11 +3627,11 @@ fn the_endpoints_are_listed_only_with_a_url_and_a_person() {
         "model = \"qwen3.8-flash-next\"\n",
         "model = \"qwen3.8-flash-next\"\nurl = \"http://industry.tehas\"\n",
     );
-    let e = settings::view::workshop::endpoints(&repo.load().unwrap());
+    let e = settings::view::endpoints(&repo.load().unwrap());
     assert_eq!(e.len(), 2, "each pool with a server: {e:?}");
     assert_eq!(
         e[0],
-        settings::view::workshop::Endpoint {
+        settings::view::Endpoint {
             pool: "main".to_owned(),
             url: "http://gateway.tehas/main/v1".to_owned(),
             models: vec!["qwen3.8-flash-next".to_owned()],
@@ -3872,18 +3873,43 @@ fn wizard_loads_with_the_default_limits() {
     );
 }
 
-// --- Obeya: `obeya` (tehas-obeya's spec 2026-11-18-obeya.md) ----------------
+// --- Obeya: annex `obeya` (tehas-obeya's spec 2026-11-18-obeya.md, #2263) ----
 
-const OBEYA: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
+/// Obeya's entry: the registry's url and listen, then its plant table, last
+/// so a test can add a plant key at the end.
+const OBEYA: &str = "\n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+\n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+
+/// 2.0's `[obeya]`, the same settings under the name 2.1 refuses.
+const OBEYA_2_0: &str = "\n[obeya]\nlisten = \"0.0.0.0:8493\"\nurl = \"http://obeya.tehas\"\n\
 model = \"qwen3.8-flash-next\"\npool = \"main\"\n";
 
-/// `workshop_repo` with `[obeya]` and Obeya on for every factory.
+/// The sentence that refuses 2.0's section, naming the guide a host on
+/// 2.0 follows (#2335).
+const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: write it as \
+[annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
+(deploy/README.md, \"Obeya from 2.0\")";
+
+/// The sentence that refuses 2.0's flag in industry.toml.
+const FLAG_2_0_SAYS: &str = "industry.toml: [workshop] obeya is not read since 2.1: \
+where it was true, write annexes = [\"obeya\"]; where it was false, delete it; \
+a host on 2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// The sentence that refuses 2.0's flag in acme-web's factory.toml: there
+/// a false flag is an empty list, as a factory with no list takes
+/// industry.toml's.
+const FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-web/factory.toml: [workshop] obeya is \
+not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
+write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
+takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// `workshop_repo` with `[annex.obeya]` and Obeya on for every factory.
 fn obeya_repo() -> Repo {
     let repo = workshop_repo();
     rewrite_industry(
         &repo,
         "pass_minutes = 10\n",
-        "pass_minutes = 10\nobeya = true\n",
+        "pass_minutes = 10\nannexes = [\"obeya\"]\n",
     );
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{OBEYA}"));
@@ -3893,7 +3919,6 @@ fn obeya_repo() -> Repo {
 #[test]
 fn obeya_is_off_when_unset() {
     let s = workshop_repo().load().unwrap();
-    assert!(!s.workshop.as_ref().unwrap().obeya);
     assert!(!s.obeya("acme-web"));
     assert!(!s.obeya_on());
     assert!(!s.features().contains(&"obeya"));
@@ -3912,23 +3937,92 @@ fn obeya_loads_with_the_defaults() {
     assert!(s.features().contains(&"obeya"));
     assert_eq!(
         Obeya::of(&s).unwrap().section,
-        obeya::Section {
+        ObeyaSection {
             listen: "0.0.0.0:8493".parse().unwrap(),
             url: "http://obeya.tehas".to_owned(),
             model: "qwen3.8-flash-next".to_owned(),
             pool: "main".to_owned(),
-            limits: obeya::Limits {
+            limits: annex::Limits {
                 messages_per_10_minutes: 30,
                 tokens_per_person_per_day: 2_000_000,
             },
             attachments: false,
-            memory: obeya::Memory::Local,
+            memory: Memory::Local,
             release: None,
         }
     );
+    // The entry is the registry's too, with the same url and listen.
+    let a = annex::registered(&s, "obeya").unwrap();
+    assert_eq!(a.url, "http://obeya.tehas");
+    assert_eq!(a.listen, Some("0.0.0.0:8493".parse().unwrap()));
 }
 
-/// The view holds what Obeya's container reads beside `[obeya]`: the
+/// 2.0's section is refused before anything is read, with the one sentence
+/// that says what to write; its `.limits` and `.release` are inside it and
+/// add nothing. The load reads no part of it, so no other problem is said.
+#[test]
+fn the_2_0_obeya_section_is_refused_with_its_new_name() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}{OBEYA_2_0}\n[obeya.limits]\nmessages_per_10_minutes = 12\n\
+             \n[obeya.release]\ntag = \"v1.0.0\"\nkey = \"obeya-minisign.pub\"\n"
+        ),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems, [OBEYA_2_0_SAYS]);
+}
+
+/// No path reads 2.0's section, not as a fallback and not beside the new
+/// entry: a file with both is refused for the old one, though the new one
+/// alone loads.
+#[test]
+fn the_2_0_obeya_section_is_refused_beside_the_annex_entry() {
+    let repo = obeya_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA_2_0}"));
+    let problems = repo.load().unwrap_err();
+    assert_eq!(problems, [OBEYA_2_0_SAYS]);
+    repo.write("industry.toml", &text);
+    assert!(repo.load().unwrap().obeya_on());
+}
+
+/// 2.0's per-factory switch is refused in industry.toml, whatever its value,
+/// with the list to write in its place.
+#[test]
+fn the_2_0_workshop_obeya_flag_is_refused_in_industry_toml() {
+    for value in ["true", "false", "\"yes\""] {
+        let repo = obeya_repo();
+        rewrite_industry(
+            &repo,
+            "pass_minutes = 10\n",
+            &format!("pass_minutes = 10\nobeya = {value}\n"),
+        );
+        let problems = repo.load().unwrap_err();
+        assert_eq!(problems, [FLAG_2_0_SAYS]);
+    }
+}
+
+/// The same switch in a factory's own `[workshop]` refuses that factory,
+/// naming its file.
+#[test]
+fn the_2_0_workshop_obeya_flag_is_refused_in_a_factory_toml() {
+    for value in ["true", "false"] {
+        let repo = obeya_repo();
+        repo.write(
+            "factories/acme-web/factory.toml",
+            &format!("{FACTORY}\n[workshop]\nobeya = {value}\n"),
+        );
+        let problems = repo.load().unwrap_err();
+        assert_eq!(problems, [FACTORY_FLAG_2_0_SAYS]);
+        let s = settings::load_each(repo.path()).unwrap();
+        assert!(s.refused.contains_key("acme-web"), "{:?}", s.refused);
+    }
+}
+
+/// The view holds what Obeya's container reads beside its section: the
 /// factories it is on for, the workshop, the gateway, the image, the bridge
 /// and the app.
 #[test]
@@ -3937,14 +4031,14 @@ fn obeyas_view_holds_what_its_container_reads() {
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+        &format!("{FACTORY}\n[workshop]\nannexes = []\n"),
     );
     let s = repo.load().unwrap();
     let o = Obeya::of(&s).unwrap();
     assert_eq!(o.factories, ["acme-api"]);
     assert_eq!(
         o.workshop,
-        Some(obeya::Workshop {
+        Some(Workshop {
             url: None,
             port: 8490
         })
@@ -3970,11 +4064,10 @@ fn obeyas_door_is_caddy_on_the_bridge_never_obeyas_container() {
     assert_eq!(door, "192.0.2.1:80".parse().unwrap());
     let (bridge, _) = settings::bridge::bridge(&s).unwrap();
     assert_ne!(door.ip(), settings::bridge::obeya_address(bridge));
-    // The tree before `obeya_repo` adds Obeya (no `[obeya]`, no `[workshop]
-    // obeya`, which the loader refuses without `[obeya]`) has no door.
+    // The tree before `obeya_repo` adds Obeya has no door.
     let s = workshop_repo().load().unwrap();
     let why = settings::bridge::obeya_door(&s).unwrap_err();
-    assert!(why.contains("no [obeya]"), "{why}");
+    assert!(why.contains("no [annex.obeya]"), "{why}");
 }
 
 #[test]
@@ -3985,18 +4078,187 @@ fn obeya_serializes_as_its_config_names_it() {
     assert_eq!(v["memory"], "local");
     assert_eq!(v["attachments"], false);
     assert_eq!(v["limits"]["messages_per_10_minutes"], 30);
-    let back: obeya::Section = serde_json::from_value(v).unwrap();
+    let back: ObeyaSection = serde_json::from_value(v).unwrap();
     assert_eq!(back, o);
 }
 
+/// The section 2.0's `[obeya]` gave and the one the annex entry gives are
+/// one value: the same settings under the new names load to what the old
+/// names loaded to, so Obeya's `config.json` does not change. The old
+/// value is written out here, as the 2.0 load built it.
 #[test]
-fn an_obeya_section_sets_its_limits_attachments_and_memory() {
+fn the_annex_entry_loads_to_the_section_2_0_loaded() {
+    let repo = obeya_repo();
+    repo.write(
+        "obeya-minisign.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}attachments = true\nmemory = \"vipune\"\n\
+             \n[annex.obeya.limits]\nmessages_per_10_minutes = 12\ntokens_per_person_per_day = 9\n\
+             \n[annex.obeya.release]\ntag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"\n"
+        ),
+    );
+    let o = Obeya::of(&repo.load().unwrap()).unwrap().section;
+    assert_eq!(
+        o,
+        ObeyaSection {
+            listen: "0.0.0.0:8493".parse().unwrap(),
+            url: "http://obeya.tehas".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            limits: annex::Limits {
+                messages_per_10_minutes: 12,
+                tokens_per_person_per_day: 9,
+            },
+            attachments: true,
+            memory: Memory::Vipune,
+            release: Some(annex::Release {
+                tag: "v1.1.0-beta.1".to_owned(),
+                key: "obeya-minisign.pub".to_owned(),
+            }),
+        }
+    );
+    assert_eq!(
+        serde_json::to_string(&o).unwrap(),
+        "{\"listen\":\"0.0.0.0:8493\",\"url\":\"http://obeya.tehas\",\
+         \"model\":\"qwen3.8-flash-next\",\"pool\":\"main\",\
+         \"limits\":{\"messages_per_10_minutes\":12,\"tokens_per_person_per_day\":9},\
+         \"attachments\":true,\"memory\":\"vipune\"}"
+    );
+}
+
+// --- Obeya from 2.0: the states of the guide (#2335) --------------------------
+
+/// One state of deploy/README.md, "Obeya from 2.0", as a settings
+/// repository: `on-2.0` a 2.0 host with Obeya on (acme-web from
+/// industry.toml's flag, acme-api off by its own), `off` after step 1,
+/// `out` after step 2 and `on-2.1` after step 4. The gate's hop step
+/// holds the same trees to the released 2.0 program.
+fn hop(state: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/obeya-from-2.0")
+        .join(state)
+}
+
+/// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
+/// kept): 2.1 refuses both with the sentences that name the guide, so a
+/// host on 2.0 that upgrades too early is told where to read.
+#[test]
+fn obeya_from_2_0_is_refused_until_its_names_are_out() {
+    for state in ["on-2.0", "off"] {
+        let problems = load(&hop(state)).unwrap_err().0;
+        assert_eq!(problems, [OBEYA_2_0_SAYS, FLAG_2_0_SAYS], "{state}");
+        for p in &problems {
+            assert!(p.ends_with("(deploy/README.md, \"Obeya from 2.0\")"), "{p}");
+        }
+    }
+    // A factory's own flag names the guide too, once industry.toml loads.
+    let repo = workshop_repo();
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    assert_eq!(repo.load().unwrap_err(), [FACTORY_FLAG_2_0_SAYS]);
+}
+
+/// The headings of deploy/README.md, without their marks.
+fn deploy_headings() -> Vec<String> {
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/README.md");
+    std::fs::read_to_string(&readme)
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix('#'))
+        .map(|l| l.trim_start_matches('#').trim().to_owned())
+        .collect()
+}
+
+/// Each refusal of a 2.0 name sends a host to a heading deploy/README.md
+/// has: a guide renamed or moved fails here, not on a host that follows
+/// the sentence.
+#[test]
+fn the_refusals_name_a_heading_of_the_deploy_guide() {
+    let headings = deploy_headings();
+    let mut said = load(&hop("on-2.0")).unwrap_err().0;
+    said.push(FACTORY_FLAG_2_0_SAYS.to_owned());
+    for s in &said {
+        let (_, named) = s
+            .rsplit_once("(deploy/README.md, \"")
+            .unwrap_or_else(|| panic!("names no guide: {s}"));
+        let named = named.strip_suffix("\")").unwrap();
+        assert!(headings.iter().any(|h| h == named), "no heading {named:?}");
+    }
+}
+
+/// After step 2, with 2.0's names out, 2.1 loads the settings as they are:
+/// Obeya off, no annex listed for any factory. So the upgrade, run by
+/// 2.0, passes its check, and a rollback to 2.0 reads them too.
+#[test]
+fn obeya_taken_out_loads_with_obeya_off() {
+    let s = load(&hop("out")).unwrap_or_else(|p| panic!("{p}"));
+    assert!(!s.obeya_on());
+    assert_eq!(Obeya::of(&s), None);
+    for f in ["acme-web", "acme-api"] {
+        assert!(annex::listed(&s, f).is_empty(), "{f}");
+        assert!(!s.obeya(f), "{f}");
+    }
+}
+
+/// After step 4, 2.1's names give Obeya what 2.0's meant on the same host:
+/// the section, written out here as 2.0 loaded it, and acme-web alone,
+/// as acme-api's `obeya = false` became `annexes = []`.
+#[test]
+fn obeya_in_2_1_names_is_what_2_0_meant() {
+    let s = load(&hop("on-2.1")).unwrap_or_else(|p| panic!("{p}"));
+    let o = Obeya::of(&s).unwrap();
+    assert_eq!(
+        o.section,
+        ObeyaSection {
+            listen: "0.0.0.0:8493".parse().unwrap(),
+            url: "http://obeya.tehas".to_owned(),
+            model: "qwen3.8-flash-next".to_owned(),
+            pool: "main".to_owned(),
+            limits: annex::Limits {
+                messages_per_10_minutes: 12,
+                tokens_per_person_per_day: 90_000,
+            },
+            attachments: true,
+            memory: Memory::Vipune,
+            release: Some(annex::Release {
+                tag: "v1.1.0-beta.2".to_owned(),
+                key: "obeya-minisign.pub".to_owned(),
+            }),
+        }
+    );
+    assert_eq!(o.factories, ["acme-web"]);
+    assert!(s.obeya("acme-web"));
+    assert!(!s.obeya("acme-api"));
+    // Step 4 writes the grants Obeya asks (#2271), which 2.0 had none of.
+    let entry = annex::registered(&s, annex::NAME).unwrap();
+    assert_eq!(
+        entry.grants,
+        [
+            "person",
+            "tickets.read",
+            "tickets.write",
+            "releases.read",
+            "releases.write",
+            "events"
+        ]
+    );
+}
+
+#[test]
+fn an_obeya_entry_sets_its_limits_attachments_and_memory() {
     let repo = obeya_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
         &format!(
-            "{}attachments = true\nmemory = \"vipune\"\n\n[obeya.limits]\nmessages_per_10_minutes = 12\n",
+            "{}attachments = true\nmemory = \"vipune\"\n\n[annex.obeya.limits]\nmessages_per_10_minutes = 12\n",
             text
         ),
     );
@@ -4004,10 +4266,10 @@ fn an_obeya_section_sets_its_limits_attachments_and_memory() {
     assert_eq!(o.limits.messages_per_10_minutes, 12);
     assert_eq!(o.limits.tokens_per_person_per_day, 2_000_000);
     assert!(o.attachments);
-    assert_eq!(o.memory, obeya::Memory::Vipune);
+    assert_eq!(o.memory, Memory::Vipune);
 }
 
-/// `obeya_repo` with `[obeya.release]` and its key file.
+/// `obeya_repo` with `[annex.obeya.release]` and its key file.
 fn obeya_release_repo(tag: &str, key: &str) -> Repo {
     let repo = obeya_repo();
     repo.write(
@@ -4017,7 +4279,7 @@ fn obeya_release_repo(tag: &str, key: &str) -> Repo {
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write(
         "industry.toml",
-        &format!("{text}\n[obeya.release]\ntag = \"{tag}\"\nkey = \"{key}\"\n"),
+        &format!("{text}\n[annex.obeya.release]\ntag = \"{tag}\"\nkey = \"{key}\"\n"),
     );
     repo
 }
@@ -4027,14 +4289,14 @@ fn obeya_release_is_optional_and_read_when_there() {
     let release = |s: &Settings| Obeya::of(s).unwrap().section;
     assert_eq!(release(&obeya_repo().load().unwrap()).release, None);
     let o = release(
-        &obeya_release_repo("v1.0.0", "obeya-minisign.pub")
+        &obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub")
             .load()
             .unwrap(),
     );
     assert_eq!(
         o.release,
-        Some(obeya::Release {
-            tag: "v1.0.0".to_owned(),
+        Some(annex::Release {
+            tag: "v1.1.0-beta.1".to_owned(),
             key: "obeya-minisign.pub".to_owned(),
         })
     );
@@ -4047,11 +4309,11 @@ fn obeya_release_is_optional_and_read_when_there() {
 fn a_bad_obeya_release_stops_loading() {
     refused(
         &obeya_release_repo("0.1.0", "obeya-minisign.pub"),
-        "[obeya.release] tag \"0.1.0\" is not a release tag",
+        "annex \"obeya\" release tag \"0.1.0\" is not a release tag",
     );
     refused(
         &obeya_release_repo("latest", "obeya-minisign.pub"),
-        "[obeya.release] tag \"latest\" is not a release tag",
+        "annex \"obeya\" release tag \"latest\" is not a release tag",
     );
     for outside in [
         "../obeya-minisign.pub",
@@ -4060,53 +4322,54 @@ fn a_bad_obeya_release_stops_loading() {
         "",
     ] {
         refused(
-            &obeya_release_repo("v1.0.0", outside),
+            &obeya_release_repo("v1.1.0-beta.1", outside),
             "is not a path inside the settings repository",
         );
     }
     refused(
-        &obeya_release_repo("v1.0.0", "keys/obeya.pub"),
-        "obeya release key \"keys/obeya.pub\" is not a file in the settings repository",
+        &obeya_release_repo("v1.1.0-beta.1", "keys/obeya.pub"),
+        "annex \"obeya\" release key \"keys/obeya.pub\" is not a file in the settings repository",
     );
-    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
+    let repo = obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub");
     rewrite_industry(
         &repo,
         "key = \"obeya-minisign.pub\"\n",
         "key = \"obeya-minisign.pub\"\nurl = \"x\"\n",
     );
     refused(&repo, "unknown field `url`");
-    let repo = obeya_release_repo("v1.0.0", "obeya-minisign.pub");
-    rewrite_industry(&repo, "tag = \"v1.0.0\"\n", "");
+    let repo = obeya_release_repo("v1.1.0-beta.1", "obeya-minisign.pub");
+    rewrite_industry(&repo, "tag = \"v1.1.0-beta.1\"\n", "");
     refused(&repo, "missing field `tag`");
 }
 
-/// The Obeya pin's floor: an Obeya older than v1.0.0-alpha.1 does not speak
-/// to industry 2.0's workshop, so the settings check refuses it with 78 and
-/// names the setting, its value and the floor. The floor and above load,
-/// prereleases of 1.0.0 included, since a prerelease orders before its
-/// release.
+/// The Obeya pin's floor: an Obeya older than v1.1.0-beta.1, the first
+/// release with the annex door (tehas-obeya#473), asks 2.0's `/obeya/...`
+/// with 2.0's key header, which industry 2.1 answers no more. So the
+/// settings check refuses it with 78 and names the setting, its value and
+/// the floor. The floor and above load.
 #[test]
 fn an_obeya_release_below_the_floor_is_refused() {
-    for below in ["v0.1.0", "v0.6.7"] {
+    for below in ["v0.1.0", "v0.6.7", "v1.0.0-alpha.1", "v1.0.0", "v1.0.1"] {
         refused(
             &obeya_release_repo(below, "obeya-minisign.pub"),
-            &format!("[obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
         );
     }
-    // The one below that only an order can see: an alpha of the floor's
-    // own release, before the floor's alpha.
-    refused(
-        &obeya_release_repo("v1.0.0-alpha.0", "obeya-minisign.pub"),
-        "[obeya.release] tag \"v1.0.0-alpha.0\" is below v1.0.0-alpha.1",
-    );
+    // The ones below that only an order can see: the prereleases of the
+    // floor's own release that come before it.
+    for below in ["v1.1.0-alpha.1", "v1.1.0-beta.0"] {
+        refused(
+            &obeya_release_repo(below, "obeya-minisign.pub"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
+        );
+    }
     // The floor refuses nothing else: the floor itself, the prereleases of
-    // 1.0.0 that come after it, its release, and all of 2.x.
+    // 1.1.0 that come after it, its release, and all of 2.x.
     for tag in [
-        "v1.0.0-alpha.1",
-        "v1.0.0-alpha.2",
-        "v1.0.0-beta.0",
-        "v1.0.0-rc.1",
-        "v1.0.0",
+        "v1.1.0-beta.1",
+        "v1.1.0-beta.2",
+        "v1.1.0-rc.1",
+        "v1.1.0",
         "v1.2.3",
         "v2.0.0-alpha.1",
         "v2.0.0",
@@ -4115,6 +4378,17 @@ fn an_obeya_release_below_the_floor_is_refused() {
         let s = obeya_release_repo(tag, "obeya-minisign.pub").load();
         assert!(s.is_ok(), "{tag} refused: {:?}", s.err());
     }
+}
+
+/// The floor's sentence names both versions and what to write: the tag
+/// as written, the floor, and that the tag is set to the floor or later.
+#[test]
+fn the_obeya_floor_names_both_versions() {
+    refused(
+        &obeya_release_repo("v1.0.0", "obeya-minisign.pub"),
+        "industry.toml: [annex.obeya.release] tag \"v1.0.0\" is below v1.1.0-beta.1, \
+         the lowest release of tehas-obeya industry 2.1 runs; set it to v1.1.0-beta.1 or later",
+    );
 }
 
 /// The floor is not a shape test: a tag that does not order is refused as
@@ -4134,7 +4408,7 @@ fn an_unreadable_obeya_release_tag_is_refused() {
 /// as written, and a number of two digits reads.
 #[test]
 fn an_obeya_release_candidate_tag_loads() {
-    for tag in ["v1.0.0-rc.1", "v1.0.0-rc.10", "v1.0.0-rc.0", "v2.0.0-rc.1"] {
+    for tag in ["v1.1.0-rc.1", "v1.1.0-rc.10", "v1.1.0-rc.0", "v2.0.0-rc.1"] {
         let s = obeya_release_repo(tag, "obeya-minisign.pub")
             .load()
             .unwrap_or_else(|p| panic!("{tag} refused: {p:#?}"));
@@ -4147,10 +4421,10 @@ fn an_obeya_release_candidate_tag_loads() {
 /// is refused for its order, not its shape.
 #[test]
 fn an_obeya_release_candidate_below_the_floor_is_refused() {
-    for below in ["v0.9.0-rc.1", "v0.9.9-rc.10"] {
+    for below in ["v0.9.0-rc.1", "v1.0.9-rc.10"] {
         refused(
             &obeya_release_repo(below, "obeya-minisign.pub"),
-            &format!("[obeya.release] tag {below:?} is below v1.0.0-alpha.1"),
+            &format!("[annex.obeya.release] tag {below:?} is below v1.1.0-beta.1"),
         );
     }
 }
@@ -4176,26 +4450,22 @@ fn a_malformed_obeya_release_candidate_tag_is_refused() {
     ] {
         refused(
             &obeya_release_repo(bad, "obeya-minisign.pub"),
-            &format!("[obeya.release] tag {bad:?} is not a release tag"),
+            &format!("annex \"obeya\" release tag {bad:?} is not a release tag"),
         );
     }
 }
 
 #[test]
-fn an_obeya_value_of_yes_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nobeya = \"yes\"\n",
-    );
-    refused(&repo, "expected a boolean");
-    let repo = workshop_repo();
+fn an_annexes_value_that_is_no_list_stops_loading() {
+    let repo = obeya_repo();
+    rewrite_industry(&repo, "annexes = [\"obeya\"]\n", "annexes = \"obeya\"\n");
+    refused(&repo, "expected a sequence");
+    let repo = obeya_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nobeya = \"yes\"\n"),
+        &format!("{FACTORY}\n[workshop]\nannexes = true\n"),
     );
-    refused(&repo, "expected a boolean");
+    refused(&repo, "expected a sequence");
 }
 
 #[test]
@@ -4204,7 +4474,7 @@ fn a_factory_turns_its_obeya_off() {
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+        &format!("{FACTORY}\n[workshop]\nannexes = []\n"),
     );
     let s = repo.load().unwrap();
     assert!(!s.obeya("acme-web"));
@@ -4219,7 +4489,7 @@ fn a_factory_turns_its_obeya_on_alone() {
     repo.factory("acme-api");
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nobeya = true\n"),
+        &format!("{FACTORY}\n[workshop]\nannexes = [\"obeya\"]\n"),
     );
     let s = repo.load().unwrap();
     assert!(s.obeya("acme-web"));
@@ -4227,25 +4497,15 @@ fn a_factory_turns_its_obeya_on_alone() {
 }
 
 #[test]
-fn obeya_on_without_an_obeya_section_stops_loading() {
-    let repo = workshop_repo();
-    rewrite_industry(
-        &repo,
-        "pass_minutes = 10\n",
-        "pass_minutes = 10\nobeya = true\n",
-    );
-    refused(
-        &repo,
-        "obeya is on for acme-web, and industry.toml has no [obeya]",
-    );
+fn obeya_on_without_an_obeya_entry_stops_loading() {
     let repo = workshop_repo();
     repo.write(
         "factories/acme-web/factory.toml",
-        &format!("{FACTORY}\n[workshop]\nobeya = true\n"),
+        &format!("{FACTORY}\n[workshop]\nannexes = [\"obeya\"]\n"),
     );
     refused(
         &repo,
-        "obeya is on for acme-web, and industry.toml has no [obeya]",
+        "annex \"obeya\" is listed for factories with no [annex.obeya] to register it",
     );
 }
 
@@ -4257,7 +4517,7 @@ fn obeya_without_workshop_stops_loading() {
     repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{OBEYA}"));
-    refused(&repo, "industry.toml: [obeya] needs a [workshop]");
+    refused(&repo, "industry.toml: [annex.obeya] needs a [workshop]");
 }
 
 #[test]
@@ -4275,7 +4535,7 @@ fn obeya_shares_millwrights_pool() {
     assert!(
         problems
             .iter()
-            .any(|p| p.contains("obeya pool \"slow\" is not millwright's pool \"main\"")),
+            .any(|p| p.contains("annex \"obeya\" pool \"slow\" is not millwright's pool \"main\"")),
         "{problems:#?}"
     );
     repo.write("industry.toml", &format!("{text}{OBEYA}"));
@@ -4295,7 +4555,7 @@ fn obeya_and_the_wizard_need_their_own_origins() {
     );
     refused(
         &repo,
-        "industry.toml: obeya url \"http://obeya.tehas\" is the wizard's",
+        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is the wizard's",
     );
     repo.write("industry.toml", &format!("{text}{WIZARD}"));
     let s = repo.load().unwrap();
@@ -4310,11 +4570,11 @@ fn obeya_and_the_wizard_need_their_own_origins() {
     );
     refused(
         &repo,
-        "industry.toml: obeya url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
+        "industry.toml: annex \"obeya\" url \"http://obeya.tehas\" is on the host of \"http://obeya.tehas:8080\"",
     );
 }
 
-/// `obeya_repo` with `[obeya]` written as `obeya`.
+/// `obeya_repo` with Obeya's entry written as `obeya`.
 fn obeya_repo_with(obeya: &str) -> Repo {
     let repo = obeya_repo();
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
@@ -4344,7 +4604,7 @@ fn obeya_needs_a_host_of_its_own() {
         refused(
             &repo,
             &format!(
-                "industry.toml: obeya url {url:?} is on the host of {taken:?}; Obeya needs a host of its own"
+                "industry.toml: annex \"obeya\" url {url:?} is on the host of {taken:?}; Obeya needs a host of its own"
             ),
         );
     }
@@ -4357,12 +4617,34 @@ fn obeya_needs_a_gateway_and_a_pool_with_servers() {
     repo.factory("acme-web");
     let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
     repo.write("industry.toml", &format!("{text}{WORKSHOP}{OBEYA}"));
-    refused(&repo, "industry.toml: [obeya] needs a [gateway]");
+    refused(&repo, "industry.toml: [annex.obeya] needs a [gateway]");
 
     let repo = obeya_repo_with(&OBEYA.replace("pool = \"main\"", "pool = \"nowhere\""));
     refused(
         &repo,
-        "industry.toml: obeya pool \"nowhere\" is not a pool with model servers",
+        "industry.toml: annex \"obeya\" pool \"nowhere\" is not a pool with model servers",
+    );
+}
+
+/// Industry runs Obeya in a container of its own, so its entry needs the
+/// address it listens on there and its plant's table, each said by name.
+#[test]
+fn obeya_needs_listen_and_its_plant_table() {
+    let no_listen = OBEYA.replace("listen = \"0.0.0.0:8493\"\n", "");
+    let problems = obeya_repo_with(&no_listen).load().unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            "industry.toml: [annex.obeya] needs listen: where Obeya listens in the container industry runs"
+        ]
+    );
+    let at = OBEYA.find("\n[annex.obeya.plant]").unwrap();
+    let problems = obeya_repo_with(&OBEYA[..at]).load().unwrap_err();
+    assert_eq!(
+        problems,
+        [
+            "industry.toml: [annex.obeya] needs [annex.obeya.plant]: the model and pool Obeya runs with"
+        ]
     );
 }
 
@@ -4373,17 +4655,17 @@ fn a_malformed_obeya_value_stops_loading() {
         ("memory = \"Local\"\n", "unknown variant `Local`"),
         ("memory = 1\n", "memory"),
         (
-            "\n[obeya.limits]\nmessages_per_10_minutes = -1\n",
+            "\n[annex.obeya.limits]\nmessages_per_10_minutes = -1\n",
             "messages_per_10_minutes",
         ),
         (
-            "\n[obeya.limits]\nmessages_per_hour = 5\n",
+            "\n[annex.obeya.limits]\nmessages_per_hour = 5\n",
             "unknown field `messages_per_hour`",
         ),
     ] {
         refused(&obeya_repo_with(&format!("{OBEYA}{add}")), says);
     }
-    for gone in ["listen", "url", "model", "pool"] {
+    for gone in ["url", "model", "pool"] {
         let obeya: String = OBEYA
             .lines()
             .filter(|l| !l.starts_with(&format!("{gone} =")))
@@ -4393,33 +4675,51 @@ fn a_malformed_obeya_value_stops_loading() {
     }
 }
 
+/// The plant's keys are the plant table's alone: written flat on the entry
+/// they are refused as keys the entry does not take.
 #[test]
-fn a_bad_obeya_section_stops_loading() {
+fn a_plant_key_on_the_entry_is_refused() {
+    for key in [
+        "model = \"qwen3.8-flash-next\"",
+        "pool = \"main\"",
+        "memory = \"local\"",
+    ] {
+        let obeya = OBEYA.replace(
+            "listen = \"0.0.0.0:8493\"\n",
+            &format!("listen = \"0.0.0.0:8493\"\n{key}\n"),
+        );
+        let name = key.split(' ').next().unwrap();
+        refused(&obeya_repo_with(&obeya), &format!("unknown field `{name}`"));
+    }
+}
+
+#[test]
+fn a_bad_obeya_entry_stops_loading() {
     for (from, to, says) in [
         (
             "url = \"http://obeya.tehas\"",
             "url = \"http://obeya.tehas/\"",
-            "industry.toml: obeya url \"http://obeya.tehas/\" is not an origin",
+            "industry.toml: annex \"obeya\" url \"http://obeya.tehas/\" is not an origin",
         ),
         (
             "url = \"http://obeya.tehas\"",
             "url = \"http://obeya.tehas:80\"",
-            "industry.toml: obeya url \"http://obeya.tehas:80\" names its scheme's default port",
+            "industry.toml: annex \"obeya\" url \"http://obeya.tehas:80\" names its scheme's default port",
         ),
         (
             "url = \"http://obeya.tehas\"",
             "url = \"https://obeya.tehas:443\"",
-            "industry.toml: obeya url \"https://obeya.tehas:443\" names its scheme's default port",
+            "industry.toml: annex \"obeya\" url \"https://obeya.tehas:443\" names its scheme's default port",
         ),
         (
             "listen = \"0.0.0.0:8493\"",
             "listen = \"obeya\"",
-            "industry.toml: obeya listen \"obeya\" is not an address and port",
+            "industry.toml: annex \"obeya\" listen \"obeya\" is not an address and port",
         ),
         (
             "listen = \"0.0.0.0:8493\"",
             "listen = \"0.0.0.0:0\"",
-            "industry.toml: obeya listen \"0.0.0.0:0\" is not an address and port",
+            "industry.toml: annex \"obeya\" listen \"0.0.0.0:0\" is not an address and port",
         ),
         (
             "pool = \"main\"\n",
@@ -4432,35 +4732,28 @@ fn a_bad_obeya_section_stops_loading() {
             "unknown field `keys`",
         ),
     ] {
-        let repo = obeya_repo();
-        let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-        let at = text.rfind("[obeya]").unwrap();
-        let mut text = text;
-        let tail = text[at..].replacen(from, to, 1);
-        text.replace_range(at.., &tail);
-        repo.write("industry.toml", &text);
+        let repo = obeya_repo_with(&OBEYA.replacen(from, to, 1));
         refused(&repo, says);
     }
-    let repo = obeya_repo();
-    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
-    let at = text.rfind("model = \"qwen3.8-flash-next\"").unwrap();
-    let mut text = text;
-    text.replace_range(at.., "model = \"nope\"\npool = \"main\"\n");
-    repo.write("industry.toml", &text);
+    // A listen that does not parse is said once, not again as missing.
+    let problems = obeya_repo_with(&OBEYA.replace("0.0.0.0:8493", "obeya"))
+        .load()
+        .unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:#?}");
     refused(
-        &repo,
-        "industry.toml: obeya model \"nope\" is not a model in models.json",
+        &obeya_repo_with(&OBEYA.replace("model = \"qwen3.8-flash-next\"", "model = \"nope\"")),
+        "industry.toml: annex \"obeya\" model \"nope\" is not a model in models.json",
     );
     for limit in ["messages_per_10_minutes", "tokens_per_person_per_day"] {
         let repo = obeya_repo();
         let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
         repo.write(
             "industry.toml",
-            &format!("{text}\n[obeya.limits]\n{limit} = 0\n"),
+            &format!("{text}\n[annex.obeya.limits]\n{limit} = 0\n"),
         );
         refused(
             &repo,
-            &format!("industry.toml: obeya limit {limit} 0 lets no one in"),
+            &format!("industry.toml: annex \"obeya\" limit {limit} 0 lets no one in"),
         );
     }
 }
@@ -4856,7 +5149,8 @@ fn wizard_is_on_while_the_wizard_field_is_some() {
 #[test]
 fn obeya_is_on_while_the_obeya_field_is_some() {
     // The field is the loader's alone, so the tree before `obeya_repo` adds
-    // Obeya (no `[obeya]`, no `[workshop] obeya`) stands for it set to none.
+    // Obeya (no `[annex.obeya]`, no list that names it) stands for it set
+    // to none.
     let s = obeya_repo().load().unwrap();
     assert!(s.features().contains(&"obeya"), "{:?}", s.features());
     let s = workshop_repo().load().unwrap();
@@ -4897,7 +5191,7 @@ fn warehouse_loads_its_url() {
     repo.write("industry.toml", &format!("{INDUSTRY}{ARCHIVE}{WAREHOUSE}"));
     assert_eq!(
         repo.load().unwrap().warehouse,
-        Some(settings::view::archive::Warehouse {
+        Some(settings::view::Warehouse {
             url: "http://192.0.2.1:7480".to_owned()
         })
     );
@@ -5008,10 +5302,7 @@ fn fleet_repo(fleet: &str) -> Repo {
 #[test]
 fn fleet_is_optional() {
     let s = fleet_repo("").load().unwrap();
-    assert_eq!(
-        Fleet::of(&s),
-        Err(settings::view::fleet::NO_FLEET.to_owned())
-    );
+    assert_eq!(Fleet::of(&s), Err(settings::view::NO_FLEET.to_owned()));
 }
 
 #[test]
@@ -5021,7 +5312,7 @@ fn a_fleet_loads() {
         fleet.industries,
         std::collections::BTreeMap::from([(
             "acme".to_owned(),
-            settings::view::fleet::Industry {
+            settings::view::Industry {
                 factories: vec!["acme-web".to_owned()],
                 tag: Some("v0.10.2".to_owned()),
             }
@@ -5181,7 +5472,7 @@ fn every_disk_line_has_its_default() {
     for (line, above, undo, free) in lines {
         assert_eq!(
             line,
-            settings::view::disk::Line {
+            settings::view::Line {
                 above,
                 undo,
                 free_bytes: free
@@ -5189,7 +5480,7 @@ fn every_disk_line_has_its_default() {
         );
         assert_eq!(line.above - line.undo, 5, "{line:?}");
     }
-    assert_eq!(disk, settings::view::disk::Section::default());
+    assert_eq!(disk, settings::view::DiskSection::default());
 }
 
 /// Each key moves its own line and leaves the rest at the default.
@@ -5207,13 +5498,13 @@ fn a_disk_line_is_moved_alone() {
     assert_eq!(disk.pool, "big");
     assert_eq!(
         disk.hold,
-        settings::view::disk::Line {
+        settings::view::Line {
             above: 88,
             undo: 84,
             free_bytes: 20_000_000_000
         }
     );
-    assert_eq!(disk.prune, settings::view::disk::Section::default().prune);
+    assert_eq!(disk.prune, settings::view::DiskSection::default().prune);
 }
 
 /// Every key 1.0 accepted and 2.0 removes, in one 1.0.x tree: it loads,
@@ -5359,7 +5650,7 @@ fn the_pause_keys_are_ignored_with_a_note() {
             "{:#?}",
             s.notes
         );
-        assert_eq!(s.disk, settings::view::disk::Section::default());
+        assert_eq!(s.disk, settings::view::DiskSection::default());
     }
 }
 
@@ -6180,9 +6471,9 @@ fn pushed(
     millwright: Option<&str>,
     concurrency: u32,
 ) -> String {
-    settings::view::push::instance_env(
+    settings::view::instance_env(
         text,
-        &settings::view::push::Pushed {
+        &settings::view::Pushed {
             models,
             app_id,
             millwright,
@@ -6268,10 +6559,10 @@ fn industrys_models_point_at_the_gateway_for_the_factorys_pool() {
     repo.remove("factories/acme-api/models.json");
     let s = repo.load().unwrap();
     assert_eq!(
-        settings::view::push::models(&s, &s.factories["acme-web"]).unwrap(),
+        settings::view::models(&s, &s.factories["acme-web"]).unwrap(),
         None
     );
-    let text = settings::view::push::models(&s, &s.factories["acme-api"])
+    let text = settings::view::models(&s, &s.factories["acme-api"])
         .unwrap()
         .expect("industry's copy");
     let out: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -6297,14 +6588,14 @@ fn a_factory_without_models_needs_a_gateway() {
     std::fs::remove_file(f.dir.join("models.json")).unwrap();
     let f = s.factories["acme-web"].clone();
     s.gateway = None;
-    let e = settings::view::push::models(&s, &f).unwrap_err();
+    let e = settings::view::models(&s, &f).unwrap_err();
     assert!(e.contains("no [gateway]"), "{e}");
 }
 
 #[test]
 fn the_relay_gets_industrys_models_with_a_word_for_a_key() {
     let out: serde_json::Value = serde_json::from_str(
-        &settings::view::push::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
+        &settings::view::relay_models(MODELS, "http://127.0.0.1:9", "main").unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -6326,22 +6617,22 @@ fn the_pushed_files_are_the_regular_instance_files_and_the_gateway_copy() {
     let web = &s.factories["acme-web"];
     let api = &s.factories["acme-api"];
     assert_eq!(
-        settings::view::push::files(web, true),
+        settings::view::files(web, true),
         ["instance.env", "models.json", "sandbox.Dockerfile"],
         "the millwright's files never reach an instance"
     );
     assert_eq!(
-        settings::view::push::files(api, true),
+        settings::view::files(api, true),
         ["instance.env", "models.json"]
     );
     assert_eq!(
-        settings::view::push::files(api, false),
+        settings::view::files(api, false),
         ["instance.env"],
         "without industry's copy"
     );
     // A link is no regular file: a host file never reaches an instance.
     std::os::unix::fs::symlink("/etc/hostname", web.dir.join("settings.json")).unwrap();
-    assert!(!settings::view::push::files(web, true).contains(&"settings.json".to_owned()));
+    assert!(!settings::view::files(web, true).contains(&"settings.json".to_owned()));
 }
 
 #[test]
@@ -6350,16 +6641,350 @@ fn the_acting_app_is_the_factorys_own_else_industrys() {
     repo.factory("acme-web");
     let mut s = repo.load().unwrap();
     let mut f = s.factories["acme-web"].clone();
-    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(1));
+    assert_eq!(settings::view::acting_app_id(&s, &f), Ok(1));
     f.app = Some(settings::FactoryGithub {
         app_id: 77,
         slug: "acme-web-app".to_owned(),
     });
-    assert_eq!(settings::view::push::acting_app_id(&s, &f), Ok(77));
+    assert_eq!(settings::view::acting_app_id(&s, &f), Ok(77));
     f.app = None;
     s.github = None;
     assert_eq!(
-        settings::view::push::acting_app_id(&s, &f),
+        settings::view::acting_app_id(&s, &f),
         Err(settings::NO_GITHUB.to_owned())
+    );
+}
+
+// --- The annex registry: [annex.<name>] in industry.toml (#2155, #2260) -----
+
+/// `workshop_repo` with `[annex.obeya]` at `url` plus `extra` after its
+/// listen address, and its plant table last. Obeya is the one annex
+/// industry knows and runs, so every entry the registry reads is its,
+/// with what running it needs (#2263).
+fn annex_repo(url: &str, extra: &str) -> Repo {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{text}\n[annex.obeya]\nurl = \"{url}\"\nlisten = \"0.0.0.0:8493\"\n{extra}\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        ),
+    );
+    repo
+}
+
+#[test]
+fn the_registry_reads_a_full_annex() {
+    let repo = annex_repo(
+        "https://obeya.acme.test:8443",
+        "grants = [\"person\", \"tickets.read\"]\n\
+         [annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n\
+         [annex.obeya.limits]\nmessages_per_10_minutes = 40\n",
+    );
+    repo.write(
+        "obeya.pub",
+        "a placeholder; settings only see the file is there\n",
+    );
+    let s = repo.load().expect("the entry is well formed");
+    let a = annex::registered(&s, "obeya")
+        .expect("the annex is registered")
+        .clone();
+    assert_eq!(a.url, "https://obeya.acme.test:8443");
+    assert_eq!(a.listen, Some("0.0.0.0:8493".parse().unwrap()));
+    assert_eq!(a.grants, ["person", "tickets.read"]);
+    let r = a.release.expect("the pin is there");
+    assert_eq!((r.tag.as_str(), r.key.as_str()), ("v1.2.3", "obeya.pub"));
+    assert_eq!(a.limits.messages_per_10_minutes, 40);
+    assert_eq!(a.limits.tokens_per_person_per_day, 2_000_000);
+}
+
+#[test]
+fn an_annex_needs_no_grants_pin_or_limits() {
+    let s = annex_repo("https://obeya.acme.test", "")
+        .load()
+        .expect("the url, the listen address and the plant are enough");
+    let a = annex::registered(&s, "obeya").expect("the annex is registered");
+    assert!(a.grants.is_empty(), "grants are empty unless written");
+    assert!(
+        a.release.is_none(),
+        "industry does not run the annex by default"
+    );
+    assert_eq!(a.limits, settings::view::annex::Limits::default());
+}
+
+#[test]
+fn a_factorys_own_annexes_win() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write(
+        "industry.toml",
+        &text.replace(
+            "pool = \"main\"\n",
+            "pool = \"main\"\nannexes = [\"obeya\"]\n",
+        ),
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA}"));
+    repo.factory("acme-api");
+    repo.write(
+        "factories/acme-api/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nannexes = []\n"),
+    );
+    let s = repo.load().expect("both lists are well formed");
+    assert_eq!(annex::listed(&s, "acme-web"), ["obeya"], "industry's list");
+    assert!(
+        annex::listed(&s, "acme-api").is_empty(),
+        "the factory's own empty list wins"
+    );
+}
+
+#[test]
+fn annexes_default_to_nothing() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().expect("no annex is a good default");
+    assert!(annex::listed(&s, "acme-web").is_empty());
+    assert!(annex::registered(&s, "obeya").is_none());
+}
+
+#[test]
+fn an_annex_must_be_one_industry_knows() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.yokoten]\nurl = \"https://yokoten.acme.test\"\n"),
+    );
+    refused(&repo, "annex yokoten is not an annex industry knows");
+}
+
+#[test]
+fn an_annex_name_may_not_be_industrys_own() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.gateway]\nurl = \"https://gateway.acme.test\"\n"),
+    );
+    refused(&repo, "gateway.<domain> is industry's own name");
+}
+
+#[test]
+fn an_annex_name_must_be_kebab_case() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.Obeya]\nurl = \"https://obeya.acme.test\"\n"),
+    );
+    refused(
+        &repo,
+        "annex \"Obeya\" is not a name (lowercase letters, digits and -)",
+    );
+}
+
+#[test]
+fn an_annex_url_must_be_an_origin() {
+    refused(
+        &annex_repo("obeya.acme.test", ""),
+        "annex \"obeya\" url \"obeya.acme.test\" is not an origin",
+    );
+}
+
+#[test]
+fn an_unknown_grant_is_refused() {
+    refused(
+        &annex_repo("https://obeya.acme.test", "grants = [\"factories.read\"]\n"),
+        "annex \"obeya\" grant \"factories.read\" is not one an annex may hold",
+    );
+}
+
+#[test]
+fn an_annex_on_a_list_must_be_registered() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}annexes = [\"obeya\"]\n"));
+    refused(
+        &repo,
+        "annex \"obeya\" is listed for factories with no [annex.obeya] to register it",
+    );
+}
+
+#[test]
+fn a_bad_annex_release_is_refused() {
+    refused(
+        &annex_repo(
+            "https://obeya.acme.test",
+            "[annex.obeya.release]\ntag = \"latest\"\nkey = \"obeya.pub\"\n",
+        ),
+        "annex \"obeya\" release tag \"latest\" is not a release tag",
+    );
+    let repo = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"../obeya.pub\"\n",
+    );
+    repo.write("obeya.pub", "there\n");
+    refused(
+        &repo,
+        "annex \"obeya\" release key \"../obeya.pub\" is not a path inside the settings repository",
+    );
+    refused(
+        &annex_repo(
+            "https://obeya.acme.test",
+            "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n",
+        ),
+        "annex \"obeya\" release key \"obeya.pub\" is not a file in the settings repository",
+    );
+}
+
+// --- The sandbox's settings: [sandbox] (#1844, epic #1843) ------------------
+
+/// `industry.toml` with `[sandbox]` holding `body`.
+fn with_sandbox(repo: &Repo, body: &str) {
+    repo.write("industry.toml", &format!("{INDUSTRY}\n[sandbox]\n{body}\n"));
+}
+
+/// `factory.toml` of `name` with its own `[sandbox]` holding `body`.
+fn factory_sandbox(repo: &Repo, name: &str, body: &str) {
+    repo.write(
+        &format!("factories/{name}/factory.toml"),
+        &format!("{FACTORY}\n[sandbox]\n{body}\n"),
+    );
+}
+
+#[test]
+fn without_its_section_no_factory_has_a_sandbox() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    assert_eq!(Sandbox::of(&s), None);
+}
+
+#[test]
+fn the_section_opens_a_sandbox_on_every_factory_with_eight_idle_hours() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_sandbox(&repo, "");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        Sandbox::of(&s),
+        Some(Sandbox {
+            idle: Duration::from_secs(8 * 3600),
+            factories: vec!["acme-api".to_owned(), "acme-web".to_owned()],
+        }),
+        "every factory, and the spec's eight hours when idle is not written"
+    );
+    with_sandbox(&repo, "idle = \"90m\"");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        Sandbox::of(&s).map(|b| b.idle),
+        Some(Duration::from_secs(90 * 60))
+    );
+}
+
+#[test]
+fn a_factory_may_turn_its_sandbox_off() {
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("acme-api");
+    with_sandbox(&repo, "idle = \"8h\"");
+    factory_sandbox(&repo, "acme-web", "enabled = false");
+    factory_sandbox(&repo, "acme-api", "enabled = true");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        Sandbox::of(&s).map(|b| b.factories),
+        Some(vec!["acme-api".to_owned()]),
+        "its own false wins, and true is the default written out"
+    );
+}
+
+#[test]
+fn a_factory_off_without_the_section_loads_and_one_on_is_refused() {
+    // Off where nothing is on says nothing wrong; on where industry has
+    // no [sandbox] is a sandbox no one runs, refused as the wizard's is.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    factory_sandbox(&repo, "acme-web", "enabled = false");
+    let s = repo.load().unwrap();
+    assert_eq!(Sandbox::of(&s), None);
+    factory_sandbox(&repo, "acme-web", "enabled = true");
+    refused(
+        &repo,
+        "factories/acme-web: sandbox is on for acme-web, and industry.toml has no [sandbox]",
+    );
+}
+
+#[test]
+fn a_malformed_sandbox_idle_is_refused() {
+    for idle in ["8 hours", "30s", "31d", "h", "-5m", "", "8H", "Off"] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, &format!("idle = {idle:?}"));
+        refused(
+            &repo,
+            &format!(
+                "industry.toml: sandbox idle {idle:?} is not a span such as \"8h\" or \"90m\" (1m to 30d)"
+            ),
+        );
+    }
+    // A key of the wrong type, or no key of the section, is refused with
+    // serde's own sentence, pinned whole: the file, then what was expected.
+    for (body, says) in [
+        ("idle = 8", "invalid type: integer `8`, expected a string"),
+        ("ttl = \"8h\"", "unknown field `ttl`, expected `idle`"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, body);
+        refused_in(&repo, "industry.toml: ", says);
+    }
+    // A factory turns it on or off, nothing more: its idle is industry's.
+    for (body, says) in [
+        ("idle = \"1h\"", "unknown field `idle`, expected `enabled`"),
+        (
+            "enabled = \"no\"",
+            "invalid type: string \"no\", expected a boolean",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        with_sandbox(&repo, "");
+        factory_sandbox(&repo, "acme-web", body);
+        refused_in(&repo, "factories/acme-web/factory.toml: ", says);
+    }
+}
+
+/// Refused with one problem that starts with `at` and says `says`.
+fn refused_in(repo: &Repo, at: &str, says: &str) {
+    match repo.load() {
+        Ok(_) => panic!("accepted; expected {at}{says:?}"),
+        Err(problems) => assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(at) && p.contains(says)),
+            "{at}{says:?} not in {problems:#?}"
+        ),
+    }
+}
+
+#[test]
+fn a_sandbox_idle_of_off_is_refused_with_the_reason() {
+    // `[alerts]` takes "off"; a sandbox never does, and the sentence says
+    // why, so an operator who knows the alerts' spans is not left guessing.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    with_sandbox(&repo, "idle = \"off\"");
+    refused(
+        &repo,
+        "industry.toml: sandbox idle \"off\" is refused: a sandbox is always saved and removed when idle, so write a span such as \"8h\" or \"90m\" (1m to 30d)",
+    );
+}
+
+#[test]
+fn no_factory_may_take_the_front_doors_name() {
+    // The front door is sandbox.<domain>; reserved whether or not
+    // [sandbox] is there, so turning it on never meets such a factory.
+    let repo = Repo::new();
+    repo.factory("acme-web").factory("sandbox");
+    refused(
+        &repo,
+        "factories/sandbox: sandbox.<domain> is industry's own name; pick another project name",
     );
 }

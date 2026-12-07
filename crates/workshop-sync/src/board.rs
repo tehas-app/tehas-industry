@@ -11,16 +11,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use queue::View;
 use tokio::sync::{Notify, broadcast};
-use wire::status::View as Status;
-use wire::usage::{Answer, LIVE_SECONDS, LiveLine};
+use wire::View as Status;
+use wire::{Answer, LIVE_SECONDS, LiveLine};
 
 use crate::achievements::{self, Kept as Achievements};
 use crate::activity;
 use crate::store::Store;
 use net::now;
 use workshop_auth::presence::Presence;
-use workshop_sessions::line::{Kind, Line};
-use workshop_sessions::session::{Keep as _, Sink};
+use workshop_sessions::{Keep as _, Kind, Line, Sink};
 
 /// The App's kept state and its channels.
 pub struct Board {
@@ -94,7 +93,7 @@ impl Board {
     }
 
     /// What the queue's keeper waits on for the factory's events, which ask
-    /// for a sync no sooner than `queue::budget::sync_wait` lets.
+    /// for a sync no sooner than `queue::sync_wait` lets.
     pub fn events_seen(&self, factory: &str) -> Option<Arc<Notify>> {
         self.tabs.get(factory).map(|t| Arc::clone(&t.events))
     }
@@ -168,7 +167,7 @@ impl Board {
 
     /// What the last sync of `factory` learnt of the issues the factory
     /// keeps refusing, for the next.
-    pub fn stalls(&self, factory: &str) -> queue::stall::Stalls {
+    pub fn stalls(&self, factory: &str) -> queue::Stalls {
         self.tabs
             .get(factory)
             .map(|tab| lock(&tab.synced).stalls.clone())
@@ -177,7 +176,7 @@ impl Board {
 
     /// Keeps what a sync of `factory` learnt of the issues the factory
     /// keeps refusing ([`Board::stalls`]).
-    pub fn stalls_read(&self, factory: &str, stalls: queue::stall::Stalls) {
+    pub fn stalls_read(&self, factory: &str, stalls: queue::Stalls) {
         if let Some(tab) = self.tabs.get(factory) {
             lock(&tab.synced).stalls = stalls;
         }
@@ -406,7 +405,7 @@ pub struct Synced {
     /// What the queue rule learnt of the issues the factory keeps refusing
     /// (`queue::stall`), for the next sync. A restart forgets it, which
     /// stalls nothing.
-    pub stalls: queue::stall::Stalls,
+    pub stalls: queue::Stalls,
     /// What the sync last read of the factory's features: every one
     /// industry needs, `answer` and `question` among them, or the first it
     /// lacks. None until read: an answer press then waits for the read.
@@ -423,7 +422,7 @@ pub struct Tab {
     /// A press asks for a sync through it, which runs at once.
     pub sync: Arc<Notify>,
     /// The factory's events ask for a sync through it, which waits for
-    /// `queue::budget::sync_wait`.
+    /// `queue::sync_wait`.
     pub events: Arc<Notify>,
 }
 
@@ -450,7 +449,7 @@ pub enum Change {
     /// backlog: the release's title and the tickets moved into it.
     Refill(String, String, Vec<u64>),
     /// An event the loop raised, new in the status just read, with its
-    /// factory as `source`: the `/obeya` stream of that factory relays it.
+    /// factory as `source`: the `/annex/obeya` stream of that factory relays it.
     Event(Box<wire::events::Envelope>),
 }
 
@@ -513,7 +512,7 @@ pub struct Known {
     pub factories: BTreeSet<String>,
     pub repos: BTreeMap<String, String>,
     /// The gateway's pools as a person on the tailnet calls them.
-    pub endpoints: Vec<settings::view::workshop::Endpoint>,
+    pub endpoints: Vec<settings::view::Endpoint>,
 }
 
 /// How many models hold a colour. The theme's stage colours carry no more

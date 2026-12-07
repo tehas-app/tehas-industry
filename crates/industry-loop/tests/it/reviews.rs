@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use industry_loop::control::refresh::{Closing, Line, Open, decide};
-use industry_loop::reviews::{
+use industry_loop::control::{Closing, Line, Open, decide};
+use industry_loop::{
     Bridge, EVERY, FILES_MAX, PULLS_MAX, Read, Reader, STALE_AFTER, Wiring, count, due, fresh,
     open_of, unreadable, waiting,
 };

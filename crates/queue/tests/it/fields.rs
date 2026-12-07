@@ -1,9 +1,9 @@
-use queue::fields::{Changes, Fields, Link, Options, Place, retract, type_of};
-use queue::graph::{Graph, would_cycle};
+use queue::{Changes, Fields, FieldsLink, Options, Place, retract, type_of};
+use queue::{Graph, would_cycle};
 
-/// `queue::fields::fields` for ticket 1, with no other links.
+/// `queue::fields` for ticket 1, with no other links.
 fn fields(title: &str, place: &Place, now: &Fields, o: &Options) -> Changes {
-    queue::fields::fields(1, title, place, now, o, &mut Graph::default())
+    queue::fields(1, title, place, now, o, &mut Graph::default())
 }
 
 fn options() -> Options {
@@ -13,8 +13,8 @@ fn options() -> Options {
 }
 
 /// An open link, the App's when `by_app`.
-fn link(number: u64, by_app: bool) -> Link {
-    Link {
+fn link(number: u64, by_app: bool) -> FieldsLink {
+    FieldsLink {
         number,
         open: true,
         by_app,
@@ -123,7 +123,7 @@ fn only_an_app_link_no_marker_names_is_retracted() {
             link(10, true),  // the App's, named: stays
             link(11, true),  // the App's, named by nothing: goes
             link(12, false), // a person's, named by nothing: stays
-            Link {
+            FieldsLink {
                 number: 13,
                 open: false,
                 by_app: true,
@@ -191,7 +191,7 @@ fn a_link_that_would_close_a_cycle_is_not_added_and_says_the_cycle() {
         waits_on: vec![2, 9],
         ..Place::default()
     };
-    let c = queue::fields::fields(
+    let c = queue::fields(
         4,
         "chore: x",
         &place,
@@ -212,7 +212,7 @@ fn a_link_that_would_close_a_cycle_is_not_added_and_says_the_cycle() {
         issue_type: Some("Task".into()),
         ..Fields::default()
     };
-    let c = queue::fields::fields(4, "chore: x", &only, &typed, &options(), &mut g);
+    let c = queue::fields(4, "chore: x", &only, &typed, &options(), &mut g);
     assert!(c.is_empty() && c.cycles.len() == 1, "{c:?}");
 }
 
@@ -224,8 +224,8 @@ fn two_adds_in_one_pass_cannot_make_a_cycle_between_them() {
         ..Place::default()
     };
     let none = Fields::default();
-    let a = queue::fields::fields(5, "x", &waits(6), &none, &options(), &mut g);
-    let b = queue::fields::fields(6, "x", &waits(5), &none, &options(), &mut g);
+    let a = queue::fields(5, "x", &waits(6), &none, &options(), &mut g);
+    let b = queue::fields(6, "x", &waits(5), &none, &options(), &mut g);
     assert_eq!(a.add_blocked_by, [6]);
     assert!(b.add_blocked_by.is_empty());
     assert_eq!(b.cycles, [vec![6, 5, 6]]);
@@ -265,7 +265,7 @@ fn a_cycle_is_said_once_while_it_stands() {
 
 // --- refused links ---
 
-use queue::fields::{REFUSED_HOLD_SECS, Refused};
+use queue::{REFUSED_HOLD_SECS, Refused};
 
 const NOW: i64 = 1_800_000_000;
 

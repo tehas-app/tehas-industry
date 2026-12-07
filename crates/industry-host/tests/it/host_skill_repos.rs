@@ -10,10 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use industry_host::skill_repos::{
-    Fetched, clashes, fetch, install_steps, installed, pending, resolve, skills_dir, skills_in,
+use industry_host::{
+    Fetched, clashes, fetch, installed, pending, resolve,
+    skill_repos_install_steps as install_steps, skills_dir, skills_in,
 };
-use provision::backend::Output;
+use provision::Output;
 use provision::create::Runner;
 use provision::github::{App, Reach};
 use settings::{InstalledSkillRepo, SkillRepo};
@@ -77,6 +78,7 @@ impl GitHub {
             status: out.status.code(),
             stdout: out.stdout,
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            stderr_bytes: 0,
         })
     }
 }

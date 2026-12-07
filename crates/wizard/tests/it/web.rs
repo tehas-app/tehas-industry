@@ -496,7 +496,8 @@ async fn ask_nosession(w: &World, method: &str, path: &str) -> (u16, HeaderMap, 
 /// the two methods the shape question decides the side of. A HEAD the
 /// table answers comes back with the body emptied and the content
 /// length standing, as hyper sent no HEAD body on the wire either; a
-/// page-side HEAD answers before the table with its bytes.
+/// page-side HEAD answers so too, the table's route future emptying
+/// the body (#2191).
 #[tokio::test]
 async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     let w = world(Vec::new());
@@ -517,12 +518,16 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
         hh.get("content-type").unwrap(),
         gh.get("content-type").unwrap()
     );
-    let (s, _, b) = ask_nosession(&w, "GET", "/no/such/page").await;
+    let (s, pg, b) = ask_nosession(&w, "GET", "/no/such/page").await;
     assert_eq!(s, 404);
     assert_eq!(b.as_ref(), br#"{"error":"There is no such page."}"#);
-    let (hs, _, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
+    let (hs, hp, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
     assert_eq!(hs, 404);
-    assert_eq!(hb, b);
+    assert!(hb.is_empty());
+    assert_eq!(
+        hp.get("content-length").unwrap(),
+        pg.get("content-length").unwrap()
+    );
 }
 
 /// The five named per-draft arms keep the session check in front of
