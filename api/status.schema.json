@@ -19,7 +19,8 @@
     "view_lists": {"type": "array", "description": "The parts' view lists as the workshop's list poll keeps them (docs/specs/2026-12-01-ui-layer.md, section 7.2): what the poll wrote to view-lists.json under --state, read when the command prints the view. Empty when no poll has written one; a file that did not read says so with the one unreadable entry.", "items": {"$ref": "#/$defs/view_list_part"}},
     "annexes": {"type": "array", "description": "Each registered annex, [annex.<name>] in the settings the command read: the factories it is on for, the release industry runs of it, whether it answered the workshop's last ask for its view list and when that list last read. Empty when the settings register none or none were read.", "items": {"$ref": "#/$defs/annex"}},
     "events": {"type": "array", "description": "The newest events the loop raised, oldest first, at most 64, each with its factory as source: what the workshop's /obeya stream relays (docs/specs/2026-11-23-industry-events.md). Empty from a loop that has raised none since it started.", "items": {"$ref": "#/$defs/event"}},
-    "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."}
+    "usage": {"$ref": "#/$defs/usage", "description": "The gateway's token totals, only with --records."},
+    "apis": {"type": "object", "description": "The served APIs and the version of each, major.minor, as industry serves them (docs/specs/2026-12-01-ui-layer.md, section 11.3): obeya, view-list, a2ui and gateway. Absent from a writer before 2.1.", "additionalProperties": {"type": "string"}}
   },
   "$defs": {
     "pool": {

@@ -23,6 +23,16 @@
 //! `cargo xtask surface` writes `api/surface-2.1.txt`, the public names of
 //! industry 2.1, from the code; `cargo xtask surface check` fails when the
 //! file is not what it would write.
+//! `cargo xtask api-versions` writes the record of each served API's
+//! current version, `api/versions/<api>/<major>.<minor>.txt`, from the
+//! code, the samples and the schemas, with its line in
+//! `api/versions.lock`, when it has none (`api_versions::api_write`). A record
+//! is never written again: when the code makes other lines, the API's
+//! version in `api/versions.toml` moves first. `--rewrite` writes the
+//! current record and its lock line again, for the alpha line alone
+//! (docs/specs/2026-12-01-ui-layer.md, section 11.2, P6).
+//! `cargo xtask api-versions check` fails with each problem of the
+//! records, as the xtask's tests do.
 //! `cargo xtask config-check --settings <path>` copies each instance of a
 //! settings checkout, rewrites the copy as `industry upgrade` does and loads
 //! it as 2.0 ([`xtask::config_check`]), with a `pass` line for each factory
@@ -52,6 +62,10 @@ mod oracle;
 /// `scripts/verify.sh`, binary-only like the oracle's fixture.
 mod hop;
 
+/// The served APIs' records: `api-versions` and its check, binary-only
+/// like the two above, so the records add nothing to xtask's library.
+mod api_versions;
+
 use xtask::{
     Commit, FRONT_PIN, KEY, MANIFEST, Mode, Pin, VENDOR, check_folder, check_mode, differences,
     kit_pin_refused, pin_refused, pull, pull_commit, pull_front, pull_kit, read_folder, root,
@@ -67,6 +81,7 @@ const USAGE: &str = "usage: cargo xtask tehas pull <tag> [--key <file>]
        cargo xtask tehas front <tag>
        cargo xtask web [check]
        cargo xtask surface [check]
+       cargo xtask api-versions [check | --rewrite]
        cargo xtask config-check --settings <path> [--render <out>]
        cargo xtask hop
        cargo xtask quick [base]
@@ -94,6 +109,9 @@ fn main() -> ExitCode {
         ["web", "check"] => web(true),
         ["surface"] => surface(false),
         ["surface", "check"] => surface(true),
+        ["api-versions"] => api_versions(false),
+        ["api-versions", "--rewrite"] => api_versions(true),
+        ["api-versions", "check"] => api_versions_check(),
         ["hop"] => hop::run(),
         ["quick"] => quick("origin/main"),
         ["quick", base] => quick(base),
@@ -342,6 +360,26 @@ fn surface(check: bool) -> Result<(), String> {
         println!("wrote {FILE} ({} names)", found.names.len());
     }
     Ok(())
+}
+
+/// Writes each served API's current record and its lock line where there
+/// is none, or with `rewrite` writes them again (the alpha line's way).
+fn api_versions(rewrite: bool) -> Result<(), String> {
+    for line in api_versions::api_write(&root(), wire::SERVED_APIS, rewrite)? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Each problem of the served APIs' records, as the xtask's tests find them.
+fn api_versions_check() -> Result<(), String> {
+    let problems = api_versions::api_check(&api_versions::api_tree(&root(), wire::SERVED_APIS)?);
+    if problems.is_empty() {
+        println!("the served APIs' records hold");
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 /// The light check: format, clippy, and the tests of what changed since the

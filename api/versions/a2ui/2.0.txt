@@ -1,0 +1,150 @@
+catalog catalogId https://github.com/tehas-app/tehas-industry/api/chat-catalog.schema.json
+catalog protocolVersion 1.0
+closed Act .
+closed Act .action
+closed Act .action.event
+closed Act .action.event.context
+closed Act .label
+closed Card .
+closed Open .
+closed ReleasePlan .
+closed Reply .
+closed TicketDraft .
+closed formatDate .args
+closed formatNumber .args
+closed formatRelativeTime .args
+closed openUrl .args
+component Act
+component Act allowedParents Card
+component Card
+component Card allowedChildren Act
+component Card allowedChildren Card
+component Card allowedChildren Open
+component Card allowedChildren ReleasePlan
+component Card allowedChildren Reply
+component Card allowedChildren TicketDraft
+component Card allowedParents Card
+component Card allowedParents Surface
+component Open
+component Open allowedParents Card
+component ReleasePlan
+component ReleasePlan allowedParents Card
+component Reply
+component Reply allowedParents Card
+component TicketDraft
+component TicketDraft allowedParents Card
+function formatDate
+function formatDate allowedCallers rendererOnly
+function formatDate returnType string
+function formatNumber
+function formatNumber allowedCallers rendererOnly
+function formatNumber returnType string
+function formatRelativeTime
+function formatRelativeTime allowedCallers rendererOnly
+function formatRelativeTime returnType string
+function openUrl
+function openUrl allowedCallers rendererOnly
+function openUrl requiresUserActivation true
+function openUrl returnType void
+shape Act . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape Act .action object
+shape Act .action.event object
+shape Act .action.event.context object
+shape Act .action.event.context.choice string
+shape Act .action.event.context.point https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape Act .action.event.context.reason https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape Act .action.event.context.release https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString
+shape Act .action.event.context.text https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape Act .action.event.context.words https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape Act .action.event.name string
+shape Act .component string
+shape Act .label https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString|object|string
+shape Act .label.@path string
+shape Act .note array|https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding|https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString|https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall|string
+shape Act .note[] string
+shape Card . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape Card .children https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList optional
+shape Card .component string
+shape Card .text https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString optional
+shape Open . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape Open .component string
+shape Open .issue integer optional
+shape Open .label https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString|string
+shape Open .target string
+shape ReleasePlan . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape ReleasePlan .component string
+shape ReleasePlan .entries https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList
+shape ReleasePlan .title https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString
+shape Reply . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape Reply .component string
+shape Reply .label https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString
+shape TicketDraft . https://a2ui.org/specification/v1_0/common_types.json#/$defs/ComponentCommon|object
+shape TicketDraft .body https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString
+shape TicketDraft .component string
+shape TicketDraft .title https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString
+shape formatDate . object
+shape formatDate .@call string
+shape formatDate .args object
+shape formatDate .args.style string optional
+shape formatDate .args.value https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape formatNumber . object
+shape formatNumber .@call string
+shape formatNumber .args object
+shape formatNumber .args.digits integer optional
+shape formatNumber .args.value https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber
+shape formatRelativeTime . object
+shape formatRelativeTime .@call string
+shape formatRelativeTime .args object
+shape formatRelativeTime .args.value https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue
+shape openUrl . object
+shape openUrl .@call string
+shape openUrl .args object
+shape openUrl .args.url string
+word Act .action.event.name add
+word Act .action.event.name answer
+word Act .action.event.name ask_again
+word Act .action.event.name change
+word Act .action.event.name hold
+word Act .action.event.name move
+word Act .action.event.name plan
+word Act .action.event.name refine
+word Act .action.event.name release
+word Act .action.event.name reply
+word Act .action.event.name retry
+word Act .action.event.name start
+word Act .action.event.name take_proposals
+word Act .action.event.name top
+word Act .component Act
+word Act .label Add to the ticket
+word Act .label Approve
+word Act .label Ask for a blueprint
+word Act .label Ask the planner again
+word Act .label Change the ticket
+word Act .label Hold
+word Act .label Lift the hold
+word Act .label Move to the front
+word Act .label Refine
+word Act .label Send to the planner
+word Act .label Take the planner's proposals
+word Act .label Try again
+word Card .component Card
+word Open .component Open
+word Open .label Close the ticket...
+word Open .label Open the preview
+word Open .label Open the pull request
+word Open .label Split it in the wizard
+word Open .target chat
+word Open .target closeDialog
+word Open .target preview
+word Open .target pullRequest
+word Open .target wizardSplit
+word ReleasePlan .component ReleasePlan
+word Reply .component Reply
+word TicketDraft .component TicketDraft
+word formatDate .@call formatDate
+word formatDate .args.style date
+word formatDate .args.style dateTime
+word formatDate .args.style time
+word formatNumber .@call formatNumber
+word formatRelativeTime .@call formatRelativeTime
+word openUrl .@call openUrl

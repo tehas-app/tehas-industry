@@ -118,6 +118,11 @@ pub struct View {
     /// the ones it has not seen on the `/annex/obeya` stream of their factory.
     #[serde(default, with = "events_read")]
     pub events: Vec<Envelope>,
+    /// The served APIs and the version of each, as [`crate::SERVED_APIS`]
+    /// names them (`{"obeya": "2.0", ...}`). Empty from a writer before
+    /// 2.1, which said nothing of them.
+    #[serde(default)]
+    pub apis: std::collections::BTreeMap<String, String>,
 }
 
 /// One registered annex as `industry status` lists it (#2272): its
@@ -239,6 +244,10 @@ impl View {
             view_lists: Vec::new(),
             annexes: Vec::new(),
             events,
+            apis: crate::SERVED_APIS
+                .iter()
+                .map(|(api, v)| ((*api).to_owned(), (*v).to_owned()))
+                .collect(),
         }
     }
 

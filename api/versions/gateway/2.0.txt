@@ -1,0 +1,49 @@
+gateway-content-type application/json
+gateway-content-type application/problem+json
+gateway-header authorization
+gateway-header x-tehas-issue
+gateway-passthrough model-status
+gateway-route ANY /<pool>/v1/<path>
+gateway-route GET /<pool>/v1/models
+gateway-status 400
+gateway-status 401
+gateway-status 404
+gateway-status 413
+gateway-status 502
+gateway-status 503
+shape 200 application/json . object
+shape 200 application/json .data array
+shape 200 application/json .data[] object
+shape 200 application/json .data[].id string
+shape 200 application/json .data[].object string
+shape 200 application/json .data[].owned_by string
+shape 200 application/json .object string
+shape 400 application/json . object
+shape 400 application/json .error object
+shape 400 application/json .error.message string
+shape 400 application/json .error.type string
+shape 401 application/json . object
+shape 401 application/json .error object
+shape 401 application/json .error.message string
+shape 401 application/json .error.type string
+shape 404 application/json . object
+shape 404 application/json .error object
+shape 404 application/json .error.message string
+shape 404 application/json .error.type string
+shape 404 application/problem+json . object
+shape 404 application/problem+json .error string
+shape 404 application/problem+json .status integer
+shape 404 application/problem+json .title string
+shape 404 application/problem+json .type string
+shape 413 application/json . object
+shape 413 application/json .error object
+shape 413 application/json .error.message string
+shape 413 application/json .error.type string
+shape 502 application/json . object
+shape 502 application/json .error object
+shape 502 application/json .error.message string
+shape 502 application/json .error.type string
+shape 503 application/json . object
+shape 503 application/json .error object
+shape 503 application/json .error.message string
+shape 503 application/json .error.type string

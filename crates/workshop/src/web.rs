@@ -732,6 +732,16 @@ fn js_string(s: &str) -> String {
         .replace('&', "\\u0026")
 }
 
+/// The annex door's [`settings::view::annex::APIS_HEADER`]'s value, `obeya=2.0,view-list=2.0,...`, from
+/// [`wire::SERVED_APIS`] in its order.
+fn served_apis() -> String {
+    wire::SERVED_APIS
+        .iter()
+        .map(|(api, v)| format!("{api}={v}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// `POST /wizard/take` and `POST /annex/obeya/take`: `seat`'s program trades a
 /// frame's code and its verifier for a frame session.
 async fn take<B>(auth: &Auth, seat: Seat, req: Request<B>) -> Response<Out>
@@ -3354,7 +3364,13 @@ impl App {
         }
         // Obeya's routes hold their own gate too, at its annex door alone.
         if site == Site::Industry && obeya_door(&path) {
-            return self.obeya_route(&method, &path, req).await;
+            let mut answer = self.obeya_route(&method, &path, req).await;
+            if let Ok(v) = HeaderValue::from_str(&served_apis()) {
+                answer
+                    .headers_mut()
+                    .insert(settings::view::annex::APIS_HEADER, v);
+            }
+            return answer;
         }
         if site == Site::Industry {
             // The landing table's arms answer the page and the factory's

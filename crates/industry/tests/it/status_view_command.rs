@@ -31,6 +31,7 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
     let mut v = json(SAMPLE);
     let o = v.as_object_mut().unwrap();
     o.remove("api");
+    o.remove("apis");
     let repos = serde_json::from_value(o.remove("skill_repos").unwrap()).unwrap();
     o.remove("view_lists");
     o.remove("annexes");
@@ -93,6 +94,13 @@ fn the_command_prints_the_sample() {
         serde_json::json!([]),
         "settings with no annex listed one"
     );
+    // The served APIs are industry's one table (#2226), which the sample
+    // shows as it stands.
+    let served: serde_json::Map<String, Value> = industry::SERVED_APIS
+        .iter()
+        .map(|(api, v)| ((*api).to_owned(), Value::from(*v)))
+        .collect();
+    assert_eq!(printed["apis"], Value::Object(served));
     for field in ["skill_repos", "view_lists", "annexes"] {
         printed.as_object_mut().unwrap().remove(field);
         sample.as_object_mut().unwrap().remove(field);
@@ -133,6 +141,7 @@ fn a_snapshot_with_a_bad_event_prints_without_it() {
     let mut snap = json(SAMPLE);
     let o = snap.as_object_mut().unwrap();
     o.remove("api");
+    o.remove("apis");
     o.remove("skill_repos");
     let good = snap["events"][0].clone();
     snap["events"] = serde_json::json!([
@@ -266,6 +275,7 @@ fn the_records_sample_prints_through_the_command() {
     let o = v.as_object_mut().unwrap();
     o.remove("usage");
     o.remove("api");
+    o.remove("apis");
     o.remove("skill_repos");
     o.remove("view_lists");
     let snapshot: Snapshot = serde_json::from_value(v).expect("the records sample's snapshot");
