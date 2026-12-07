@@ -2,17 +2,22 @@
 //! `millwright-inbox` verbs print: its own actions, newest first, each with
 //! the precedent it rested on and how it ended, and what is left to a person.
 //!
-//! These two verbs answer from millwright's tickets index (crate
-//! `millwright`, `tickets::Index`), which holds every factory of the industry
-//! in one database. They do not go through a factory's MCP server, so
+//! These two verbs answer from millwright's own tickets index
+//! ([`crate::tickets::Index`]), which holds every factory of the industry in
+//! one database. They do not go through a factory's MCP server, so
 //! `MW_MCP_URL` and `MW_MCP_KEY_FILE` stay the source of the client for
 //! `call` and the factory verbs and nothing here.
 //!
 //! The index is read through the [`Records`] trait, so a test hands the
-//! shapers rows of its own; the command implements it over the real database.
+//! shapers rows of its own; [`Store`] implements it over the real database,
+//! and the command (`industry-mcp`, built by this crate) reads it through
+//! that.
+
+mod store;
+
+pub use store::Store;
 
 use serde_json::{Map, Value, json};
-use settings;
 
 /// The most comments kept with one decision, so one long argument cannot
 /// crowd the answer out.
@@ -266,11 +271,6 @@ pub fn is_sig(s: &str) -> bool {
 /// Whether `body` carries `label` in the index's JSON list of labels.
 pub fn has_label(labels: &str, label: &str) -> bool {
     serde_json::from_str::<Vec<String>>(labels).is_ok_and(|v| v.iter().any(|l| l == label))
-}
-
-/// The most comments read for one ticket, oldest first.
-pub const fn comments_max() -> usize {
-    COMMENTS_MAX
 }
 
 /// A record whose `then` comes from a park by `bot` after the decision, or

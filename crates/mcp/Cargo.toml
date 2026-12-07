@@ -1,15 +1,11 @@
 [package]
 name = "mcp"
 version = "0.1.0"
-description = "A client of a tehas factory's read-only MCP server, and the industry-mcp command"
+description = "A client of a tehas factory's read-only MCP server"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-
-[[bin]]
-name = "industry-mcp"
-path = "src/main.rs"
 
 [dependencies]
 bytes.workspace = true
@@ -19,11 +15,8 @@ hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 net = { path = "../net" }
-queue = { path = "../queue" }
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-settings = { path = "../settings" }
 tokio.workspace = true
 # Pinned to the major zero the connectors already depend on: hyper-util and
 # hyper-rustls each bring their own `tower-service`, and `Bounded` satisfies
@@ -32,8 +25,6 @@ tokio.workspace = true
 tower-service.workspace = true
 
 [dev-dependencies]
-# A test writes a health page's time as tehasbot does.
-chrono.workspace = true
 testing = { path = "../testing", features = ["fakes", "schema"] }
 
 [lints]

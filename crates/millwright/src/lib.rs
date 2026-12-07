@@ -30,6 +30,10 @@ pub mod mem;
 mod overlap;
 mod pseudonym;
 mod pulls;
+// The `millwright-decisions` and `millwright-inbox` records of `industry-mcp`,
+// read from this crate's own tickets index (#1952). Private, its items named
+// at the root below, so millwright keeps D4's five public modules.
+mod records;
 mod release;
 mod reserved;
 mod run;
@@ -77,6 +81,11 @@ pub use overlap::{
 pub use pseudonym::{Places as PseudonymPlaces, run as pseudonym_run};
 pub use pulls::{
     Checks, PULLS_MAX, ago, api_of, cap_of, checks_of, factorys, is_login, keep, stuck_of,
+};
+pub use records::{
+    Citation, Decision, KINDS, Left, PRECEDENTS_MAX, RECORDS_MAX, Records, STOP_LABEL,
+    Said as RecordsSaid, Store, TEXT_MAX, cited, decisions, inbox, is_kind, is_sig, readable,
+    said_text, then,
 };
 pub use release::{
     Closer, Io, Memory, Part as ReleasePart, Stands, TagFacts, TagState, Tracker,

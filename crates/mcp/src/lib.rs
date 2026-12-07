@@ -8,7 +8,6 @@
 
 pub mod chat;
 mod reads;
-pub mod records;
 pub mod verbs;
 
 pub use reads::{FactoryTool, SessionsAsk};

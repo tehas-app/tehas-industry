@@ -27,7 +27,7 @@ use crate::facts::{self, iso};
 use crate::marker;
 
 /// The index's schema: 2 since comments are keyed by the site's id.
-const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 2;
 
 /// The kind of a comment's author an index of schema 1 brought over: its
 /// login alone is known, and decides for one release.
