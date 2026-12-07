@@ -65,8 +65,9 @@ change and nothing here runs ahead of it.
 | a vetted entry | a commit of one of our plugins that the signed list vouches for |
 | a pin | the full commit of a plugin's repository that the list names |
 | the ceiling | the most a plugin may be granted, in the review's grant words, with a maximum where a word takes a number |
-| the record | the only-added history of each person's yes, kept per factory |
+| the record | the only-added history of each person's yes, and of the carries that move it, kept per factory |
 | an approval | a person's yes bound to one commit and, for third-party code, to its `dist/` hash |
+| a carry | a record that moves granted words or origins to a moved pin's new commit, never more than were given |
 | off | listed and vetted, yet nothing of it runs |
 
 State and run words are the factory's: the page shows what the
@@ -131,8 +132,26 @@ and `factory upgrade`:
 - `TEHAS_PLUGINS_OFF`: the list minus what that factory turns on
   (1.10, part 2, kept by tehas-factory#3313).
 - `TEHAS_PLUGIN_GRANTS_<NAME>`, for each plugin whose grants are on
-  the record: the commit, then the granted words. The line stays while
-  the plugin is off, as in 1.10.
+  the record: the commit, then the granted words, from the grant and
+  carry records at that commit ("When a pin moves" below). The line
+  stays while the plugin is off, as in 1.10.
+- `TEHAS_PLUGIN_ORIGINS_<NAME>`, for each plugin with an origin on the
+  record: the origins on the record at the commit the grants line
+  names, space separated (plugin spec v2, 5.1). With no origin record
+  the line is not written, and the factory's own rule holds: one of our
+  plugins has its vetted origins and a third-party plugin has none. For
+  an adapter the factory takes only a subset of its vetted origins, so
+  the page offers only those.
+
+A code approval is not a line: the factory keeps it in its own store
+(plugin spec v2, part 3). Industry hands each one over with the gate's
+`factory plugin-approve` word, which runs the factory's approval
+command with the commit, the `dist/` hash and the account id of the
+code record. The factory checks the hash itself against the bytes it
+fetched and keeps the commit pending if they differ. A third-party
+commit stays pending on a factory until that word has run for it
+there, so the approval goes over before the lines that turn the plugin
+on.
 
 `industry settings check` refuses, before anything is pushed:
 
@@ -149,11 +168,36 @@ The factory checks every grant itself at load and again on every
 install, enable and pin move; industry's check sits on top and never
 replaces it.
 
+### When a pin moves
+
 **Growth waits for the admin** (plugin spec v2, part 4). A moved pin
 compares the complete effective privileges, never the manifest text,
 and what is added or widened waits for the admin: the factory keeps
 running its last fitting commit, the page shows the review's `changes`
-and asks each factory again. A narrower commit runs at once.
+and asks each factory again. A narrower commit runs at once, and the
+factory keeps the grants it gave. On a managed factory the record
+carries them, by one rule:
+
+- **No growth: a carry.** For each factory, industry adds one carry
+  record for the new commit for each grant or origin record in force at
+  the old one. Its words are the words of that record that the new
+  commit still asks, never one more, and its `from` names the record it
+  carries. The grants and origins lines then name the new commit and
+  trace to the carry records, so the plugin runs at once with what the
+  person gave, narrowed to what is asked.
+- **Growth: no carry yet.** The lines keep naming the old commit, so the
+  factory keeps running it. The admin's grant of what was added or
+  widened is a new grant record at the new commit; then industry adds
+  the carry records for the rest and the lines move to the new commit.
+  The admin declining adds nothing, and the old commit keeps running.
+- **Third-party: the code first.** For a third-party plugin a carry is
+  written only after the person's code approval at the new commit,
+  because nothing of that commit runs before it.
+
+A carry is not a grant: it gives nothing the record did not hold and
+narrows what it moves, so industry still never grants on its own. Its
+`who` is industry's, never a person's, and the page shows it as carried
+from the record it names.
 
 ## Approvals, a person's act
 
@@ -182,7 +226,8 @@ and asks each factory again. A narrower commit runs at once.
   #2107).
 - Industry never grants on its own and never widens a grant when it
   moves a pin. A grant written for another commit grants nothing, as
-  the factory's own rule says. A vetted auto-approval is recorded by
+  the factory's own rule says, so a pin move carries what was given by
+  a carry record ("When a pin moves"), never by an unrecorded line. A vetted auto-approval is recorded by
   the list, with its serial and signature, and is not a person's act.
 
 ## The record (#1760)
@@ -191,17 +236,20 @@ One store, in industry's own state, only added to. Each record:
 
 | Field | What it holds |
 | --- | --- |
+| id | the record's own number, never reused |
 | factory, plugin | the pair the yes covers |
-| kind | code, grant, origin, on, or off |
+| kind | code, grant, origin, carry, on, or off |
 | commit | the commit the yes is for |
 | `dist/` hash | a code approval only, and then required |
-| words | the grant words or the origin the yes covers |
-| who | the person's account id, never the login; or the list, with its serial and signature, for a vetted auto-approval |
+| words | the grant words or the origins the yes covers; for a carry, the words it carries |
+| from | a carry only, and then required: the id of the grant, origin or carry record it carries |
+| who | the person's account id, never the login; or the list, with its serial and signature, for a vetted auto-approval; or industry, for a carry |
 | when | the time |
 
 Records are only added: a withdrawal is a new record, and a person's
-approval is never removed (1.10). Every line industry pushes traces to
-a record, and a line with no record is never written. The store is
+approval is never removed (1.10). Every line industry pushes, and
+every approval it hands over, traces to a record, and a line with no
+record is never written. The store is
 internal.
 
 ## The signed list: industry fetches and pushes
@@ -230,8 +278,9 @@ internal.
   hands the candidate file to the factory's own accept path, which
   checks the signature again itself (4.1: a list a managing system
   pushes is checked and accepted at once). Industry is a carrier, never
-  a trust anchor. A factory without the word takes the list at its own
-  update.
+  a trust anchor. Every managed factory has that accept path, because
+  its feature word is in `factory_api::NEEDED` ("What industry reads
+  from a factory"), so the push has one path and no other.
 - So a revoked commit stops getting new runs on a managed factory
   within 15 minutes of industry's fetch, with no update, the same bound
   the factory's own fetch carries (plugin spec v2, 4.1).
@@ -255,14 +304,30 @@ factory's files.
 | `factory plugin-review <name> [<commit>]` | `tehas plugin review <name> [<commit>] --json` | what the commit asks in plain words, what changed since the pin, and the grants line to write |
 | `factory plugin-review <url>@<commit>` | the same command with a url and a commit | the same object, `pin` null, for a plugin not listed yet: the page's look before the list grows |
 
-Never a log. The reads are held to the vendored schemas
-(`vendor/tehas/api/plugin.schema.json`, `plugin-review.schema.json` and
-their samples), taken with `cargo xtask tehas pull`. The feature words
-of `tehas api --json` gate the push: the `plugin-fleet` word marks the
-release that reads `TEHAS_PLUGINS_MAX` and `TEHAS_PLUGINS_OFF`, and
-industry pushes those lines only to a factory that has it (1.10 part
-4). Findings and data stay on the factory: the page shows what a plugin
-did, never what it found.
+The gate also has one write word, `factory plugin-approve <name>
+<commit>`, which runs the factory's approval command with the `dist/`
+hash and the account id of the code record ("What each factory runs").
+
+Never a log. The reads are held to the v2 schemas only:
+`vendor/tehas/api/plugin.schema.json` and `plugin-review.schema.json`
+with their samples, as the factory's release of plugin spec v2 ships
+them, taken with `cargo xtask tehas pull`. They replace the 1.x schemas
+whole: the image, `bases`, `manifest_sha256`, the build states and the
+cap of four items are gone, and the build reads nothing of the 1.x
+shape. The 1.x copy vendored today is no shape to build against; #1758
+to #1760 read only once the vendored kit carries the v2 schemas (item 6
+of "What industry needs from the factory").
+
+Version gaps are settled one way, the contract's: feature words in
+`factory_api::NEEDED`. When #1760 builds, two words join `NEEDED`, not
+`OPTIONAL`: `plugin-fleet`, the release that reads `TEHAS_PLUGINS_MAX`,
+`TEHAS_PLUGINS_OFF` and `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and
+`runs`, and takes approvals; and `plugin-list`, its accept path for a
+pushed list. A factory that lacks either is not managed, as for every
+word of `NEEDED`: industry pushes it nothing and says which word it
+lacks. There is no path for an older factory: no line held back for
+it, and no list left to its own update. Findings and data stay on the
+factory: the page shows what a plugin did, never what it found.
 
 ## The page (#1759)
 
@@ -303,17 +368,22 @@ page:
   (tehas-factory#4289, #4290); the status reads may carry the harness
   (tehas-factory#4241) and the runner's commands (tehas-factory#4210);
   the outbox event shape (tehas-factory#3167) is #1755's to follow on
-  the messaging base. Industry passes through what the factory's
-  vendored schema names, never renames a word and never assumes a
-  closed set of fields beyond that schema: an unknown field of a read
-  row is data, not a fault. Nothing that is now required may come from
-  a later minor: work without a work order, and a factory with no
-  industry, keep working (Q5).
+  the messaging base. The v2 schemas admit them by their shape: each
+  read row and each top object is open, so a field a later minor adds
+  is valid against the vendored schema of the release before it. The
+  fields known now come into the v2 schema now, as optional fields: the
+  run row's work order id first. Industry reads the fields the vendored
+  schema names, never renames a word, and passes over a field it does
+  not know without refusing the read; its tests read the vendored
+  samples whole and one sample with a field added. Nothing that is now
+  required may come from a later minor: work without a work order, and
+  a factory with no industry, keep working (Q5).
 - **Add-only after the final.** The plugin surface, the pushed lines
   with their rules, the record's fields and the read shapes are
   add-only through 2.x after the 2.1.0 final (Q2). They must be right
   at the rc. That is why the record keeps the whole granted words and
-  never a shorthand, why a grants line names its commit, and why a new
+  never a shorthand, why a grants line names its commit, why a carry
+  names the record it carries, and why a new
   field must come to the vendored schema first and be read before
   industry relies on it. In the alphas the shapes still move: the
   owner's decision of 2026-12-07 replaces add-only against 2.0.x with
@@ -327,7 +397,8 @@ page:
 | A list over the factory's `TEHAS_PLUGINS_MAX`; a word or number over the ceiling; a refused or revoked pin; a third-party plugin on with no approval at the exact bytes | `industry settings check`, before the push | the push stops, naming the factory and the reason; the page shows the same reason |
 | A candidate list that fails its checks | fetch | the accepted state is unchanged, nothing is forwarded, and `industry status` warns naming the check |
 | A revoked pin | the check, and the factory's own rule | the push refuses; the page says revoked with the list's reason |
-| No `plugin-fleet` feature word on a factory | the push | its gated lines are not written, and the page says the factory is too old |
+| A factory whose `tehas api` lacks `plugin-fleet` or `plugin-list` | the manageable check | not managed, as for every word of `NEEDED`: nothing is pushed to it, and the page names the word it lacks |
+| A third-party commit the factory has not taken an approval for | `factory plugin-approve`, and the factory's own rule | the commit stays pending there and the page says so; the lines that turn it on wait |
 | An unmet `requires` of industry or an annex | the check | the plugin stays off with the reason, shown on the page |
 
 Nothing is given a wider set of plugins, pins or grants than the list
@@ -355,19 +426,30 @@ industry adapts at its port and the shapes come in with `cargo xtask
 tehas pull`:
 
 1. An accept path for a pushed candidate list, with its yes-or-no
-   answer. Plugin spec v2, 4.1, says a list a managing system pushes is
-   checked and accepted at once; naming the command is the factory's.
-   This is the cross-repo piece of the plugin track and it travels with
-   the platform work (tehas-factory#2633).
+   answer, and the feature word `plugin-list` in `tehas api --json` in
+   the release that has it. Plugin spec v2, 4.1, says a list a managing
+   system pushes is checked and accepted at once; naming the command is
+   the factory's. This is the cross-repo piece of the plugin track and
+   it travels with the platform work (tehas-factory#2633).
 2. The feature word `plugin-fleet` in `tehas api --json`, in the
-   release that reads `TEHAS_PLUGINS_MAX` and `TEHAS_PLUGINS_OFF`
-   (tehas-factory#3313 carries those settings).
+   release that reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
+   `TEHAS_PLUGIN_ORIGINS_<NAME>` and has items 3 and 5
+   (tehas-factory#3313 carries the first two settings).
 3. The `off` boolean and the `runs` rows on `tehas plugin --json`, and
    the review of a `url@<commit>` not listed yet (1.10 part 4, carried
    into spec v2).
 4. `api/plugins-signers` and the signed list's schema in the release's
    files, so the vendored copy that industry verifies against comes
    from a signed release.
+5. An approval command that records a code approval handed over by a
+   managing system: the plugin, the commit, the `dist/` hash and the
+   approver's account id, with its yes-or-no answer (plugin spec v2,
+   part 3: "Through industry it's given on the plugin page"). Naming
+   the command is the factory's.
+6. The v2 schemas of `tehas plugin --json` and
+   `tehas plugin review --json`, replacing the 1.x ones whole, with
+   each read row and each top object open, and the fields known now for later minors (the run
+   row's work order id) named as optional.
 
 This spec waits on none of them: they gate the build, not the page.
 The factory's operator work (tehas-factory#2633) and tehas#2760 gate
@@ -382,10 +464,13 @@ At the interfaces, on the ports' fakes; each a module of its crate's
 | --- | --- |
 | The list's rules; a malformed entry stops every command | `crates/settings`, unit tests |
 | The check: the cap, the ceiling, a revoked pin, a missing approval, a hand-written line refused | `crates/settings`, the check's tests |
-| The push: lines made from list and record, a grants line kept while off, nothing else changed | `crates/settings`, beside `view/push.rs` |
+| The push: lines made from list and record, a grants line kept while off, an origins line only from origin records, nothing else changed | `crates/settings`, beside `view/push.rs` |
+| A pin move: no growth writes carry records narrowed to what is asked and moves the lines; growth keeps the old commit until the admin's grant; a third-party carry waits for the code approval | the store's module and the push's tests |
+| The approval word hands over the code record and a third-party plugin is not turned on before it | `crates/gate-client` and the factory seam |
+| A factory lacking `plugin-fleet` or `plugin-list` is not managed and gets no push | `crates/factory-api` and the loop |
 | The list: a bad signature changes nothing, a lower serial is discarded, an expired list warns, revocations merge and stay | the list's owner module, on a fetched-list fake |
 | The record: only added, a withdrawal a new record, an account id and never a login | the store's module |
-| The gate words read the vendored samples whole | `crates/gate-client` and the factory seam |
+| The gate words read the vendored v2 samples whole, and one sample with a field added | `crates/gate-client` and the factory seam |
 | The page: the apart list, a control writes its record and pushes, bytes that miss the approved hash stay pending | `crates/workshop` |
 
 ## What industry promises
@@ -403,9 +488,10 @@ security change, it is one.
 
 1. **#1758, the list**: the `[[plugin]]` entries, their checks, and the
    surface names they add.
-2. **#1760, the record and the push**: the store, the generated lines,
-   the cap warning, the gate words that write them, and the signed
-   list's fetch, checks, accepted state and push. A security change:
+2. **#1760, the record and the push**: the store with its carry
+   records, the generated lines, the cap warning, the gate words that
+   write them and hand approvals over, the two `NEEDED` words, and the
+   signed list's fetch, checks, accepted state and push. A security change:
    the signature rules and the revocation path.
 3. **#1759, the page**: the tab, the reads, the controls and the
    grants listed apart. A security change: a person's yes on the page
@@ -418,8 +504,10 @@ security change, it is one.
    down when it provisions a host follows that part and needs a word
    with the host track. Until then the list names public repositories.
 2. **The gate words' names.** `factory plugin`, `factory
-   plugin-review` and `factory plugin-list` are proposed here; the
-   words are internal and naming them is the implementation's.
+   plugin-review`, `factory plugin-list` and `factory plugin-approve`
+   are proposed here; the words are internal and naming them is the
+   implementation's. The feature words `plugin-fleet` and `plugin-list`
+   are proposed to the factory, whose words they are.
 3. **The adapter row.** The page reads a plugin whose kind is
    `adapter` and never turns or moves it: its selector stays internal
    to the factory (plugin spec v2, 10.1) and the adapter track
