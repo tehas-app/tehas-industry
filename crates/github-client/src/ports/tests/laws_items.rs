@@ -216,14 +216,19 @@ fn tickets_several_carries_each_closer() {
         closed.json(),
         open.json()
     ));
+    let with_closers = data(format!(
+        r#"{{"k0":{},"k1":{}}}"#,
+        closed.json_with_closers(&[]),
+        open.json_with_closers(&[])
+    ));
     let (site, player) = played(vec![
         step(
             body(&several_question(2, false), &numbers(&[7, 8])),
-            ok(both.clone()),
+            ok(both),
         ),
         step(
             body(&several_question(2, true), &numbers(&[7, 8])),
-            ok(both),
+            ok(with_closers),
         ),
         ticket_step(7, None, &closed),
         ticket_step(8, None, &open),

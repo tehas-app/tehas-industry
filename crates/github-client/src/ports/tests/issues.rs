@@ -395,4 +395,23 @@ impl Issue {
             comments = self.comments,
         )
     }
+
+    /// Its JSON as a question that nests the pull requests closing it
+    /// answers it: the repository's id beside its name, and `closers`
+    /// those pull requests (`super::board::closer_of`).
+    pub(super) fn json_with_closers(&self, closers: &[String]) -> String {
+        let named = format!(r#""repository":{{"nameWithOwner":"{}"}}"#, self.repo);
+        let with_id = format!(
+            r#""repository":{{"nameWithOwner":"{}","databaseId":4242}}"#,
+            self.repo
+        );
+        super::board::with(
+            &self.json().replacen(&named, &with_id, 1),
+            &format!(
+                r#""closers":{{"totalCount":{},"nodes":[{}]}}"#,
+                closers.len(),
+                closers.join(",")
+            ),
+        )
+    }
 }

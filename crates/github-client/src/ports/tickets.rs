@@ -17,13 +17,14 @@ use std::num::{NonZeroU32, NonZeroU64};
 use serde::Deserialize;
 use tehas_ports::{
     ALL_MAX, Account, AccountId, AccountKind, At, Blocker, BlockerState, BlueprintNo, Bound,
-    ChangeNo, ChangeToken, CloseReason, ClosedTicket, Closer, Comment, CommentId, CommitId, Cursor,
-    Depth, Edit, Filed, Filter, Got, Happened, HappenedKind, Item, Kind, Mark, MarkHeld, MarkId,
-    Marker, MarkerKey, MarkerKind, Outcome, Part, Refusal, Target, TargetId, TargetName, Ticket,
-    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketState, Tickets, Took, WebLink, Whole,
-    Window, WithCloser, Within,
+    ChangeNo, ChangeStates, ChangeToken, CloseReason, ClosedTicket, Closer, Comment, CommentId,
+    CommitId, Cursor, Depth, Edit, Filed, Filter, Got, Happened, HappenedKind, Item, Kind, Mark,
+    MarkHeld, MarkId, Marker, MarkerKey, MarkerKind, Outcome, Part, Refusal, Target, TargetId,
+    TargetName, Ticket, TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketState, Tickets,
+    Took, WebLink, Whole, Window, WithCloser, Within,
 };
 
+use super::board::{CLOSERS_IN_LIST, Which, closers_fields, stamp};
 use super::issue_reads::{
     self, ACCOUNT, ByNumber, CUT, INCONSISTENT, Items, MALFORMED, NAMED, Named, Page, Typed, Var,
     Who, account, alias, at, of_item, of_items, project_vars, revision, several_vars,
@@ -292,15 +293,35 @@ pub(crate) const TARGETS: &str = "query($owner: String!, $name: String!, $cursor
 /// The question of several digests, with the newest close of each when
 /// `closers`.
 pub(crate) fn several_question(count: usize, closers: bool) -> String {
-    let closes = if closers {
+    let more = if closers {
         format!(
-            " closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {} }} }}",
-            event_nodes(&[&EVENTS[7]])
+            "{}{}",
+            closes_fields(),
+            closers_fields(CLOSERS_IN_LIST, true)
         )
     } else {
         String::new()
     };
-    of_items(count, &format!("{}{closes}", digest_fields()))
+    of_items(count, &format!("{}{more}", digest_fields()))
+}
+
+/// An issue's newest close event, as its closer is read.
+fn closes_fields() -> String {
+    format!(
+        " closes: timelineItems(itemTypes: [CLOSED_EVENT], last: 1) {{ nodes {{ __typename {} }} }}",
+        event_nodes(&[&EVENTS[7]])
+    )
+}
+
+/// The fields of each issue `closed_since` reads: its digest, its newest
+/// close, how many parts it has, and the pull requests that close it.
+pub(crate) fn closed_fields() -> String {
+    format!(
+        "{} subIssues {{ totalCount }}{}{}",
+        digest_fields(),
+        closes_fields(),
+        closers_fields(CLOSERS_IN_LIST, true)
+    )
 }
 
 #[derive(Deserialize)]
@@ -372,6 +393,15 @@ struct WithClosesNode {
     #[serde(flatten)]
     digest: DigestNode,
     closes: Page<EventNode>,
+}
+
+/// An issue as `closed_since` reads it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedNode {
+    #[serde(flatten)]
+    with: WithClosesNode,
+    sub_issues: Count,
 }
 
 #[derive(Deserialize)]
@@ -1440,6 +1470,67 @@ impl Items {
         }
     }
 
+    /// The closer of an issue's newest close event, if it names one.
+    fn last_closer(&self, closes: Page<EventNode>) -> Got<Option<Closer>> {
+        Ok(match closes.whole()?.last() {
+            Some(e) => match self.event(e, None)?.what {
+                Happened::Closed { closer, .. } => closer,
+                _ => None,
+            },
+            None => None,
+        })
+    }
+
+    /// `closed_since`: the list of closed issues updated since `since`,
+    /// read whole (`work_pages`, which holds it to its total and reads the
+    /// first page again when it spans more). A kind or a target the read
+    /// cannot ask is `Refused(Unsupported)`, open tickets
+    /// `Refused(Invalid)`; the marks are held to the filter here, before
+    /// the bound is counted. Past `bound`, `Unread(Cut)`.
+    fn closed_since_of(
+        &mut self,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        if filter.open == Some(true) {
+            return Err(Outcome::Refused(Refusal::Invalid));
+        }
+        if filter.kind.is_some() || filter.target.is_some() {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        let stamp = stamp(since).ok_or(Outcome::Refused(Refusal::Invalid))?;
+        let which = Which::ClosedSince(stamp);
+        let fields = closed_fields();
+        let mut listed = self.settled(|me| me.work_pages(&which, &fields, false))?;
+        listed.retain(|l| l.closed.is_some_and(|c| c >= since));
+        listed.sort_by_key(|l| (l.created, l.number));
+        let mut out = Vec::new();
+        for l in listed {
+            let closed = l.closed.ok_or(MALFORMED)?;
+            let c = self.closed_ticket(l.node?, l.number, closed)?;
+            if takes(filter, &c.digest) {
+                out.push(c);
+            }
+        }
+        if out.len() > bound.get() as usize {
+            return Err(CUT);
+        }
+        Ok(Whole::new(out))
+    }
+
+    /// One closed issue of `closed_since`'s list.
+    fn closed_ticket(&self, node: Typed, n: u64, closed: At) -> Got<ClosedTicket> {
+        let merged = self.nested_closers(&node, ChangeStates::Merged)?;
+        let d: ClosedNode = self.issue(Some(node), n)?;
+        let digest = self.digest(&d.with.digest)?;
+        let mut c = ClosedTicket::new(digest, closed);
+        c.closer = self.last_closer(d.with.closes)?;
+        c.part_count = u32::try_from(d.sub_issues.total_count).unwrap_or(u32::MAX);
+        c.merged = merged;
+        Ok(c)
+    }
+
     /// One issue's parts or blockers, by its own question.
     fn parts_node(&mut self, key: &TicketKey, fields: &str) -> Got<PartsNode> {
         let n = number(key)?;
@@ -1498,25 +1589,25 @@ impl Tickets for Items {
         )
     }
 
+    /// Each closed issue's merged changes are the pull requests of this
+    /// project GitHub lists as closing it, nested in the same question, as
+    /// `closed_since` reads them.
     fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
         self.each(
             keys,
             |count| several_question(count, true),
             |me, node, n| {
+                let merged = node
+                    .as_ref()
+                    .map(|t| me.nested_closers(t, ChangeStates::Merged));
                 let d: WithClosesNode = me.issue(node, n)?;
                 let digest = me.digest(&d.digest)?;
-                let closer = match digest.state {
-                    TicketState::Open => None,
-                    _ => match d.closes.whole()?.last() {
-                        Some(e) => match me.event(e, None)?.what {
-                            Happened::Closed { closer, .. } => closer,
-                            _ => None,
-                        },
-                        None => None,
-                    },
-                };
+                let open = digest.state == TicketState::Open;
                 let mut with = WithCloser::new(digest);
-                with.closer = closer;
+                if !open {
+                    with.closer = me.last_closer(d.closes)?;
+                    with.merged = merged.transpose()?.unwrap_or_default();
+                }
                 Ok(with)
             },
         )
@@ -1585,13 +1676,17 @@ impl Tickets for Items {
         })
     }
 
+    /// The closed issues GitHub saw updated since `since`, newest first
+    /// as it reads them (a close is an update), each with its nested
+    /// closers; those closed before `since` are left out, the rest put in
+    /// list order (`closed_since_of`).
     fn closed_since(
         &mut self,
-        _filter: &Filter,
-        _since: At,
-        _bound: Bound,
+        filter: &Filter,
+        since: At,
+        bound: Bound,
     ) -> Got<Whole<ClosedTicket>> {
-        self.not_yet()
+        self.answer(|me| me.closed_since_of(filter, since, bound))
     }
 
     /// GitHub's search, its hits held to the words (`search::search_of`).
