@@ -971,12 +971,13 @@ pub fn machine_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
 /// a machine given more memory while it runs keeps the old ceiling until a
 /// reload. A reload stops nothing.
 fn reload_step(name: &str) -> Result<Step, String> {
+    let reload = systemd::argv_no_unit("daemon-reload", &[]);
     root_run(
         "let systemd see the machine's size",
         name,
         RELOAD_BOUND,
-        "systemctl",
-        &["daemon-reload"],
+        reload[0],
+        &reload[1..],
     )
 }
 
@@ -1023,8 +1024,9 @@ pub const SLICE_MEMORY_MAX: [&str; 5] = ["show", "tehas.slice", "-p", "MemoryMax
 
 /// Ask the machine for its slice and check it, see [`slice_check`].
 pub fn check_slice<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<(), String> {
+    let ask = systemd::argv_no_unit(SLICE_MEMORY_MAX[0], &SLICE_MEMORY_MAX[1..]);
     let ran = m
-        .ask_root(runner, "systemctl", &SLICE_MEMORY_MAX)
+        .ask_root(runner, ask[0], &ask[1..])
         .map_err(|e| format!("read tehas.slice: {e}"))?;
     if !ran.ended.ok() {
         return Err(format!("read tehas.slice: {}", ran.failure()));
@@ -2056,7 +2058,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     let enable_cleaner = user(
         &home,
         "enable the cleaner's timer",
-        &["systemctl", "--user", "enable", CLEAN_TIMER],
+        &systemd::user_argv("enable", &[], &[CLEAN_TIMER]),
     )?;
     // tehas never starts the router, and it is what serves the previews
     // (tehas host/docs/edge.md). Their timer says it is wanted.
@@ -2171,12 +2173,12 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             user(
                 &home,
                 "switch the MCP server on",
-                &["systemctl", "--user", "enable", unit],
+                &systemd::user_argv("enable", &[], &[unit]),
             )?,
             user(
                 &home,
                 "start the MCP server with the key",
-                &["systemctl", "--user", "restart", unit],
+                &systemd::user_argv("restart", &[], &[unit]),
             )?,
         ]);
     } else {

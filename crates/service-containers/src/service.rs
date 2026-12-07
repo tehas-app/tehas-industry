@@ -19,6 +19,7 @@ use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::Layout;
 use provision::{
     Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target, systemd_argv,
+    systemd_argv_no_unit,
 };
 use settings::Settings;
 
@@ -213,7 +214,7 @@ pub(crate) fn steps(r: &Recipe, bin: &Path, puts: &[Put], more: &[Step]) -> Buil
     steps.push(in_root(
         "systemd: read the unit",
         on,
-        &["systemctl", "daemon-reload"],
+        &systemd_argv_no_unit("daemon-reload", &[]),
     )?);
     Ok(steps)
 }

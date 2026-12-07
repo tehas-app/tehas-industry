@@ -43,7 +43,7 @@ use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 use provision::{
     Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target, git_argv,
-    systemd_argv,
+    systemd_argv, systemd_argv_no_unit,
 };
 
 /// The container, and the user that runs the workshop in it. The user keeps
@@ -823,7 +823,10 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         steps.push(put(p)?);
     }
     steps.extend([
-        exec("systemd: read the units", &["systemctl", "daemon-reload"])?,
+        exec(
+            "systemd: read the units",
+            &systemd_argv_no_unit("daemon-reload", &[]),
+        )?,
         exec(
             "pull the settings every five minutes",
             &systemd_argv("enable", &["--now"], "industry-workshop-pull.timer"),

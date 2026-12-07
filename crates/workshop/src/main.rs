@@ -463,10 +463,10 @@ const PULL_GH: &str = "pull-gh";
 
 /// The `owner/name` the settings clone at `repo` was cloned from.
 fn settings_repo(repo: &Path) -> Result<String, String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["remote", "get-url", "origin"])
+    let dir = repo.to_string_lossy();
+    let words = provision::git_argv(&["-C", &dir, "remote", "get-url", "origin"]);
+    let out = std::process::Command::new(words[0])
+        .args(&words[1..])
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("git: {e}"))?;

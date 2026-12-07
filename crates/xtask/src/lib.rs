@@ -654,28 +654,22 @@ pub fn pull_kit(
     let at = at.map(Commit::parse).transpose()?;
     let name = at.as_ref().map_or("HEAD", Commit::as_str);
     let rev = format!("{name}^{{commit}}");
-    let head = run(
-        "git",
-        &["-C", &dir, "rev-parse", "--verify", "--quiet", &rev],
-    )
-    .map_err(|e| format!("{dir}: no commit {name}: {e}"))?;
+    let head = git(&["-C", &dir, "rev-parse", "--verify", "--quiet", &rev])
+        .map_err(|e| format!("{dir}: no commit {name}: {e}"))?;
     let found = String::from_utf8_lossy(&head).trim().to_owned();
     let commit = Commit::parse(&found)
         .ok()
         .filter(|c| at.as_ref().is_none_or(|a| a == c))
         .ok_or_else(|| format!("{dir}: {name} is not a commit: {found:?}"))?;
-    let gz = run(
-        "git",
-        &[
-            "-C",
-            &dir,
-            "archive",
-            "--format=tar.gz",
-            "--prefix=tehas/",
-            commit.as_str(),
-            KIT.trim_end_matches('/'),
-        ],
-    )?;
+    let gz = git(&[
+        "-C",
+        &dir,
+        "archive",
+        "--format=tar.gz",
+        "--prefix=tehas/",
+        commit.as_str(),
+        KIT.trim_end_matches('/'),
+    ])?;
     let files = untar(&gz, |p| p.starts_with(KIT))?;
     let inside: BTreeMap<String, Vec<u8>> = files
         .iter()
@@ -755,6 +749,12 @@ pub fn check_folder(dir: &Path) -> Result<Manifest, String> {
     } else {
         Err(diff.join("\n"))
     }
+}
+
+/// A git command whose words git's argv owner writes, run as [`run`] runs.
+fn git(args: &[&str]) -> Result<Vec<u8>, String> {
+    let words = provision::git_argv(args);
+    run(words[0], &words[1..])
 }
 
 fn run(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -881,10 +881,7 @@ pub fn pull(tag: &str, key: &str) -> Result<(Manifest, BTreeMap<String, Vec<u8>>
     check_release_files(&files, &file, key)?;
 
     let refs = format!("refs/tags/{tag}");
-    let listed = run(
-        "git",
-        &["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")],
-    )?;
+    let listed = git(&["ls-remote", &repo_url(), &refs, &format!("{refs}^{{}}")])?;
     let commit = tag_commit(&String::from_utf8_lossy(&listed), tag)?;
     let source = fetch(&source_url(&commit))?;
     let api = take_tag_source(&source, tag)?;
@@ -908,26 +905,23 @@ pub fn on_branch(
     scratch: &Path,
 ) -> Result<(), String> {
     let dir = scratch.to_string_lossy();
-    run("git", &["init", "-q", "--bare", &dir])?;
-    run(
-        "git",
-        &[
-            "-C",
-            &dir,
-            "fetch",
-            "-q",
-            "--filter=tree:0",
-            "--no-tags",
-            remote,
-            &format!("refs/heads/{branch}"),
-        ],
-    )
+    git(&["init", "-q", "--bare", &dir])?;
+    git(&[
+        "-C",
+        &dir,
+        "fetch",
+        "-q",
+        "--filter=tree:0",
+        "--no-tags",
+        remote,
+        &format!("refs/heads/{branch}"),
+    ])
     .map_err(|e| format!("{remote}: no branch {branch}: {e}"))?;
     // A commit the branch does not reach is not fetched, so either fails it.
     let git_ok = |args: &[&str]| {
-        Command::new("git")
-            .args(["-C", &dir])
-            .args(args)
+        let words = provision::git_argv(&[&["-C", &*dir][..], args].concat());
+        Command::new(words[0])
+            .args(&words[1..])
             .output()
             .is_ok_and(|o| o.status.success())
     };
