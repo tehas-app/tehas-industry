@@ -22,7 +22,7 @@ verbs read.
   the factory's URL from `MW_MCP_URL` and its key from the file
   `MW_MCP_KEY_FILE`, never from the command line (AGENTS.md rule 5). Its
   usage lists its verbs.
-- `millwright::records` shapes millwright's own records for the
+- millwright's records module shapes millwright's own records for the
   `millwright-decisions` and `millwright-inbox` verbs, and its `Store`
   reads them from millwright's tickets index as typed reads. They ask no
   factory.

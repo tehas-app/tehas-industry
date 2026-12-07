@@ -11,7 +11,7 @@
 //! database through the settings and ask no factory's server. The factory
 //! settings name the client for `call` and the factory verbs, and nothing
 //! else. That is why the command is millwright's: the index is this crate's,
-//! and its typed reads ([`millwright::records::Store`]) are read here; the
+//! and its typed reads ([`millwright::Store`]) are read here; the
 //! client it calls a factory with is the `mcp` crate's.
 //!
 //! `chat-send` asks no factory either: it posts to the chat (the workshop) as a
@@ -26,7 +26,7 @@ use std::time::Duration;
 use factory_api::mcp as answers;
 use mcp::chat::{self, Answer, Chat, ChatError};
 use mcp::{Client, FactoryTool, McpError, SessionsAsk, ToolArgs, verbs};
-use millwright::records::{self, Records, Store};
+use millwright::{Records, Store};
 use net::now;
 use serde_json::Value;
 
@@ -206,10 +206,10 @@ fn flags(verb: &str, rest: &[String], issue: bool) -> Result<Filter, String> {
                     return Err(format!("{verb} takes no --kind"));
                 }
                 let k = take(verb)?;
-                if !records::is_kind(k) {
+                if !millwright::is_kind(k) {
                     return Err(format!(
                         "not a kind: {k}; it is one of {}",
-                        records::KINDS.join(", ")
+                        millwright::KINDS.join(", ")
                     ));
                 }
                 got.kind = Some(k.clone());
@@ -839,7 +839,7 @@ async fn run(client: &Client, command: Command) -> Result<(), Failure> {
 }
 
 /// The most decisions and inbox tickets read of one factory.
-const RECORDS_MAX: u64 = records::RECORDS_MAX;
+const RECORDS_MAX: u64 = millwright::RECORDS_MAX;
 
 /// The two millwright verbs: read the records and print one JSON line each.
 /// The factories a millwright verb answers for: the one named, or every
@@ -848,7 +848,7 @@ const RECORDS_MAX: u64 = records::RECORDS_MAX;
 /// would read as a factory with no records when it may have none visible.
 fn asked(settings: &Millwright, project: Option<&String>) -> Result<Vec<String>, String> {
     match project {
-        Some(p) if records::readable(&settings.names(), p) => Ok(vec![p.clone()]),
+        Some(p) if millwright::readable(&settings.names(), p) => Ok(vec![p.clone()]),
         Some(p) => Err(format!(
             "{p} is not a factory millwright decides for; the settings allow {}",
             if settings.names().is_empty() {
@@ -889,18 +889,18 @@ fn records_verb(command: &Command) -> Result<(), String> {
                 let bot = settings.bot(name);
                 found.extend(store.decisions(&only, &settings.login, bot, RECORDS_MAX)?);
             }
-            let found: Vec<records::Decision> = found
+            let found: Vec<millwright::Decision> = found
                 .into_iter()
                 .filter(|d| issue.is_none_or(|n| d.issue == n))
                 .collect();
             let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
-            for line in records::decisions(&found, &settings.names(), &kinds) {
+            for line in millwright::decisions(&found, &settings.names(), &kinds) {
                 println!("{line}");
             }
         }
         Command::Inbox { .. } => {
-            let found = store.left(&asked, records::STOP_LABEL, RECORDS_MAX)?;
-            for line in records::inbox(&found, &settings.names()) {
+            let found = store.left(&asked, millwright::STOP_LABEL, RECORDS_MAX)?;
+            for line in millwright::inbox(&found, &settings.names()) {
                 println!("{line}");
             }
         }

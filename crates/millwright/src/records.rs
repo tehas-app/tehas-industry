@@ -273,11 +273,6 @@ pub fn has_label(labels: &str, label: &str) -> bool {
     serde_json::from_str::<Vec<String>>(labels).is_ok_and(|v| v.iter().any(|l| l == label))
 }
 
-/// The most comments read for one ticket, oldest first.
-pub const fn comments_max() -> usize {
-    COMMENTS_MAX
-}
-
 /// A record whose `then` comes from a park by `bot` after the decision, or
 /// from how the ticket ended. The index's own `Index::past` answers only for
 /// a decision that started a cycle; these verbs answer for every action, so

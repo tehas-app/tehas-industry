@@ -189,7 +189,7 @@ impl Store {
         let version: i64 = db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        if version < 2 {
+        if version < crate::tickets::VERSION {
             return Err(format!(
                 "{}: millwright's tickets index of an older schema; its next run reads it again",
                 path.display()
