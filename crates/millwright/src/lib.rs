@@ -101,7 +101,7 @@ pub use site::{
     say as say_once,
 };
 pub use stale::{
-    Ask, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED, Touch, asks,
-    hours, read as stale_read, stale,
+    Ask, AskOutcome, Item, Kind as StaleKind, LIST_MAX, QUESTION, REFRESHING, RUNNING, STOPPED,
+    Touch, asks, hours, read as stale_read, stale,
 };
 pub use sweep::run as sweep_run;

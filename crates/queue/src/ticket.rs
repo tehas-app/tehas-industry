@@ -8,14 +8,15 @@
 //! adapter's words table. tehas reads the same marks, so nothing here may
 //! give one of its marks a meaning tehas does not. The labels industry owns
 //! are named here beside tehas's: [`INDUSTRY_OM`], [`FROM_MILLWRIGHT`],
-//! [`UNTRIAGED`] and [`SECURITY`], with [`om`], [`component`], [`severity`]
-//! and [`mark`].
+//! [`UNTRIAGED`], [`SECURITY`], [`BUG`] and [`URGENT`], with [`om`],
+//! [`component`], [`severity`] and [`mark`].
 
 use serde::{Deserialize, Serialize};
 use tehas_ports::{Account, AccountKind, Act, Mark, MarkName, Marker, MarkerKind, State};
 
 pub use industry::{
-    FROM_MILLWRIGHT, OM as INDUSTRY_OM, SECURITY, UNTRIAGED, component, mark, om, severity,
+    BUG, FROM_MILLWRIGHT, OM as INDUSTRY_OM, SECURITY, UNTRIAGED, URGENT, component, mark, om,
+    severity,
 };
 pub use label::{
     AWAITING_MERGE, BLOCKED, CLASSIC, CYCLE, EPIC, ESCALATED, FINISH, FLOWS, IMPROVEMENT, LEAN,
@@ -272,6 +273,11 @@ mod industry {
     pub const UNTRIAGED: &str = "untriaged";
     /// A finding about security.
     pub const SECURITY: &str = "security";
+    /// A problem: the label, and the issue type of that name, either of
+    /// which makes a ticket urgent.
+    pub const BUG: &str = "bug";
+    /// A ticket a person marked urgent.
+    pub const URGENT: &str = "urgent";
 
     /// The component a finding is about, `component:<component>`.
     pub fn component(component: &str) -> String {

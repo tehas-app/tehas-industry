@@ -21,7 +21,7 @@ pub use refresh::{
 
 pub use sandbox::{Life, Rescue, Rescues, Use, life};
 
-use decision::{Allowance, Factory, Priority, Report, Seconds, Why};
+use decision::{Allowance, Factory, Priority, Report, Seconds};
 use factory_api::{LimitSet, Status};
 
 /// How often the loop runs.
@@ -130,23 +130,6 @@ pub fn limit_to_send(allowance: &Allowance, last: Option<Sent>, now: Seconds) ->
         cycles: allowance.cycles,
         plan: allowance.plan,
         for_seconds: LIMIT_FOR,
-        reason: Some(reason(allowance.why).to_owned()),
+        reason: Some(allowance.why.reason().to_owned()),
     })
-}
-
-/// The hold reason the factory shows, from the industry's side.
-pub fn reason(why: Why) -> &'static str {
-    match why {
-        Why::Down => "industry: no fresh status from this factory",
-        Why::Paused => "industry: paused",
-        Why::NothingWaiting => "industry: nothing waiting",
-        Why::AtOwnLimit => "industry: at its own limits",
-        Why::WipFull => "industry: cycles and pull requests awaiting review fill its wip",
-        Why::Given => "industry: room given",
-        Why::WaitingLimit => "industry: room given after the waiting limit",
-        Why::Priority => "industry: held for a higher-priority project",
-        Why::PoolFull => "industry: the pool is full",
-        Why::BudgetSpent => "industry: token budget spent",
-        Why::DiskHeld => "industry: the host's disk is over its hold line",
-    }
 }

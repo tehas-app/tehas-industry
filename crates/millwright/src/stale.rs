@@ -13,7 +13,7 @@ use tehas_ports::{
     Account, At, Author, BoardAsk, Bound, ChangeAsk, ChangeFilter, ChangeItem, ChangeStates, Depth,
     Filter, Mark, Mergeable, NotMergeable, Site, State, TicketState, Window, WorkItem,
 };
-pub use wire::refreshes::Ask;
+pub use wire::refreshes::{Ask, AskOutcome};
 
 use crate::pulls::{ago, iso};
 use crate::site::{self, OPERATOR, Said};

@@ -2746,6 +2746,7 @@ name = "wire"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "decision",
  "factory-api",
  "queue",
  "regex",

@@ -26,9 +26,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::control::refresh::{self as refreshes, Answer as RefreshAnswer, Ask};
-use crate::control::{
-    Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe, reason,
-};
+use crate::control::{Answer, LIMIT_FOR, PERIOD, Sent, limit_known, limit_to_send, observe};
 use decision::{Allowance, Seconds, State, Why};
 use factory_api::{Limit, RefreshAsk, Status};
 use futures_util::FutureExt as _;
@@ -969,7 +967,7 @@ fn fit_limits(
                 continue;
             };
             limit.cycles = cycles;
-            limit.reason = Some(reason(Why::PoolFull).to_owned());
+            limit.reason = Some(Why::PoolFull.reason().to_owned());
             log.push(format!(
                 "{}: limit held at {cycles}: {}",
                 f.name,
@@ -1686,30 +1684,13 @@ fn budget_said(
     }
 }
 
-/// Why a factory got its allowance, in a few words.
-pub fn why_text(why: Why) -> &'static str {
-    match why {
-        Why::Down => "down",
-        Why::Paused => "paused",
-        Why::NothingWaiting => "nothing waiting",
-        Why::AtOwnLimit => "at its own limits",
-        Why::WipFull => "wip full",
-        Why::Given => "given",
-        Why::WaitingLimit => "given after the waiting limit",
-        Why::Priority => "held for priority",
-        Why::PoolFull => "the pool is full",
-        Why::BudgetSpent => "token budget spent",
-        Why::DiskHeld => "held by the disk guard",
-    }
-}
-
 /// An allowance in a few words, for the log.
 pub fn allowance_text(a: &Allowance) -> String {
     format!(
         "{} cycles, plan {}, {}",
         a.cycles,
         if a.plan { "on" } else { "off" },
-        why_text(a.why)
+        a.why.word()
     )
 }
 
