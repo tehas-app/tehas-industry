@@ -8,9 +8,12 @@ info:
     crates/xtask/tests/it/openapi.rs fails when this document and the
     router disagree either way. info.version names the release line the
     routes are contracted under, industry 2.0 (docs/contract.md); the
-    tree's version stands in the crate manifests. The components are the
-    JSON Schemas published in api/ for consumers, not answers of the
-    routes above. The status document is the answer of the status
+    tree's version stands in the crate manifests. Every refusal of the
+    routes above, a status of 400 or more, answers the one error shape,
+    application/problem+json (RFC 9457), the Problem component (#2093);
+    the responses below name each refusal's status and sentence. The other
+    components are the JSON Schemas published in api/ for consumers, not
+    answers of the routes above. The status document is the answer of the status
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
     The contract decides public the senders' messages under /api/, the
@@ -1278,6 +1281,25 @@ components:
       name: x-industry-session
       description: A person's session id, given by take.
   schemas:
+    Problem:
+      description: A refusal, the one error shape (RFC 9457). Its title is
+        the refusal's sentence, byte for byte the one docs/contract.md
+        pins; its status is the answer's; its type is a URN whose last
+        word, after the last colon, names the refusal's kind. A reader
+        takes a kind it does not know as unknown. The sentence stays under
+        error too while the readers move to title (#2187). A refusal may
+        carry members of its own beside these, as the millwright's ask.
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        error:
+          type: string
     Status:
       $ref: "status.schema.json"
     ViewList:
