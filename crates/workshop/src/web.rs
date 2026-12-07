@@ -1049,13 +1049,19 @@ pub(crate) fn shell_ticket_path(f: &str, n: &str) -> String {
 
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
 /// order it is drawn: Industry, Sign in while no one is signed in, Chat,
-/// each factory once someone is signed in, the kept list's menu views in their order and title, and
-/// the room's entry where spec 7.2's list names it, plain and not
+/// each factory once someone is signed in, the kept lists' menu views in
+/// their order, and the room's entry where spec 7.2's list names it, plain and not
 /// available until #2103. `path` is the page's own path on its site, and
 /// an entry is marked current where its path is that one (Chat for every
 /// tab under it). `prefix` is empty on the landing site and the landing's
 /// origin on the chat's and a factory's host, where the menu's pages live
 /// on the landing site; every entry carries it.
+///
+/// `kept` is every part's kept views, each with the part whose list names
+/// it. The views of all the parts are drawn as one run, by `order`, a tie
+/// by part and then id, compared as plain text in byte order (spec 7.2.1,
+/// N3), so the run is the same on every reload and every host; the title
+/// is not part of the order.
 ///
 /// A kept view is drawn only where a person is signed in and the page is
 /// not the sign-in's: every audience a list names (`for`) is a signed-in
@@ -1068,7 +1074,7 @@ fn shell_entries<'a>(
     login: Option<&str>,
     prefix: &str,
     factories: impl IntoIterator<Item = &'a str>,
-    kept: &[wire::view_list::View],
+    kept: &[(String, wire::view_list::View)],
 ) -> Vec<pages::MenuEntry> {
     let mut entries: Vec<pages::MenuEntry> = Vec::new();
     let mut push = |label: &str, at: &str| {
@@ -1097,13 +1103,19 @@ fn shell_entries<'a>(
         }
     }
     if login.is_some() && path != P_SIGNIN {
-        let mut views: Vec<&wire::view_list::View> = kept
+        let mut views: Vec<&(String, wire::view_list::View)> = kept
             .iter()
-            .filter(|v| v.place.kind == wire::view_list::PlaceKind::Menu)
-            .filter(|v| v.source.kind == wire::view_list::SourceKind::Surface)
+            .filter(|(_, v)| v.place.kind == wire::view_list::PlaceKind::Menu)
+            .filter(|(_, v)| v.source.kind == wire::view_list::SourceKind::Surface)
             .collect();
-        views.sort_by_key(|v| (v.place.order, v.title.clone()));
-        for v in views {
+        views.sort_by(|(pa, a), (pb, b)| {
+            (a.place.order, pa.as_bytes(), a.id.as_bytes()).cmp(&(
+                b.place.order,
+                pb.as_bytes(),
+                b.id.as_bytes(),
+            ))
+        });
+        for (_, v) in views {
             let at = match (v.source.path.contains("{factory}"), factories.first()) {
                 (false, _) => v.source.path.clone(),
                 (true, Some(f)) => v.source.path.replace("{factory}", f),
@@ -2226,15 +2238,16 @@ impl App {
 
     /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
     /// [`shell_entries`] makes of the shell's own views, the factories and
-    /// the kept list of the part the bar reads.
+    /// every part's kept list, each view with the part that names it.
     fn shell_bar(&self, path: &str, login: Option<&str>, prefix: &str) -> pages::Shell {
-        let kept = self.view_lists.get(view_lists::PART, now());
-        let views = kept
-            .as_ref()
-            .map(|r| r.list.views.as_slice())
-            .unwrap_or(&[]);
+        let kept: Vec<(String, wire::view_list::View)> = self
+            .view_lists
+            .fresh(now())
+            .into_iter()
+            .flat_map(|(part, read)| read.list.views.into_iter().map(move |v| (part.clone(), v)))
+            .collect();
         let factories = self.board.tabs.keys().map(String::as_str);
-        pages::Shell::bar(login, shell_entries(path, login, prefix, factories, views))
+        pages::Shell::bar(login, shell_entries(path, login, prefix, factories, &kept))
     }
 
     /// The annexes the list poll asks, as the registry named them at
@@ -6594,6 +6607,14 @@ mod tests {
         .unwrap()
     }
 
+    /// `views` as one part's kept views, the part `plant-a`.
+    fn one_part(views: &[wire::view_list::View]) -> Vec<(String, wire::view_list::View)> {
+        views
+            .iter()
+            .map(|v| ("plant-a".to_owned(), v.clone()))
+            .collect()
+    }
+
     /// The bar's entries as `(label, href, current)`, for one comparison.
     fn drawn(entries: &[pages::MenuEntry]) -> Vec<(&str, &str, bool)> {
         entries
@@ -6665,7 +6686,7 @@ mod tests {
     }
 
     /// The kept list's menu views join the shell's before the room, by
-    /// their order and then title, `{factory}` as the first factory; a
+    /// their order and then id, `{factory}` as the first factory; a
     /// view of another place, or one the shell already draws, is left
     /// out, and the page a view names is marked.
     #[test]
@@ -6701,7 +6722,7 @@ mod tests {
             Some("jules"),
             "",
             ["acme-web"],
-            &kept,
+            &one_part(&kept),
         );
         assert_eq!(
             drawn(&got),
@@ -6716,8 +6737,52 @@ mod tests {
             ]
         );
         // With no factory, a view that names one has nothing to name.
-        let got = shell_entries("/", Some("jules"), "", [], &kept[..1]);
+        let got = shell_entries("/", Some("jules"), "", [], &one_part(&kept[..1]));
         assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
+    }
+
+    /// Every part's kept list joins the bar, not one named part's: the
+    /// views of two annexes are drawn as one run by order, a tie by part
+    /// and then id in byte order and never by title (spec 7.2.1, N3), and
+    /// a part with no menu view adds nothing.
+    #[test]
+    fn the_shell_bar_draws_every_parts_kept_list_in_one_order() {
+        let mut kept = one_part(&[
+            menu_view("zz", "A first by title", 20, "surface", "/plant-a/zz"),
+            menu_view("aa", "Plant aa", 20, "surface", "/plant-a/aa"),
+            menu_view("lone", "Plant lone", 5, "surface", "/plant-a/lone"),
+        ]);
+        for v in [
+            menu_view("aa", "Other aa", 20, "surface", "/plant-b/aa"),
+            menu_view("mid", "Other mid", 10, "surface", "/plant-b/mid"),
+        ] {
+            kept.push(("plant-b".to_owned(), v));
+        }
+        kept.push((
+            "Zed".to_owned(),
+            menu_view("x", "Upper part", 20, "surface", "/zed/x"),
+        ));
+        let got = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", false),
+                ("Chat", "/chat", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Plant lone", "/plant-a/lone", false),
+                ("Other mid", "/plant-b/mid", true),
+                // "Zed" sorts before "plant-a" and "plant-b" in byte order.
+                ("Upper part", "/zed/x", false),
+                ("Plant aa", "/plant-a/aa", false),
+                ("A first by title", "/plant-a/zz", false),
+                ("Other aa", "/plant-b/aa", false),
+                ("Room", "/room", false),
+            ]
+        );
+        // The same views given in another order draw the same run.
+        kept.reverse();
+        let again = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
+        assert_eq!(drawn(&again), drawn(&got));
     }
 
     /// The kept list's views are signed-in views: a signed-out page, and
@@ -6736,13 +6801,13 @@ mod tests {
             ("/factory/acme-web", None),
             ("/signin", Some("jules")),
         ] {
-            let got = shell_entries(path, login, "", ["acme-web"], &kept);
+            let got = shell_entries(path, login, "", ["acme-web"], &one_part(&kept));
             assert!(
                 !got.iter().any(|e| e.label == "Milestones"),
                 "{path} {got:?}"
             );
         }
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &kept);
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &one_part(&kept));
         assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
     }
 
@@ -6769,16 +6834,22 @@ mod tests {
             assert!(!same_site_path(path), "{path}");
             let kept = [menu_view("v", "Away", 1, "surface", path)];
             for prefix in ["", "http://industry.example.org"] {
-                let got = shell_entries("/", Some("jules"), prefix, ["acme-web"], &kept);
+                let got = shell_entries("/", Some("jules"), prefix, ["acme-web"], &one_part(&kept));
                 assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
             }
         }
         let plugin = [menu_view("p", "Plugin", 1, "plugin", "/plugin/files")];
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &plugin);
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &one_part(&plugin));
         assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
         assert!(same_site_path("/factory/acme-web/milestones"));
         let kept = [menu_view("v", "Here", 1, "surface", "/here")];
-        let got = shell_entries("/", Some("jules"), "http://industry.example.org", [], &kept);
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "http://industry.example.org",
+            [],
+            &one_part(&kept),
+        );
         assert!(
             got.iter()
                 .any(|e| e.label == "Here" && e.href == "http://industry.example.org/here"),
