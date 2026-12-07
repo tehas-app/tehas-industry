@@ -948,7 +948,7 @@ pub struct Sender {
 }
 
 /// The variable in the workshop's secrets that holds a sender's key.
-pub const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
+pub(crate) const SENDER_KEY_PREFIX: &str = "INDUSTRY_WORKSHOP_SENDER_";
 
 /// The variable that holds the key of the sender `name`. A sender's name
 /// has no `_`, so two names never share a variable.
@@ -4869,6 +4869,9 @@ fn factory(
             }
         }
     };
+    for why in view::apps_in_env(env.as_deref().unwrap_or("")) {
+        problems.push(format!("{at}/instance.env: {why}"));
+    }
     if let Some(size) = &limits {
         let env = env.as_deref().unwrap_or("");
         for why in concurrency_in_env(env, size.concurrency) {
@@ -5052,7 +5055,8 @@ fn factory_models_in(f: &Factory, industry: &RoleModels) -> Vec<(String, String)
         .map(|(r, m)| (role_vars(r)[0].clone(), m.clone()))
         .collect();
     let env = std::fs::read_to_string(f.dir.join("instance.env")).unwrap_or_default();
-    for (name, value) in envfile::parse(&env) {
+    let set: BTreeMap<String, String> = env_assignments(&env).into_iter().collect();
+    for (name, value) in set {
         let model_var = name == "PI_ENSEMBLE_SUBAGENT_MODEL"
             || name
                 .strip_prefix("PI_ENSEMBLE_MODEL_")
@@ -6414,10 +6418,75 @@ pub fn reserved(words: &str) -> Result<BTreeSet<u64>, String> {
 /// The one reader of the files tehas sources as shell, `instance.env` and
 /// `millwright.env`; the secrets grammar is [`envfile`]'s.
 pub fn env_value(text: &str, name: &str) -> Option<String> {
-    assignments(text)
+    env_assignments(text)
         .into_iter()
         .rfind(|(n, _)| n == name)
-        .map(|(_, v)| v.trim_matches(['"', '\'']).to_owned())
+        .map(|(_, v)| v)
+}
+
+/// Every assignment an `instance.env` makes, in order, each value without
+/// quotes as [`env_value`] gives it: the reader for a caller that needs all
+/// of them. Read as the shell reads it, so a line of a here document sets
+/// nothing, and a line can set two names.
+pub fn env_assignments(text: &str) -> Vec<(String, String)> {
+    assignments(text)
+        .into_iter()
+        .map(|(n, v)| {
+            let v = v.trim_matches(['"', '\'']).to_owned();
+            (n, v)
+        })
+        .collect()
+}
+
+/// Each line of `text`, a file the shell sources, with the names it sets
+/// when it is a command of its own made of assignments alone, `export`
+/// before them or not. A line inside a here document or a quote, one that
+/// runs anything, and one that goes on to the next line set nothing here,
+/// so a caller that drops the lines setting a name keeps the file whole.
+pub(crate) fn env_lines(text: &str) -> Vec<(&str, Vec<String>)> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let names = assignment_line(line)
+                .filter(|_| command_starts(&text[..start]))
+                .unwrap_or_default();
+            start += line.len();
+            (line, names)
+        })
+        .collect()
+}
+
+/// The names `line` sets when, read alone, it is assignments and nothing
+/// else.
+fn assignment_line(line: &str) -> Option<Vec<String>> {
+    let body = line.strip_suffix('\n').unwrap_or(line);
+    if body.ends_with('\\') {
+        return None;
+    }
+    let (tokens, whole) = shell_tokens(line);
+    if !whole {
+        return None;
+    }
+    let mut names = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::End => {}
+            Token::Document(_) => return None,
+            Token::Word(w) if i == 0 && w == "export" => {}
+            Token::Word(w) => names.push(assignment(w)?.0.to_owned()),
+        }
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Whether a command starts after `before`: every quote and here document in
+/// it ended, and its last line does not go on.
+fn command_starts(before: &str) -> bool {
+    if before.ends_with("\\\n") {
+        return false;
+    }
+    let (tokens, whole) = shell_tokens(before);
+    whole && !matches!(tokens.last(), Some(Token::Word(_)))
 }
 
 /// Why a factory's `instance.env` cannot be served by the front proxy at

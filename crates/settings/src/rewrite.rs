@@ -153,19 +153,22 @@ fn dropped_from_instance_env(name: &str) -> Option<String> {
 }
 
 /// A factory's `instance.env` in the 2.0 form, and what changed: every line
-/// that sets a name under [`OLD_MILLWRIGHT_NAME`] goes, and every other line
-/// stays as it was. A commented line sets nothing and stays.
+/// that sets names under [`OLD_MILLWRIGHT_NAME`] and nothing else goes, as
+/// the shell reads the file (`env_lines`), and every other line stays as it
+/// was. A commented line and a line of a here document set nothing and
+/// stay.
 pub(crate) fn rewrite_instance_env(text: &str) -> (String, Vec<String>) {
     let mut changes: Vec<String> = Vec::new();
     let mut kept = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        match crate::envfile::sets(line).and_then(dropped_from_instance_env) {
-            Some(what) => {
-                if !changes.contains(&what) {
-                    changes.push(what);
-                }
+    for (line, names) in crate::env_lines(text) {
+        if names.is_empty() || !names.iter().all(|n| under_old_millwright_name(n)) {
+            kept.push_str(line);
+            continue;
+        }
+        for what in names.iter().filter_map(|n| dropped_from_instance_env(n)) {
+            if !changes.contains(&what) {
+                changes.push(what);
             }
-            None => kept.push_str(line),
         }
     }
     (kept, changes)
@@ -1198,5 +1201,26 @@ mod tests {
             let (again, more) = rewrite_instance_env(&text);
             assert_eq!((again.as_str(), more.len()), (text.as_str(), 0), "{name}");
         }
+    }
+
+    /// The file is read as the shell reads it: a line of a here document
+    /// that looks like an old name sets nothing and stays, so the document
+    /// keeps its lines, and a line that sets another name too stays whole.
+    #[test]
+    fn a_here_document_line_that_looks_like_an_old_name_stays() {
+        let before = "TEHAS_REPO=acme/web\nTEHAS_FIXER_LOGIN=acme-millwright\n\
+                      cat >/dev/null <<EOF\nTEHAS_FIXER_LOGIN=acme-millwright\nEOF\n\
+                      TEHAS_FIXER_MODE=on TEHAS_ENERGY=on\n";
+        let (text, changes) = rewrite_instance_env(before);
+        assert_eq!(
+            text,
+            "TEHAS_REPO=acme/web\n\
+             cat >/dev/null <<EOF\nTEHAS_FIXER_LOGIN=acme-millwright\nEOF\n\
+             TEHAS_FIXER_MODE=on TEHAS_ENERGY=on\n"
+        );
+        assert_eq!(
+            changes,
+            ["TEHAS_FIXER_LOGIN dropped: millwright's name before the rename, which nothing reads"]
+        );
     }
 }

@@ -427,7 +427,9 @@ pub fn factory_repos(name: &str, f: &settings::Factory, dir: &Path) -> Vec<Strin
     add(&f.repo);
     let env = dir.join("factories").join(name).join("instance.env");
     let text = std::fs::read_to_string(env).unwrap_or_default();
-    for (k, v) in envfile::parse(&text) {
+    let set: std::collections::BTreeMap<String, String> =
+        settings::env_assignments(&text).into_iter().collect();
+    for (k, v) in set {
         if k != "TEHAS_REPO" && k.starts_with("TEHAS_") && k.ends_with("_REPO") {
             add(&v);
         }

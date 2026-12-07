@@ -896,6 +896,28 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
         "named as the size's variable: {e}"
     );
+    // The file is read as the shell reads it. A line of a here document
+    // sets nothing, so the copy holds the size's one line; a line that sets
+    // another name first still sets the size's variable.
+    std::fs::write(
+        dir.join("instance.env"),
+        format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
+    )
+    .unwrap();
+    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]).expect("a here document");
+    std::fs::write(
+        dir.join("instance.env"),
+        format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
+    )
+    .unwrap();
+    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[]) {
+        Ok(_) => panic!("a second assignment on a line is read"),
+        Err(e) => e,
+    };
+    assert!(
+        e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -4581,6 +4603,21 @@ fn grow_says_the_cycles_follow_at_the_next_create() {
         "{said:?}"
     );
     assert_eq!(cycles_behind(&fake, &machine(), 2), Ok(None));
+}
+
+/// The machine's copy is read as the shell reads it: a line of a here
+/// document after the real one sets nothing, so the cycles are not behind.
+#[test]
+fn cycles_behind_reads_the_copy_as_the_shell_does() {
+    let fake = made_machine();
+    let path = GuestPath::new(&format!("{}/instance.env", instance_on_machine("tehas"))).unwrap();
+    fake.port.file(
+        &target(),
+        &path,
+        b"TEHAS_REPO=acme/web\nTEHAS_MAX_CYCLES=4\ncat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=1\nEOF\n",
+    );
+    assert_eq!(cycles_behind(&fake, &machine(), 4), Ok(None));
+    assert!(cycles_behind(&fake, &machine(), 5).unwrap().is_some());
 }
 
 /// A machine at its size, larger on one limit, stopped or not made is left

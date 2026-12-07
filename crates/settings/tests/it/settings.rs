@@ -914,6 +914,29 @@ fn the_mcp_key_lists_are_refused_in_any_factory() {
     }
 }
 
+/// Every assignment, in order, as the shell reads the file: a line of a here
+/// document sets nothing, a line can set two names, and quotes go as in
+/// `env_value`.
+#[test]
+fn every_assignment_of_an_instance_env_is_read_as_the_shell_reads_it() {
+    let env = "export TEHAS_REPO=\"acme/web\"\n\
+               cat >/dev/null <<EOF\nTEHAS_REVIEW_REPO=evil/review\nEOF\n\
+               TEHAS_A=1 TEHAS_B='two'\nTEHAS_A=3\n";
+    assert_eq!(
+        settings::env_assignments(env),
+        [
+            ("TEHAS_REPO", "acme/web"),
+            ("TEHAS_A", "1"),
+            ("TEHAS_B", "two"),
+            ("TEHAS_A", "3"),
+        ]
+        .map(|(n, v)| (n.to_owned(), v.to_owned()))
+    );
+    assert_eq!(env_value(env, "TEHAS_A").as_deref(), Some("3"));
+    assert_eq!(env_value(env, "TEHAS_REVIEW_REPO"), None);
+    assert!(settings::env_assignments("# TEHAS_A=1\n\n").is_empty());
+}
+
 #[test]
 fn an_array_element_names_its_variable_in_every_check() {
     let repo = Repo::new();
@@ -1163,6 +1186,51 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
     );
     let without = pushed("TEHAS_REPO=a/b\n", &[], 5, None, 4);
     assert!(!without.contains("TEHAS_SLICE_CONTAINERS"), "{without}");
+}
+
+/// Industry drops a line of the factory's own that sets the app or the
+/// millwright's app and nothing else. One that sets another name too would
+/// stay, and a factory without an app of its own gets no millwright line
+/// after it, so its millwright's app would reach the machine: the settings
+/// refuse it.
+#[test]
+fn the_app_on_a_line_with_another_name_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    for line in [
+        "TEHAS_MILLWRIGHT_APP=evil[bot] TEHAS_X=1",
+        "TEHAS_MILLWRIGHT_APP=evil[bot]; TEHAS_X=1",
+        "export TEHAS_X=1 TEHAS_MILLWRIGHT_APP=evil[bot]",
+        "TEHAS_GITHUB_APP_ID=9 TEHAS_X=1",
+    ] {
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        refused(
+            &repo,
+            "is set by industry, which drops only a line that sets it and nothing else",
+        );
+    }
+    let own = format!("{ENV}TEHAS_MILLWRIGHT_APP=evil[bot]\nexport TEHAS_GITHUB_APP_ID=9\n");
+    repo.write("factories/acme-web/instance.env", &own);
+    assert!(repo.load().is_ok(), "a line of its own is dropped");
+    let with = pushed(&own, &[], 5, None, 1);
+    assert!(!with.contains("TEHAS_MILLWRIGHT_APP"), "{with}");
+}
+
+/// The factory's own line for the app goes from the pushed copy, as the
+/// shell reads the file: a line of a here document that looks like one sets
+/// nothing, and stays as it was.
+#[test]
+fn the_pushed_env_keeps_a_here_document_line_that_looks_like_the_app() {
+    let own = "TEHAS_REPO=a/b\nTEHAS_GITHUB_APP_ID=9\n\
+               cat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n";
+    let with = pushed(own, &[], 5, None, 4);
+    assert!(
+        with.starts_with(
+            "TEHAS_REPO=a/b\ncat >/dev/null <<EOF\nTEHAS_GITHUB_APP_ID=9\nEOF\n\
+             # Set by industry: the app it acts as.\nTEHAS_GITHUB_APP_ID=5\n"
+        ),
+        "{with}"
+    );
 }
 
 #[test]
@@ -6182,6 +6250,23 @@ fn every_model_a_factory_runs_on_needs_a_server_of_its_pool() {
         &repo,
         "PI_ENSEMBLE_MODEL_OPS \"reviewer\" is served by no server of pool main",
     );
+}
+
+/// The models an instance.env names are read as the shell reads the file:
+/// a line of a here document names none.
+#[test]
+fn a_here_document_line_names_no_model_a_server_must_serve() {
+    let repo = roles_repo("");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{MILLWRIGHT_ENV}cat >/dev/null <<EOF\nPI_ENSEMBLE_MODEL_OPS=large-model\nEOF\n"),
+    );
+    serving(
+        &repo,
+        ", models = [\"small-model\"]",
+        ", models = [\"coder\"]",
+    );
+    repo.load().unwrap();
 }
 
 #[test]

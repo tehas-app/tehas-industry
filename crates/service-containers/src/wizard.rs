@@ -32,7 +32,6 @@ use std::path::Path;
 
 use serde_json::json;
 use settings::Settings;
-use settings::envfile::value_of;
 
 use crate::machine;
 use crate::service::{self, Recipe};
@@ -157,7 +156,7 @@ fn repo_of(s: &Settings, factory: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{factory}: no such factory"))?;
     let path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    value_of(&text, "TEHAS_REPO")
+    settings::env_value(&text, "TEHAS_REPO")
         .filter(|r| queue::login::is_repo(r))
         .ok_or_else(|| format!("{}: TEHAS_REPO is not owner/name", path.display()))
 }

@@ -317,6 +317,23 @@ fn the_config_is_one_the_wizard_takes() {
     assert_eq!(f.input_of(CONFIG).unwrap(), text);
 }
 
+/// A factory's repository is read from its instance.env as the shell reads
+/// it: a line of a here document after the real one sets nothing.
+#[test]
+fn the_config_reads_the_repository_as_the_shell_does() {
+    let w = world();
+    let env = w.repo.join("factories/acme-web/instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(
+        &env,
+        format!("{text}cat >/dev/null <<EOF\nTEHAS_REPO=evil/other\nEOF\n"),
+    )
+    .unwrap();
+    let text = wizard::config_json(&w.settings()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(text.contains("\"example-org/acme-web\""), "{text}");
+    assert!(!text.contains("evil/other"), "{text}");
+}
+
 #[test]
 fn a_second_run_writes_nothing_again() {
     let w = world();

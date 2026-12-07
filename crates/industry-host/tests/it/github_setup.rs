@@ -560,6 +560,38 @@ fn repos_takes_the_settings_repository_from_the_ssh_github_com_forms() {
     }
 }
 
+/// A factory's repositories are read from its instance.env as the shell
+/// reads it: a line of a here document that looks like a `TEHAS_*_REPO`
+/// adds no repository for the app to reach, and a line that sets two adds
+/// both.
+#[test]
+fn factory_repos_reads_instance_env_as_the_shell_does() {
+    let (_root, l) = host();
+    let loaded = industry_host::load(&l, &l.settings()).unwrap();
+    let s = &loaded.settings;
+    let (name, f) = s.factories.iter().next().unwrap();
+    let env = l
+        .settings()
+        .join("factories")
+        .join(name)
+        .join("instance.env");
+    let text = std::fs::read_to_string(&env).unwrap();
+    std::fs::write(
+        &env,
+        format!(
+            "{text}TEHAS_REVIEW_REPO=acme/review TEHAS_RELEASE_REPO=acme/release\n\
+             cat >/dev/null <<EOF\nTEHAS_BACKLOG_REPO=evil/backlog\nEOF\n"
+        ),
+    )
+    .unwrap();
+    let repos = github_setup::factory_repos(name, f, &l.settings());
+    assert!(
+        repos.contains(&"acme/review".to_owned()) && repos.contains(&"acme/release".to_owned()),
+        "{repos:?}"
+    );
+    assert!(!repos.contains(&"evil/backlog".to_owned()), "{repos:?}");
+}
+
 /// The repositories `repos` adds for settings remote `url`, beyond the ones
 /// it reaches with no settings remote at all.
 fn settings_repos(url: &str) -> Vec<String> {

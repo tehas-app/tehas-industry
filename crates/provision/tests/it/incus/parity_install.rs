@@ -880,6 +880,28 @@ fn the_settings_check_asks_and_says_as_at_c22f742a() {
     }
 }
 
+/// The pushed copy is read as the shell reads it: a required setting only a
+/// line of a here document names is not set.
+#[test]
+fn the_settings_check_reads_the_pushed_copy_as_the_shell_does() {
+    let rules = user(
+        HOME,
+        &format!("{CURRENT}/libexec/console settings rules --json"),
+    );
+    let valid = user(HOME, &format!("{CURRENT}/libexec/console settings valid")).replace(
+        " -- runuser",
+        &format!(
+            " --env TEHAS_HOME={HOME}/tehas --env TEHAS_INSTANCE_DIR={CONFIG}/instance \
+             --env TEHAS_WORK_REPO={HOME}/tehas/repos/web -- runuser"
+        ),
+    );
+    let pushed = "TEHAS_REPO=acme/web\ncat >/dev/null <<EOF\nTEHAS_CONTROL_ISSUE=1\nEOF\n";
+    let r = Rec::answering(&[(&rules, 0, RULES), (&valid, 0, "0\0\0")]);
+    let e = create::factory_settings_check(&r, &m(), IDS, "v1.0.0", pushed, &mut |_: &str| {})
+        .unwrap_err();
+    assert!(e.contains("TEHAS_CONTROL_ISSUE is not set"), "{e}");
+}
+
 #[test]
 fn a_question_as_the_user_asks_and_fails_as_at_c22f742a() {
     let line = user("/", "id -u");

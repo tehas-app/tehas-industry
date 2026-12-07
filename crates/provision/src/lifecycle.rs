@@ -602,7 +602,10 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
         Ok(l) => l,
         Err(e) => return vec![format!("{at}: {e}")],
     };
-    let values = settings::envfile::parse(&settings::view::with_lines(&text, &lines));
+    let values: std::collections::BTreeMap<String, String> =
+        settings::env_assignments(&settings::view::with_lines(&text, &lines))
+            .into_iter()
+            .collect();
     rules
         .unset_required(&values)
         .into_iter()
