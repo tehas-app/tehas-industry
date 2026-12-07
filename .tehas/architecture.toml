@@ -412,13 +412,13 @@ why = "0 at I4 slice 19, the workshop's milestones, bump, merge and tag on tehas
 [[check]]
 id = "beat-type"
 rule = "R1"
-what = "the workshop's liveness beat file has one type, in wire"
+what = "the workshop's liveness beat file has one type, in wire (wire/src/liveness.rs)"
 pattern = '\bstruct\s+Beat\b'
 files = ["crates/**/src/**/*.rs"]
-allowed = ["crates/workshop-sessions/src/session.rs"]
+allowed = ["crates/wire/src/liveness.rs"]
 comment = "//"
-max = 1
-why = "1, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: industry-loop/src/liveness.rs reads the sessions' `Beat`. Before: 1 at I4 slice 23b, unchanged: open: industry-loop/src/liveness.rs reads the sessions' `Beat` or a wire type. Before: At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. session.rs, the owner today (the map's row), is in allowed since #1552, so the check counts the copy: industry/src/liveness.rs 1. The aim then: 0; I8 moves the type into wire, and allowed moves with it. Since I7 step 7 session.rs is workshop-sessions' (crates/workshop-sessions/src/session.rs), and allowed moved with it; the count is the same. I7 step 14 moved industry's liveness.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
+max = 0
+why = "0 at #1981, for good: industry-loop/src/liveness.rs 1 to 0, its own `Beat` went, and the sessions' moved into wire (`wire::Beat`, wire/src/liveness.rs), where its writer, workshop-sessions, and its reader, the loop's liveness check, both take it; industry-loop may not depend on workshop-sessions (industry-loop-inward), so the one type sits below both, as this check's aim said, and allowed moved with it. Before: 1, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: industry-loop/src/liveness.rs reads the sessions' `Beat`. Before: 1 at I4 slice 23b, unchanged: open: industry-loop/src/liveness.rs reads the sessions' `Beat` or a wire type. Before: At e0c2fdae: industry/src/liveness.rs 1, workshop/src/session.rs 1. session.rs, the owner today (the map's row), is in allowed since #1552, so the check counts the copy: industry/src/liveness.rs 1. The aim then: 0; I8 moves the type into wire, and allowed moves with it. Since I7 step 7 session.rs is workshop-sessions' (crates/workshop-sessions/src/session.rs), and allowed moved with it; the count is the same. I7 step 14 moved industry's liveness.rs into crates/industry-loop/src, so the industry paths above for those files read crates/industry-loop now; the count is the same."
 
 [[check]]
 id = "live-json"
@@ -449,8 +449,8 @@ pattern = '"(tool_execution_(start|end|update)|message_(update|start|end)|agent_
 files = ["crates/workshop/src/**/*.rs", "crates/workshop-sessions/src/**/*.rs", "crates/workshop-sync/src/**/*.rs"]
 allowed = ["crates/workshop-sessions/src/rpc.rs"]
 comment = "//"
-max = 8
-why = "8, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: pi's records read in workshop-sessions' rpc.rs alone. Before: 8 at I4 slice 23b, unchanged: open: pi's records read in workshop-sessions' rpc.rs alone. Before: At e0c2fdae: workshop/src/session.rs 8. The aim then: 0. I7, the workshop's carve. Since I7 step 7 rpc.rs and session.rs are workshop-sessions', so the files take crates/workshop-sessions/src as well as the workshop's, and allowed is the moved rpc.rs; the 8 are the same lines of workshop-sessions/src/session.rs. Since I7 step 9 the files take crates/workshop-sync/src too, where the workshop's GitHub sync went, so no line of pi's wire there leaves the check; it holds none, and the count is the same."
+max = 0
+why = "0 at #1981, for good: workshop-sessions/src/session.rs 8 to 0. The session reads pi's `response` records through rpc.rs's typed `Response` (`rpc::response`, whose `took`, `refused`, `answers_steer`, `steer_refused` and `handled_prompt` are the six readers session.rs had) and asks rpc.rs's `streaming` which records are not written down. Before: 8, a written departure past 2.0 to 2.1 by the owner's decision of 2026-11-29 (D2), #1981: pi's records read in workshop-sessions' rpc.rs alone. Before: 8 at I4 slice 23b, unchanged: open: pi's records read in workshop-sessions' rpc.rs alone. Before: At e0c2fdae: workshop/src/session.rs 8. The aim then: 0. I7, the workshop's carve. Since I7 step 7 rpc.rs and session.rs are workshop-sessions', so the files take crates/workshop-sessions/src as well as the workshop's, and allowed is the moved rpc.rs; the 8 are the same lines of workshop-sessions/src/session.rs. Since I7 step 9 the files take crates/workshop-sync/src too, where the workshop's GitHub sync went, so no line of pi's wire there leaves the check; it holds none, and the count is the same."
 
 [[check]]
 id = "chat-wire"

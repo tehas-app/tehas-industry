@@ -33,7 +33,7 @@ mod wizard;
 
 pub use hold::Hold;
 pub use line::Line;
-pub use liveness::{Alert, Part};
+pub use liveness::{Alert, Beat, Part};
 pub use status::{API, Annex, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
 // The usage rows keep their declared name in usage.rs. The root names the
 // struct UsageSeconds, because the root has long held the Seconds alias of

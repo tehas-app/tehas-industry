@@ -20,6 +20,7 @@ use decision::Seconds;
 use factory_api::factory::Output;
 use serde::{Deserialize, Serialize};
 use settings::Settings;
+use wire::Beat;
 pub use wire::{Alert, Part};
 
 use crate::alerts;
@@ -49,19 +50,6 @@ pub const SERVICES: [(&str, &str); 2] = [
 pub const RESTARTS: u32 = 3;
 /// The window [`RESTARTS`] are counted in: ten minutes.
 pub const RESTART_WINDOW: Seconds = 10 * 60;
-
-/// What the workshop's session of one factory writes in
-/// `<workshop state>/liveness/<factory>.json`. Each time is in seconds since
-/// the epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Beat {
-    /// When the session started.
-    pub started: Seconds,
-    /// When its last pass settled, whatever the pass found.
-    pub pass: Option<Seconds>,
-    /// Since when an administrator's message has waited for an answer.
-    pub waiting: Option<Seconds>,
-}
 
 /// Where the workshop's session of `factory` keeps its [`Beat`], in its
 /// container, whose workshop keeps its state in `state` ([`Probe::state`]).

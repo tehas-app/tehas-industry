@@ -134,10 +134,10 @@ or the wrong one.
 | Event names, the envelope and the dispatcher | tehas_ports::events, re-exported by wire::events (since I4's events pull request; docs/specs/2026-11-23-industry-events.md); wire keeps the witness and a dispatcher that raises with `source` | `event-names` 0: each name is a string in tehas-ports alone |
 | Gateway live.json | gateway/src/live.rs | `live-json` 7: industry-loop/src/usage.rs 4 (a private Deserialize copy; the records' health is the gateway's `records::Health` since #2211), usage_db.rs 2, industry/src/main.rs 1 |
 | Gateway records file and rotation name | gateway/src/records.rs | industry-loop usage_db.rs:612-633 and usage.rs:86-98 re-derive the name |
-| Workshop liveness beat | workshop-sessions/src/session.rs:474 (the check's `allowed`; workshop/src/session.rs before I7 step 7) | `beat-type` 1: industry-loop/src/liveness.rs:57 (a second struct) |
+| Workshop liveness beat | wire/src/liveness.rs (the check's `allowed` since #1981; workshop-sessions/src/session.rs before it, workshop/src/session.rs before I7 step 7) | `beat-type` 0 since #1981: the session writes and industry-loop/src/liveness.rs reads `wire::Beat` |
 | Workshop line record path | workshop/src/record.rs | industry-loop/src/line.rs:15 (the path now takes the state directory from the `Probe`) |
 | SQLite stores (tickets index, memory, chat.db) | millwright tickets.rs and mem/db.rs, workshop store.rs | `foreign-sql` 12 (17 before 2.0 removed mcp/src/scores.rs's 4 with the engineer, and the inbox's unread count with #1813): mcp/src/main.rs 10, millwright/src/mem/stats.rs 1, workshop-sync/src/activity.rs 1; skills/millwright/scripts/test.sh 40 sqlite3 calls |
-| pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 8: workshop-sessions/src/session.rs |
+| pi's RPC wire | workshop-sessions/src/rpc.rs (workshop/src/rpc.rs before I7 step 7) | `pi-wire` 0 since #1981: session.rs reads pi's answers through rpc.rs's `Response` |
 | The chat-completions wire | should: model-client (the client) and the gateway (the relay) | `chat-wire` 14 (40 before the model port took typed messages and tools, 51 until the concierge went, 53 before I8's first part) on role, choices, tool_calls, tool_call_id and type function: wizard tools.rs 6 (the offer tool's own `choices`), factory-api src/tests/question.rs 5 (tehas question's `choices`, quoted from its schema and samples), workshop-sessions rpc.rs 2 (pi's records carry a role), wizard store.rs 1 (a reply's buttons column). What the port left are the fields tehas and the wizard name, not the gateway's wire. Tests outside model-client and the gateway 25 (`tests-chat-wire`, 32 before the model port, 48 until the concierge went in 2.0, 56 until the engineer went): wizard turn.rs 7 and common/mod.rs 1, workshop-sessions rpc.rs 7, factory-api src/tests/question.rs 5, session.rs 2, gate-client gate.rs 1, workshop serve.rs and ticket_page.rs 1 each |
 | The sentences Obeya matches in an answer's error | workshop_sync::obeya::says (since #1552; public, docs/contract.md) | `obeya-sentences` 0; held on every route by obeya_routes.rs |
 | The turn loop (rounds, cuts, last call) | none | wizard/src/turn.rs:205-470, once since the concierge's went |
@@ -588,7 +588,7 @@ port's raw `Output`, which no check counts. D4 confirms `provision-loop`.
 The R1 checks with no `allowed` count occurrences, not owners. Since
 #1552 the ones whose owner exists name it: `gh-token`
 (github-client, the should owner) and `beat-type`
-(workshop-sessions/src/session.rs since I7 step 7). `industry-headers`, `repo-names`
+(wire/src/liveness.rs since #1981). `industry-headers`, `repo-names`
 and `pull-structs` have no owner yet; the step that makes
 one puts it in `allowed` and lowers the aim to 0. `exit-literals` reached 0
 at IND-G5 PR 2 (2026-11-27) with no owner file: the consts, `EX_...` in the
@@ -625,7 +625,7 @@ bullet under "Departures" that had no issue and no 2.1 target (ruling 1),
 | systemctl and git arguments spelled beside their owners | R1 | `systemctl-argv` 16, `git-argv` 12 of 15 | #1978 | 2.1 |
 | Consumers' tests in GitHub's and tehas's terms | R7 | `tests-github-paths` 27, `fake-github-shapes` 25, `hand-copied-tehas-fixtures` 24, `tests-tehas-argv` 32 | #1979 | 2.1 |
 | Names spelled beside their owner's constants | R1 | `industry-headers` 8 of 12, `instance-env-keys` 7 of 23 (`repo-names`' 1 of 4 closed at slice C11) | #1980 | 2.1 |
-| Readers with their own copy of an owner's shape | R1 | `beat-type` 1, `live-json` 7, `pi-wire` 8 | #1981 | 2.1 |
+| Readers with their own copy of an owner's shape | R1 | `live-json` 7 (`beat-type` and `pi-wire` 0 since #1981's first part) | #1981 | 2.1 |
 | Release tags parsed beside `queue::milestone::Tag` | R1 | `tag-order` 8 | #1982 | 2.1 |
 | The factory's install layout spelled beside the machine adapter | R1 | `tehas-install-layout` 18 (millwright's 3 with #1907) | #1983 | 2.1 |
 | kit.js's props typed as `object` | R4 | `pages-untyped` 1 | #1984 | 2.1 |
@@ -701,10 +701,10 @@ that number in place of a measure.
 | `issue-max` | R1 | 8 |  | 0 |
 | `tag-order` | R1 | 11 |  | 8 |
 | `pull-structs` | R1 | 8 |  | 0 |
-| `beat-type` | R1 | 2 |  | 1 |
+| `beat-type` | R1 | 2 |  | 0 |
 | `live-json` | R1 | 8 |  | 7 |
 | `foreign-sql` | R1 | 14 | 15 | 12 |
-| `pi-wire` | R1 | 23 |  | 8 |
+| `pi-wire` | R1 | 23 |  | 0 |
 | `chat-wire` | R2 | 52 |  | 14 |
 | `exit-literals` | R1 | 87 |  | 0 |
 | `untyped-signatures` | R4 | 570 |  | 235 |
@@ -855,10 +855,10 @@ the departure is named.
 - The issue bound: `issue-max` 0 since slice C9 (8 at the fork). Each caller reads factory-api's `ISSUE_MAX` (factory-api/src/lib.rs:1072), and the refusals that name it are built from it.
 - Release tags parsed or checked beside queue::milestone (`tag-order` 8): industry-host/src/upgrade.rs:138, millwright/src/release.rs:185,199,206, provision/src/lifecycle.rs:481,520, remanufacture/src/lib.rs:147, xtask/src/lib.rs:106. A written departure past 2.0 to 2.1 (D2, #1982): each takes `Tag`'s order.
 - Repository names (`repo-names` 3, by line in Floors: three floors; workshop/src/report.rs:8 reads layout's `OBEYA_REPO` since slice C11). Release asset names twice: provision/src/create.rs against xtask/src/lib.rs, industry-host/src/front.rs against xtask/src/lib.rs. A written departure past 2.0 to 2.1 (D2, #2029): one list the packer and the installers read.
-- Two liveness beats (`beat-type` 1, the owner workshop-sessions/src/session.rs:461 allowed): industry-loop/src/liveness.rs:57. A written departure past 2.0 to 2.1 (D2, #1981): the loop reads the sessions' `Beat` or a wire type.
+- One liveness beat: `beat-type` 0 since #1981 (1 before, industry-loop/src/liveness.rs's own struct); the session writes and the loop reads `wire::Beat`.
 - live.json read through a private copy (`live-json` 7): industry-loop/src/usage.rs and usage_db.rs, industry/src/main.rs. A written departure past 2.0 to 2.1 (D2, #1981): read gateway::live's types.
 - Foreign SQL (`foreign-sql` 12; 17 before mcp/src/scores.rs went in 2.0, 13 before #1813 took the inbox's unread count): mcp/src/main.rs:872-1133, workshop-sync/src/activity.rs:76, millwright/src/mem/stats.rs:138. A written departure for 2.0 to 2.1, the owner's decision of 2026-11-29 (D2), #1952.
-- pi's records read in session.rs (`pi-wire` 8): workshop-sessions/src/session.rs. A written departure past 2.0 to 2.1 (D2, #1981): read them in rpc.rs, pi's wire module.
+- pi's records read in rpc.rs alone: `pi-wire` 0 since #1981 (8 before, in workshop-sessions/src/session.rs); the session asks rpc.rs's `Response` and `streaming`.
 - x-industry headers as literals (`industry-headers` 12, by line in Floors: four floors, eight open). The eight are a written departure past 2.0 to 2.1 (D2, #1980).
 - instance.env keys with no constant (`instance-env-keys` 23, settings allowed, by line in Floors: factory-api's test samples 16 a floor, seven reads outside settings open). The seven are a written departure past 2.0 to 2.1 (D2, #1980).
 - `industry.toml` and `factory.toml` opened, joined or written outside settings (`settings-files`): 12 at the fork, in industry/src/edit.rs, workshop.rs, create.rs, lifecycle.rs and fleet/src/push.rs; 0 since I5, which moved the writer into settings::edit.
