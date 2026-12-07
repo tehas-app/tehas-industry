@@ -1188,6 +1188,34 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
     assert!(!without.contains("TEHAS_SLICE_CONTAINERS"), "{without}");
 }
 
+/// Industry drops a line of the factory's own that sets the app or the
+/// millwright's app and nothing else. One that sets another name too would
+/// stay, and a factory without an app of its own gets no millwright line
+/// after it, so its millwright's app would reach the machine: the settings
+/// refuse it.
+#[test]
+fn the_app_on_a_line_with_another_name_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    for line in [
+        "TEHAS_MILLWRIGHT_APP=evil[bot] TEHAS_X=1",
+        "TEHAS_MILLWRIGHT_APP=evil[bot]; TEHAS_X=1",
+        "export TEHAS_X=1 TEHAS_MILLWRIGHT_APP=evil[bot]",
+        "TEHAS_GITHUB_APP_ID=9 TEHAS_X=1",
+    ] {
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        refused(
+            &repo,
+            "is set by industry, which drops only a line that sets it and nothing else",
+        );
+    }
+    let own = format!("{ENV}TEHAS_MILLWRIGHT_APP=evil[bot]\nexport TEHAS_GITHUB_APP_ID=9\n");
+    repo.write("factories/acme-web/instance.env", &own);
+    assert!(repo.load().is_ok(), "a line of its own is dropped");
+    let with = pushed(&own, &[], 5, None, 1);
+    assert!(!with.contains("TEHAS_MILLWRIGHT_APP"), "{with}");
+}
+
 /// The factory's own line for the app goes from the pushed copy, as the
 /// shell reads the file: a line of a here document that looks like one sets
 /// nothing, and stays as it was.
