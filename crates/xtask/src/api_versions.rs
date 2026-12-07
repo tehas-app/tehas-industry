@@ -11,7 +11,8 @@
 //! `obeya-sentence ...`, `gateway-status 404`), a shape (`shape <answer>
 //! <path> <types>`, with `optional` after a field the samples show absent
 //! at times or a schema does not require), a word (`word <answer> <path>
-//! <value>`) or a closed object (`closed <answer> <path>`). An answer from
+//! <value>`), a set of words that grows (`words <answer> <path> open`) or a
+//! closed object (`closed <answer> <path>`). An answer from
 //! the samples is named by its file and its status (`queue 200`), a
 //! gateway answer by its status and content type.
 //!
@@ -390,9 +391,12 @@ fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
 
 /// The shapes of Obeya's samples: each `{status, body}` file as `<name>
 /// <status>`, its name the file's up to the first dot, and the events of
-/// each stream file by name.
+/// each stream file by name. A refusal's kind, the word after its type's
+/// last colon, is a word of its answer, and the kinds are open (#2093): a
+/// kind added later is a minor.
 fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
     let mut answers: BTreeMap<String, Shapes> = BTreeMap::new();
+    let mut kinds: BTreeSet<(String, String)> = BTreeSet::new();
     for file in sorted_entries(dir)? {
         let base = file_name(&file);
         let read =
@@ -415,15 +419,26 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
             continue;
         };
         let name = base.split('.').next().unwrap_or_default();
-        answers
-            .entry(format!("{name} {status}"))
-            .or_default()
-            .add(body);
+        let answer = format!("{name} {status}");
+        if status >= 400
+            && let Some(kind) = body
+                .get("type")
+                .and_then(Json::as_str)
+                .and_then(|t| t.rsplit(':').next())
+        {
+            kinds.insert((answer.clone(), kind.to_owned()));
+        }
+        answers.entry(answer).or_default().add(body);
     }
-    Ok(answers
+    let mut lines: BTreeSet<String> = answers
         .iter()
         .flat_map(|(answer, shapes)| shapes.lines(answer))
-        .collect())
+        .collect();
+    for (answer, kind) in kinds {
+        lines.insert(format!("word {answer} .type {kind}"));
+        lines.insert(format!("words {answer} .type open"));
+    }
+    Ok(lines)
 }
 
 /// The gateway's own answers' shapes, each as `<status> <content type>`.
@@ -1101,6 +1116,12 @@ mod tests {
         has(door, &format!("header {}", annex::APIS_HEADER));
         has(door, "shape who 200 .login string");
         has(door, "obeya-sentence Obeya is not on for that factory");
+        // A refusal's kinds, open words (#2093): a new kind is a minor.
+        has(door, "shape error 401 .title string");
+        has(door, "word error 401 .type key-refused");
+        has(door, "word error 401 .type sign-in");
+        has(door, "words error 401 .type open");
+        has(door, "word comment 409 .type conflict");
         has("view-list", "word list .views[].place.kind menu");
         has("view-list", "closed list .views[]");
         has("a2ui", "component Card");
