@@ -358,10 +358,6 @@ pub trait Probe {
     /// Where the workshop keeps its state in its container.
     fn state(&self) -> &str;
     fn exec(&self, args: &[String]) -> impl Future<Output = io::Result<Output>> + Send;
-    /// The words of `systemctl <verb> <flags> <units>` as the host's
-    /// systemctl owner writes them, the program first: the loop has no path
-    /// to that owner, so the host hands them over.
-    fn systemctl(&self, verb: &str, flags: &[&str], units: &[&str]) -> Vec<String>;
 }
 
 /// What the check reads this turn, of the factories of `[workshop]`. None
@@ -369,7 +365,11 @@ pub trait Probe {
 pub async fn gather<P: Probe>(probe: &P, settings: &Settings) -> Option<Reading> {
     let workshop = settings.workshop.as_ref()?;
     let units: Vec<&str> = SERVICES.iter().map(|(_, unit)| *unit).collect();
-    let args = probe.systemctl("show", &["--property=ActiveState,NRestarts"], &units);
+    let args: Vec<String> =
+        argv_owners::systemd_argv_units("show", &["--property=ActiveState,NRestarts"], &units)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
     let services = match probe.exec(&args).await {
         Err(e) => vec![Err(e.to_string()); SERVICES.len()],
         Ok(out) if !out.ok() => vec![Err(out.failure()); SERVICES.len()],

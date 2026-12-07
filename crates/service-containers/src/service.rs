@@ -15,12 +15,10 @@ use sha2::{Digest, Sha256};
 
 use crate::machine::{self, Built, in_root, root, unless};
 use crate::workshop::{Put, Stop, strings, word};
+use argv_owners::{systemd_argv, systemd_argv_no_unit};
 use provision::create::{MachineAct, Runner, Step, run_steps};
 use provision::layout::Layout;
-use provision::{
-    Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target, systemd_argv,
-    systemd_argv_no_unit,
-};
+use provision::{Image, Kind, MachineSpec, Machines, Run, Secret, Service, Size, Target};
 use settings::Settings;
 
 /// The shortest key the workshop takes from either service: the settings'

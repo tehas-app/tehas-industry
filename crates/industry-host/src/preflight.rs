@@ -224,9 +224,9 @@ pub fn fix_steps(fix: Fix, bridge_if: &str) -> Vec<Step> {
             ),
         ],
         Fix::DockerForward => {
-            let on = provision::systemd_argv("enable", &["--now"], "industry-forward.service");
+            let on = argv_owners::systemd_argv("enable", &["--now"], "industry-forward.service");
             let probe =
-                provision::systemd_argv("is-enabled", &["--quiet"], "industry-forward.service");
+                argv_owners::systemd_argv("is-enabled", &["--quiet"], "industry-forward.service");
             vec![
                 Step::new("the bridge's DOCKER-USER rules", on[0], args(&on[1..]))
                     .unless_cmd(probe[0], &probe[1..]),
@@ -356,7 +356,7 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
     let kernel = text(r, "uname", &["-r"])
         .and_then(|t| parse_kernel(t.trim()))
         .ok_or("cannot read the kernel version (uname -r)")?;
-    let ver = provision::systemd_argv_no_unit("--version", &[]);
+    let ver = argv_owners::systemd_argv_no_unit("--version", &[]);
     let systemd = text(r, ver[0], &ver[1..])
         .and_then(|t| parse_systemd(&t))
         .ok_or("cannot read the systemd version (systemctl --version)")?;
@@ -386,7 +386,7 @@ pub fn gather<R: HostRunner>(r: &R) -> Result<Facts, String> {
             .flatten()
             .map(|v| (v.major, v.minor)),
         docker: {
-            let active = provision::systemd_argv("is-active", &["--quiet"], "docker");
+            let active = argv_owners::systemd_argv("is-active", &["--quiet"], "docker");
             yes(r, active[0], &active[1..])
         },
         ufw: text(r, "ufw", &["status"]).is_some_and(|t| t.contains("Status: active")),

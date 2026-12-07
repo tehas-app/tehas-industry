@@ -13,6 +13,8 @@ publish.workspace = true
 fakes = []
 
 [dependencies]
+# systemctl's and git's words, from their owners (#1978).
+argv-owners = { path = "../argv-owners" }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }

@@ -13,11 +13,12 @@ use super::creds;
 use super::github_setup::{self, RealClock};
 use super::preflight::{self, BRIDGE, Facts};
 use super::prompt::Prompt;
+use argv_owners::git_argv;
 use provision::create::Runner;
 use provision::layout::Answers;
 use provision::layout::Loaded;
 use provision::layout::{Layout, USER};
-use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix, git_argv};
+use provision::{Bridge, BridgeSpec, MachineHost, NameSuffix};
 
 /// What a preseeded run is left waiting for.
 #[derive(Debug, Default, PartialEq, Eq)]

@@ -4,6 +4,7 @@ resolver = "2"
 # change what cargo builds.
 members = [
     "crates/a2ui",
+    "crates/argv-owners",
     "crates/bounded",
     "crates/decision",
     "crates/factory-api",

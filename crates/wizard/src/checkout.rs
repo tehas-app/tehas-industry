@@ -43,7 +43,7 @@ impl Checkout {
         Checkout {
             root: root.to_owned(),
             repo: repo.to_owned(),
-            git: "git".to_owned(),
+            git: argv_owners::GIT_PROGRAM.to_owned(),
             remote: "https://github.com".to_owned(),
             gap: GAP,
             env: None,
@@ -200,20 +200,22 @@ impl Checkout {
     }
 
     async fn git(&self, askpass: &Path, args: &[&str]) -> Result<(), String> {
-        let mut cmd = Command::new(&self.git);
+        let mut rest = vec!["-c", "credential.helper="];
+        rest.extend_from_slice(args);
+        let words = argv_owners::git_with_program(self.git.as_str(), &rest);
+        let mut cmd = Command::new(words[0]);
         match &self.env {
             None => crate::child_env(&mut cmd),
             Some(look) => crate::child_env_by(&mut cmd, |name| look(name)),
         }
-        .args(["-c", "credential.helper="])
-        .args(args)
+        .args(&words[1..])
         .env("GIT_ASKPASS", askpass)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-        let mut child = crate::spawn(&mut cmd, "git")
+        let mut child = crate::spawn(&mut cmd, argv_owners::GIT_PROGRAM)
             .await
             .map_err(|_| "git could not be run".to_owned())?;
         let status = tokio::time::timeout(GIT_TIMEOUT, child.wait())

@@ -375,7 +375,7 @@ fn restart_readers<R: Runner>(
     }
     for unit in readers(layer) {
         let restart = || {
-            let again = provision::systemd_argv("try-restart", &[], unit);
+            let again = argv_owners::systemd_argv("try-restart", &[], unit);
             r.ask(again[0], &strs(&again[1..]))
                 .map_err(|e| e.to_string())
         };
@@ -384,7 +384,7 @@ fn restart_readers<R: Runner>(
             say(&format!(
                 "{unit} hit its start limit: systemctl reset-failed {unit}, then one more try"
             ));
-            let clear = provision::systemd_argv("reset-failed", &[], unit);
+            let clear = argv_owners::systemd_argv("reset-failed", &[], unit);
             let reset = r
                 .ask(clear[0], &strs(&clear[1..]))
                 .map_err(|e| e.to_string())?;

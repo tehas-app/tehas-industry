@@ -3,9 +3,9 @@
 //! runs them on this host) or moved in (`adopt`), drained, upgraded, started
 //! and stopped (`lifecycle`), its hold, its journal lines, its disk guard,
 //! its archive, analytics and history, the Incus backend, the GitHub reads
-//! of an install, the host's layout, and systemctl's and git's argv owners
-//! (`systemd` and `git`, IND-G5). The industry binary passes in its
-//! own version where an install writes it, so nothing here reads one of its
+//! of an install and the host's layout; systemctl's and git's words it asks
+//! of their owners in the argv-owners crate (#1978). The industry binary
+//! passes in its own version where an install writes it, so nothing here reads one of its
 //! own (plan, I7 step 10).
 //!
 //! The machine port (IND-G1) and its Incus adapter are at the root: the
@@ -40,13 +40,11 @@ mod analytics;
 mod archive;
 mod bounds;
 mod downloads;
-mod git;
 mod history;
 mod hold;
 mod incus;
 mod journal;
 mod machines;
-mod systemd;
 
 pub use adopt::{
     STOPPED, adopt, adopt_steps, after_steps, enabled_units, store_report, valid_source,
@@ -76,12 +74,6 @@ pub use hold::{
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
-/// The git argv owner's one fn, named here for its callers outside the
-/// crate: service-containers and industry-host build a git command's
-/// words with it. The module stays private and this re-export carries it,
-/// so the tests-reach check holds: the module holds the fn and its unit
-/// tests, and no integration test names a public module for it.
-pub use git::argv as git_argv;
 pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
@@ -98,17 +90,4 @@ pub use machines::{
     NameSuffix, Nic, Note, Op, OwnNic, Owner, Pool, Presence, ProgramName, PutFile, Ran, Reach,
     Refusal, RootUsage, Run, SAID_MAX, Said, Secret, Sent, Service, Size, Status, Target, UserName,
     Version, Who,
-};
-/// The systemctl argv owner's fns, named here for their callers outside
-/// the crate: a unit verb's words with `systemd_argv` (service-containers,
-/// industry-host, fleet's ssh line), a verb with no unit's with
-/// `systemd_argv_no_unit`, a verb over several units with
-/// `systemd_argv_units` (the industry binary, for the loop's liveness
-/// probe) and the user manager's verbs with `systemd_user_argv`. The module stays private and these re-exports
-/// carry them, so the tests-reach check holds: the module holds the fns
-/// and their unit tests, and no integration test names a public module
-/// for them.
-pub use systemd::{
-    argv as systemd_argv, argv_no_unit as systemd_argv_no_unit, argv_units as systemd_argv_units,
-    user_argv as systemd_user_argv,
 };

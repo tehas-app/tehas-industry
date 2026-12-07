@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Git's words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 flate2.workspace = true
 minisign-verify.workspace = true
 proc-macro2.workspace = true

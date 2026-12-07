@@ -772,7 +772,7 @@ fn finish<R: HostRunner>(
             let off: Vec<Step> = enabled
                 .iter()
                 .map(|u| {
-                    let off = provision::systemd_argv("disable", &["--now"], u);
+                    let off = argv_owners::systemd_argv("disable", &["--now"], u);
                     Step::new(
                         &format!("turn off {u}, which was off before"),
                         off[0],
@@ -991,7 +991,7 @@ fn workshop<R: Runner>(
             // The wait is over and the unit may still run: it is told to
             // stop, and the words say which unit, since a create run while
             // it still runs would race it.
-            let stop = provision::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
+            let stop = argv_owners::systemd_argv("stop", &["--no-block"], BRING_UP_UNIT);
             let told = r.ask(stop[0], &strs(&stop[1..])).is_ok_and(|o| o.ok());
             let asked = if told {
                 format!("{BRING_UP_UNIT} was told to stop")
@@ -1042,7 +1042,7 @@ fn settle<R: HostRunner>(
         return Err(format!("the units: {}", out.failure()));
     }
     for u in check::running(s) {
-        let probe = provision::systemd_argv("is-enabled", &["--quiet"], u);
+        let probe = argv_owners::systemd_argv("is-enabled", &["--quiet"], u);
         let on = enabled.is_some() && !r.ask(probe[0], &strs(&probe[1..])).is_ok_and(|o| o.ok());
         let step = if on {
             // Named before the step, so a step that fails halfway is
@@ -1050,10 +1050,10 @@ fn settle<R: HostRunner>(
             if let Some(e) = enabled.as_deref_mut() {
                 e.push(u);
             }
-            let on = provision::systemd_argv("enable", &["--now"], u);
+            let on = argv_owners::systemd_argv("enable", &["--now"], u);
             Step::new(&format!("enable and start {u}"), on[0], strs(&on[1..]))
         } else {
-            let again = provision::systemd_argv("try-restart", &[], u);
+            let again = argv_owners::systemd_argv("try-restart", &[], u);
             Step::new(&format!("restart {u}"), again[0], strs(&again[1..]))
         };
         run_steps(r, &[step], say)?;

@@ -39,11 +39,11 @@ use sha2::{Digest, Sha256};
 
 use crate::machine::{self, Built, dir_in, in_root, root, step, unless};
 use crate::toolchain::{self, Toolchain};
+use argv_owners::{git_argv, systemd_argv, systemd_argv_no_unit};
 use provision::create::{self, ISOLATED, Runner, Step, run_steps};
 use provision::layout::{GATE_USER, Layout, USER as HOST_USER};
 use provision::{
-    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target, git_argv,
-    systemd_argv, systemd_argv_no_unit,
+    Got, Image, Kind, MachineSpec, MachineState, Run, STEP_BOUND, Service, Size, Target,
 };
 
 /// The container, and the user that runs the workshop in it. The user keeps

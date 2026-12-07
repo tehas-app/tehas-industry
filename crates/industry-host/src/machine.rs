@@ -161,7 +161,7 @@ pub fn steps(l: &Layout, r: &Report, reload: bool) -> Steps {
         out.push(dir("init's answers", parent, "root", "0755"));
     }
     if reload {
-        let reload_words = provision::systemd_argv_no_unit("daemon-reload", &[]);
+        let reload_words = argv_owners::systemd_argv_no_unit("daemon-reload", &[]);
         out.push(Step::new(
             "systemd: read the units",
             reload_words[0],

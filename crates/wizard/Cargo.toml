@@ -12,6 +12,8 @@ name = "industry-wizard"
 path = "src/main.rs"
 
 [dependencies]
+# The checkout's git words, after the program its setting names, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 askama.workspace = true
 # Declared now so the axum move (#2091) has the dependency in the lock and
 # under the advisory check from the start; the route move is its first

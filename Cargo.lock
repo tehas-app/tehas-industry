@@ -75,6 +75,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "argv-owners"
+version = "0.1.0"
+
+[[package]]
 name = "askama"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -710,6 +714,7 @@ dependencies = [
 name = "fleet"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "provision",
  "ring",
  "serde_json",
@@ -1097,6 +1102,7 @@ dependencies = [
 name = "industry-host"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "base64",
  "github-client",
  "net",
@@ -1118,6 +1124,7 @@ dependencies = [
 name = "industry-loop"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "chrono",
  "decision",
  "factory-api",
@@ -1324,6 +1331,7 @@ checksum = "c2a86d3146ed3995b5913c414f6664344b9617457320782e64f0bb44afd49d74"
 name = "millwright"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "bounded",
  "bytes",
  "chrono",
@@ -1609,6 +1617,7 @@ dependencies = [
 name = "provision"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "base64",
  "bounded",
  "chrono",
@@ -1781,6 +1790,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "remanufacture"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "bounded",
  "chrono",
  "queue",
@@ -1978,6 +1988,7 @@ dependencies = [
 name = "service-containers"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "base64",
  "flate2",
  "github-client",
@@ -2755,6 +2766,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "wizard"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "askama",
  "axum",
  "bytes",
@@ -2783,6 +2795,7 @@ dependencies = [
 name = "workshop"
 version = "0.1.0"
 dependencies = [
+ "argv-owners",
  "askama",
  "axum",
  "base64",
@@ -2886,6 +2899,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "a2ui",
+ "argv-owners",
  "bytes",
  "flate2",
  "github-client",

@@ -8,6 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Systemctl's and git's words, from their owner (#1978).
+argv-owners = { path = "../argv-owners" }
 # The GitHub setup keeps an app's key as the base64 of its .pem.
 base64.workspace = true
 github-client = { path = "../github-client" }
