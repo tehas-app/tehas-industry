@@ -655,13 +655,16 @@ The repository follows tehas-standard std4 since 2.1. std4 adds no
 mechanical check, so the architecture test holds every count as it was
 at v3; what std4 adds runs in the release gate and in review, and the
 tree does not meet it yet. Each is a written departure until its issue
-ends it.
+ends it. The proofs and the property tests are MUSTs with the 2.1.0 final
+as their target: a 2.1 release candidate rides their written departures,
+and the final needs them. The decisions with weight are a SHOULD, with
+2.2 as their target.
 
 | Departure | Rule | What is left | Issue | Target |
 | --- | --- | --- | --- | --- |
-| No Kani proofs, and a release gate that tags a release candidate without them | std4 repository §7 | no `#[cfg(kani)]` module in any crate, no pinned Kani version, no proofs job in `.github/workflows/release.yml`, which tags `-rc.N` on the gate alone. The proofs start with the pure core (R3), where a decision has no input but its arguments: decision's `decide` and `place` (the pool's ceiling), sandbox's `enter` (who may enter a sandbox), industry-loop's `control::sandbox::life` and `control::refresh::decide`, and queue's release board `place` | to be filed | the 2.1 rc |
-| The models' tests are examples, with no property tests and no larger number for the release gate | R13 (std4) | the five models, first: industry-wizard.model.js, industry-chat-bar.model.js, industry-chat-queue.model.js, industry-chat-talk.model.js and industry-ticket.model.js; no property testing library pinned, and no release gate step that runs the property tests at a larger number | to be filed | the 2.1 rc |
-| Decisions with weight in Rust without proofs | std4 repository §7 (SHOULD) | the permission, limit and state transition decisions of the pure core named in the first row are made in Rust, unproved; whether a page's model decides a limit the server does not also hold (industry-chat-talk.model.js's text bound, `TEXT_MAX`) is to be read | to be filed | to be set |
+| No Kani proofs, and a release gate that publishes a release candidate or a final without them | std4 repository §7 | no `#[cfg(kani)]` module in any crate, no pinned Kani version, no proofs job in `.github/workflows/release.yml`, which publishes the release of a pushed tag on the gate alone. The proofs start with the pure core (R3), where a decision has no input but its arguments: decision's `decide` and `place` (the pool's ceiling), sandbox's `enter` (who may enter a sandbox), industry-loop's `control::sandbox::life` and `control::refresh::decide`, and queue's release board `place`. A 2.1 release candidate rides this written departure; the 2.1.0 final needs the proofs | to be filed | 2.1.0 final |
+| The models' tests are examples, with no property tests and no larger number for the release gate | R13 (std4) | the five models, first: industry-wizard.model.js, industry-chat-bar.model.js, industry-chat-queue.model.js, industry-chat-talk.model.js and industry-ticket.model.js; no property testing library pinned, and no release gate step that runs the property tests at a larger number. A 2.1 release candidate rides this written departure; the 2.1.0 final needs the property tests | to be filed | 2.1.0 final |
+| Decisions with weight in Rust without proofs | std4 repository §7 (SHOULD) | the permission, limit and state transition decisions of the pure core named in the first row are made in Rust, unproved; whether a page's model decides a limit the server does not also hold (industry-chat-talk.model.js's text bound, `TEXT_MAX`) is to be read | to be filed | 2.2 |
 
 ### Fork values
 

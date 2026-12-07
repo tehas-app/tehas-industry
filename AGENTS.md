@@ -118,9 +118,11 @@ Rust, and when you touch one that holds logic, consider moving it into Rust.
 follows (`std4` since 2.1; `v3` since the 2.1 beta; `v2` since 2.0.0-alpha.1; see
 `docs/plans/2026-11-21-coding-standard-v2.md`): the architecture method
 (tehas-docs, `wiki/decisions/architecture-method.md`, and tehas-standard's
-`std4/coding.md`). v2 is about where knowledge lives, not the code style,
-which stays as "Style" says. v3 keeps those rules and adds the rules for
-what a browser runs. The rules in short:
+`std4/coding.md`). std4 is about where knowledge lives, not the code
+style, which stays as "Style" says. It keeps the rules v3 adds for what a
+browser runs, and it is "v3 with stronger proof: property tests for every
+model (R13), the Rust proofs before a release candidate as well as a
+final, and decisions with weight made in proved Rust". The rules in short:
 
 - R1 one owner for each piece of knowledge: a supplier's paths, fields and
   documents, a file's layout, a set of state words;
@@ -139,7 +141,10 @@ what a browser runs. The rules in short:
 - R12 every module a person writes is type-checked by one pinned checker
   in strict mode, escape hatches counted and ratcheting down;
 - R13 the front end keeps a pure model too: no DOM, clock, network or
-  storage inside one;
+  storage inside one, and each model has tests "and property tests,
+  pinned, with a small number of cases on each pull request and a larger
+  number in the release gate; an older module without one is a
+  departure";
 - R14 a plugin uses the host's surfaces, never its own copies;
 - R15 the prototype is the oracle (a SHOULD, with the oracle kit in
   `prototype/oracle/`);

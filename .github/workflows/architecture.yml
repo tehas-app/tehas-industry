@@ -1,4 +1,4 @@
-# The architecture test of coding standard v3: scripts/architecture.py
+# The architecture test of coding standard std4: scripts/architecture.py
 # checks what .tehas/architecture.toml lists, and scripts/architecture_test.py tests
 # the script. The script is one file, the same in every repository of the
 # tehas system; it changes in all of them together, never in one copy.
