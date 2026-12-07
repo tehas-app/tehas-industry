@@ -271,12 +271,7 @@ fn fail(status: u16, why: &str) -> Reply {
     let code = hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::BAD_GATEWAY);
     Reply {
         status,
-        body: site::problem_body(
-            code,
-            workshop_sync::obeya::refusal_kind(why).unwrap_or_else(|| site::kind_of(code)),
-            why,
-            Value::Null,
-        ),
+        body: json!(crate::web::problem_body(code, why, &())),
         signed_out: false,
     }
 }

@@ -1610,7 +1610,7 @@ impl App {
                 && !answers
                 && let Some(ask) = rules::item_open_ask(&issue, number, &setup.machine, &writers)
             {
-                return problem(StatusCode::CONFLICT, ASK_WAITS, json!({ "ask": ask }));
+                return problem(StatusCode::CONFLICT, ASK_WAITS, &json!({ "ask": ask }));
             }
             // The press's own walls, asked before any claim like the
             // ask's guard above: a press they refuse leaves no key behind.
@@ -1657,7 +1657,7 @@ impl App {
             Some(ask) if counts && !answers => Err(Box::new(problem(
                 StatusCode::CONFLICT,
                 ASK_WAITS,
-                json!({ "ask": ask }),
+                &json!({ "ask": ask }),
             ))),
             _ => Ok(()),
         };
@@ -2075,7 +2075,7 @@ impl App {
                 }
                 // Only the wizard's wait is reworded: it gives a time.
                 if r.status == 409 && r.error() == Some(wizard_api::PRESS_WAITS) {
-                    r.body = problem_body(StatusCode::CONFLICT, FILING_UNDER_WAY, Value::Null);
+                    r.body = json!(problem_body(StatusCode::CONFLICT, FILING_UNDER_WAY, &()));
                 }
                 return replied(r.status, StatusCode::INTERNAL_SERVER_ERROR, &r.body);
             }

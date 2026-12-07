@@ -17,6 +17,7 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// A reply of `status` and content type `kind`, with no other header.
@@ -44,12 +45,13 @@ pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
 
 /// `v` as a reply of `status`: an answer as `application/json`, a refusal
 /// (a status of 400 or more) as `application/problem+json`, the one error
-/// shape, its body made by [`problem_body`].
-pub fn answer(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
+/// shape, its body a [`Problem`].
+pub fn answer(status: StatusCode, v: &impl Serialize) -> Response<Full<Bytes>> {
+    let text = serde_json::to_string(v).unwrap_or_default();
     if status.is_client_error() || status.is_server_error() {
-        reply(status, "application/problem+json", v.to_string())
+        reply(status, "application/problem+json", text)
     } else {
-        json(status, v)
+        reply(status, "application/json", text)
     }
 }
 
@@ -60,26 +62,46 @@ pub fn answer(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
 /// (#2093); dropping it is the contraction. For a route a program reads:
 /// a page a person reads keeps its own answer.
 pub fn problem(status: StatusCode, kind: &str, title: &str) -> Response<Full<Bytes>> {
-    answer(status, &problem_body(status, kind, title, Value::Null))
+    answer(status, &problem_body(status, kind, title, &()))
 }
 
-/// The body [`problem`] sends, with the extension members of `extra` (an
-/// object; anything else adds none) beside the named ones, as the
-/// millwright's `ask` or the chat's `holder`. An extension never renames
-/// the problem: `type`, `title`, `status` and `error` are written over it.
-pub fn problem_body(status: StatusCode, kind: &str, title: &str, extra: Value) -> Value {
-    let mut body = json!({
-        "type": format!("urn:tehas:industry:{kind}"),
-        "title": title,
-        "status": status.as_u16(),
-        "error": title,
-    });
-    if let (Some(named), Value::Object(more)) = (body.as_object_mut(), extra) {
-        for (k, v) in more {
-            named.entry(k).or_insert(v);
-        }
+/// The body of a refusal, the one error shape: what [`problem`] sends.
+#[derive(Clone, Debug, Serialize)]
+pub struct Problem {
+    #[serde(rename = "type")]
+    kind: String,
+    title: String,
+    status: u16,
+    error: String,
+    /// The members of the refusal's own, as the millwright's `ask`.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+/// [`problem`]'s body, with the members of `extra` (an object; anything
+/// else adds none) beside the named ones, as the millwright's `ask` or the
+/// chat's `holder`. An extension never renames the problem: a member of
+/// `extra` named `type`, `title`, `status` or `error` is dropped.
+pub fn problem_body(
+    status: StatusCode,
+    kind: &str,
+    title: &str,
+    extra: &impl Serialize,
+) -> Problem {
+    let mut extra = match serde_json::to_value(extra) {
+        Ok(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    for named in ["type", "title", "status", "error"] {
+        extra.remove(named);
     }
-    body
+    Problem {
+        kind: format!("urn:tehas:industry:{kind}"),
+        title: title.to_owned(),
+        status: status.as_u16(),
+        error: title.to_owned(),
+        extra,
+    }
 }
 
 /// The kind a refusal of `status` is named by when no sentence names its

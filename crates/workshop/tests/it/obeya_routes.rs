@@ -1587,12 +1587,12 @@ const GRANT_REFUSED: &str = "The annex holds no grant for this route.";
 /// The refusal a route the grants do not hold answers, in the one error
 /// shape (#2093).
 fn grant_refused() -> Value {
-    site::problem_body(
+    json!(site::problem_body(
         hyper::StatusCode::FORBIDDEN,
         "grant-refused",
         GRANT_REFUSED,
-        Value::Null,
-    )
+        &(),
+    ))
 }
 
 impl Rig {

@@ -810,29 +810,34 @@ fn json_answer(status: StatusCode, v: &Value) -> Response<Out> {
 /// A refusal in the one error shape, RFC 9457 (#2093): `why` is its
 /// title, and its kind the one Obeya's sentence names, else its status's.
 fn error(status: StatusCode, why: &str) -> Response<Out> {
-    problem(status, why, Value::Null)
+    problem(status, why, &())
 }
 
-/// [`error`] with the extension members of `extra` beside the named ones.
-fn problem(status: StatusCode, why: &str, extra: Value) -> Response<Out> {
+/// [`error`] with the members of `extra` beside the named ones.
+fn problem(status: StatusCode, why: &str, extra: &impl serde::Serialize) -> Response<Out> {
     answered(status, &problem_body(status, why, extra))
 }
 
-/// The body of [`problem`], for an answer built before it is sent.
-fn problem_body(status: StatusCode, why: &str, extra: Value) -> Value {
+/// The body of [`problem`], for an answer built before it is sent: the
+/// wizard API's refusals are made by it too.
+pub(crate) fn problem_body(
+    status: StatusCode,
+    why: &str,
+    extra: &impl serde::Serialize,
+) -> site::Problem {
     let kind = workshop_sync::obeya::refusal_kind(why).unwrap_or_else(|| site::kind_of(status));
     site::problem_body(status, kind, why, extra)
 }
 
 /// `v` as an answer of `status`: a refusal's body, a problem, goes as the
 /// one error shape's content type.
-fn answered(status: StatusCode, v: &Value) -> Response<Out> {
+fn answered(status: StatusCode, v: &impl serde::Serialize) -> Response<Out> {
     kit(site::answer(status, v))
 }
 
 /// An answer of the wizard's API, by its status: a status that is not one
 /// answers `or`.
-fn replied(status: u16, or: StatusCode, v: &Value) -> Response<Out> {
+fn replied(status: u16, or: StatusCode, v: &impl serde::Serialize) -> Response<Out> {
     answered(StatusCode::from_u16(status).unwrap_or(or), v)
 }
 
@@ -5944,7 +5949,7 @@ impl App {
             Act::Locked { holder } => Err(Box::new(problem(
                 StatusCode::LOCKED,
                 &format!("{holder} has control of this chat."),
-                json!({ "holder": holder }),
+                &json!({ "holder": holder }),
             ))),
             Act::Ok { took } => {
                 if took {

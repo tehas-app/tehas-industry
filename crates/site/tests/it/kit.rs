@@ -74,19 +74,24 @@ async fn problem_is_the_one_error_shape() {
 
 #[test]
 fn a_problem_keeps_its_extensions_and_never_lets_them_rename_it() {
-    let body = problem_body(
+    let body = json!(problem_body(
         StatusCode::CONFLICT,
         "conflict",
         "The millwright waits.",
-        json!({ "ask": { "id": 7 }, "type": "x", "title": "y", "status": 1, "error": "z" }),
-    );
+        &json!({ "ask": { "id": 7 }, "type": "x", "title": "y", "status": 1, "error": "z" }),
+    ));
     assert_eq!(body["ask"], json!({ "id": 7 }));
     assert_eq!(body["type"], "urn:tehas:industry:conflict");
     assert_eq!(body["title"], "The millwright waits.");
     assert_eq!(body["status"], 409);
     assert_eq!(body["error"], "The millwright waits.");
     // No extension at all is the plain problem.
-    let plain = problem_body(StatusCode::NOT_FOUND, "not-found", "gone", Value::Null);
+    let plain = json!(problem_body(
+        StatusCode::NOT_FOUND,
+        "not-found",
+        "gone",
+        &()
+    ));
     let keys: Vec<&String> = plain.as_object().unwrap().keys().collect();
     assert_eq!(keys.len(), 4, "{plain}");
 }
