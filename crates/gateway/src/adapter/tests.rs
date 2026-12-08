@@ -51,10 +51,24 @@ struct Running {
 }
 
 async fn start() -> Running {
+    start_with(&[("a", "acme-web"), ("b", "acme-web")]).await
+}
+
+/// A running listener from a binding of clients: the pin of each client
+/// letter maps to the named factory, whose repository is its name with
+/// `web`.
+async fn start_with(bind: &[(&str, &str)]) -> Running {
     let dir = testing::TestDir::new("gateway-adapter");
     let mut pins = Pins::new();
-    pins.insert(pin_of("a"), acme());
-    pins.insert(pin_of("b"), acme());
+    for (letter, factory) in bind {
+        pins.insert(
+            pin_of(letter),
+            Bound {
+                factory: (*factory).into(),
+                repo: format!("{factory}/web"),
+            },
+        );
+    }
     let setup = Setup {
         listen: "127.0.0.1:0".parse().unwrap(),
         cert: fixture("server.pem"),
@@ -471,12 +485,31 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
 
 /// A connection of client a over TLS 1.3, ready for raw bytes.
 async fn connect(addr: SocketAddr) -> tokio_rustls::client::TlsStream<TcpStream> {
+    connect_with(addr, "a").await
+}
+
+/// A connection of client `letter` over TLS 1.3, ready for raw bytes.
+async fn connect_with(
+    addr: SocketAddr,
+    letter: &str,
+) -> tokio_rustls::client::TlsStream<TcpStream> {
     let tcp = TcpStream::connect(addr).await.unwrap();
     let name = ServerName::try_from("localhost").unwrap();
-    TlsConnector::from(Arc::new(client(&[&version::TLS13], Some("a"), ALPN_H1)))
+    TlsConnector::from(Arc::new(client(&[&version::TLS13], Some(letter), ALPN_H1)))
         .connect(name, tcp)
         .await
         .unwrap()
+}
+
+/// Whether the TLS handshake of client `letter` completes: a connection
+/// the listener closes at the door never finishes one.
+async fn handshake_ok(addr: SocketAddr, letter: &str) -> bool {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let name = ServerName::try_from("localhost").unwrap();
+    TlsConnector::from(Arc::new(client(&[&version::TLS13], Some(letter), ALPN_H1)))
+        .connect(name, tcp)
+        .await
+        .is_ok()
 }
 
 /// What comes back on `tls` within `limit`, and whether the server closed
@@ -614,4 +647,288 @@ async fn one_request_per_connection() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+// The caps and the bounded record queue (#2487).
+
+/// A record line for the queue's own tests.
+fn queue_line(i: usize) -> Line {
+    Line {
+        time: format!("2026-12-08T12:00:{i:02}.000Z"),
+        factory: "acme-web".into(),
+        class: Some("adapter".into()),
+        host: Some("api.example.com".into()),
+        path: Some("/x".into()),
+        request_id: Some(format!("req-{i}")),
+        status: 503,
+    }
+}
+
+#[test]
+fn the_record_queue_holds_its_bound_and_no_more() {
+    let (queue, mut rx) = Queue::channel();
+    for i in 0..RECORDS_QUEUE {
+        assert!(queue.admit(queue_line(i)), "line {i} found no room");
+    }
+    assert!(
+        !queue.admit(queue_line(0)),
+        "a line past the bound was taken"
+    );
+    let first = rx.try_recv().unwrap();
+    assert_eq!(
+        first.request_id.as_deref(),
+        Some("req-0"),
+        "the writer reads first in"
+    );
+    assert!(
+        queue.admit(queue_line(0)),
+        "room after a drain was not given"
+    );
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_full_queue_names_itself_and_holds_no_value() {
+    let response = queue_full();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[UPSTREAM_ERROR], BUSY);
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert_eq!(body.as_ref(), b"the record queue is full\n");
+    for value in ["req-", "acme", "api.example.com"] {
+        assert!(
+            !body
+                .as_ref()
+                .windows(value.len())
+                .any(|w| w == value.as_bytes()),
+            "{value} in the refusal body"
+        );
+    }
+}
+
+#[test]
+fn the_whole_cap_admits_its_number_and_no_more() {
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..CONNECTIONS_MAX {
+        let permit = limits.acquire_all();
+        assert!(permit.is_some(), "a permit was refused at {i}");
+        held.push(permit.unwrap());
+    }
+    assert!(
+        limits.acquire_all().is_none(),
+        "the listener admitted past its whole cap"
+    );
+    drop(held);
+    assert!(
+        limits.acquire_all().is_some(),
+        "closed connections freed nothing"
+    );
+}
+
+#[test]
+fn the_factory_cap_binds_one_factory_alone() {
+    let limits = Limits::new();
+    let mut held = Vec::new();
+    for i in 0..CONNECTIONS_PER_FACTORY_MAX {
+        let permit = limits.acquire_factory("acme-web");
+        assert!(permit.is_some(), "a permit was refused at {i}");
+        held.push(permit.unwrap());
+    }
+    assert!(
+        limits.acquire_factory("acme-web").is_none(),
+        "a factory past its cap was admitted"
+    );
+    assert!(
+        limits.acquire_factory("globex-web").is_some(),
+        "a factory pays for another's cap"
+    );
+    drop(held);
+    assert!(
+        limits.acquire_factory("acme-web").is_some(),
+        "closed connections freed nothing"
+    );
+}
+
+/// Nothing was answered: the connection came back closed, or with no
+/// status line.
+#[track_caller]
+fn refused_without_answer(got: &std::io::Result<String>) {
+    if let Ok(text) = got {
+        assert!(!text.contains("HTTP/"), "an answer came: {text:.200}");
+    }
+}
+
+#[tokio::test]
+async fn a_factory_past_its_cap_is_closed_without_an_answer() {
+    let run = start().await;
+    // Held connections: the handshake is done and the first line never
+    // comes, so each holds its permit until the listener's own limit ends
+    // it. The factory's cap fills, the whole cap has room left.
+    let mut held = Vec::new();
+    for _ in 0..CONNECTIONS_PER_FACTORY_MAX {
+        held.push(connect(run.addr).await);
+    }
+    for _ in 0..2 {
+        let got = send(
+            run.addr,
+            client(&[&version::TLS13], Some("a"), ALPN_H1),
+            GOOD,
+        )
+        .await;
+        refused_without_answer(&got);
+    }
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 0, "{text}");
+    // Two held connections close, and the room they free is given again.
+    for stream in held.drain(..2) {
+        drop(stream);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("a"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got:.200}");
+    let lines = lines(&run.records, 1).await;
+    assert_eq!(lines.len(), 1);
+    drop(held);
+}
+
+#[tokio::test]
+async fn the_whole_cap_closes_at_the_door_under_load() {
+    let run = start_with(&[("a", "one-web"), ("b", "two-web"), ("c", "three-web")]).await;
+    // One short of the whole: each factory below its own cap, so every
+    // permit in sight is the listener's own.
+    let mut held = Vec::new();
+    for letter in ["a", "b", "c"] {
+        for _ in 0..CONNECTIONS_PER_FACTORY_MAX - 1 {
+            held.push(connect_with(run.addr, letter).await);
+        }
+    }
+    assert_eq!(held.len(), CONNECTIONS_MAX - 3);
+    // The last three rooms: their handshakes complete, because the whole
+    // cap is looked at at the door and still had room.
+    for letter in ["a", "b", "c"] {
+        assert!(
+            handshake_ok(run.addr, letter).await,
+            "{letter}: refused while the whole cap had room"
+        );
+        held.push(connect_with(run.addr, letter).await);
+    }
+    assert_eq!(held.len(), CONNECTIONS_MAX);
+    // The whole is full: a fresh connection is closed at the door, its
+    // handshake never completing. That is the whole cap alone: a
+    // factory's own cap closes only after the handshake.
+    assert!(
+        !handshake_ok(run.addr, "a").await,
+        "a connection past the whole cap was let in"
+    );
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 0, "{text}");
+    // Closing one frees its room: the next request is answered.
+    drop(held.into_iter().next().unwrap());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let got = send(
+        run.addr,
+        client(&[&version::TLS13], Some("a"), ALPN_H1),
+        GOOD,
+    )
+    .await
+    .unwrap();
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got:.200}");
+    let lines = lines(&run.records, 1).await;
+    assert_eq!(lines.len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
+    let dir = testing::TestDir::new("gateway-adapter-queue");
+    let mut pins = Pins::new();
+    pins.insert(pin_of("a"), acme());
+    let ready = Setup {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        cert: fixture("server.pem"),
+        key: fixture("server.key"),
+        pins,
+    }
+    .ready(&dir.path().join("records.jsonl"))
+    .unwrap();
+    let listener = TcpListener::bind(ready.listen).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // A queue the writer never reads: once its four places are taken, the
+    // listener refuses rather than answer and lose a line.
+    let (tx, mut rx) = mpsc::channel(4);
+    tokio::spawn(serve_with(ready, listener, Queue { tx }, None));
+    for i in 0..4 {
+        let got = send(addr, client(&[&version::TLS13], Some("a"), ALPN_H1), GOOD)
+            .await
+            .unwrap();
+        assert!(
+            got.to_ascii_lowercase()
+                .contains("tehas-upstream-error: not-served"),
+            "request {i}: {got:.200}"
+        );
+    }
+    for i in 0..2 {
+        let got = send(addr, client(&[&version::TLS13], Some("a"), ALPN_H1), GOOD)
+            .await
+            .unwrap();
+        assert!(
+            got.to_ascii_lowercase()
+                .contains("tehas-upstream-error: busy"),
+            "refusal {i}: {got:.200}"
+        );
+        assert!(got.starts_with("HTTP/1.1 503 "), "refusal {i}: {got:.200}");
+    }
+    // The four lines taken first wait in the queue, none lost and no
+    // fifth admitted.
+    for i in 0..4 {
+        let line = rx.recv().await.expect("line {i} was lost");
+        assert_eq!(line.request_id.as_deref(), Some("req-7"));
+    }
+    assert!(rx.try_recv().is_err(), "a fifth line was taken");
+    // Room again: the next request is served and its line waits.
+    let got = send(addr, client(&[&version::TLS13], Some("a"), ALPN_H1), GOOD)
+        .await
+        .unwrap();
+    assert!(
+        got.to_ascii_lowercase()
+            .contains("tehas-upstream-error: not-served"),
+        "{got:.200}"
+    );
+    assert!(rx.try_recv().is_ok(), "the served request lost its line");
+}
+
+#[tokio::test]
+async fn a_burst_under_the_caps_is_answered_whole_and_recorded() {
+    // Two factories at their caps together: each client is its own
+    // factory, so the burst sits under the per-factory and the whole cap
+    // at once.
+    let run = start_with(&[("a", "one-web"), ("b", "two-web")]).await;
+    let mut jobs = Vec::new();
+    for letter in ["a", "b"] {
+        for _ in 0..CONNECTIONS_PER_FACTORY_MAX {
+            let addr = run.addr;
+            let config = client(&[&version::TLS13], Some(letter), ALPN_H1);
+            jobs.push(tokio::spawn(async move { send(addr, config, GOOD).await }));
+        }
+    }
+    let n = jobs.len();
+    for job in jobs {
+        let got = job.await.unwrap().unwrap();
+        assert!(got.starts_with("HTTP/1.1 503 "), "{got:.200}");
+    }
+    // Every answered request left its line: the bounded queue lost none
+    // of the burst.
+    let lines = lines(&run.records, n).await;
+    assert_eq!(lines.len(), n);
+    for (l, _) in &lines {
+        assert_eq!(l.status, 503);
+        assert_eq!(l.request_id.as_deref(), Some("req-7"));
+    }
 }
