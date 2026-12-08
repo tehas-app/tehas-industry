@@ -81,11 +81,13 @@ fn fake() -> Fake {
     )))
 }
 
-/// Each file downloaded from the release, the one read of it aside.
+/// Each file downloaded from the release, the three reads of it aside (the
+/// list of files it carries is asked first, and the release is read once
+/// per download, the tarball's only for a release whose declaration fits).
 fn downloads(f: &Fake) -> u64 {
     f.code()
         .sent_by(&Actor::Ours(Scope::Files))
-        .saturating_sub(1)
+        .saturating_sub(3)
 }
 
 /// The container there from an earlier run, and running.
@@ -741,6 +743,41 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
     }
 }
 
+/// The refusal of a release with no declaration comes from what the release
+/// carries, read as a value, and not from the words of a failed download:
+/// the run is refused before any file of the release is asked for, and
+/// leaves nothing of it on the host's disk (#2499).
+#[test]
+fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
+    let w = world();
+    let f = fake();
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    released_declaring(
+        &f,
+        TAG,
+        &obeya_fixture(&sig),
+        Some(good_sum().as_bytes()),
+        None,
+    );
+    fresh(&f);
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains(&format!("(the release {TAG} has no {requires})")),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
+    assert_eq!(downloads(&f), 0);
+    assert!(
+        !w.kept().exists(),
+        "a release refused for carrying no declaration leaves no folder: {}",
+        w.kept().display()
+    );
+}
+
 /// The declaration is checked as the tarball is: signed with Obeya's key,
 /// its trusted comment naming that file of that tag. Signed as industry's,
 /// or for another tag, it is refused before any container, with nothing
@@ -828,6 +865,56 @@ fn a_release_that_does_not_fit_is_refused_as_a_setting_before_any_container() {
              needs obeya 2.1, and this industry serves obeya 2.0"
         )
     );
+}
+
+/// A release that does not fit is refused before its tarball is asked for:
+/// the declaration and its signature come first, and nothing of a release
+/// that will be refused is downloaded (#2500).
+#[test]
+fn a_release_that_does_not_fit_downloads_no_tarball() {
+    let w = world();
+    let f = fake();
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    released_declaring(
+        &f,
+        TAG,
+        &obeya_fixture(&sig),
+        Some(good_sum().as_bytes()),
+        Some((
+            obeya_fixture("misfit.requires.json"),
+            obeya_fixture("misfit.requires.json.minisig"),
+        )),
+    );
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains(
+                "does not fit this industry: it needs obeya 2.1, and this industry serves \
+                 obeya 2.0"
+            ),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
+    let kept = w.kept();
+    let [tarball, sum, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    for file in [tarball, sum, sig] {
+        assert!(!kept.join(&file).exists(), "{file} was downloaded");
+    }
+    // The declaration and its signature are there: they are what was read
+    // and refused on.
+    let [requires, requires_sig] = provision::layout::obeya_requires(TAG);
+    assert_eq!(
+        std::fs::read(kept.join(&requires)).unwrap(),
+        obeya_fixture("misfit.requires.json")
+    );
+    assert_eq!(
+        std::fs::read(kept.join(&requires_sig)).unwrap(),
+        obeya_fixture("misfit.requires.json.minisig")
+    );
+    assert!(!kept.join("bin").exists());
 }
 
 /// A declaration of a shape this industry does not read fails closed.
