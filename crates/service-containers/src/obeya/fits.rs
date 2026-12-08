@@ -84,7 +84,10 @@ pub(super) fn fits(requires: &[u8], served: &[(&str, &str)]) -> Result<(), Vec<S
             )),
         }
     }
-    for (side, map) in [(Side::Needs, &declared.apis), (Side::Serves, &declared.serves)] {
+    for (side, map) in [
+        (Side::Needs, &declared.apis),
+        (Side::Serves, &declared.serves),
+    ] {
         for (api, v) in map {
             let Some(theirs) = version(v) else {
                 problems.push(format!(
@@ -124,7 +127,9 @@ impl Side {
             (Side::Serves, None) => Some(format!(
                 "it serves {api} {theirs}, and this industry does not read {api}"
             )),
-            (Side::Needs, Some(ours)) if ours.major != theirs.major || ours.minor < theirs.minor => {
+            (Side::Needs, Some(ours))
+                if ours.major != theirs.major || ours.minor < theirs.minor =>
+            {
                 Some(format!(
                     "it needs {api} {theirs}, and this industry serves {api} {ours}"
                 ))
@@ -160,7 +165,8 @@ mod tests {
     /// Obeya v2.0.0-alpha.4's own declaration, byte for byte.
     #[test]
     fn obeyas_first_declaration_fits() {
-        let alpha4 = b"{\"requires\":1,\"apis\":{\"gateway\":\"2.0\",\"obeya\":\"2.0\"},\"serves\":{}}\n";
+        let alpha4 =
+            b"{\"requires\":1,\"apis\":{\"gateway\":\"2.0\",\"obeya\":\"2.0\"},\"serves\":{}}\n";
         assert_eq!(fits(alpha4, SERVED), Ok(()));
     }
 
@@ -222,7 +228,10 @@ mod tests {
     /// one fits, and one industry does not read is refused.
     #[test]
     fn what_the_release_serves_is_read_by_industry_at_its_version() {
-        assert_eq!(fits(&declaring("", "\"view-list\":\"2.0\""), SERVED), Ok(()));
+        assert_eq!(
+            fits(&declaring("", "\"view-list\":\"2.0\""), SERVED),
+            Ok(())
+        );
         assert_eq!(
             fits(&declaring("", "\"view-list\":\"2.1\""), SERVED),
             Err(vec![
@@ -282,7 +291,10 @@ mod tests {
     #[test]
     fn every_misfit_is_said_at_once() {
         let got = fits(
-            &declaring("\"gateway\":\"3.0\",\"obeya\":\"2.1\"", "\"view-list\":\"2.4\""),
+            &declaring(
+                "\"gateway\":\"3.0\",\"obeya\":\"2.1\"",
+                "\"view-list\":\"2.4\"",
+            ),
             SERVED,
         );
         assert_eq!(

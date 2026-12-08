@@ -723,15 +723,7 @@ pub fn create<R: Runner>(
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
             let bridge = o.bridge().map_err(Stop::Settings)?;
-            let bin = program(
-                r,
-                l,
-                o,
-                &tokens,
-                (rel, &release_key),
-                pair.served_apis,
-                say,
-            )?;
+            let bin = program(r, l, o, &tokens, (rel, &release_key), pair.served_apis, say)?;
             Some((
                 o,
                 obeya_address(bridge),

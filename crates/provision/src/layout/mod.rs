@@ -19,8 +19,8 @@ mod units;
 pub use answers::{Answers, load, parse, save};
 pub use release::{
     OBEYA_PROGRAM, OBEYA_REPO, ROOT, TEHAS_FRONT, arch, download, files, is_key, latest,
-    obeya_files, obeya_requires, obeya_tarball, read_latest, sum_matches, tarball, tehas_front, tehas_tarball, url,
-    verify_industry, verify_obeya,
+    obeya_files, obeya_requires, obeya_tarball, read_latest, sum_matches, tarball, tehas_front,
+    tehas_tarball, url, verify_industry, verify_obeya,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{ENABLE, units};
