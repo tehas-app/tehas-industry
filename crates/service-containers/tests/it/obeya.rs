@@ -1322,6 +1322,45 @@ fn the_samples_are_what_obeya_create_writes() {
     );
 }
 
+// --- memory = "vipune", refused until Obeya builds it (#2479) ------------------
+
+/// The sentence `annex apply` stops with for `memory = "vipune"`, naming
+/// `pin`, the Obeya release `create` is given.
+fn vipune_refused(pin: &str) -> String {
+    format!(
+        "industry.toml: [annex.obeya.plant] memory \"vipune\" is refused: Obeya {pin}, \
+         the release this industry runs, does not start with it, and vipune waits on an \
+         Obeya that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" \
+         or leave it out"
+    )
+}
+
+/// The pinned Obeya refuses `memory = "vipune"` at start, so `annex apply`
+/// refuses it first, as a setting, naming the pin it is given: nothing is
+/// downloaded, kept or run, and no container is touched.
+#[test]
+fn a_vipune_memory_stops_the_apply_before_anything() {
+    let w = world();
+    vipune_on(&w);
+    let f = fake();
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert_eq!(e, vipune_refused(TAG)),
+        other => panic!("{other:?}"),
+    }
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    assert!(f.fetched().is_empty(), "{:?}", f.fetched());
+    assert_eq!(downloads(&f), 0);
+    assert!(!obeya::releases(&w.l).exists());
+    // The sentence names the pin it was given, not a word of its own.
+    let f = fake();
+    fresh(&f);
+    match run_pin(&f, &w, "v9.9.9") {
+        Err(Stop::Settings(e)) => assert_eq!(e, vipune_refused("v9.9.9")),
+        other => panic!("{other:?}"),
+    }
+}
+
 // --- vipune and its model (#2364) ---------------------------------------------
 
 /// The tarball of vipune these tests serve, the program `xz` gives back

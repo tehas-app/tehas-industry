@@ -626,6 +626,26 @@ pub struct Pair<'a> {
     pub vipune: &'a VipunePin<'a>,
 }
 
+/// What `industry settings check` and `annex apply obeya` say of
+/// `[annex.obeya.plant] memory = "vipune"`, naming `obeya_pin`, the Obeya
+/// release this industry runs (`industry::COMPATIBLE_OBEYA`): that release
+/// does not build the vipune memory and stops at start with it, so it is
+/// refused up front until an Obeya that builds it
+/// (tehas-app/tehas-annex-obeya#571, tehas-industry#2479). None for any
+/// other memory, or with no `[annex.obeya]`.
+pub fn memory_refused(s: &Settings, obeya_pin: &str) -> Option<String> {
+    let o = Obeya::of(s)?;
+    (o.section.memory == settings::view::Memory::Vipune).then(|| {
+        format!(
+            "industry.toml: {} memory \"vipune\" is refused: Obeya {obeya_pin}, the \
+             release this industry runs, does not start with it, and vipune waits on an \
+             Obeya that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" \
+             or leave it out",
+            settings::view::annex::section(settings::view::annex::NAME, Some("plant")),
+        )
+    })
+}
+
 /// Make Obeya's container or bring it up to date. `loaded` holds the
 /// settings, loaded as root loads them ([`provision::layout::load_settings`]), and
 /// the release key is read from the tree they were read from, root's copy;
@@ -642,6 +662,9 @@ pub fn create<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let (s, repo) = (&loaded.settings, loaded.checkout());
+    if let Some(refused) = memory_refused(s, pair.obeya_pin) {
+        return Err(Stop::Settings(refused));
+    }
     // `s` itself only for Caddy's names, which every container writes.
     let obeya = Obeya::of(s);
     // Everything the settings, the secrets and the release key can refuse,

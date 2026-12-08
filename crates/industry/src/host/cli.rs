@@ -766,6 +766,10 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             s.notes.iter().for_each(|n| say(n));
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
+            refused.extend(service_containers::obeya::memory_refused(
+                s,
+                crate::COMPATIBLE_OBEYA,
+            ));
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(s, dir, secrets),
                 None => host_secrets_refused(s, dir),
