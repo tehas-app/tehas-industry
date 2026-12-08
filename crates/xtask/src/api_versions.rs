@@ -1631,9 +1631,7 @@ mod tests {
         };
         let write_tree = body("write_tree");
         assert!(
-            callers("released")
-                .iter()
-                .all(|at| write_tree.contains(at)),
+            callers("released").iter().all(|at| write_tree.contains(at)),
             "released is called only from write_tree"
         );
         let api_write = body("api_write");
