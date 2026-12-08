@@ -701,7 +701,7 @@ async fn the_file_side_answers_as_it_does() {
     w.workshop.set(
         "/wizard/file",
         409,
-        &json!({"error": "Wait a few minutes, then press File again."}),
+        &json!({"title": "Wait a few minutes, then press File again."}),
     );
     let (id, _) = w.start().await;
     let v = w.said_twice(id).await;

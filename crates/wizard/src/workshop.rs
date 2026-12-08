@@ -96,12 +96,9 @@ pub struct Filed {
 
 impl Answer {
     /// The workshop's own sentence, when it gave one: a refusal's `title`
-    /// (the one error shape, #2093), else its `error`, which is all a
-    /// workshop writes until its own refusals move to the shape.
+    /// (the one error shape, #2093), the one member that says it (#2187).
     pub fn error(&self) -> Option<&str> {
-        self.body["title"]
-            .as_str()
-            .or_else(|| self.body["error"].as_str())
+        self.body["title"].as_str()
     }
 
     /// The standing the workshop's `who` route answered, typed. [`None`]

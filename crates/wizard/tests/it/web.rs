@@ -281,7 +281,7 @@ async fn a_409_from_workshop_passes_through_and_the_draft_stays_unfiled() {
     w.workshop.set(
         "/wizard/file",
         409,
-        &json!({"error": "Wait a few minutes, then press File again."}),
+        &json!({"title": "Wait a few minutes, then press File again."}),
     );
     let (s, a) = w
         .ask(
@@ -291,7 +291,7 @@ async fn a_409_from_workshop_passes_through_and_the_draft_stays_unfiled() {
         )
         .await;
     assert_eq!(s, 409);
-    assert_eq!(a["error"], "Wait a few minutes, then press File again.");
+    assert_eq!(a["title"], "Wait a few minutes, then press File again.");
     let (_, shown) = w.show(id).await;
     assert_eq!(shown["draft"]["filed_number"], Value::Null);
 }
@@ -311,9 +311,9 @@ async fn a_stale_version_is_refused() {
         )
         .await;
     assert_eq!(s, 409);
-    assert_eq!(a["error"], web::STALE);
+    assert_eq!(a["title"], web::STALE);
     assert_eq!(
-        a["error"],
+        a["title"],
         "This draft changed in another tab. It has been loaded again."
     );
     let (_, shown) = w.show(id).await;
@@ -389,7 +389,7 @@ async fn a_person_who_cannot_read_gets_no_tool() {
     ] {
         let (s, a) = w.ask(method, &path, body).await;
         assert_eq!(s, 403, "{method} {path}");
-        assert_eq!(a["error"], "You can't see this project on GitHub.");
+        assert_eq!(a["title"], "You can't see this project on GitHub.");
     }
     w.app.settled().await;
     assert_eq!(w.model.calls(), 0);
@@ -421,7 +421,7 @@ async fn a_signed_out_session_keeps_the_draft() {
     let (id, v) = w.start("bug").await;
     w.say(id, v, "the panel is empty").await;
     w.workshop
-        .set("/wizard/who", 401, &json!({"error": "sign in first"}));
+        .set("/wizard/who", 401, &json!({"title": "sign in first"}));
     let (s, a) = w.ask("GET", "/api/acme/drafts", None).await;
     assert_eq!(s, 401);
     assert_eq!(a["sign_in"], true);
@@ -507,7 +507,7 @@ fn problem_body(b: &[u8], kind: &str) -> Value {
 /// What a call with no session answers, its type aside.
 fn signed_out_body() -> Value {
     let why = "Sign in to carry on. Your drafts are kept.";
-    json!({"title": why, "status": 401, "error": why, "sign_in": true})
+    json!({"title": why, "status": 401, "sign_in": true})
 }
 
 /// The fallback carries what the catch-all arm carried, and with it
@@ -541,7 +541,7 @@ async fn the_fallback_keeps_the_session_check_and_the_page_404() {
     assert_eq!(s, 404);
     assert_eq!(
         problem_body(&b, "not-found"),
-        json!({"title": "There is no such page.", "status": 404, "error": "There is no such page."})
+        json!({"title": "There is no such page.", "status": 404})
     );
     let (hs, hp, hb) = ask_nosession(&w, "HEAD", "/no/such/page").await;
     assert_eq!(hs, 404);
@@ -642,7 +642,7 @@ async fn the_served_socket_answers_from_the_table() {
     assert_eq!(s, 404);
     assert_eq!(
         problem_body(&b, "not-found"),
-        json!({"title": "There is no such page.", "status": 404, "error": "There is no such page."})
+        json!({"title": "There is no such page.", "status": 404})
     );
     let (s, hh, hb) = get("/no/such/page".into(), "HEAD").await;
     assert_eq!(s, 404);
@@ -729,7 +729,7 @@ async fn a_wrong_method_on_a_per_draft_path_answers_no_such_call() {
     ] {
         let (s, a) = w.ask(method, &path, body).await;
         assert_eq!(s, 404, "{method} {path}");
-        assert_eq!(a["error"], "There is no such call.", "{method} {path}");
+        assert_eq!(a["title"], "There is no such call.", "{method} {path}");
     }
     // The preamble and the row run before the method: a verb on a
     // draft that is not there is still no draft, and so is a DELETE on
@@ -737,7 +737,7 @@ async fn a_wrong_method_on_a_per_draft_path_answers_no_such_call() {
     for path in ["/api/acme/drafts/999/say", "/api/acme/drafts/discard-all"] {
         let (s, a) = w.ask("DELETE", path, None).await;
         assert_eq!(s, 404, "{path}");
-        assert_eq!(a["error"], "There is no such draft.", "{path}");
+        assert_eq!(a["title"], "There is no such draft.", "{path}");
     }
 }
 
@@ -806,7 +806,7 @@ async fn change_before_the_card_leaves_nothing_to_file() {
             Some(json!({"version": v})),
         )
         .await;
-    assert_eq!((s, a["error"].as_str()), (409, Some(web::NOTHING_TO_FILE)));
+    assert_eq!((s, a["title"].as_str()), (409, Some(web::NOTHING_TO_FILE)));
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
 }
 
@@ -854,7 +854,7 @@ async fn a_limit_hit_keeps_the_draft_and_says_which() {
         )
         .await;
     assert_eq!(s, 429);
-    let why = a["error"].as_str().unwrap();
+    let why = a["title"].as_str().unwrap();
     assert!(why.contains("reached its length"), "{why}");
     assert!(why.contains("Your draft is kept"), "{why}");
     w.app.settled().await;
@@ -881,7 +881,7 @@ async fn a_limit_hit_keeps_the_draft_and_says_which() {
         )
         .await;
     assert_eq!(s, 429);
-    assert!(a["error"].as_str().unwrap().contains("wait a few minutes"));
+    assert!(a["title"].as_str().unwrap().contains("wait a few minutes"));
     // Ten minutes on, it is taken.
     w.clock.fetch_add(601, Ordering::Relaxed);
     w.model.push(vec![says("Since when?")]);
@@ -1016,7 +1016,7 @@ async fn file_while_a_turn_runs_is_busy() {
         )
         .await;
     assert_eq!(s, 409, "{a}");
-    assert_eq!(a["error"], web::BUSY_FILE);
+    assert_eq!(a["title"], web::BUSY_FILE);
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
     gate.add_permits(2);
     w.app.settled().await;
@@ -1239,7 +1239,7 @@ async fn a_draft_being_filed_is_not_discarded() {
     let (s, a) = w
         .ask("DELETE", &format!("/api/acme/drafts/{id}"), None)
         .await;
-    assert_eq!((s, a["error"].as_str()), (409, Some(web::BUSY)));
+    assert_eq!((s, a["title"].as_str()), (409, Some(web::BUSY)));
     // Discard-all leaves the draft being filed and counts only the others.
     let (s, a) = w
         .ask(
@@ -1337,7 +1337,7 @@ async fn a_turn_runs_when_the_workshop_cannot_read_the_skills() {
     w.workshop.set(
         "/wizard/skills",
         503,
-        &json!({"error": "the factory's skills could not be read"}),
+        &json!({"title": "the factory's skills could not be read"}),
     );
     let (id, v) = w.start("feature").await;
     w.say(id, v, "a row per day").await;
@@ -1382,7 +1382,7 @@ async fn a_ticket_after_a_shaped_turn_keeps_shaped_with() {
         w.workshop.set(
             "/wizard/skills",
             503,
-            &json!({"error": "the factory's skills could not be read"}),
+            &json!({"title": "the factory's skills could not be read"}),
         );
         w.say(id, v, "one row per factory too").await;
         assert_eq!(w.workshop.asked("/wizard/skills"), 2);
@@ -1423,7 +1423,7 @@ async fn a_ticket_after_a_shaped_turn_with_no_ticket_keeps_shaped_with() {
     w.workshop.set(
         "/wizard/skills",
         503,
-        &json!({"error": "the factory's skills could not be read"}),
+        &json!({"title": "the factory's skills could not be read"}),
     );
     w.say(id, v, "one row per factory too").await;
     let (_, shown) = w.show(id).await;
@@ -1613,7 +1613,7 @@ async fn a_message_that_cannot_be_counted_is_refused() {
     for _ in 0..2 {
         let (s, a) = w.say_only(id, v, "the panel is empty").await;
         assert_eq!(s, 503, "{a}");
-        assert_eq!(a["error"], web::UNCOUNTED);
+        assert_eq!(a["title"], web::UNCOUNTED);
         v = a["version"].as_u64().unwrap();
     }
     w.app.settled().await;
@@ -1641,7 +1641,7 @@ async fn a_filing_that_cannot_be_counted_is_refused() {
     w.counts_fail();
     let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
     assert_eq!(s, 503, "{a}");
-    assert_eq!(a["error"], web::UNCOUNTED);
+    assert_eq!(a["title"], web::UNCOUNTED);
     assert_eq!(w.workshop.asked("/wizard/file"), 0);
     let (_, shown) = w.show(id).await;
     assert_eq!(shown["draft"]["filed_number"], Value::Null);
@@ -1678,7 +1678,7 @@ async fn a_filing_the_workshop_refuses_is_not_counted() {
     w.workshop.set(
         "/wizard/file",
         401,
-        &json!({"error": "GitHub does not accept your sign-in. Sign in again."}),
+        &json!({"title": "GitHub does not accept your sign-in. Sign in again."}),
     );
     let (s, a) = w.ask("POST", &path, Some(json!({"version": v}))).await;
     assert_eq!(s, 401, "{a}");
@@ -1704,12 +1704,12 @@ async fn a_filing_that_may_have_been_made_stays_counted() {
     let maybe = [
         (
             409,
-            json!({"error": "Wait a few minutes, then press File again."}),
+            json!({"title": "Wait a few minutes, then press File again."}),
         ),
-        (502, json!({"error": "GitHub was asked to open the issue"})),
+        (502, json!({"title": "GitHub was asked to open the issue"})),
         (
             500,
-            json!({"error": "issue #12 was filed but not recorded"}),
+            json!({"title": "issue #12 was filed but not recorded"}),
         ),
         (201, json!({"url": "https://github.com/acme/app/issues/12"})),
     ];
@@ -1745,7 +1745,7 @@ async fn an_api_path_without_a_factory_answers_the_no_wizard_404() {
     assert_eq!(s, 404, "GET /api/: {want}");
     assert_eq!(
         problem_body(want.to_string().as_bytes(), "not-found"),
-        json!({"title": "There is no wizard here.", "status": 404, "error": "There is no wizard here."}),
+        json!({"title": "There is no wizard here.", "status": 404}),
         "GET /api/"
     );
     let (s, a, h) = w.ask_full("HEAD", "/api/", None).await;

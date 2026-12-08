@@ -568,7 +568,7 @@ async fn refused_move_is_409_with_reason() {
     assert_eq!(status, 409);
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        answer["error"],
+        answer["title"],
         "#2 is a part of epic #1, which keeps its chain order."
     );
     assert_eq!(s.store.order(FACTORY).unwrap().priority, Vec::<Pin>::new());
@@ -2281,7 +2281,7 @@ async fn the_messages_door_answers_413_over_the_body_cap() {
         .message_padded(Some(KEY), padded(base.clone(), BODY_MAX + 1))
         .await;
     assert_eq!(status, 413, "one byte past the cap: {v}");
-    assert_eq!(v["error"], "the request is too big");
+    assert_eq!(v["title"], "the request is too big");
     let (status, v) = s.message_padded(Some(KEY), padded(base, BODY_MAX)).await;
     assert_ne!(status, 413, "the cap itself passes: {v}");
 }

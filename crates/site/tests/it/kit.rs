@@ -3,8 +3,7 @@ use hyper::StatusCode;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use site::{
-    answer, bearer, bearer_value, error, escape, kind_of, not_found, problem, problem_body,
-    segments,
+    answer, bearer, bearer_value, escape, kind_of, not_found, problem, problem_body, segments,
 };
 
 #[test]
@@ -32,13 +31,6 @@ fn escape_covers_text_and_attributes() {
         escape(r#"<a href="x">'&'</a>"#),
         "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;"
     );
-}
-
-#[test]
-fn error_is_json_with_the_status() {
-    let r = error(StatusCode::NOT_FOUND, "gone");
-    assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json");
 }
 
 #[test]

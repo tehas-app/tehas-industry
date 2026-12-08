@@ -18,7 +18,7 @@ use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// A reply of `status` and content type `kind`, with no other header.
 pub fn reply(
@@ -38,11 +38,6 @@ pub fn json(status: StatusCode, v: &Value) -> Response<Full<Bytes>> {
     reply(status, "application/json", v.to_string())
 }
 
-/// `{"error": why}` as a JSON reply.
-pub fn error(status: StatusCode, why: &str) -> Response<Full<Bytes>> {
-    json(status, &json!({ "error": why }))
-}
-
 /// `v` as a reply of `status`: an answer as `application/json`, a refusal
 /// (a status of 400 or more) as `application/problem+json`, the one error
 /// shape, its body a [`Problem`].
@@ -57,10 +52,10 @@ pub fn answer(status: StatusCode, v: &impl Serialize) -> Response<Full<Bytes>> {
 
 /// The one error shape, RFC 9457: `{"type", "title", "status"}` as
 /// `application/problem+json`. `kind` names the refusal, the type being
-/// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence. The
-/// sentence is kept under `error` too while the readers move to `title`
-/// (#2093); dropping it is the contraction. For a route a program reads:
-/// a page a person reads keeps its own answer.
+/// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence, said
+/// once: the `error` member 2.0 wrote beside it is gone (#2187), and every
+/// reader reads the title. For a route a program reads: a page a person
+/// reads keeps its own answer.
 pub fn problem(status: StatusCode, kind: &str, title: &str) -> Response<Full<Bytes>> {
     answer(status, &problem_body(status, kind, title, &()))
 }
@@ -72,7 +67,6 @@ pub struct Problem {
     kind: String,
     title: String,
     status: u16,
-    error: String,
     /// The members of the refusal's own, as the millwright's `ask`.
     #[serde(flatten)]
     extra: serde_json::Map<String, Value>,
@@ -81,7 +75,8 @@ pub struct Problem {
 /// [`problem`]'s body, with the members of `extra` (an object; anything
 /// else adds none) beside the named ones, as the millwright's `ask` or the
 /// chat's `holder`. An extension never renames the problem: a member of
-/// `extra` named `type`, `title`, `status` or `error` is dropped.
+/// `extra` named `type`, `title` or `status` is dropped, and so is one
+/// named `error`, so no refusal says its sentence twice.
 pub fn problem_body(
     status: StatusCode,
     kind: &str,
@@ -99,7 +94,6 @@ pub fn problem_body(
         kind: format!("urn:tehas:industry:{kind}"),
         title: title.to_owned(),
         status: status.as_u16(),
-        error: title.to_owned(),
         extra,
     }
 }

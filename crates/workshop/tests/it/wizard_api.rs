@@ -423,7 +423,7 @@ async fn the_wizard_post_doors_answer_413_over_the_body_cap() {
             .call("POST", path, Some(padded(base.clone(), BODY_MAX + 1)))
             .await;
         assert_eq!(status, 413, "{path}: {v}");
-        assert_eq!(v["error"], "the request is too big", "{path}");
+        assert_eq!(v["title"], "the request is too big", "{path}");
         let (status, v) = r.call("POST", path, Some(padded(base, BODY_MAX))).await;
         assert_ne!(status, 413, "{path}: the cap itself passes: {v}");
     }
@@ -478,7 +478,7 @@ async fn the_mint_has_a_ceiling_an_hour() {
     let (status, v) = r.token(Some(KEY), json!({"factory": FACTORY})).await;
     assert_eq!(status, 429, "{v}");
     assert!(v.get("token").is_none());
-    assert!(v["error"].as_str().unwrap().contains(FACTORY), "{v}");
+    assert!(v["title"].as_str().unwrap().contains(FACTORY), "{v}");
     assert_eq!(r.token_calls().len(), MINTS_PER_HOUR);
 }
 
@@ -628,7 +628,7 @@ async fn a_draft_that_holds_a_secret_files_nothing() {
         for body in bodies {
             let (status, v) = r.call("POST", "/wizard/file", Some(body)).await;
             assert_eq!(status, 422, "{:?}: {v}", s.shape);
-            let why = v["error"].as_str().unwrap();
+            let why = v["title"].as_str().unwrap();
             assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
             assert!(!why.contains(&s.value), "{why}");
         }
@@ -888,7 +888,7 @@ async fn an_edit_made_since_the_read_refuses_the_change_and_is_kept() {
     let (s, v) = r.change().await;
     assert_eq!(s, 409, "{v}");
     assert!(
-        v["error"].as_str().unwrap().contains("changed meanwhile"),
+        v["title"].as_str().unwrap().contains("changed meanwhile"),
         "{v}"
     );
     assert!(
@@ -1068,7 +1068,7 @@ async fn a_young_lost_press_with_no_issue_found_is_409_and_files_nothing_more() 
     assert_eq!(r.file("d").await.0, 502);
     let (s, v) = r.file("d").await;
     assert_eq!(s, 409, "{v}");
-    assert_eq!(v["error"], "Wait a few minutes, then press File again.");
+    assert_eq!(v["title"], "Wait a few minutes, then press File again.");
     assert_eq!(filed(&r.world), 0);
 }
 
@@ -1199,7 +1199,7 @@ async fn a_withdraw_github_could_not_be_reached_for_is_said_and_made_on_the_next
     let (s, v) = r.withdraw().await;
     assert_eq!(s, 502, "{v}");
     assert_eq!(
-        v["error"],
+        v["title"],
         "GitHub was asked to withdraw the issue: GitHub could not be reached"
     );
     assert!(writes(&r.world).is_empty());
@@ -1234,14 +1234,14 @@ async fn a_sign_in_github_no_longer_takes_ends_the_persons_sessions() {
         .await;
     assert_eq!(s, 401, "{v}");
     assert_eq!(
-        v["error"],
+        v["title"],
         "GitHub does not accept your sign-in. Sign in again."
     );
     // The frame session is gone, so the next call is refused before GitHub.
     let before = r.world.sent();
     let (s, v) = r.call_as(&frame, "POST", "/wizard/file", body).await;
     assert_eq!(s, 401, "{v}");
-    assert_eq!(v["error"], "sign in first");
+    assert_eq!(v["title"], "sign in first");
     assert_eq!(r.world.sent(), before);
     assert!(r.auth.person(Some(&cookie), now()).is_none());
     // Another person's session lives on.

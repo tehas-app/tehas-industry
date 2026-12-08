@@ -451,7 +451,7 @@ async fn who_says_what_the_person_may_do_on_a_factory() {
         .obeya("GET", &format!("/annex/obeya/who?factory={OFF}"), &session)
         .await;
     assert_eq!(status, 404, "{v}");
-    assert_eq!(v["error"], "Obeya is not on for that factory");
+    assert_eq!(v["title"], "Obeya is not on for that factory");
 }
 
 #[tokio::test]
