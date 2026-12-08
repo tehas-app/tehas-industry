@@ -235,12 +235,6 @@ fn wizard_machine() -> wizard::WizardMachine<'static> {
 }
 
 fn obeya_machine() -> obeya::ObeyaMachine<'static> {
-    static READY: std::sync::OnceLock<obeya::VipuneReady> = std::sync::OnceLock::new();
-    let ready = READY.get_or_init(|| obeya::VipuneReady {
-        bin: "/opt/obeya/vipune-0.20.3/bin".into(),
-        model: "/opt/obeya/vipune-model".into(),
-        record: "vipune 0.20.3\n".to_owned(),
-    });
     obeya::ObeyaMachine {
         image: IMAGE,
         bin: Path::new("/opt/obeya/bin"),
@@ -250,11 +244,6 @@ fn obeya_machine() -> obeya::ObeyaMachine<'static> {
             "/etc/tehas-obeya/key.env",
             "/etc/systemd/system/tehas-obeya.service",
         ),
-        vipune: Some(obeya::Vipune {
-            ready,
-            pin: &obeya::VIPUNE_PIN,
-            arch: "x86_64",
-        }),
     }
 }
 
@@ -437,12 +426,12 @@ nic obeya
 say fix its address on the bridge: already done
 say wait for the boot to end
 exec obeya: timeout 180 sh -c until s="$(systemctl is-system-running 2>/dev/null)"; [ "$s" = running ] || [ "$s" = degraded ]; do sleep 1; done [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt && dpkg-query -W libstdc++6 >/dev/null 2>&1 [ask, within 25s]
+exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say refresh the package index
 exec obeya: apt-get update -q [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt && dpkg-query -W libstdc++6 >/dev/null 2>&1 [ask, within 25s]
-say install the trusted roots and vipune's C++ runtime
-exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates libstdc++6 [stream, within 1800s, limit 1710s]
+exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
+say install the trusted roots
+exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
 exec obeya: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]
@@ -477,37 +466,6 @@ put obeya:/etc/tehas-obeya/key.env root:obeya 0600 <<< "KEY=a-secret\n"
 say push tehas-obeya
 install /opt/obeya/bin/tehas-obeya as obeya:/usr/local/bin/tehas-obeya
 say put tehas-obeya in place
-say push vipune
-install /opt/obeya/vipune-0.20.3/bin/vipune as obeya:/usr/local/bin/vipune
-say put vipune in place
-say check vipune 0.20.3 against the SHA-256 industry pins
-exec obeya: sh -c printf '%s  %s\n' 12a342832eb920f430935e5025e75c131c44a4b5ad16fc58f732b4843b3451c8 /usr/local/bin/vipune | sha256sum --check --strict --quiet [stream, within 1800s, limit 1710s]
-say make room for vipune's model
-exec obeya: rm -rf /var/lib/tehas-obeya-vipune-models.new [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say make the folders of vipune's model
-exec obeya: install -d -m 0755 -o root -g root /var/lib/tehas-obeya-vipune-models.new /var/lib/tehas-obeya-vipune-models.new/hub /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5 /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/refs /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/onnx [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say push BAAI/bge-small-en-v1.5 onnx/model.onnx
-push /opt/obeya/vipune-model/onnx/model.onnx obeya:/var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/onnx/model.onnx
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say push BAAI/bge-small-en-v1.5 tokenizer.json
-push /opt/obeya/vipune-model/tokenizer.json obeya:/var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a/tokenizer.json
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say write /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
-put obeya:/var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a root:root 0644 <<< "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say make vipune's model root's
-exec obeya: chown -R --no-dereference root:root /var/lib/tehas-obeya-vipune-models.new [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say make vipune's model read only
-exec obeya: chmod -R u=rwX,go=rX /var/lib/tehas-obeya-vipune-models.new [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say check BAAI/bge-small-en-v1.5 against the SHA-256 industry pins
-exec obeya: sh -c cd /var/lib/tehas-obeya-vipune-models.new/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -d /var/lib/tehas-obeya/vipune-models && test ! -L /var/lib/tehas-obeya/vipune-models && test -z "$(find /var/lib/tehas-obeya/vipune-models \( ! -user root -o ! -group root -o -perm /022 -o ! \( -type f -o -type d \) \) -print -quit)" && cd /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a && printf '%s  %s\n' 828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35 onnx/model.onnx d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66 tokenizer.json | sha256sum --check --strict --quiet && test "$(cat /var/lib/tehas-obeya/vipune-models/hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a)" = 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a [ask, within 25s]
-say put vipune's model in place
-exec obeya: sh -c rm -rf /var/lib/tehas-obeya/vipune-models && mv -T /var/lib/tehas-obeya-vipune-models.new /var/lib/tehas-obeya/vipune-models [stream, within 1800s, limit 1710s]
 exec obeya: test -d /etc/systemd/system/tehas-obeya.service.d [ask, within 25s]
 say make /etc/systemd/system/tehas-obeya.service.d
 exec obeya: install -d -m 0755 -o root -g root /etc/systemd/system/tehas-obeya.service.d [stream, within 1800s, limit 1710s]
@@ -866,12 +824,12 @@ say fix its address on the bridge
 set nic obeya isolated at 192.0.2.5 filtered
 say wait for the boot to end
 exec obeya: timeout 180 sh -c until s="$(systemctl is-system-running 2>/dev/null)"; [ "$s" = running ] || [ "$s" = degraded ]; do sleep 1; done [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt && dpkg-query -W libstdc++6 >/dev/null 2>&1 [ask, within 25s]
+exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
 say refresh the package index
 exec obeya: apt-get update -q [stream, within 1800s, limit 1710s]
-exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt && dpkg-query -W libstdc++6 >/dev/null 2>&1 [ask, within 25s]
-say install the trusted roots and vipune's C++ runtime
-exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates libstdc++6 [stream, within 1800s, limit 1710s]
+exec obeya: sh -c test -s /etc/ssl/certs/ca-certificates.crt [ask, within 25s]
+say install the trusted roots
+exec obeya with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends ca-certificates [stream, within 1800s, limit 1710s]
 say leave no setuid file in the container
 exec obeya: find / -xdev -type f -perm /6000 -exec chmod ug-s {} + [stream, within 1800s, limit 1710s]
 exec obeya: id -u obeya [ask, within 25s]

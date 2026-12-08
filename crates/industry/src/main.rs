@@ -1786,7 +1786,6 @@ fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
         service_containers::obeya::Pair {
             industry_version: industry::version(),
             obeya_pin: industry::COMPATIBLE_OBEYA,
-            vipune: &service_containers::obeya::VIPUNE_PIN,
         },
         &mut say,
     ) {

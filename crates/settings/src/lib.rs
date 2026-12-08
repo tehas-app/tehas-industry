@@ -238,7 +238,7 @@
 //! model = "qwen3.8-flash-next"   # a model of industry's models.json
 //! pool = "main"                  # the gateway pool of its model calls
 //! attachments = false            # optional, this is the default
-//! memory = "local"               # optional, "local" (the default) or "vipune"
+//! memory = "local"               # optional, "local" (the default); "vipune" is refused until an Obeya builds it
 //! ```
 //!
 //! Obeya is released from its own repository, signed with its own key.

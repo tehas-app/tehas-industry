@@ -384,18 +384,6 @@ pub trait Runner {
     ) -> Result<Option<Vec<u8>>, String> {
         crate::downloads::fetch(url, limit, within)
     }
-    /// GET `url` with no credential, following redirects to `https`, as
-    /// [`crate::downloads::fetch_following`]: only for a file whose bytes
-    /// the caller then checks against a SHA-256 this program pins. Its
-    /// body, or None when there is nothing there. A test gives its own.
-    fn fetch_pinned(
-        &self,
-        url: &str,
-        limit: u64,
-        within: std::time::Duration,
-    ) -> Result<Option<Vec<u8>>, String> {
-        crate::downloads::fetch_following(url, limit, within)
-    }
     /// The code host's site of `repo` (`owner/name`) acting as `reach`,
     /// which [`crate::github`] reads releases, tags and tarballs through:
     /// the adapter's, on [`Runner::github_api`]. A fake gives tehas's fake

@@ -380,3 +380,51 @@ fn settings_check_refuses_tehas_s_old_repository_name() {
     let (code, said) = with("tehas-app/tehas-factory");
     assert_eq!(code, Some(0), "{said}");
 }
+
+/// The pinned Obeya refuses `memory = "vipune"` at start (#2479), so the
+/// check refuses it with 78, one sentence that names the pin,
+/// `industry::COMPATIBLE_OBEYA`, and says vipune waits on an Obeya that
+/// builds it. `memory = "local"` passes. This is the check `industry
+/// upgrade` asks of the new release before it swaps anything.
+#[test]
+fn settings_check_refuses_obeyas_vipune_memory_naming_the_pin() {
+    let d = TestDir::new("industry-check-vipune");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    std::fs::write(
+        repo.join("factories/acme-web/millwright.env"),
+        "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+    )
+    .unwrap();
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace(
+        "\nservers = []\n",
+        "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+    );
+    let with = |memory: &str| {
+        format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\n[annex.obeya]\nurl = \"http://obeya.tehas\"\n\
+             listen = \"0.0.0.0:8493\"\n\n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\n\
+             pool = \"main\"\nmemory = \"{memory}\"\n"
+        )
+    };
+    std::fs::write(&toml, with("local")).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+
+    std::fs::write(&toml, with("vipune")).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(78), "{said}");
+    let sentence = format!(
+        "industry.toml: [annex.obeya.plant] memory \"vipune\" is refused: Obeya {}, the \
+         release this industry runs, does not start with it, and vipune waits on an Obeya \
+         that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave \
+         it out",
+        industry::COMPATIBLE_OBEYA
+    );
+    assert!(said.contains(&sentence), "{said}");
+    assert_eq!(said.matches("vipune waits").count(), 1, "{said}");
+    assert!(!said.contains("the settings are good"), "{said}");
+}
