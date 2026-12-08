@@ -1175,6 +1175,7 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
             millwright: None,
             concurrency: 4,
             slice_containers: Some(4),
+            plugins: &[],
         },
     );
     assert!(
@@ -6738,6 +6739,7 @@ fn pushed(
             millwright,
             concurrency,
             slice_containers: None,
+            plugins: &[],
         },
     )
 }
@@ -7476,4 +7478,450 @@ fn a_plugin_line_is_read_by_the_shell_grammar() {
         &format!("{ENV}cat >/dev/null <<'EOF'\nTEHAS_PLUGINS=\nEOF\n"),
     );
     repo.load().unwrap();
+}
+
+// --- The plugin lines industry pushes (#1760) --------------------------------
+
+const C1: &str = "0123456789abcdef0123456789abcdef01234567";
+const C2: &str = "89abcdef0123456789abcdef0123456789abcdef";
+const REVIEW: &str = "https://github.com/tehas-app/tehas-plugin-review";
+const FLOOR: &str = "https://github.com/tehas-app/tehas-plugin-floorplan";
+
+/// A `[[plugin]]` entry as written.
+fn plugin(name: &str, repo: &str, commit: &str, ceiling: &str) -> String {
+    format!(
+        "\n[[plugin]]\nname = {name:?}\nrepo = {repo:?}\ncommit = {commit:?}\nceiling = {ceiling:?}\n"
+    )
+}
+
+/// The list of two: review at C1 and floorplan at C2.
+fn two_plugins(repo: &Repo) {
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}{}{}",
+            plugin("review", REVIEW, C1, "view menu model:2000000"),
+            plugin("floorplan", FLOOR, C2, "view")
+        ),
+    );
+}
+
+/// `n` plugins named p0 to p(n-1), each at C1.
+fn many_plugins(n: usize) -> String {
+    (0..n)
+        .map(|i| plugin(&format!("p{i}"), REVIEW, C1, "view"))
+        .collect()
+}
+
+fn state(
+    on: &[&str],
+    grants: &[(&str, &[&str])],
+    origins: &[(&str, &[&str])],
+) -> settings::PluginState {
+    settings::PluginState {
+        on: on.iter().map(|s| (*s).to_owned()).collect(),
+        grants: grants
+            .iter()
+            .map(|(n, w)| ((*n).to_owned(), w.iter().map(|w| (*w).to_owned()).collect()))
+            .collect(),
+        origins: origins
+            .iter()
+            .map(|(n, o)| ((*n).to_owned(), o.iter().map(|o| (*o).to_owned()).collect()))
+            .collect(),
+    }
+}
+
+/// The whole available list is the first line: every `<name>=<url>@<commit>`
+/// entry, one space apart (tehas's `plugins` rule), then the names this
+/// factory leaves off, then the grants and the origins the record holds at
+/// each pin (spec `2026-12-07-plugin-page.md`, "What each factory runs").
+#[test]
+fn the_push_writes_the_plugin_lines_of_the_list_and_the_record() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &["view", "model:2000000"])],
+        &[("review", &["https://api.example", "https://cdn.example"])],
+    );
+    assert_eq!(
+        s.plugin_lines(f, &st).unwrap(),
+        vec![
+            (
+                "TEHAS_PLUGINS".to_owned(),
+                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
+            ),
+            ("TEHAS_PLUGINS_OFF".to_owned(), "floorplan".to_owned()),
+            (
+                "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+                format!("{C1} view model:2000000"),
+            ),
+            (
+                "TEHAS_PLUGIN_ORIGINS_REVIEW".to_owned(),
+                "https://api.example https://cdn.example".to_owned(),
+            ),
+        ]
+    );
+}
+
+/// A listed plugin reaches every factory off and ungranted: the default
+/// state names the whole list off and writes no grants or origins line.
+#[test]
+fn a_listed_plugin_reaches_every_factory_off_and_ungranted() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(
+        s.plugin_lines(f, &Default::default()).unwrap(),
+        vec![
+            (
+                "TEHAS_PLUGINS".to_owned(),
+                format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}"),
+            ),
+            (
+                "TEHAS_PLUGINS_OFF".to_owned(),
+                "review floorplan".to_owned()
+            ),
+        ]
+    );
+}
+
+/// An industry with no list pushes no plugin lines at all.
+#[test]
+fn an_empty_list_writes_no_plugin_lines() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(s.plugin_lines(f, &Default::default()).unwrap(), Vec::new());
+}
+
+/// A grant record with no words still names the commit, so the plugin runs
+/// the bytes it was approved for with nothing granted; an origin set with no
+/// words writes no line, and the factory's own rule holds (plugin spec v2,
+/// 5.1: with no origin line the plugin keeps its vetted origins).
+#[test]
+fn a_grant_record_with_no_words_names_only_the_commit() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &[]), ("floorplan", &[])],
+        &[("floorplan", &[])],
+    );
+    let lines = s.plugin_lines(f, &st).unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "TEHAS_PLUGINS",
+                &format!("review={REVIEW}@{C1} floorplan={FLOOR}@{C2}")[..]
+            ),
+            ("TEHAS_PLUGINS_OFF", "floorplan"),
+            ("TEHAS_PLUGIN_GRANTS_REVIEW", C1),
+            ("TEHAS_PLUGIN_GRANTS_FLOORPLAN", C2),
+        ]
+    );
+}
+
+/// A word or origin that could run or quote something in the sourced
+/// `instance.env` is refused before it is written, as the ceiling's words
+/// are at the load (#1760's build note): the record is written by a page
+/// industry must not trust for this.
+#[test]
+fn a_record_word_that_could_run_in_the_sourced_file_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    for (what, st) in [
+        (
+            "grant word",
+            state(&["review"], &[("review", &["view;rm -rf"])], &[]),
+        ),
+        (
+            "grant word",
+            state(&["review"], &[("review", &["$(x)"])], &[]),
+        ),
+        (
+            "origin",
+            state(&[], &[], &[("review", &["https://a.example; rm"])]),
+        ),
+        (
+            "origin",
+            state(&[], &[], &[("review", &["https://a.example $(x)"])]),
+        ),
+        ("origin", state(&[], &[], &[("review", &["two words"])])),
+    ] {
+        let e = s.plugin_lines(f, &st).err().unwrap_or_default();
+        assert!(
+            !e.is_empty(),
+            "accepted a {what} that could run in the sourced file"
+        );
+    }
+}
+
+/// The pushed copy carries the block, and the size's line stays the last:
+/// tehas sources the file as shell, so the last line wins.
+#[test]
+fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
+    let lines = [
+        ("TEHAS_PLUGINS".to_owned(), format!("review={REVIEW}@{C1}")),
+        (
+            "TEHAS_PLUGIN_GRANTS_REVIEW".to_owned(),
+            format!("{C1} view"),
+        ),
+    ];
+    let out = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &lines,
+        },
+    );
+    assert!(
+        out.contains(
+            "# Set by industry from its plugin list and the record.\n\
+             TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
+             TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n"
+        ),
+        "{out}"
+    );
+    assert!(out.ends_with("TEHAS_MAX_CYCLES=1\n"), "{out}");
+    // No lines, no block: what a factory without a list gets is what it got.
+    let plain = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+        },
+    );
+    assert!(!plain.contains("plugin"), "{plain}");
+}
+
+/// The list is industry's, but its size is the factory's bound: tehas
+/// loads the list only up to its own `TEHAS_PLUGINS_MAX` (tehas-factory#4436),
+/// so `settings check` refuses a longer one before anything is pushed, and
+/// refuses a value the factory's own load would refuse rather than let the
+/// factory stop there (spec, "What each factory runs": the cap comes as no
+/// surprise). The bound is the whole number of the factory's `count` rule,
+/// the default of the rule's row, and nothing industry invents: the row
+/// holds no bound of its own, so a number above the default is taken.
+#[test]
+fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
+    for (max, n, says) in [
+        (Some("2"), 2, ""),
+        (Some("1"), 2, "more than this factory's TEHAS_PLUGINS_MAX=1"),
+        (
+            Some("42"),
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42",
+        ),
+        (None, 42, ""),
+        (
+            None,
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42, its default",
+        ),
+        // A bound above the default is the factory's to give.
+        (
+            Some("101"),
+            102,
+            "more than this factory's TEHAS_PLUGINS_MAX=101",
+        ),
+        (Some("200"), 1, ""),
+        // tehas's load parses the value and falls back to the row's
+        // default, so an empty line behaves as if it were not there.
+        (
+            Some(""),
+            43,
+            "more than this factory's TEHAS_PLUGINS_MAX=42",
+        ),
+        (
+            Some("0"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("042"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("-1"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("x"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("10000000000"),
+            1,
+            "TEHAS_PLUGINS_MAX: expected at most 9 digits",
+        ),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("industry.toml", &format!("{INDUSTRY}{}", many_plugins(n)));
+        if let Some(max) = max {
+            repo.write(
+                "factories/acme-web/instance.env",
+                &format!("{ENV}TEHAS_PLUGINS_MAX={max}\n"),
+            );
+        }
+        if says.is_empty() {
+            repo.load()
+                .unwrap_or_else(|p| panic!("{max:?} with {n}: {p:#?}"));
+            continue;
+        }
+        refused(&repo, says);
+    }
+}
+
+/// The five plugin rows of the factory's `api/settings-rules.json` at
+/// tehas-app/tehas-factory main, held as a fixture because the vendored
+/// kit (tehas v2.1.0-alpha.3) predates them; the signed beta.1 re vendor
+/// replaces this file with `vendor/tehas/api/settings-rules.json` (#1760).
+/// The pushed lines must hold the shapes these rules check, since the
+/// factory loads the file industry writes.
+fn factory_rules() -> Vec<(String, String, String, String)> {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/factory-plugin-rules.json"))
+            .expect("the factory's plugin rules fixture");
+    doc["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_owned(),
+                s["rule"].as_str().unwrap().to_owned(),
+                s["default"].as_str().unwrap_or_default().to_owned(),
+                s["reason"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn is_plugin_word(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=12).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+fn is_full_commit(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The lines the push writes hold the shapes the factory's own rules
+/// check at load (tehas-factory#4436, plugin spec v2 parts 1 and 4): each
+/// `TEHAS_PLUGINS` entry is `<name>=<url>@<commit>`, the off list names
+/// plugins, the grants line is the commit then the words, and the
+/// `TEHAS_PLUGINS_MAX` the refusal test assumes is the rule's default.
+#[test]
+fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
+    let rules = factory_rules();
+    let rule = |name: &str| -> (String, String) {
+        rules
+            .iter()
+            .find(|(n, _, _, _)| n == name)
+            .map(|(_, r, d, _)| (r.clone(), d.clone()))
+            .unwrap_or_else(|| panic!("the fixture lost {name}"))
+    };
+    assert_eq!(rule("TEHAS_PLUGINS").0, "plugins");
+    assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
+    assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
+    // The origins rule is the adapter-still-building placeholder (one
+    // word); the operator spec 5.1 makes the value a space-separated
+    // list of exact origins, which is what industry writes, and the
+    // signed beta.1 kit settles the row. The push writes exact origins,
+    // so both readings take it.
+    assert_eq!(rule("TEHAS_PLUGIN_ORIGINS_<NAME>").0, "one-word");
+    // The refusal test's 42 is the rule's own default, and its reason the
+    // factory's count rule's; the row itself bounds nothing.
+    assert_eq!(rule("TEHAS_PLUGINS_MAX").1, "42");
+    assert_eq!(
+        rule("TEHAS_PLUGINS_MAX").0,
+        "count",
+        "the row left the count rule"
+    );
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    two_plugins(&repo);
+    let s = repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    let st = state(
+        &["review"],
+        &[("review", &["view", "model:2000000"])],
+        &[("review", &["https://api.example"])],
+    );
+    let lines: Vec<(String, String)> = s.plugin_lines(f, &st).unwrap().into_iter().collect();
+    let get = |k: &str| -> String {
+        lines
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let plugins = get("TEHAS_PLUGINS");
+    assert!(!plugins.contains("  "));
+    for entry in plugins.split(' ') {
+        let (name, rest) = entry.split_once('=').unwrap_or_default();
+        let (url, commit) = rest.rsplit_once('@').unwrap_or_default();
+        assert!(is_plugin_word(name), "{name}");
+        assert!(url.starts_with("https://"), "{url}");
+        assert!(is_full_commit(commit), "{commit}");
+    }
+    for name in get("TEHAS_PLUGINS_OFF")
+        .split(' ')
+        .filter(|s| !s.is_empty())
+    {
+        assert!(is_plugin_word(name), "{name}");
+    }
+    let grants = get("TEHAS_PLUGIN_GRANTS_REVIEW");
+    let mut words = grants.split(' ');
+    assert!(is_full_commit(words.next().unwrap()), "grants commit");
+    for w in words.filter(|w| !w.is_empty()) {
+        assert!(
+            !w.bytes().any(|b| b"\"`$; \\".contains(&b)),
+            "{w:?} could run in the sourced file"
+        );
+    }
+    for o in get("TEHAS_PLUGIN_ORIGINS_REVIEW")
+        .split(' ')
+        .filter(|s| !s.is_empty())
+    {
+        assert!(
+            !o.contains('*') && !o.bytes().any(|b| b"\"`$; \\".contains(&b)),
+            "{o:?} is not an exact origin word"
+        );
+    }
 }

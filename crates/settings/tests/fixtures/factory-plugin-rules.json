@@ -1,0 +1,45 @@
+{
+ "from": "tehas-app/tehas-factory main f786af8f5083d81c35c63d530a1009b6395d44b4, api/settings-rules.json, the five plugin rows verbatim. The vendored kit (tehas v2.1.0-alpha.3) predates them, so the push's tests read them here; the signed beta.1 re vendor replaces this file with vendor/tehas/api/settings-rules.json (#1760). The origins row is the adapter-still-building placeholder: the operator spec (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 5.1) says the value is a space-separated list of exact origins, which is what industry writes.",
+ "settings": [
+  {
+   "name": "TEHAS_PLUGINS",
+   "rule": "plugins",
+   "when": "given",
+   "default": "",
+   "reason": "expected <name>=<url>@<commit> entries separated by single spaces",
+   "building": true
+  },
+  {
+   "name": "TEHAS_PLUGINS_MAX",
+   "rule": "count",
+   "when": "always",
+   "default": "42",
+   "reason": "expected a positive whole number",
+   "building": true
+  },
+  {
+   "name": "TEHAS_PLUGINS_OFF",
+   "rule": "plugin-off",
+   "when": "given",
+   "default": "",
+   "reason": "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first",
+   "building": true
+  },
+  {
+   "name": "TEHAS_PLUGIN_GRANTS_<NAME>",
+   "rule": "plugin-grants",
+   "when": "given",
+   "default": null,
+   "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces",
+   "building": true
+  },
+  {
+   "name": "TEHAS_PLUGIN_ORIGINS_<NAME>",
+   "rule": "one-word",
+   "when": "given",
+   "default": null,
+   "reason": "expected one word",
+   "building": true
+  }
+ ]
+}
