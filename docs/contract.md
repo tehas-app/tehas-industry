@@ -724,8 +724,9 @@ generator's `NOT_PUBLIC` as building.
 - The plugins industry offers, its list (#1758,
   `docs/specs/2026-12-07-plugin-page.md`, "The available list"):
   `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`) in industry.toml. The
-  settings check reads and checks each entry, naming its place and the key,
-  never a value, and nothing else reads the list yet. A factory's
+  settings check and the push (install, upgrade and the config check) read
+  the list, the check naming each entry's place and the key and never a
+  value. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
   `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
   industry is to write them from the list and its record (#1760). The list stays building until the
