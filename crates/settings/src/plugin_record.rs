@@ -9,6 +9,12 @@
 //! records that hold one set at one commit, the newest is in force and the
 //! older ones count for nothing.
 //!
+//! A yes is bound to its time as well as to its commit: when a pin moves
+//! from one commit to another, only a record written after the set in force
+//! at the old commit answers the move. So a yes left at a commit the pin
+//! moved away from is never taken as the admin's answer when the pin comes
+//! back to that commit.
+//!
 //! Industry's own state keeps the records; the plugin page writes a
 //! person's yes and the push reads what is in force. Neither is built yet,
 //! so nothing calls this outside its tests.
@@ -214,6 +220,27 @@ impl Records {
         self.holding(factory, plugin, commit, set).pop()
     }
 
+    /// The record that answers a move of `set` from commit `from` to commit
+    /// `to`: the newest at `to` written after the one in force at `from`. A
+    /// record at `to` from before the pin moved away from it is stale and
+    /// never answers (the build note of #1760). None while nothing answers,
+    /// and the lines keep naming `from`.
+    pub(crate) fn answer(
+        &self,
+        factory: &str,
+        plugin: &str,
+        set: Set,
+        from: &str,
+        to: &str,
+    ) -> Option<&Record> {
+        let after = self
+            .in_force(factory, plugin, from, set)
+            .map_or(0, |r| r.id);
+        self.holding(factory, plugin, to, set)
+            .into_iter()
+            .rfind(|r| r.id > after)
+    }
+
     /// The code approval for `factory`'s `plugin` at exactly `commit` and
     /// `dist_sha256`, the newest, if there is one: bytes that do not hash to
     /// what was approved have none.
@@ -409,5 +436,55 @@ mod tests {
             ..grant(C1, &["view"])
         };
         assert!(records.add(grant_with_hash).is_err());
+    }
+
+    #[test]
+    fn a_yes_written_after_the_move_answers_it() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view"])).unwrap();
+        // C2 asks more: no carry, the lines keep C1 until the admin's yes.
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Grant, C1, C2)
+                .is_none()
+        );
+        records.add(grant(C2, &["view", "menu"])).unwrap();
+        let yes = records.answer("acme-web", "review", Set::Grant, C1, C2);
+        assert_eq!(words(yes), Some(vec!["view", "menu"]));
+    }
+
+    /// The build note of #1760: a yes at C1 from before the pin moved away
+    /// is stale, and never the admin's answer when the pin returns to C1.
+    #[test]
+    fn a_stale_yes_is_never_the_answer_when_the_pin_returns() {
+        let mut records = Records::default();
+        let first = records.add(grant(C1, &["view", "menu"])).unwrap();
+        // The pin moves to C2, which asks less: a carry, and the lines move.
+        records.add(carry(C2, &["view"], first)).unwrap();
+        // The pin returns to C1, which asks "menu" again: the old yes at C1
+        // is in force there by the plain rule, yet it does not answer.
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Grant, C2, C1)
+                .is_none()
+        );
+        // Only the admin's new yes does.
+        records.add(grant(C1, &["view"])).unwrap();
+        let yes = records.answer("acme-web", "review", Set::Grant, C2, C1);
+        assert_eq!(words(yes), Some(vec!["view"]));
+    }
+
+    /// A word taken back while a move waits is written at both commits, the
+    /// old one first, so the yes never brings it back when the lines move.
+    #[test]
+    fn a_word_taken_back_while_a_move_waits_stays_back() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view", "menu"])).unwrap();
+        records.add(grant(C2, &["view", "menu", "keep"])).unwrap();
+        records.add(grant(C1, &["view"])).unwrap();
+        records.add(grant(C2, &["view", "keep"])).unwrap();
+        let yes = records.answer("acme-web", "review", Set::Grant, C1, C2);
+        assert_eq!(words(yes), Some(vec!["view", "keep"]));
+        assert_eq!(force(&records, C1, Set::Grant), Some(vec!["view"]));
     }
 }
