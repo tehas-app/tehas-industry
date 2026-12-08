@@ -402,6 +402,10 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
+    // The kept vouched set goes before any check that can refuse, so a
+    // re check this host refuses leaves no old set: the release is vouched
+    // for by nothing on this host until it passes again.
+    clear(&dir.join(vouch::VOUCHED)).map_err(failed)?;
     let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
     let [requires, _] = provision::layout::obeya_requires(&rel.tag);
     let data = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
@@ -470,12 +474,9 @@ fn program<R: Runner>(
         ));
         data
     };
-    // Unpacked again on every run, from the bytes just checked. The kept
-    // vouched set goes first, so a release that no longer passes its
-    // checks is vouched for by nothing on this host until it passes again.
+    // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
-    clear(&dir.join(vouch::VOUCHED)).map_err(failed)?;
     say("unpack Obeya's program");
     let version = rel.tag.strip_prefix('v').unwrap_or(&rel.tag);
     let plugins =

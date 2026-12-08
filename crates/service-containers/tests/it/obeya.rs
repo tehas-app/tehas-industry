@@ -1989,6 +1989,48 @@ fn a_plugin_without_its_repository_or_commit_refuses_the_package() {
     refused_made(files, "repo_id is needed");
 }
 
+/// A refused re check clears the kept set: a good run writes vouched.json,
+/// and a second run this host refuses before the unpack, because the
+/// release no longer fits the APIs it is asked to fit, leaves no old set:
+/// a release this host refuses is vouched for by nothing on it until it
+/// passes again.
+#[test]
+fn a_refused_recheck_leaves_no_kept_vouched_set() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let files = room_files(ANNEX, VERSION);
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The same host, asked again for an industry the release does not fit:
+    // a setting, refused on the kept release before anything is unpacked.
+    match obeya::create(
+        &f,
+        &w.l,
+        &w.loaded(),
+        &w.secrets,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            served_apis: &[],
+        },
+        &mut |_| {},
+    ) {
+        Err(Stop::Settings(e)) => assert!(e.contains("does not fit this industry"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the refused re check kept the old set"
+    );
+}
+
 /// The refusal of a package signed by another key, before its `plugin/`
 /// folder is read at all: the kept set goes with it, none is left.
 #[test]
