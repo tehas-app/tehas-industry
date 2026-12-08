@@ -31,6 +31,11 @@ tar.workspace = true
 provision = { path = "../provision", features = ["fakes"] }
 # A tokens file keeps the app's key as the base64 of its .pem.
 base64.workspace = true
+# The made releases of the vouched tests are signed in the tests with a
+# key made from a fixed seed (ed25519, as minisign signs), over the
+# blake2b-512 of the file: the prehash mode every release is signed in.
+blake2.workspace = true
+ring.workspace = true
 # The tests' fake ports.
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }

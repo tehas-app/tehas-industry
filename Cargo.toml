@@ -49,6 +49,9 @@ askama = { version = "0.14", default-features = false, features = ["config", "de
 # gateway will ask for. http1 only: these are HTTP/1 servers.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
+# The prehash mode of a minisign release signature: the signature is
+# over the blake2b-512 of the file (tests of the made releases).
+blake2 = "0.10"
 bytes = "1"
 calamine = { version = "0.39.0", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
