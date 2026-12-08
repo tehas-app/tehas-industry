@@ -976,8 +976,8 @@ what = "no lint is switched off in Rust: clippy runs with -D warnings and nothin
 pattern = '#!?\[allow\('
 files = ["crates/**/*.rs"]
 comment = "//"
-max = 45
-why = "45 at this pull request at the merged tip, measured, a floor: 23 allow(clippy::too_many_arguments) plus the one the settings-edit fix of v2.1 brings into crates/settings/src/edit.rs, 24 together; 17 allow(dead_code) kept for items a later step of the v2 line takes or removes, and 4 more each with its own reason (type_complexity, async_fn_in_trait, ptr_arg, and one written over its own lines with its reason sentence in the Send-not-Sync test of crates/github-client/src/ports/tests/bridge.rs). clippy runs with -D warnings everywhere else; AGENTS.md's gate makes every warning an error. Each allow sits where the code explains it. The aim: none left, one at a time, each pull request that removes one lowering this."
+max = 44
+why = "44 at this pull request at the merged tip, measured, a floor: 22 allow(clippy::too_many_arguments) plus the one the settings-edit fix of v2.1 brings into crates/settings/src/edit.rs, 23 together (the one on Obeya's program step went with the vipune fetch, #2479); 17 allow(dead_code) kept for items a later step of the v2 line takes or removes, and 4 more each with its own reason (type_complexity, async_fn_in_trait, ptr_arg, and one written over its own lines with its reason sentence in the Send-not-Sync test of crates/github-client/src/ports/tests/bridge.rs). clippy runs with -D warnings everywhere else; AGENTS.md's gate makes every warning an error. Each allow sits where the code explains it. The aim: none left, one at a time, each pull request that removes one lowering this."
 
 [[check]]
 id = "py-escape"
