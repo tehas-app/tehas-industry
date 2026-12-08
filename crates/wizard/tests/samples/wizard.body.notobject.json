@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:bad-request",
     "title": "the body is not a JSON object",
-    "status": 400,
-    "error": "the body is not a JSON object"
+    "status": 400
   }
 }

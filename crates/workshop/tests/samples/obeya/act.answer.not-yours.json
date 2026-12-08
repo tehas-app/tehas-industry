@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:forbidden",
     "title": "An answer is given as the account signed in, not as another.",
-    "status": 403,
-    "error": "An answer is given as the account signed in, not as another."
+    "status": 403
   }
 }

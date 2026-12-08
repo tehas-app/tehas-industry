@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "Your account is not one this factory takes work from, so the factory would not count this. Ask someone who may assign work here.",
-    "status": 409,
-    "error": "Your account is not one this factory takes work from, so the factory would not count this. Ask someone who may assign work here."
+    "status": 409
   }
 }

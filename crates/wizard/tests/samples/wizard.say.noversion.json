@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:bad-request",
     "title": "the body needs the draft's version",
-    "status": 400,
-    "error": "the body needs the draft's version"
+    "status": 400
   }
 }

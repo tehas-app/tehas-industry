@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:too-large",
     "title": "the request is too big",
-    "status": 413,
-    "error": "the request is too big"
+    "status": 413
   }
 }

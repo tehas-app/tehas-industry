@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:not-found",
     "title": "There is no wizard here.",
-    "status": 404,
-    "error": "There is no wizard here."
+    "status": 404
   }
 }

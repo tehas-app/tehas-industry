@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "This ticket was filed. It carries on on its page.",
-    "status": 409,
-    "error": "This ticket was filed. It carries on on its page."
+    "status": 409
   }
 }

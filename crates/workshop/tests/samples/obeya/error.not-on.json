@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:not-on",
     "title": "Obeya is not on for that factory",
-    "status": 404,
-    "error": "Obeya is not on for that factory"
+    "status": 404
   }
 }

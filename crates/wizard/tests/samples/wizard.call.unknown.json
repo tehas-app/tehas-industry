@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:not-found",
     "title": "There is no such call.",
-    "status": 404,
-    "error": "There is no such call."
+    "status": 404
   }
 }

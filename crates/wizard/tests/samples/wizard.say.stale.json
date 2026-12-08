@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:stale",
     "title": "This draft changed in another tab. It has been loaded again.",
     "status": 409,
-    "error": "This draft changed in another tab. It has been loaded again.",
     "stale": true,
     "version": 2
   }

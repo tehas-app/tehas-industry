@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:bad-request",
     "title": "after is a line's number",
-    "status": 400,
-    "error": "after is a line's number"
+    "status": 400
   }
 }

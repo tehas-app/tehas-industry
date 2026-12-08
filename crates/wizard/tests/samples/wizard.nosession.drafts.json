@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:sign-in",
     "title": "Sign in to carry on. Your drafts are kept.",
     "status": 401,
-    "error": "Sign in to carry on. Your drafts are kept.",
     "sign_in": true
   }
 }

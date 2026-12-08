@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:forbidden",
     "title": "You can't see this project on GitHub.",
-    "status": 403,
-    "error": "You can't see this project on GitHub."
+    "status": 403
   }
 }

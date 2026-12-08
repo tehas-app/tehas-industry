@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:not-a-reader",
     "title": "Your account cannot read this factory's repository.",
-    "status": 403,
-    "error": "Your account cannot read this factory's repository."
+    "status": 403
   }
 }
