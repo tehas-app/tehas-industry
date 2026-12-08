@@ -4729,7 +4729,7 @@ async fn the_wizard_api_s_refusals_on_obeya_s_routes_are_problems() {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let (title, named) = said(&body);
         assert!(!title.is_empty(), "{rest}: {body}");
-        assert_eq!(body["error"], title, "{rest}");
+        assert_eq!(body.get("error"), None, "{rest}");
         assert_eq!(body["status"], status, "{rest}");
         assert_eq!(named, kind, "{rest}: {body}");
     }

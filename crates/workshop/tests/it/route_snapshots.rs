@@ -967,7 +967,7 @@ async fn every_route_answers_as_recorded() {
 /// The one error shape (#2093): every refusal a program reads is
 /// `application/problem+json`, its title the sentence the route said
 /// before, its status the answer's, its type a named kind. The sentence
-/// stays under `error` while the readers move. A page, a host that names
+/// is said once, with no `error` beside it (#2187). A page, a host that names
 /// no site and a HEAD keep their plain "Not found."; a call path's 404 is
 /// a problem too.
 #[test]
@@ -998,7 +998,7 @@ fn every_refusal_a_program_reads_is_a_problem() {
         assert_eq!(body["status"], rec.status, "the case {}", rec.name);
         let title = body["title"].as_str().unwrap_or_default();
         assert!(!title.is_empty(), "the case {} has no title", rec.name);
-        assert_eq!(body["error"], title, "the case {}", rec.name);
+        assert_eq!(body.get("error"), None, "the case {}", rec.name);
         let named = body["type"].as_str().unwrap_or_default();
         let word = named.rsplit(':').next().unwrap_or_default();
         assert!(

@@ -247,10 +247,11 @@ mod tests {
             said(json!({"title": "Wait.", "error": "Older."})),
             "posting the message: the chat answered 409: Wait."
         );
-        // A chat that writes no title yet is still read (#2093).
+        // An `error` is never read: a refusal says its sentence in its
+        // title alone (#2187).
         assert_eq!(
             said(json!({"error": "Older."})),
-            "posting the message: the chat answered 409: Older."
+            "posting the message: the chat answered 409"
         );
         assert_eq!(
             said(Value::Null),

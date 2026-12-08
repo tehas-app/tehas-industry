@@ -1518,12 +1518,13 @@ async fn the_typed_reads_answer_the_bytes_the_fakes_answer() {
             expires: 4_070_908_800,
         })
     );
-    // The refusal's sentence, as error() has always read it.
+    // A body with an `error` and no title says nothing: the workshop's
+    // refusals say their sentence in the title alone (#2187).
     let a = Answer {
         status: 400,
         body: json!({"error": "the body is not a JSON object"}),
     };
-    assert_eq!(a.error(), Some("the body is not a JSON object"));
+    assert_eq!(a.error(), None);
     assert_eq!(a.standing(), None);
     // A problem's sentence is its title (#2093), whatever else it carries.
     let a = Answer {
