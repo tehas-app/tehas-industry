@@ -155,9 +155,10 @@ on.
 
 `industry settings check` refuses, before anything is pushed:
 
-- a list longer than the factory's `TEHAS_PLUGINS_MAX` (a whole number
-  1 to 100, 42 when unset, 1.10 part 1); the page warns before it
-  pushes too, so the cap comes as no surprise;
+- a list longer than the factory's `TEHAS_PLUGINS_MAX` (a positive whole
+  number of at most 9 digits, 42 when unset, refused for the factory's
+  own reasons); the page warns before it pushes too, so the cap comes as
+  no surprise;
 - a word over the ceiling, or a number over it;
 - a pin the accepted signed list marks refused or revoked;
 - a third-party plugin on with no code approval for that exact commit
