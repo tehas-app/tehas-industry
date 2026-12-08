@@ -129,9 +129,26 @@ pub const ANSWER: &str = "answer";
 /// 2.0's, and [`NEEDED`]: the workshop answers through them alone.
 pub const QUESTION: &str = "question";
 
+/// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
+/// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push and the
+/// gate's approval word need it: a factory whose release predates it gets
+/// no plugin lines and no approval (spec `2026-12-07-plugin-page.md`,
+/// "What industry reads from a factory").
+pub(crate) const PLUGIN_FLEET: &str = "plugin-fleet";
+
+/// `tehas plugin` takes a signed plugins list through its accept path
+/// (plugin spec v2, 4.1): the gate's `factory plugin-list` word hands the
+/// accepted list to it, and industry is a carrier, never a trust anchor.
+pub(crate) const PLUGIN_LIST: &str = "plugin-list";
+
 /// What industry needs a factory to have before it manages it. Every tehas
-/// from [`LOWEST`] lists each of them.
-pub const NEEDED: [&str; 16] = [
+/// from [`LOWEST`] lists all but the two plugin words, which join the
+/// release that runs the plugin fleet: a factory of an older release is not
+/// managed and gets no push, as the page's spec says (spec
+/// `2026-12-07-plugin-page.md`, "What industry reads from a factory"). The
+/// signed kit that carries the words settles the sentence above.
+pub const NEEDED: [&str; 18] = [
     STATUS,
     LIMIT,
     START_ORDER,
@@ -148,6 +165,8 @@ pub const NEEDED: [&str; 16] = [
     STATUS_PREVIEWS,
     ANSWER,
     QUESTION,
+    PLUGIN_FLEET,
+    PLUGIN_LIST,
 ];
 
 /// What industry uses when a factory has it. [`ANALYTICS`] stays here: tehas
