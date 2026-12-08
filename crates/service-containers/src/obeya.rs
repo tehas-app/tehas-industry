@@ -691,6 +691,13 @@ fn contents_in(data: &[u8], name: &str, caps: &Caps) -> Result<Contents, String>
                 ));
             }
             if kind == tar::EntryType::Directory {
+                if entry.size() != 0 {
+                    return Err(format!(
+                        "{name}: {shown:?} is a directory that holds bytes: only a \
+                         regular file holds data under plugin/, and the reader of a \
+                         directory skips its bytes"
+                    ));
+                }
                 dirs.push(format!("{plain}/"));
                 continue;
             }

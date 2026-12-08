@@ -961,6 +961,21 @@ fn more_entries_under_plugin_than_the_cap_is_refused() {
     contents_in(&tarball(&entries), NAME, &caps).unwrap();
 }
 
+/// A directory entry may not carry data: the tar reader skips those bytes,
+/// so they were neither counted against the cap nor kept.
+#[test]
+fn a_directory_holding_data_is_refused() {
+    let with_data = Entry {
+        data: b"hidden",
+        ..other(b"plugin/room/dist/", EntryType::Directory)
+    };
+    refused(
+        "dir-data",
+        &tarball(&[file(b"tehas-obeya", PROGRAM), with_data]),
+        "is a directory that holds bytes",
+    );
+}
+
 #[test]
 fn more_bytes_under_plugin_than_the_cap_is_refused() {
     let files: Vec<FolderFile> = room_files(false);
