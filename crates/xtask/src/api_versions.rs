@@ -11,9 +11,10 @@
 //! `obeya-sentence ...`, `gateway-status 404`), a shape (`shape <answer>
 //! <path> <types>`, with `optional` after a field the samples show absent
 //! at times or a schema does not require), a word (`word <answer> <path>
-//! <value>`), a word the annex reader reads (`obeya-read status <status>
-//! <word>`, `obeya-read title type-prefix <urn>`, `obeya-read title
-//! <answer|events> <status> <sentence>`; #2497), a set of words that
+//! <value>`), a word the annex reader reads (`obeya-read status
+//! <answer|events> <status> <word>`, `obeya-read title type-prefix <urn>`,
+//! `obeya-read title <answer|comment|events|releases> <status> <sentence>`;
+//! #2497), a set of words that
 //! grows (`words <answer> <path> open`) or a
 //! closed object (`closed <answer> <path>`). An answer from
 //! the samples is named by its file and its status (`queue 200`), a
@@ -27,7 +28,7 @@ use std::fmt;
 use std::path::Path;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use workshop_sync::obeya::{KEY_REFUSED, NOT_A_READER};
+use workshop_sync::obeya::{KEY_REFUSED, NO_RELEASES, NOT_A_READER};
 
 /// The records' folder, from the repository's root.
 const DIR: &str = "api/versions";
@@ -39,13 +40,14 @@ const LOCK: &str = "api/versions.lock";
 /// the events stream.
 const OBEYA_SAMPLES: &str = "crates/workshop/tests/samples/obeya";
 
-/// The status words Obeya reads in every answer under `/annex/obeya/`
+/// The status words Obeya reads in an ordinary answer under `/annex/obeya/`
 /// (its industry adapter, read at tehas-app/tehas-annex-obeya at its
-/// release v2.0.0-beta.1): 200 and 201 are a yes, the named
-/// statuses each by name, any other 500 and up as failed, and anything
-/// else as other. Obeya reads no refusal kind word: the kind after the
-/// type's prefix is never compared.
-const OBEYA_STATUS_WORDS: [(&str, &str); 12] = [
+/// release v2.0.0-beta.1): 200 and 201 are a yes, the named statuses each
+/// by name, any other 500 and up as failed, and anything else as other.
+/// Obeya reads no refusal kind word: the kind after the type's prefix is
+/// never compared. The event stream reads fewer statuses; its own are
+/// named by [`OBEYA_EVENTS_STATUS_WORDS`].
+const OBEYA_ANSWER_STATUS_WORDS: [(&str, &str); 12] = [
     ("200", "yes"),
     ("201", "yes"),
     ("400", "name"),
@@ -60,11 +62,33 @@ const OBEYA_STATUS_WORDS: [(&str, &str); 12] = [
     ("*", "other"),
 ];
 
-/// The two sentences Obeya decides by exact text, each at its status
-/// (#2497): 401 on any call with a session, and 403 on a factory's route.
-/// `workshop_sync::obeya::says` holds them; the event stream reads the
-/// same two, on those statuses only.
-const OBEYA_TITLE_WORDS: [(u64, &str); 2] = [(401, KEY_REFUSED), (403, NOT_A_READER)];
+/// What Obeya's adapter makes of each status of the event stream
+/// `GET /annex/obeya/f/<f>/events`, which opens on nothing but a 200,
+/// reads a 401 and a 403 by their title, and takes every other status,
+/// the 201 among them, as out of reach and never by name.
+const OBEYA_EVENTS_STATUS_WORDS: [(&str, &str); 4] = [
+    ("200", "open"),
+    ("401", "title"),
+    ("403", "title"),
+    ("*", "unreachable"),
+];
+
+/// The sentences Obeya decides by exact text, each with the scope word
+/// that names where it decides (#2497): `answer` on an ordinary answer
+/// under `/annex/obeya/` (401 on any call with a session, 403 on a
+/// factory's route), `events` on the event stream, which reads the same
+/// two on those statuses only, and `releases` on the releases read at 404,
+/// where the sentence is the only mark of that 404. `workshop_sync::obeya`
+/// holds the sentences; the keyed comment's 409 rides beside the table,
+/// read from the workshop's source ([`WEB_OBEYA`]) where industry writes
+/// it.
+const OBEYA_TITLE_WORDS: [(&str, u64, &str); 5] = [
+    ("answer", 401, KEY_REFUSED),
+    ("answer", 403, NOT_A_READER),
+    ("events", 401, KEY_REFUSED),
+    ("events", 403, NOT_A_READER),
+    ("releases", 404, NO_RELEASES),
+];
 
 /// The site crate's own code, whose `TYPE_PREFIX` const heads a refusal's
 /// `type`. Obeya reads a body's title only under that prefix (#2497), so
@@ -91,6 +115,14 @@ const WIZARD: &str = "crates/wizard/src/workshop.rs";
 /// in its major. The table is private to the workshop crate, so it is read
 /// from the source the way the wizard's header is.
 const SHELL: &str = "crates/workshop/src/web.rs";
+
+/// The workshop's own code, where `KEY_ON_WAY` holds the sentence a keyed
+/// comment post answers with at 409 while its first press may still be on
+/// its way. Obeya decides that answer by its exact text, so the record
+/// names it; the module is private to the workshop crate, so the sentence
+/// is read from its source the way the wizard's header and the shell's
+/// table are.
+const WEB_OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
 /// A served API's version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -530,7 +562,13 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         .cloned()
         .collect();
     let type_prefix = xtask::surface::Code::load(root, &[SITE])?.str_const(SITE, "TYPE_PREFIX")?;
-    obeya.extend(obeya_samples(&root.join(OBEYA_SAMPLES), &type_prefix)?);
+    let key_on_way =
+        xtask::surface::Code::load(root, &[WEB_OBEYA])?.str_const(WEB_OBEYA, "KEY_ON_WAY")?;
+    obeya.extend(obeya_samples(
+        &root.join(OBEYA_SAMPLES),
+        &type_prefix,
+        &key_on_way,
+    )?);
     let mut gateway: BTreeSet<String> = surface
         .iter()
         .filter(|n| n.starts_with("gateway-"))
@@ -607,8 +645,14 @@ fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
 /// each stream file by name. A refusal's kind, the word after its type's
 /// last colon, is a word of its answer, and the kinds are open (#2093): a
 /// kind added later is a minor. `type_prefix` is site's own: an answer's
-/// title is read under it, and the record names it (#2497).
-fn obeya_samples(dir: &Path, type_prefix: &str) -> Result<BTreeSet<String>, String> {
+/// title is read under it, and the record names it (#2497). `key_on_way`
+/// is the workshop's sentence of a keyed comment that may still be on its
+/// way, read from its own const.
+fn obeya_samples(
+    dir: &Path,
+    type_prefix: &str,
+    key_on_way: &str,
+) -> Result<BTreeSet<String>, String> {
     let mut answers: BTreeMap<String, Shapes> = BTreeMap::new();
     let mut kinds: BTreeSet<(String, String)> = BTreeSet::new();
     let mut titles: BTreeSet<(u64, String)> = BTreeSet::new();
@@ -656,39 +700,46 @@ fn obeya_samples(dir: &Path, type_prefix: &str) -> Result<BTreeSet<String>, Stri
         lines.insert(format!("word {answer} .type {kind}"));
         lines.insert(format!("words {answer} .type open"));
     }
-    // Obeya's word list, as the record reads it (#2497): the status words
-    // of every answer, the prefix its title must carry, and the two exact
-    // titles at their statuses, the event stream's two with them. The
-    // titles come from the samples that show them: a sample that stops
-    // showing one stops the generator rather than dropping the word.
+    // What Obeya's adapter reads, as the record holds it (#2497): the
+    // status words of an ordinary answer, the fewer the event stream
+    // reads, the prefix a title must carry, and the four sentences it
+    // decides by exact text, each at its route. Three of the four answer
+    // under `/annex/obeya/` and come from the samples that show them: a
+    // sample that stops showing one stops the generator rather than
+    // dropping the word. The keyed comment's 409 is no sample's title, so
+    // it comes from the const industry writes it in, as `key_on_way`.
     let read: BTreeSet<(u64, String)> = OBEYA_TITLE_WORDS
         .iter()
-        .map(|(status, title)| (*status, (*title).to_owned()))
+        .map(|(_, status, title)| (*status, (*title).to_owned()))
         .collect();
     if titles != read {
         return Err(format!(
-            "{}: Obeya reads `{KEY_REFUSED}` at 401 and `{NOT_A_READER}` at 403 \
-             (#2497), and an answer's sample must show each of the two there",
+            "{}: Obeya reads `{KEY_REFUSED}` at 401, `{NOT_A_READER}` at 403 and \
+             `{NO_RELEASES}` at 404 (#2497), and an answer's sample must show each \
+             of the three there",
             dir.display()
         ));
     }
-    for (status, word) in OBEYA_STATUS_WORDS {
-        lines.insert(format!("obeya-read status {status} {word}"));
+    for (status, word) in OBEYA_ANSWER_STATUS_WORDS {
+        lines.insert(format!("obeya-read status answer {status} {word}"));
+    }
+    for (status, word) in OBEYA_EVENTS_STATUS_WORDS {
+        lines.insert(format!("obeya-read status events {status} {word}"));
     }
     lines.insert(format!("obeya-read title type-prefix {type_prefix}"));
-    for (status, title) in &titles {
-        lines.insert(format!("obeya-read title answer {status} {title}"));
-        lines.insert(format!("obeya-read title events {status} {title}"));
+    for (scope, status, title) in OBEYA_TITLE_WORDS {
+        lines.insert(format!("obeya-read title {scope} {status} {title}"));
     }
+    lines.insert(format!("obeya-read title comment 409 {key_on_way}"));
     Ok(lines)
 }
 
 /// The title of a sample's body `body`, when Obeya would read it: its
 /// type is a string starting with `type_prefix` (site's own) and its
-/// title is one of the two sentences [`OBEYA_TITLE_WORDS`] names. A title
+/// title is one of the sentences [`OBEYA_TITLE_WORDS`] names. A title
 /// beside the prefix is shown but decides nothing, and a kind is never
-/// read. The title it returns is one of the two sentences the const
-/// holds, so it is `'static`.
+/// read. The title it returns is one of the sentences the table holds,
+/// so it is `'static`.
 fn obeya_title(body: &Json, type_prefix: &str) -> Option<&'static str> {
     let typed = body
         .get("type")
@@ -700,7 +751,7 @@ fn obeya_title(body: &Json, type_prefix: &str) -> Option<&'static str> {
     let title = body.get("title").and_then(Json::as_str)?;
     OBEYA_TITLE_WORDS
         .iter()
-        .map(|(_, said)| *said)
+        .map(|(_, _, said)| *said)
         .find(|said| *said == title)
 }
 
@@ -1352,6 +1403,15 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// The sentence of a keyed comment whose first press may still be on
+    /// its way, read from the workshop's own const, so the record names
+    /// the word industry writes and the tests name no second copy of it.
+    fn key_on_way() -> String {
+        xtask::surface::Code::load(&root(), &[WEB_OBEYA])
+            .and_then(|code| code.str_const(WEB_OBEYA, "KEY_ON_WAY"))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
     /// The four served APIs, each at a version, compiled from
     /// `api/versions.toml`, each with its generator.
     #[test]
@@ -1492,11 +1552,11 @@ mod tests {
     }
 
     /// What Obeya's industry adapter reads (tehas-app/tehas-annex-obeya at
-    /// its release v2.0.0-beta.1, #2497), held by the `obeya` record:
-    /// every status word it reads in an answer under `/annex/obeya/`, the
-    /// prefix an answer's type must start with for its title to be read,
-    /// and the two exact titles at their statuses, the event stream's two
-    /// with them.
+    /// its release v2.0.0-beta.1, #2497), held by the `obeya` record: the
+    /// status words of an ordinary answer under `/annex/obeya/`, the fewer
+    /// the event stream reads, the prefix an answer's type must start with
+    /// for its title to be read, and the four sentences it decides by
+    /// exact text, each at its route.
     #[test]
     fn the_obeya_record_holds_the_words_obeya_reads() {
         let made = real().made;
@@ -1517,7 +1577,15 @@ mod tests {
             ("500+", "failed"),
             ("*", "other"),
         ] {
-            has(&format!("obeya-read status {status} {word}"));
+            has(&format!("obeya-read status answer {status} {word}"));
+        }
+        for (status, word) in [
+            ("200", "open"),
+            ("401", "title"),
+            ("403", "title"),
+            ("*", "unreachable"),
+        ] {
+            has(&format!("obeya-read status events {status} {word}"));
         }
         has(&format!(
             "obeya-read title type-prefix {}",
@@ -1527,13 +1595,16 @@ mod tests {
             has(&format!("obeya-read title {scope} 401 {KEY_REFUSED}"));
             has(&format!("obeya-read title {scope} 403 {NOT_A_READER}"));
         }
+        has(&format!("obeya-read title releases 404 {NO_RELEASES}"));
+        has(&format!("obeya-read title comment 409 {}", key_on_way()));
     }
 
     /// The same list from the other side: the record holds no word Obeya
-    /// does not read. No status outside the list is named, no title at
-    /// another status, and no refusal kind is a word Obeya reads (the kind
-    /// after the prefix is never compared; the `word ... .type` lines stay
-    /// for their other reader, #2093).
+    /// does not read. No status outside its list is named, for an ordinary
+    /// answer or for the event stream, no title at a status and route
+    /// where Obeya decides nothing by exact text, and no refusal kind is a
+    /// word Obeya reads (the kind after the prefix is never compared; the
+    /// `word ... .type` lines stay for their other reader, #2093).
     #[test]
     fn the_obeya_record_holds_no_word_obeya_does_not_read() {
         let made = &real().made[annex::NAME];
@@ -1542,51 +1613,67 @@ mod tests {
             .map(String::as_str)
             .filter(|l| l.starts_with("obeya-read "))
             .collect();
-        let statuses: BTreeSet<&str> = read
-            .iter()
-            .filter_map(|l| l.strip_prefix("obeya-read status "))
-            .map(|l| l.split(' ').next().unwrap_or_default())
-            .collect();
+        let statuses = |scope: &str| -> BTreeSet<&str> {
+            read.iter()
+                .filter_map(|l| l.strip_prefix(&format!("obeya-read status {scope} ")))
+                .map(|l| l.split(' ').next().unwrap_or_default())
+                .collect()
+        };
         assert_eq!(
-            statuses,
+            statuses("answer"),
             BTreeSet::from([
                 "200", "201", "400", "401", "403", "404", "409", "413", "503", "504", "500+", "*"
             ]),
-            "the record names statuses Obeya does not read"
+            "the record names statuses Obeya does not read in an answer"
+        );
+        assert_eq!(
+            statuses("events"),
+            BTreeSet::from(["200", "401", "403", "*"]),
+            "the record names statuses Obeya does not read in the event stream"
         );
         for bad in ["204", "301", "402", "405", "418", "500", "501", "505"] {
-            assert!(
-                !made
-                    .iter()
-                    .any(|l| l.starts_with(&format!("obeya-read status {bad} "))),
-                "status {bad} is read by nobody"
-            );
+            for scope in ["answer", "events"] {
+                assert!(
+                    !made
+                        .iter()
+                        .any(|l| l.starts_with(&format!("obeya-read status {scope} {bad} "))),
+                    "status {bad} is read by nobody"
+                );
+            }
         }
-        // The title lines: the prefix gate and the four titles, and a
-        // title only at 401 and 403, where Obeya decides by exact text.
+        // The title lines: the prefix gate, and a title only where Obeya
+        // decides a case by exact text: the same two sentences on ordinary
+        // answers and on the stream, the releases read at 404, and the
+        // keyed comment post at 409.
         let titles: Vec<&str> = read
             .iter()
             .copied()
             .filter(|l| l.starts_with("obeya-read title "))
             .collect();
-        assert_eq!(titles.len(), 5, "{titles:#?}");
+        assert_eq!(titles.len(), 7, "{titles:#?}");
+        let decided = [
+            ("answer", "401"),
+            ("answer", "403"),
+            ("events", "401"),
+            ("events", "403"),
+            ("releases", "404"),
+            ("comment", "409"),
+        ];
         for line in titles {
             let rest = line.strip_prefix("obeya-read title ").unwrap();
-            match rest
-                .strip_prefix("answer ")
-                .or_else(|| rest.strip_prefix("events "))
-            {
-                Some(at) => {
-                    let status = at.split(' ').next().unwrap_or_default();
-                    assert!(
-                        status == "401" || status == "403",
-                        "`{line}`: a title read at {status}"
-                    );
-                }
-                None => assert_eq!(
+            match rest.split_once(' ') {
+                Some(("type-prefix", _)) => assert_eq!(
                     line,
                     format!("obeya-read title type-prefix {}", site_type_prefix())
                 ),
+                Some((scope, at)) => {
+                    let status = at.split(' ').next().unwrap_or_default();
+                    assert!(
+                        decided.contains(&(scope, status)),
+                        "`{line}`: a title read at {status} on a {scope}"
+                    );
+                }
+                None => panic!("`{line}`: no scope, status and sentence"),
             }
         }
         // A kind, the word after the prefix's last colon, is never a word
