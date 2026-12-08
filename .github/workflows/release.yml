@@ -56,6 +56,7 @@ jobs:
   release:
     # The org's runner: cargo, bash, git, jq, curl and python3, no sudo.
     runs-on: [self-hosted, tehas]
+    environment: release
     timeout-minutes: 60
     env:
       TAG: ${{ github.ref_name }}

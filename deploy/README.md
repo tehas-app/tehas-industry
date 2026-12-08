@@ -1879,7 +1879,7 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0-alpha.4"        # the release of tehas-obeya to run: one whose
+   tag = "v2.0.0-beta.1"         # the release of tehas-obeya to run: one whose
                                  # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
