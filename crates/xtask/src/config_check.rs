@@ -246,6 +246,10 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
+    // The record's store read joins the edge with the page (#1759).
+    let plugins = s
+        .plugin_lines(f, &settings::PluginState::default())
+        .map_err(at)?;
     let app_id = settings::view::acting_app_id(s, f).map_err(at)?;
     let size = &f.limits;
     let env = settings::view::instance_env(
@@ -258,6 +262,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             millwright: f.app.as_ref().map(|_| MILLWRIGHT_STAND_IN),
             concurrency: size.concurrency,
             slice_containers: f.cycles,
+            plugins: &plugins,
         },
     );
     // The pushed copy names a secret by its variable only; one set in it
