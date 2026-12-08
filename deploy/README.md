@@ -2112,11 +2112,12 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    `secrets unset` restarts the units that read the shared layer:
    `industry-gateway.service` and `industry-loop.service`, so run it when
    that suits, as for any secret change. The workshop and Obeya do not
-   restart: the workshop read its key at step 6 and reads no other. The
-   removed copy is kept at
+   restart: the workshop read its key at step 6 and reads no other.
+   `secrets unset` keeps the previous copy of the shared layer at
    `/etc/credstore.encrypted/industry.env.previous`, which still holds
    `INDUSTRY_OBEYA_KEY`: delete it with
-   `rm /etc/credstore.encrypted/industry.env.previous` once the units run.
+   `sudo rm /etc/credstore.encrypted/industry.env.previous` once the units
+   run.
 
 To check, as in "Obeya" above, that Obeya answers the workshop's ask:
 
