@@ -287,7 +287,10 @@ pub(crate) fn api_tree(root: &Path, served: &[(&str, &str)]) -> Result<ApiTree, 
 /// way of the alphas and betas, before the first release candidate, the
 /// spec's P6). A record that is there and is not what
 /// the code makes is refused without `rewrite`: the version moves first.
-/// The lines say what was done.
+/// So is a missing record that `api/versions.lock` still locks or that a
+/// release candidate or a release carries: it was written once already.
+/// A record a release candidate or a release carries is refused with
+/// `rewrite` too. The lines say what was done.
 pub(crate) fn api_write(
     root: &Path,
     served: &[(&str, &str)],
@@ -299,9 +302,11 @@ pub(crate) fn api_write(
 /// A record to write: its API, its version, its path and its text.
 type Write<'a> = (&'a str, ApiVersion, String, String);
 
-/// [`api_write`]'s writing, of `tree` under `root`. With `rewrite`, a
-/// record a release candidate or a release carries is refused before
-/// anything is written ([`released`]).
+/// [`api_write`]'s writing, of `tree` under `root`. Before anything is
+/// written it refuses a record a release candidate or a release carries
+/// ([`released`]) and, without `rewrite`, a missing record the lock still
+/// names. Only a record it writes asks the tags, so a run that writes
+/// nothing reads no git.
 fn write_tree(root: &Path, tree: &ApiTree, rewrite: bool) -> Result<Vec<String>, String> {
     let mut lock: Vec<String> = tree
         .lock
@@ -325,24 +330,33 @@ fn write_tree(root: &Path, tree: &ApiTree, rewrite: bool) -> Result<Vec<String>,
             _ => steps.push(Err((api.as_str(), *now, rel, want))),
         }
     }
-    if rewrite {
-        let rels: Vec<&str> = steps
-            .iter()
-            .filter_map(|s| s.as_ref().err().map(|w| w.2.as_str()))
-            .collect();
-        let held: Vec<String> = released(root, &rels)?
-            .into_iter()
-            .map(|(rel, tag)| {
-                format!(
-                    "{rel} is carried by the tag {tag}, and from the first release candidate \
-                     a record is never edited or removed (docs/specs/2026-12-01-ui-layer.md, \
-                     section 11.2, P6): move its API's version in api/versions.toml instead"
-                )
-            })
-            .collect();
-        if !held.is_empty() {
-            return Err(held.join("\n"));
+    // Without `rewrite` every record to write is missing from the
+    // checkout: one the lock still names was written before, and is
+    // refused with no tag read.
+    let mut held = Vec::new();
+    let mut rels = Vec::new();
+    for (api, now, rel, _) in steps.iter().filter_map(|s| s.as_ref().err()) {
+        let file = format!("  {api}/{now}.txt");
+        if !rewrite && lock.iter().any(|l| l.ends_with(&file)) {
+            held.push(format!(
+                "{rel} is not here but {LOCK} locks it, and a record is never written again: \
+                 bring its file back from git, or move {api}'s version in api/versions.toml \
+                 (before the first release candidate, --rewrite writes it again; \
+                 docs/specs/2026-12-01-ui-layer.md, section 11.2, P6)"
+            ));
+        } else {
+            rels.push(rel.as_str());
         }
+    }
+    held.extend(released(root, &rels)?.into_iter().map(|(rel, tag)| {
+        format!(
+            "{rel} is carried by the tag {tag}, and from the first release candidate \
+             a record is never edited or removed (docs/specs/2026-12-01-ui-layer.md, \
+             section 11.2, P6): move its API's version in api/versions.toml instead"
+        )
+    }));
+    if !held.is_empty() {
+        return Err(held.join("\n"));
     }
     let mut said = Vec::new();
     for step in steps {
@@ -384,16 +398,18 @@ fn write_tree(root: &Path, tree: &ApiTree, rewrite: bool) -> Result<Vec<String>,
 ///
 /// It fails closed: where git cannot be read, the clone is shallow or no
 /// `v*` tag is here (a checkout that did not fetch the tags), whether a
-/// record is released is unknown, and the rewrite is refused.
+/// record is released is unknown, and the write is refused, with
+/// `--rewrite` or without. It is the module's one reader of git, and only
+/// [`write_tree`] calls it: the check never reads a tag.
 fn released(root: &Path, rels: &[&str]) -> Result<Vec<(String, String)>, String> {
     if rels.is_empty() {
         return Ok(Vec::new());
     }
     let unknown = |why: String| {
         format!(
-            "{why}, so the rewrite cannot tell whether a record it writes is released, \
-             and writes nothing: run git fetch --tags (with --unshallow in a shallow \
-             clone) and rewrite again"
+            "{why}, so cargo xtask api-versions cannot tell whether a record it writes \
+             is released, and writes nothing: run git fetch --tags (with --unshallow in \
+             a shallow clone) and run it again"
         )
     };
     let git = |args: &[&str]| -> Result<String, String> {
@@ -1412,11 +1428,16 @@ mod tests {
         dir
     }
 
+    /// Runs git in `dir` with no global or system settings, so the host's
+    /// own (a signed tag, a hook path) cannot change what a test makes.
     fn git_in(dir: &Path, args: &[&str]) {
         let words = argv_owners::git_argv(args);
         let out = std::process::Command::new(words[0])
             .args(&words[1..])
             .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -1492,6 +1513,142 @@ mod tests {
             "v2.1.0-dev.1",
         ] {
             assert!(!locks_records(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_missing_record_its_lock_line_holds_is_refused_without_rewrite() {
+        // Obeya's 2.0 record is locked, and its file is deleted. No tag is
+        // here, so the refusal comes from the lock line, not from the tags.
+        let mut t = tree("2.0", &[A, B], &[("2.0", &[A, B])]);
+        let dir = repo("locked", &t);
+        let rel = format!("{DIR}/{}/2.0.txt", annex::NAME);
+        std::fs::remove_file(dir.join(&rel)).unwrap();
+        t.records.clear();
+        let lock = read_back(&dir, LOCK);
+        let refused = write_tree(&dir, &t, false).unwrap_err();
+        assert!(refused.contains(&rel), "{refused}");
+        assert!(refused.contains(LOCK), "{refused}");
+        assert!(refused.contains("never written again"), "{refused}");
+        assert!(!refused.contains("git fetch"), "{refused}");
+        assert!(!dir.join(&rel).exists());
+        assert_eq!(read_back(&dir, LOCK), lock);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_record_a_release_candidate_carries_is_refused_without_rewrite() {
+        // Obeya's 2.0 record is committed and tagged, then its file and its
+        // lock line are both deleted, so only the tag still knows it.
+        let t = tree("2.0", &[A, B], &[("2.0", &[A, B])]);
+        let dir = repo("carried", &t);
+        let rel = format!("{DIR}/{}/2.0.txt", annex::NAME);
+        let gone = tree("2.0", &[A, B], &[]);
+        let delete = || {
+            std::fs::remove_file(dir.join(&rel)).unwrap();
+            std::fs::write(dir.join(LOCK), "").unwrap();
+        };
+
+        // A beta carrying it does not lock it: the record is written.
+        git_in(&dir, &["tag", "v2.1.0-beta.1"]);
+        delete();
+        let wrote = write_tree(&dir, &gone, false).unwrap();
+        assert_eq!(wrote, [format!("wrote {rel}")]);
+
+        // A release candidate carrying it does: nothing is written.
+        git_in(&dir, &["tag", "v2.1.0-rc.1"]);
+        delete();
+        let refused = write_tree(&dir, &gone, false).unwrap_err();
+        assert!(refused.contains(&rel), "{refused}");
+        assert!(refused.contains("v2.1.0-rc.1"), "{refused}");
+        assert!(refused.contains("section 11.2"), "{refused}");
+        assert!(!dir.join(&rel).exists());
+        assert_eq!(read_back(&dir, LOCK), "");
+
+        // And so does a release.
+        git_in(&dir, &["tag", "--delete", "v2.1.0-rc.1"]);
+        git_in(&dir, &["tag", "v2.1.0"]);
+        let refused = write_tree(&dir, &gone, false).unwrap_err();
+        assert!(refused.contains("the tag v2.1.0,"), "{refused}");
+        assert!(!dir.join(&rel).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_record_is_written_without_rewrite() {
+        // A release candidate carries Obeya's 2.0 record; the code adds C
+        // and the version moves to 2.1, whose record no tag carries.
+        let t = tree("2.0", &[A, B], &[("2.0", &[A, B])]);
+        let dir = repo("new", &t);
+        git_in(&dir, &["tag", "v2.1.0-rc.1"]);
+        let next = tree("2.1", &[A, B, C], &[("2.0", &[A, B])]);
+        let rel = format!("{DIR}/{}/2.1.txt", annex::NAME);
+        let wrote = write_tree(&dir, &next, false).unwrap();
+        assert_eq!(wrote, [format!("wrote {rel}")]);
+        assert_eq!(read_back(&dir, &rel), text(&lines(&[A, B, C])));
+        assert!(
+            read_back(&dir, LOCK).contains(&format!("  {}/2.1.txt", annex::NAME)),
+            "the lock names the new record"
+        );
+
+        // Where no tag can be read, whether it is new is unknown, and the
+        // write is refused as the rewrite's is.
+        let bare = repo("new-tagless", &t);
+        let refused = write_tree(&bare, &next, false).unwrap_err();
+        assert!(refused.contains("git fetch --tags"), "{refused}");
+        assert!(!bare.join(&rel).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&bare).unwrap();
+    }
+
+    #[test]
+    fn the_check_reads_no_git() {
+        // `cargo xtask api-versions check` is `api_check(&api_tree(..))`.
+        // Every git call of this module's code is in `released`, which
+        // only `write_tree` calls, which only `api_write` calls: the check
+        // never reaches a tag.
+        let source = include_str!("api_versions.rs");
+        let code = &source[..source.find("#[cfg(test)]").unwrap()];
+        let body = |name: &str| {
+            let at = code.find(&format!("fn {name}(")).unwrap();
+            let end = at + code[at..].find("\n}\n").unwrap();
+            at..end
+        };
+        let released = body("released");
+        for word in ["Command::new", "git_argv", "std::process"] {
+            for (at, _) in code.match_indices(word) {
+                assert!(
+                    released.contains(&at),
+                    "`{word}` outside fn released, at byte {at}"
+                );
+            }
+        }
+        let callers = |name: &str| -> Vec<usize> {
+            code.match_indices(&format!("{name}("))
+                .map(|(at, _)| at)
+                .filter(|at| !code[..*at].ends_with("fn "))
+                .collect()
+        };
+        let write_tree = body("write_tree");
+        assert!(
+            callers("released")
+                .iter()
+                .all(|at| write_tree.contains(at)),
+            "released is called only from write_tree"
+        );
+        let api_write = body("api_write");
+        assert!(
+            callers("write_tree")
+                .iter()
+                .all(|at| api_write.contains(at)),
+            "write_tree is called only from api_write"
+        );
+        for checked in ["api_check", "lock_problems", "read", "api_tree", "generate"] {
+            let text = &code[body(checked)];
+            assert!(
+                !text.contains("write_tree(") && !text.contains("released("),
+                "{checked} reaches the tags"
+            );
         }
     }
 }
