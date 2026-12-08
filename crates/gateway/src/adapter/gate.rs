@@ -20,7 +20,7 @@
 //!   entry), which come with the forwarding.
 
 use chrono::{DateTime, Utc};
-use hyper::header::{AUTHORIZATION, COOKIE, HeaderMap};
+use hyper::header::{AUTHORIZATION, CONTENT_LENGTH, COOKIE, HeaderMap, TRANSFER_ENCODING};
 use hyper::{Method, StatusCode, Uri};
 
 /// The credential class of a request, `/v1/<class>/`.
@@ -156,7 +156,165 @@ pub(crate) fn gate(
     headers_allowed(headers, class).map_err(|r| keep(r, Some(&route)))?;
     let request_id = id.map_err(|why| keep(bad(why), Some(&route)))?;
     deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
+    // A core-only route refuses what its own rules refuse before it is
+    // answered anything else (#2486).
+    if let Route::Core(word) = &route {
+        core_rules(word, method, uri, headers).map_err(|r| keep(r, Some(&route)))?;
+    }
     Ok(Passed { route, request_id })
+}
+
+/// What the rules of the core-only routes say, all of 10.4 (part 3 brings
+/// the credentials these routes serve): the method each takes, whether a
+/// body comes, the headers each needs, and the form prefix `fetch` takes.
+/// Nothing here is served yet, so the rules land before the routes do, and
+/// each route already refuses what it will not take.
+fn core_rules(
+    word: &'static str,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<(), Refused> {
+    match word {
+        // The push credential mint: the cycle's bound comes in the header,
+        // so no body comes.
+        "mint" => {
+            if method != Method::POST {
+                return Err(bad("mint/cycle is taken as POST alone"));
+            }
+            if has_body(headers) {
+                return Err(bad("mint/cycle takes no body"));
+            }
+            if !headers.contains_key(PERMISSIONS) {
+                return Err(bad("mint/cycle needs Tehas-Permissions"));
+            }
+        }
+        // The sign-in exchange takes the authorisation code and the
+        // redirect URI: a body.
+        "signin" => {
+            if method != Method::POST {
+                return Err(bad("signin/exchange is taken as POST alone"));
+            }
+            if !has_body(headers) {
+                return Err(bad("signin/exchange needs a body"));
+            }
+        }
+        "fetch" => {
+            if method != Method::GET && method != Method::POST {
+                return Err(bad("fetch is taken as GET or POST"));
+            }
+            if fetch_form(uri.path())? == Fetch::Npm && method == Method::POST {
+                return Err(bad("npm fetch is taken as GET alone"));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether the head says a body comes: a `Content-Length` other than zero,
+/// or a `Transfer-Encoding`. The gate reads no body; these two are all a
+/// body speaks of before it comes.
+fn has_body(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_LENGTH)
+        .is_some_and(|v| v.as_bytes() != b"0")
+        || headers.contains_key(TRANSFER_ENCODING)
+}
+
+/// The form a `fetch` route takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fetch {
+    Git,
+    Npm,
+}
+
+/// The fetch form prefix, one of the two of part 3, never a host and
+/// path: `git:<host>/<owner>/<repo>@<commit>` on a host the release names,
+/// and `npm:<name>@<version>` on the public npm registry. A host is a name
+/// here and a commit its whole sha; the set a release names and the
+/// registry come with the destinations, a later part. The route also
+/// carries the follow up requests of 10.4: the path may continue past a
+/// whole form, by a `/`, and the target may carry a query. This rule
+/// judges the form prefix alone, and what follows it is judged by the
+/// change that serves these routes. A malformed prefix is refused.
+fn fetch_form(path: &str) -> Result<Fetch, Refused> {
+    let refused = || bad("the fetch form is not one of the two");
+    let form = path.strip_prefix("/v1/fetch/").ok_or_else(refused)?;
+    if let Some(rest) = form.strip_prefix("git:") {
+        let (host, rest) = rest.split_once('/').ok_or_else(refused)?;
+        let (owner, rest) = rest.split_once('/').ok_or_else(refused)?;
+        let (repo, rest) = rest.split_once('@').ok_or_else(refused)?;
+        // The commit is the form's whole sha: a `/` ends it and opens the
+        // follow up path, which is not judged here.
+        let commit = match rest.find('/') {
+            Some(i) => &rest[..i],
+            None => rest,
+        };
+        let whole_sha = commit.len() == 40
+            && commit
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !is_host(host) || !is_name(owner) || !is_name(repo) || !whole_sha {
+            return Err(refused());
+        }
+        return Ok(Fetch::Git);
+    }
+    if let Some(rest) = form.strip_prefix("npm:") {
+        // A scoped name is `@scope/pkg`, both parts a word; an unscoped
+        // name is one word. The version follows the name's `@`.
+        let named = |word: &str| {
+            !word.is_empty()
+                && word.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+                })
+                && word.bytes().any(|b| b.is_ascii_alphanumeric())
+        };
+        let after_name = match rest.strip_prefix('@') {
+            Some(scoped) => {
+                let (scope, rest) = scoped.split_once('/').ok_or_else(refused)?;
+                if !named(scope) {
+                    return Err(refused());
+                }
+                let (pkg, rest) = rest.split_once('@').ok_or_else(refused)?;
+                if !named(pkg) {
+                    return Err(refused());
+                }
+                rest
+            }
+            None => {
+                let (pkg, rest) = rest.split_once('@').ok_or_else(refused)?;
+                if !named(pkg) {
+                    return Err(refused());
+                }
+                rest
+            }
+        };
+        // The version ends where the follow up path begins: a `/`, or the
+        // end of the path. What follows is not judged here.
+        let version = match after_name.find('/') {
+            Some(i) => &after_name[..i],
+            None => after_name,
+        };
+        let version_ok = !version.is_empty()
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+' | b'_'));
+        if !version_ok {
+            return Err(refused());
+        }
+        return Ok(Fetch::Npm);
+    }
+    Err(refused())
+}
+
+/// An owner or repository word: letters, digits and inner marks, not the
+/// empty word.
+fn is_name(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 /// `Tehas-Request-Id`: one, a token of visible ASCII up to
@@ -387,7 +545,7 @@ fn built_again(host: &str, path: &str, query: Option<&str>) -> Result<(), Refuse
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyper::header::{HeaderName, HeaderValue};
+    use hyper::header::{CONTENT_LENGTH, HeaderName, HeaderValue, TRANSFER_ENCODING};
 
     const NOW: &str = "2026-12-08T12:00:00Z";
     const LATER: &str = "2026-12-08T12:00:30Z";
@@ -462,13 +620,211 @@ mod tests {
 
     #[test]
     fn the_core_only_routes_are_recognised() {
-        for (target, word) in [
-            ("/v1/mint/cycle", "mint"),
-            ("/v1/signin/exchange", "signin"),
-            ("/v1/fetch/npm:left-pad@1.3.0", "fetch"),
+        // Each route as its own rules take it: mint POST with its bound,
+        // signin POST with a body, an npm fetch GET.
+        for (target, word, method, headers) in [
+            ("/v1/mint/cycle", "mint", Method::POST, mint_headers()),
+            (
+                "/v1/signin/exchange",
+                "signin",
+                Method::POST,
+                signin_headers(),
+            ),
+            (
+                "/v1/fetch/npm:left-pad@1.3.0",
+                "fetch",
+                Method::GET,
+                good("none"),
+            ),
         ] {
-            let p = run(Method::POST, target, &good("none")).unwrap();
+            let p = run(method, target, &headers).unwrap();
             assert_eq!(p.route, Route::Core(word), "{target}");
+        }
+    }
+
+    /// The commit the fetch git form names: 40 hex characters.
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    /// The headers a good mint/cycle carries.
+    fn mint_headers() -> HeaderMap {
+        let mut h = good("none");
+        h.insert(PERMISSIONS, HeaderValue::from_static("contents:write"));
+        h
+    }
+
+    /// The headers a good signin/exchange carries.
+    fn signin_headers() -> HeaderMap {
+        let mut h = good("none");
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("128"));
+        h
+    }
+
+    #[test]
+    fn mint_takes_post_with_its_bound_and_no_body() {
+        run(Method::POST, "/v1/mint/cycle", &mint_headers()).unwrap();
+        refused(
+            Method::GET,
+            "/v1/mint/cycle",
+            &mint_headers(),
+            400,
+            "mint/cycle is taken as POST alone",
+        );
+        let mut h = mint_headers();
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("42"));
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &h,
+            400,
+            "mint/cycle takes no body",
+        );
+        let mut h = good("none");
+        h.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &h,
+            400,
+            "mint/cycle takes no body",
+        );
+        refused(
+            Method::POST,
+            "/v1/mint/cycle",
+            &good("none"),
+            400,
+            "mint/cycle needs Tehas-Permissions",
+        );
+    }
+
+    #[test]
+    fn signin_takes_post_with_a_body() {
+        run(Method::POST, "/v1/signin/exchange", &signin_headers()).unwrap();
+        refused(
+            Method::GET,
+            "/v1/signin/exchange",
+            &signin_headers(),
+            400,
+            "signin/exchange is taken as POST alone",
+        );
+        refused(
+            Method::POST,
+            "/v1/signin/exchange",
+            &good("none"),
+            400,
+            "signin/exchange needs a body",
+        );
+        let mut h = good("none");
+        h.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+        refused(
+            Method::POST,
+            "/v1/signin/exchange",
+            &h,
+            400,
+            "signin/exchange needs a body",
+        );
+        // A chunked body is a body.
+        let mut h = good("none");
+        h.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+        run(Method::POST, "/v1/signin/exchange", &h).unwrap();
+    }
+
+    #[test]
+    fn fetch_takes_its_two_forms_and_their_methods() {
+        let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
+        run(Method::GET, &git, &good("none")).unwrap();
+        run(Method::POST, &git, &good("none")).unwrap();
+        run(Method::GET, "/v1/fetch/npm:left-pad@1.3.0", &good("none")).unwrap();
+        run(
+            Method::GET,
+            "/v1/fetch/npm:@babel/core@7.2.0",
+            &good("none"),
+        )
+        .unwrap();
+        refused(
+            Method::POST,
+            "/v1/fetch/npm:left-pad@1.3.0",
+            &good("none"),
+            400,
+            "npm fetch is taken as GET alone",
+        );
+        refused(
+            Method::HEAD,
+            &git,
+            &good("none"),
+            400,
+            "fetch is taken as GET or POST",
+        );
+        refused(
+            Method::PUT,
+            "/v1/fetch/npm:left-pad@1.3.0",
+            &good("none"),
+            400,
+            "fetch is taken as GET or POST",
+        );
+    }
+
+    #[test]
+    fn fetch_refuses_what_is_not_one_of_its_two_forms() {
+        let neither = [
+            "other",
+            "npm:left-pad",
+            "npm:@1.3.0",
+            "npm:left-pad@",
+            "npm:Left-Pad@1.3.0",
+            "git:github.com/acme/web@deadbeef",
+            "git:github.com/acme/web@0123456789ABCDEF0123456789abcdef01234567",
+            "git:GitHub.com/acme/web@{SHA}",
+            "git:192.0.2.7/acme/web@{SHA}",
+            "git:github.com/acme/web/x@{SHA}",
+            "git:github.com//web@{SHA}",
+            "git:github.com/acme/@{SHA}",
+            // A commit that is not the whole sha, with a follow up path or
+            // without one: the prefix is judged, whatever follows it.
+            "git:github.com/acme/web@{SHA}0",
+            "git:github.com/acme/web@{SHA}g",
+            "git:github.com/acme/web@{SHA}f/x",
+            "git:github.com/acme/web@0123456789ABCDEF0123456789abcdef01234567/x",
+            // A version empty before the follow up path.
+            "npm:left-pad@/-/x.tgz",
+        ];
+        for form in neither {
+            let target = format!("/v1/fetch/{}", form.replace("{SHA}", SHA));
+            refused(
+                Method::GET,
+                &target,
+                &good("none"),
+                400,
+                "the fetch form is not one of the two",
+            );
+        }
+    }
+
+    /// 10.4's fetch route also carries the follow up requests of git smart
+    /// HTTP and the npm registry. This rule judges the form prefix alone:
+    /// a path that continues past a whole form, by a `/`, and a query both
+    /// pass it, and the change that serves these routes judges what
+    /// follows. Each request below passes as the fetch core route.
+    #[test]
+    fn fetch_takes_the_follow_up_requests_after_its_form() {
+        let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
+        let npm = "/v1/fetch/npm:left-pad@1.3.0";
+        let scoped = "/v1/fetch/npm:@babel/core@7.2.0";
+        for (method, target) in [
+            // Git smart HTTP: the capability advertisement and the pack.
+            (
+                Method::GET,
+                format!("{git}/info/refs?service=git-upload-pack"),
+            ),
+            (Method::POST, format!("{git}/git-upload-pack")),
+            // The archive, and the npm tarball, plain and scoped.
+            (Method::GET, format!("{git}/archive.tar.gz")),
+            (Method::GET, format!("{npm}/-/left-pad-1.3.0.tgz")),
+            (Method::GET, format!("{scoped}/-/core-7.2.0.tgz")),
+            // A query on a whole form passes the rule too.
+            (Method::GET, format!("{npm}?format=doc")),
+        ] {
+            let p = run(method, &target, &good("none")).unwrap();
+            assert_eq!(p.route, Route::Core("fetch"), "{target}");
         }
     }
 
