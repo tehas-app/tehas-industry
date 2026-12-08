@@ -53,15 +53,18 @@ fn main_gives_create_the_pinned_obeya() {
     );
 }
 
-/// The pair's Obeya is v2.0.0-alpha.2, a release of tehas-annex-obeya
+/// The pair's Obeya is v2.0.0-alpha.3, a release of tehas-annex-obeya
 /// that asks at the annex door (an older Obeya than v1.1.0-beta.1 asks
 /// `/obeya/...` with 2.0's key header, which this industry answers no more)
-/// and the first that reads a refusal's sentence from its `title` alone
+/// and reads a refusal's sentence from its `title` alone
 /// (tehas-annex-obeya#565), so the workshop's refusals carry no `error`
-/// (#2187).
+/// (#2187). It is the first that also reads the millwright's ask beside
+/// the title of a comment's 409 (tehas-annex-obeya#578): v2.0.0-alpha.2
+/// read the ask only with an `error` beside it, so it showed a plain
+/// refusal in place of the millwright's question.
 #[test]
 fn the_pinned_obeya_reads_a_refusal_from_its_title() {
-    assert_eq!(industry::COMPATIBLE_OBEYA, "v2.0.0-alpha.2");
+    assert_eq!(industry::COMPATIBLE_OBEYA, "v2.0.0-alpha.3");
 }
 
 /// `industry upgrade` compares a release with this program's version, the

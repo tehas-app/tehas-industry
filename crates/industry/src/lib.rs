@@ -27,13 +27,14 @@ pub fn tag() -> String {
 /// Private APIs may break within 2.x (tehas-standard std4, contracts,
 /// "Public and private"), so the pair is exact: `annex apply` and its
 /// bring-up-to-date stop on a `[annex.obeya.release]` tag other than this
-/// (tehas-industry#2105). It is the first Obeya that reads a refusal's
-/// sentence from the problem's `title` alone (tehas-annex-obeya#565), so
-/// the workshop's refusals carry no `error` beside it (#2187), and it asks
-/// at the annex door, `/annex/obeya/...` with the annex key; the settings'
-/// floor stays v1.1.0-beta.1. The end-to-end repository's manifest records
-/// the sets.
-pub const COMPATIBLE_OBEYA: &str = "v2.0.0-alpha.2";
+/// (tehas-industry#2105). It reads a refusal's sentence from the
+/// problem's `title` alone (tehas-annex-obeya#565), so the workshop's
+/// refusals carry no `error` beside it (#2187), and it is the first that
+/// reads the millwright's ask beside the title of a comment's 409
+/// (tehas-annex-obeya#578); it asks at the annex door, `/annex/obeya/...`
+/// with the annex key; the settings' floor stays v1.1.0-beta.1. The
+/// end-to-end repository's manifest records the sets.
+pub const COMPATIBLE_OBEYA: &str = "v2.0.0-alpha.3";
 
 /// The served APIs and the version of each (docs/specs/2026-12-01-ui-layer.md,
 /// section 11.3): `wire`'s table, read from `api/versions.toml` at build
