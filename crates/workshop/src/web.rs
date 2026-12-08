@@ -7339,6 +7339,143 @@ mod tests {
         );
     }
 
+    /// Both factories have milestones and the wizard's page: the core
+    /// draws Releases and New ticket for each (#2491).
+    fn both_offers(_: &str, offer: Offer) -> Option<OfferedAt> {
+        match offer {
+            Offer::Releases => Some(OfferedAt::Landing),
+            Offer::Wizard => Some(OfferedAt::Origin(WIZARD_AT.to_owned())),
+        }
+    }
+
+    /// With two factories that have milestones, a part's own Releases
+    /// view replaces the core's Releases item for its factory alone, at
+    /// the core's number, and no factory's Releases is drawn twice or
+    /// dropped: the bar decides a repeated Releases by which factory's
+    /// view it is, not by label and link (#2491).
+    #[test]
+    fn the_shell_bar_draws_one_releases_per_factory_where_a_part_gives_its_own_view() {
+        // The part gives the first factory its own Releases view; the
+        // second has the core's alone.
+        let kept = one_part(&[menu_view(
+            "releases",
+            "Releases",
+            460,
+            "surface",
+            "/factory/{factory}/releases",
+        )]);
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &both_offers,
+            &kept,
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", true),
+                ("Chat", "/chat", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Room", "/room", false),
+                ("Releases", "/factory/acme-api/releases", false),
+                (
+                    "acme-web · Releases",
+                    "/factory/acme-web/releases",
+                    false
+                ),
+                (
+                    "acme-api · New ticket",
+                    "https://wizard.example.org/f/acme-api",
+                    false
+                ),
+                (
+                    "acme-web · New ticket",
+                    "https://wizard.example.org/f/acme-web",
+                    false
+                ),
+            ]
+        );
+        // Each factory's Releases is drawn exactly once, and it is the
+        // right one: the part's for the first, the core's for the second.
+        let releases: Vec<(&str, &str)> = got
+            .iter()
+            .filter(|e| e.label.ends_with("Releases"))
+            .map(|e| (e.label.as_str(), e.href.as_str()))
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                ("Releases", "/factory/acme-api/releases"),
+                ("acme-web · Releases", "/factory/acme-web/releases"),
+            ]
+        );
+    }
+
+    /// Of several parts that each give the same factory their own
+    /// Releases view, one item stands in the core's place: the first in
+    /// the run by number, part and id, and no other view of that
+    /// factory's Releases is drawn (#2491).
+    #[test]
+    fn the_shell_bar_draws_one_parts_releases_per_factory() {
+        let mut kept = one_part(&[menu_view(
+            "late",
+            "A Releases",
+            470,
+            "surface",
+            "/factory/acme-api/releases",
+        )]);
+        kept.push((
+            "plant-b".to_owned(),
+            menu_view(
+                "own",
+                "B Releases",
+                460,
+                "surface",
+                "/factory/{factory}/releases",
+            ),
+        ));
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &both_offers,
+            &kept,
+        );
+        let releases: Vec<(&str, &str)> = got
+            .iter()
+            .filter(|e| e.label.ends_with("Releases"))
+            .map(|e| (e.label.as_str(), e.href.as_str()))
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                ("B Releases", "/factory/acme-api/releases"),
+                ("acme-web · Releases", "/factory/acme-web/releases"),
+            ]
+        );
+        // The rest of the bar is untouched: the item stands at the core's
+        // number, after the room, and nothing of its kind before it.
+        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Industry",
+                "Chat",
+                "acme-api",
+                "acme-web",
+                "Room",
+                "B Releases",
+                "acme-web · Releases",
+                "acme-api · New ticket",
+                "acme-web · New ticket",
+            ]
+        );
+    }
+
     /// The core's Releases and New ticket keep the host bridge's names, and
     /// the bridge still offers both while the factory's dashboard is
     /// legacy (#2104).
