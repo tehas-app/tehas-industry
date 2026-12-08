@@ -134,7 +134,8 @@ type FolderFile = (String, Vec<u8>);
 /// The manifest an embedded plugin carries: this `annex` at this `version`
 /// in `requires.annex`, its repository and commit, and the skill files it
 /// names. Unknown fields of the factory's manifest pass over unread.
-fn manifest_with(
+fn manifest_named(
+    name: &str,
     annexes: &[(&str, &str)],
     repo_id: Option<&str>,
     commit: Option<&str>,
@@ -146,7 +147,7 @@ fn manifest_with(
         .collect();
     let mut m = serde_json::Map::new();
     m.insert("plugin".to_owned(), serde_json::json!(2));
-    m.insert("name".to_owned(), serde_json::json!("room"));
+    m.insert("name".to_owned(), serde_json::json!(name));
     m.insert(
         "requires".to_owned(),
         serde_json::Value::Object(
@@ -163,6 +164,15 @@ fn manifest_with(
     }
     m.insert("skills".to_owned(), serde_json::json!(skills));
     serde_json::to_vec(&serde_json::Value::Object(m)).unwrap()
+}
+
+fn manifest_with(
+    annexes: &[(&str, &str)],
+    repo_id: Option<&str>,
+    commit: Option<&str>,
+    skills: &[&str],
+) -> Vec<u8> {
+    manifest_named("room", annexes, repo_id, commit, skills)
 }
 
 fn manifest(annex: &str, version: &str, skills: &[&str]) -> Vec<u8> {
@@ -1000,6 +1010,36 @@ fn a_plugin_folder_without_its_manifest_is_refused() {
     refused_folder("no-manifest", &files, "holds no tehas-plugin.json");
 }
 
+/// A plugin folder is `plugin/<name>`, `<name>` the plugin's manifest name
+/// (the standard's section 11): a folder whose manifest names another
+/// plugin, or names none, is refused.
+#[test]
+fn a_plugin_whose_folder_and_manifest_name_differ_is_refused() {
+    // The folder is other, the manifest names room.
+    let (entries, dirs) = folder_entries("other", &room_files(false));
+    let e = vouch::checked(NAME, &entries, &dirs, ANNEX, VERSION).unwrap_err();
+    assert!(
+        e.contains("name is room") && e.contains("the folder is other"),
+        "{e}"
+    );
+    // The manifest names no plugin at all.
+    let mut files = room_files(false);
+    let (_, bytes) = files
+        .iter_mut()
+        .find(|(p, _)| p == vouch::MANIFEST)
+        .unwrap();
+    *bytes = serde_json::to_vec(&serde_json::json!({
+        "plugin": 2,
+        "requires": {"annex": {(ANNEX): VERSION}},
+        "repo_id": REPO_ID,
+        "commit": COMMIT,
+        "skills": [],
+    }))
+    .unwrap();
+    let files = reindexed(&files);
+    refused_folder("no-name", &files, "name is needed");
+}
+
 #[test]
 fn a_manifest_that_does_not_read_is_refused() {
     let files = room_files(true);
@@ -1117,7 +1157,8 @@ fn plugins_that_do_not_share_one_repository_or_commit_are_refused() {
     let other: Vec<FolderFile> = vec![
         (
             vouch::MANIFEST.to_owned(),
-            manifest_with(
+            manifest_named(
+                "board",
                 &[(ANNEX, VERSION)],
                 Some("other-repository-id"),
                 Some(COMMIT),
@@ -1143,7 +1184,8 @@ fn plugins_that_do_not_share_one_repository_or_commit_are_refused() {
     let other: Vec<FolderFile> = vec![
         (
             vouch::MANIFEST.to_owned(),
-            manifest_with(
+            manifest_named(
+                "board",
                 &[(ANNEX, VERSION)],
                 Some(REPO_ID),
                 Some(&COMMIT.replace('7', "e")),
@@ -1170,7 +1212,7 @@ fn plugins_that_do_not_share_one_repository_or_commit_are_refused() {
     let other: Vec<FolderFile> = vec![
         (
             vouch::MANIFEST.to_owned(),
-            manifest_with(&[(ANNEX, VERSION)], Some(REPO_ID), Some(COMMIT), &[]),
+            manifest_named("board", &[(ANNEX, VERSION)], Some(REPO_ID), Some(COMMIT), &[]),
         ),
         ("dist/driver/main.js".to_owned(), b"driver".to_vec()),
     ];

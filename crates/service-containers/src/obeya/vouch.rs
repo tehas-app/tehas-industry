@@ -66,12 +66,13 @@ pub(crate) struct Vouched {
     pub(crate) plugins: Vec<VouchedPlugin>,
 }
 
-/// What a plugin manifest says of its annex, its repository and its commit.
-/// The rest of the manifest is the factory's to read: only these fields
-/// are needed to vouch, and unknown fields pass over, as the factory's
-/// manifest schema holds far more.
+/// What a plugin manifest says of its name, its annex, its repository and
+/// its commit. The rest of the manifest is the factory's to read: only
+/// these fields are needed to vouch, and unknown fields pass over, as the
+/// factory's manifest schema holds far more.
 #[derive(Deserialize)]
 struct Manifest {
+    name: Option<String>,
     requires: Option<Requires>,
     repo_id: Option<String>,
     commit: Option<String>,
@@ -274,6 +275,19 @@ fn claims(
     version: &str,
 ) -> Result<Claims, String> {
     let said = |e: String| format!("{name}: plugin/{folder}/{MANIFEST}: {e}");
+    let named = manifest.name.as_deref().ok_or_else(|| {
+        said(
+            "name is needed: a plugin folder is plugin/<name>, <name> the plugin's \
+             manifest name"
+                .to_owned(),
+        )
+    })?;
+    if named != folder {
+        return Err(said(format!(
+            "name is {named}: the folder is {folder}, and a plugin folder is \
+             plugin/<name>, <name> the plugin's manifest name"
+        )));
+    }
     let annexes = manifest
         .requires
         .as_ref()
