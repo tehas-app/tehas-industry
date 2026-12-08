@@ -2945,7 +2945,8 @@ The pin of the pair moves to the first Obeya release with the annex door:
 `industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473; it
 moves on to `v1.1.0-beta.2` in "The pin moves to Obeya v1.1.0-beta.2",
 and to `v2.0.0-alpha.2` in "A refusal says its sentence in its title
-alone"), and
+alone", and to `v2.0.0-alpha.3` in "The pin moves to Obeya
+v2.0.0-alpha.3"), and
 `annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
 both versions, as `obeya create` did (#2115). The settings check's floor
 is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
