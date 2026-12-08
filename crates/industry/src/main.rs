@@ -273,10 +273,13 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   is touched; a factory the running workshop does not serve
                   Obeya for yet is named and makes the exit 1. With it off
                   everywhere the container is turned off. Settings, secrets
-                  or a release key missing or malformed, or a tag other than
-                  the Obeya release this industry runs, exit 78 before any
-                  machine is touched or anything downloaded; a release that
-                  is not signed with that key exits 1. Safe to run again
+                  or a release key missing or malformed exit 78 before any
+                  machine is touched or anything downloaded. An Obeya
+                  release that carries no declaration, or whose declaration
+                  does not fit the APIs this industry serves, exits 78
+                  before any machine is touched, naming each API and both
+                  versions; a release that is not signed with that key
+                  exits 1. Safe to run again
   remanufacture count
                   the inventory of a factory's product, read only, from a
                   local clone (--clone) of its TEHAS_REPO: at its newest
