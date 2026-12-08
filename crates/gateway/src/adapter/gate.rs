@@ -116,27 +116,257 @@ fn bad(why: &'static str) -> Refused {
     }
 }
 
-/// Gate one request at `now`. Not built yet: it refuses every request.
+/// Gate one request at `now`.
 pub(crate) fn gate(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
     now: DateTime<Utc>,
 ) -> Result<Passed, Refused> {
-    let _ = (method, uri, headers, now, AUTHORIZATION, COOKIE, TEHAS_READ);
-    Err(bad("not built yet"))
+    let request_id = request_id(headers);
+    let with_id = |mut r: Refused| {
+        r.request_id.clone_from(&request_id.as_ref().ok().cloned());
+        r
+    };
+    if method == Method::CONNECT {
+        return Err(with_id(bad("CONNECT is not taken")));
+    }
+    if uri.scheme().is_some() || uri.authority().is_some() {
+        return Err(with_id(bad("a full target URL is not taken")));
+    }
+    let route = route(uri).map_err(with_id)?;
+    let with_route = |mut r: Refused| {
+        r.route = Some(route.clone());
+        with_id(r)
+    };
+    let class = match &route {
+        Route::Origin { class, .. } => Some(*class),
+        Route::Core(_) => None,
+    };
+    headers_allowed(headers, class).map_err(with_route)?;
+    let request_id = request_id.map_err(|why| with_route(bad(why)))?;
+    match deadline(headers, now) {
+        Ok(()) => {}
+        Err(mut r) => {
+            r.request_id = Some(request_id);
+            r.route = Some(route);
+            return Err(r);
+        }
+    }
+    Ok(Passed { route, request_id })
 }
 
-/// Not built yet.
+/// `Tehas-Request-Id`: one, a token of visible ASCII up to
+/// [`REQUEST_ID_MAX`].
+fn request_id(headers: &HeaderMap) -> Result<String, &'static str> {
+    let mut all = headers.get_all(REQUEST_ID).iter();
+    let (Some(v), None) = (all.next(), all.next()) else {
+        return Err("one Tehas-Request-Id is needed");
+    };
+    let b = v.as_bytes();
+    if b.is_empty() || b.len() > REQUEST_ID_MAX || !b.iter().all(u8::is_ascii_graphic) {
+        return Err("Tehas-Request-Id is not a token");
+    }
+    Ok(String::from_utf8_lossy(b).into_owned())
+}
+
+/// `Tehas-Deadline`: one, RFC 3339 in UTC, not yet passed.
+fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Refused> {
+    let mut all = headers.get_all(DEADLINE).iter();
+    let (Some(v), None) = (all.next(), all.next()) else {
+        return Err(bad("one Tehas-Deadline is needed"));
+    };
+    let text = v.to_str().map_err(|_| bad("Tehas-Deadline is not RFC 3339 UTC"))?;
+    let at = DateTime::parse_from_rfc3339(text)
+        .ok()
+        .filter(|t| t.offset().local_minus_utc() == 0 && text.ends_with(['Z', 'z']))
+        .ok_or_else(|| bad("Tehas-Deadline is not RFC 3339 UTC"))?;
+    if at.with_timezone(&Utc) <= now {
+        return Err(Refused {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            upstream_error: Some("deadline"),
+            why: "Tehas-Deadline has passed",
+            route: None,
+            request_id: None,
+        });
+    }
+    Ok(())
+}
+
+/// The headers by the protocol's rules: no `Tehas-*` but the four it
+/// reads, each at most once; no `Cookie`; no `Idempotency-Key`;
+/// `Authorization` in `person` alone, where it is needed; and
+/// `Tehas-Permissions` on every `adapter` request.
+fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refused> {
+    for name in headers.keys() {
+        let n = name.as_str();
+        if n.starts_with("tehas-") && !TEHAS_READ.contains(&n) {
+            return Err(bad("a Tehas- header the protocol does not have"));
+        }
+        if headers.get_all(name).iter().count() > 1 && TEHAS_READ.contains(&n) {
+            return Err(bad("a Tehas- header twice"));
+        }
+    }
+    if headers.contains_key(COOKIE) {
+        return Err(bad("Cookie is not taken"));
+    }
+    if headers.contains_key(IDEMPOTENCY_KEY) {
+        return Err(bad("Idempotency-Key is reserved"));
+    }
+    match (class, headers.contains_key(AUTHORIZATION)) {
+        (Some(Class::Person), false) => return Err(bad("person needs Authorization")),
+        (Some(Class::Person), true) => {}
+        (_, true) => return Err(bad("Authorization is taken in person alone")),
+        (_, false) => {}
+    }
+    for n in [PORT_METHOD, PERMISSIONS] {
+        if let Some(v) = headers.get(n)
+            && (v.is_empty() || !v.as_bytes().iter().all(|b| b.is_ascii_graphic() || *b == b' '))
+        {
+            return Err(bad("a Tehas- header is not visible ASCII"));
+        }
+    }
+    if class == Some(Class::Adapter) && !headers.contains_key(PERMISSIONS) {
+        return Err(bad("adapter needs Tehas-Permissions"));
+    }
+    Ok(())
+}
+
+/// The route of the target: `/v1/` and then a class with a host and a
+/// path, or a core-only route.
+fn route(uri: &Uri) -> Result<Route, Refused> {
+    let raw = uri.path();
+    let rest = raw
+        .strip_prefix("/v1/")
+        .ok_or_else(|| bad("not a /v1/ path"))?;
+    if rest == "mint/cycle" {
+        return Ok(Route::Core("mint"));
+    }
+    if rest == "signin/exchange" {
+        return Ok(Route::Core("signin"));
+    }
+    if rest.strip_prefix("fetch/").is_some_and(|f| !f.is_empty()) {
+        // Its two forms are checked with the route itself, a later part.
+        return Ok(Route::Core("fetch"));
+    }
+    let (word, rest) = rest.split_once('/').ok_or_else(|| bad("no class"))?;
+    let class = match word {
+        "adapter" => Class::Adapter,
+        "person" => Class::Person,
+        "none" => Class::None,
+        _ => return Err(bad("an unknown class")),
+    };
+    let (host, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => return Err(bad("no path after the host")),
+    };
+    if !is_host(host) {
+        return Err(bad("not a host name"));
+    }
+    path_allowed(path)?;
+    let query = uri.query().map(str::to_owned);
+    built_again(host, path, query.as_deref())?;
+    Ok(Route::Origin {
+        class,
+        host: host.to_owned(),
+        path: path.to_owned(),
+        query,
+    })
+}
+
+/// A DNS name in lower case: labels of letters, digits and inner hyphens,
+/// at least two, the last not all digits. So no port, no user, no address
+/// literal.
+pub(crate) fn is_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 10.3's path rules: `^/[!-~]*$`, and no `?`, `#`, `\`, `%2F`, `%5C` (in
+/// either case), `//` or dot segment, in the raw or the percent-decoded
+/// form. An escape that does not decode is refused too.
 pub(crate) fn path_allowed(path: &str) -> Result<(), Refused> {
-    let _ = path;
+    let refused = || bad("the path breaks the path rules");
+    if !path.starts_with('/') || !path.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
+        return Err(refused());
+    }
+    let decoded = percent_decoded(path.as_bytes()).ok_or_else(refused)?;
+    for form in [path.as_bytes(), decoded.as_slice()] {
+        if holds_refused(form) {
+            return Err(refused());
+        }
+    }
     Ok(())
 }
 
-/// Not built yet.
+fn holds_refused(form: &[u8]) -> bool {
+    let lower = form.to_ascii_lowercase();
+    let has = |needle: &[u8]| lower.windows(needle.len()).any(|w| w == needle);
+    has(b"?")
+        || has(b"#")
+        || has(b"\\")
+        || has(b"%2f")
+        || has(b"%5c")
+        || has(b"//")
+        || form
+            .split(|b| *b == b'/')
+            .any(|seg| seg == b"." || seg == b"..")
+}
+
+fn percent_decoded(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let hex = raw.get(i + 1..i + 3)?;
+            let text = std::str::from_utf8(hex).ok()?;
+            out.push(u8::from_str_radix(text, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    Some(out)
+}
+
+/// The URL built on the parsed origin, `https://<host>`, with the path and
+/// the query set, parsed again: its scheme, host and port must be the
+/// origin's and its path the one given, so the target names no other
+/// place.
 fn built_again(host: &str, path: &str, query: Option<&str>) -> Result<(), Refused> {
-    let _ = (host, path, query);
-    Ok(())
+    let refused = || bad("the URL built on the origin is not the origin's");
+    let origin: Uri = format!("https://{host}").parse().map_err(|_| refused())?;
+    let target = match query {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_owned(),
+    };
+    let built = Uri::builder()
+        .scheme("https")
+        .authority(host)
+        .path_and_query(target)
+        .build()
+        .map_err(|_| refused())?;
+    let again: Uri = built.to_string().parse().map_err(|_| refused())?;
+    let same = again.scheme() == origin.scheme()
+        && again.host() == origin.host()
+        && again.port_u16().is_none()
+        && origin.port_u16().is_none()
+        && again.path() == path
+        && again.query() == query;
+    if same { Ok(()) } else { Err(refused()) }
 }
 
 #[cfg(test)]
