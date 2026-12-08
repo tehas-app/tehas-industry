@@ -53,13 +53,15 @@ fn main_gives_create_the_pinned_obeya() {
     );
 }
 
-/// The pair's Obeya is v1.1.0-beta.2, a release of tehas-obeya that serves
-/// the annex door (tehas-obeya#473; an older Obeya than v1.1.0-beta.1 asks
+/// The pair's Obeya is v2.0.0-alpha.2, a release of tehas-annex-obeya
+/// that asks at the annex door (an older Obeya than v1.1.0-beta.1 asks
 /// `/obeya/...` with 2.0's key header, which this industry answers no more)
-/// and the first whose vipune memory works (tehas-obeya#272).
+/// and the first that reads a refusal's sentence from its `title` alone
+/// (tehas-annex-obeya#565), so the workshop's refusals carry no `error`
+/// (#2187).
 #[test]
-fn the_pinned_obeya_serves_the_annex_door_and_a_working_vipune_memory() {
-    assert_eq!(industry::COMPATIBLE_OBEYA, "v1.1.0-beta.2");
+fn the_pinned_obeya_reads_a_refusal_from_its_title() {
+    assert_eq!(industry::COMPATIBLE_OBEYA, "v2.0.0-alpha.2");
 }
 
 /// `industry upgrade` compares a release with this program's version, the
