@@ -349,7 +349,13 @@
 //! repository, its pin and its ceiling, the most it may be granted. A
 //! listed plugin reaches every factory off and ungranted. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
-//! place in the list and the key, never a value. A factory's
+//! place in the list and the key, never a value. Each entry holds the
+//! address and the name the factory's own `plugins` rule takes at its load,
+//! and none of the secret word names that rule refuses, so the check says
+//! what the factory's load would say before anything is pushed. That rule,
+//! like the `TEHAS_PLUGINS_MAX` one below at `plugins_max_value`, is kept
+//! here in words until the signed beta.1 re vendor brings the vendored
+//! rows, which will replace it (#1760). A factory's
 //! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
 //! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
 //! industry's to write from the list and its record (#1760). A ceiling's
@@ -4681,6 +4687,10 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
             problems.push(format!(
                 "{at}: name is not a plugin name: a lower-case letter, then up to 11 lower-case letters or digits"
             ));
+        } else if PLUGIN_SECRET_WORDS.contains(&f.name.as_str()) {
+            problems.push(format!(
+                "{at}: name is one of the words tehas-industry reads as a credential in a setting's name, so the factory would refuse the plugin's grants line; choose another name"
+            ));
         } else if files[..i].iter().any(|g| g.name == f.name) {
             problems.push(format!(
                 "{at}: name is an earlier entry's too; list each plugin once"
@@ -4766,16 +4776,51 @@ fn is_plugin_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// Whether `s` is a plugin's repository as the list takes it: `https://`,
-/// a host, and no user, password, query or fragment.
+/// The words a plugin may not be named after, the twelve the factory's
+/// `plugins` rule refuses at its load: the factory takes each for a secret
+/// in a setting's name, and a plugin's name is one part of its grants
+/// setting's name, which the push writes. This is the factory's list, not
+/// [`SECRET_WORDS`], which is industry's own uppercase one. Held here in
+/// words as [`plugins_max_value`] holds the `count` rule; the vendored rows
+/// replace both at the signed beta.1 re vendor (#1760, the factory's own
+/// list at tehas-app/tehas-factory f786af8f).
+const PLUGIN_SECRET_WORDS: [&str; 12] = [
+    "key",
+    "keys",
+    "token",
+    "tokens",
+    "secret",
+    "secrets",
+    "private",
+    "privates",
+    "password",
+    "passwords",
+    "passwd",
+    "passwds",
+];
+
+/// Whether `s` is a plugin's repository as the factory's `plugins` rule
+/// takes the address of an entry: `https://`, a host of letters, digits,
+/// `.` and `-` with an optional numeric port, then a path of letters,
+/// digits and `._~/-` and nothing else. No user, password, query or
+/// fragment. Held here in words as [`plugins_max_value`] holds the `count`
+/// rule; the vendored rows replace both at the signed beta.1 re vendor
+/// (#1760, the factory's `is_url` at tehas-app/tehas-factory f786af8f).
 fn is_plugin_repo(s: &str) -> bool {
-    s.strip_prefix("https://").is_some_and(|rest| {
-        let host = rest.split('/').next().unwrap_or("");
-        !host.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !b"@?#".contains(&b))
-    })
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, ""));
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (port.is_empty() == !host.contains(':'))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
 /// Whether `s` is a ceiling as written: grant words parted by single
@@ -4804,11 +4849,12 @@ fn is_grant_word(w: &str) -> bool {
 }
 
 /// The bound `TEHAS_PLUGINS_MAX` gives, read as tehas's load reads it: the
-/// rule `count` takes digits with no leading zero, at most nine
-/// (tehas-factory#4436), and a value that does not parse falls back to the
-/// row's default of 42. The reasons are the factory's own, so `settings
-/// check` says of the setting what the factory's load would say; the push
-/// path still asks the factory's console about the value itself.
+/// rule `count` takes digits and nothing else, no padding and no leading
+/// zero, at most nine (tehas-factory#4436), and a value that does not parse
+/// falls back to the row's default of 42. The reasons are the factory's
+/// own, so `settings check` says of the setting what the factory's load
+/// would say; the push path still asks the factory's console about the
+/// value itself.
 fn plugins_max_value(given: &str) -> Result<usize, String> {
     // tehas's load parses the value and falls back to the default, so an
     // empty line behaves as if the setting were not there.
@@ -5026,10 +5072,7 @@ fn factory(
         // checks it (tehas-factory#4436), and its default the row's own
         // 42; a value the factory's load would refuse is refused here
         // too, so a push never starts a factory that cannot load.
-        let bound = match env_value(env, "TEHAS_PLUGINS_MAX")
-            .as_deref()
-            .map(str::trim)
-        {
+        let bound = match env_value(env, "TEHAS_PLUGINS_MAX").as_deref() {
             None => Some((42, ", its default")),
             Some(given) => match plugins_max_value(given) {
                 Ok(n) => Some((n, "")),
