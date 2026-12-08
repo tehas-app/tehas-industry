@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "#406 is being worked on. It can be closed once that ends.",
-    "status": 409,
-    "error": "#406 is being worked on. It can be closed once that ends."
+    "status": 409
   }
 }

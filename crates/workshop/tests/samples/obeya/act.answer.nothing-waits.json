@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "No question waits on this ticket for that answer, or it does not offer that choice.",
-    "status": 409,
-    "error": "No question waits on this ticket for that answer, or it does not offer that choice."
+    "status": 409
   }
 }

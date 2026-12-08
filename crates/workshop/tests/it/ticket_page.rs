@@ -695,7 +695,7 @@ async fn a_press_cut_after_its_note_is_kept_as_cut_and_waits_for_nothing() {
         )
         .await;
     assert_eq!(status, 502, "{why}");
-    let error = why["error"].as_str().unwrap_or("");
+    let error = why["title"].as_str().unwrap_or("");
     let says = workshop::web::says(&tehas_ports::Outcome::Forbidden);
     assert!(error.contains(&says), "{why}");
     assert!(error.contains("Press it again"), "{why}");
@@ -721,7 +721,7 @@ async fn a_signed_out_press_ends_the_sessions_once() {
         .act(&s.ghost, MANAGED, 398, json!({"kind": "log", "row": row}))
         .await;
     assert_eq!(status, 401, "{why}");
-    assert_eq!(why["error"], "sign in first");
+    assert_eq!(why["title"], "sign in first");
     let sent = s.fake.world().sent_by(&ghost);
     let (status, _) = s
         .ask(
@@ -767,7 +767,7 @@ async fn not_found_means_no_ticket() {
         )
         .await;
     assert_eq!(status, 409, "{why}");
-    assert_eq!(why["error"], "There is no ticket #500 here.", "{why}");
+    assert_eq!(why["title"], "There is no ticket #500 here.", "{why}");
     assert!(s.fake.writes().is_empty());
 }
 
@@ -856,7 +856,7 @@ async fn a_labeller_listed_in_another_case_presses_and_keeps_their_chat() {
         .act(&s.mate, MANAGED, 398, json!({"kind": "release"}))
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    assert_eq!(v["title"], ticket_chat::NOT_ALLOWED);
     let v = s.view(&s.jules, MANAGED, 398).await;
     assert_eq!(action(&v, "release")["enabled"], true, "{v}");
     let (status, v) = s
@@ -1294,7 +1294,7 @@ async fn a_press_on_a_locked_ticket_is_refused() {
         .await;
     assert_eq!(status, 409);
     assert!(
-        why["error"].as_str().unwrap().contains("until it stops"),
+        why["title"].as_str().unwrap().contains("until it stops"),
         "{why}"
     );
     let row = s.say(&s.jules, 400, "Is it going well?").await["chat"][0]["id"].clone();
@@ -1339,7 +1339,7 @@ async fn a_waiting_part_cannot_be_started() {
     for kind in ["start", "plan", "refine", "retry"] {
         let (status, why) = s.act(&s.jules, MANAGED, 425, json!({"kind": kind})).await;
         assert_eq!(status, 409, "{kind}");
-        assert!(why["error"].as_str().unwrap().contains("#423"), "{why}");
+        assert!(why["title"].as_str().unwrap().contains("#423"), "{why}");
     }
     assert!(s.fake.writes().is_empty());
     // The logbook stays open.
@@ -1501,7 +1501,7 @@ async fn a_question_of_an_unknown_kind_is_drawn_by_its_text_with_no_press() {
         let asked = s.fake.questions.lock().unwrap().len();
         let (status, v) = s.act(&s.jules, MANAGED, n, press.clone()).await;
         assert_eq!(status, 409, "{press}: {v}");
-        assert_eq!(v["error"], ticket_chat::UNKNOWN_KIND, "{press}");
+        assert_eq!(v["title"], ticket_chat::UNKNOWN_KIND, "{press}");
         assert!(s.fake.questions.lock().unwrap().len() > asked, "{press}");
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
@@ -1681,7 +1681,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
     let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
     assert_eq!(
-        (status, &v["error"]),
+        (status, &v["title"]),
         (503, &json!(ticket_chat::ANSWERS_UNREAD))
     );
 
@@ -1703,7 +1703,7 @@ async fn the_sync_s_features_decide_the_answer_press_and_the_page() {
         assert_eq!(says(&v), (why.clone(), json!(false), why.clone()), "{v}");
         assert_eq!(v["question"]["answers"], json!([]));
         let (status, v) = s.act(&s.jules, MANAGED, 398, press.clone()).await;
-        assert_eq!((status, &v["error"]), (503, &why));
+        assert_eq!((status, &v["title"]), (503, &why));
     }
     assert!(s.fake.answers.lock().unwrap().is_empty());
     assert!(s.fake.questions.lock().unwrap().is_empty(), "asked nothing");
@@ -1742,7 +1742,7 @@ async fn the_answer_press_goes_to_tehas_answer_from_the_ticket_page() {
         )
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], ticket_chat::NOT_ALLOWED);
+    assert_eq!(v["title"], ticket_chat::NOT_ALLOWED);
     let (status, v) = s
         .act(
             &s.jules,
@@ -2137,7 +2137,7 @@ async fn an_issue_number_out_of_range_is_400_and_unknown_is_404() {
     assert_eq!(status, 400);
     let why: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        why["error"], "the issue number is not a number from 1 to 999999999",
+        why["title"], "the issue number is not a number from 1 to 999999999",
         "{body}"
     );
     let (status, _) = s
@@ -2187,7 +2187,7 @@ async fn a_labels_factory_shows_the_page_without_actions() {
     assert_eq!(v["state"]["says"], "Not assigned");
     let (status, why) = s.act(&s.jules, LABELS, 398, json!({"kind": "start"})).await;
     assert_eq!(status, 409);
-    assert_eq!(why["error"], ticket_chat::LABELS_ONLY);
+    assert_eq!(why["title"], ticket_chat::LABELS_ONLY);
     assert!(s.fake.writes().is_empty());
     let running = s.view(&s.jules, LABELS, 400).await;
     assert!(running["lock"].is_string());
@@ -4113,7 +4113,7 @@ async fn a_file_that_cannot_be_read_keeps_nothing_of_the_message() {
     ] {
         let (status, body) = say_files(&s, "Look", files).await;
         assert_eq!(status, 400, "{body}");
-        assert_eq!(body["error"], says);
+        assert_eq!(body["title"], says);
     }
     assert!(s.store.chat(MANAGED, 398, "jules").unwrap().is_empty());
 }
@@ -4124,7 +4124,7 @@ async fn files_without_the_assistant_are_refused() {
     let (status, body) = say_files(&s, "", vec![file("a.txt", b"x")]).await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "files are read for the assistant, and it does not answer here"
     );
 }

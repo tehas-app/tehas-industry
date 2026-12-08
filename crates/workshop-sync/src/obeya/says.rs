@@ -1,5 +1,5 @@
-//! The sentences tehas-obeya matches in a refusal's `"title"` (and in its
-//! `"error"` while that member stays, #2093), each written here once, and
+//! The sentences tehas-obeya matches in a refusal's `"title"` (#2093; the
+//! `"error"` beside it is gone, #2187), each written here once, and
 //! the kind each refusal is named by. Obeya's industry adapter compares
 //! the sentences as they are, so they are public (`docs/contract.md`,
 //! "Obeya's answers") and listed in `api/surface-2.1.txt` as

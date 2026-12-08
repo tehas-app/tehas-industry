@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:forbidden",
     "title": "Your account cannot open issues in tehas-app/tehas-annex-obeya.",
-    "status": 403,
-    "error": "Your account cannot open issues in tehas-app/tehas-annex-obeya."
+    "status": 403
   }
 }

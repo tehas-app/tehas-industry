@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:bad-gateway",
     "title": "The wizard cannot reach the sign-in just now. Try again soon.",
     "status": 502,
-    "error": "The wizard cannot reach the sign-in just now. Try again soon.",
     "version": 5
   }
 }

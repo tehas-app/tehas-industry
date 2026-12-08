@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:sign-in",
     "title": "That sign-in did not work. Sign in again.",
     "status": 401,
-    "error": "That sign-in did not work. Sign in again.",
     "sign_in": true
   }
 }

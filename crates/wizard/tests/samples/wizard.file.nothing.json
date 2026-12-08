@@ -9,7 +9,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "There is no ticket to file yet.",
-    "status": 409,
-    "error": "There is no ticket to file yet."
+    "status": 409
   }
 }

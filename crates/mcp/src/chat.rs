@@ -128,12 +128,9 @@ impl Chat {
         if matches!(status, 401 | 403) {
             return ChatError::Refused(status);
         }
-        // A refusal's sentence is its `title` (#2093); a chat whose
-        // refusals carry only `error` is still read.
-        match answer["title"]
-            .as_str()
-            .or_else(|| answer["error"].as_str())
-        {
+        // A refusal's sentence is its `title` (#2093), said there alone
+        // (#2187).
+        match answer["title"].as_str() {
             Some(why) => ChatError::Failed(format!("{what}: the chat answered {status}: {why}")),
             None => ChatError::Failed(format!("{what}: the chat answered {status}")),
         }
@@ -247,10 +244,11 @@ mod tests {
             said(json!({"title": "Wait.", "error": "Older."})),
             "posting the message: the chat answered 409: Wait."
         );
-        // A chat that writes no title yet is still read (#2093).
+        // An `error` is never read: a refusal says its sentence in its
+        // title alone (#2187).
         assert_eq!(
             said(json!({"error": "Older."})),
-            "posting the message: the chat answered 409: Older."
+            "posting the message: the chat answered 409"
         );
         assert_eq!(
             said(Value::Null),

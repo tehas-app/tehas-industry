@@ -3,7 +3,6 @@
   "body": {
     "type": "urn:tehas:industry:conflict",
     "title": "A cycle runs on it. Nothing can be added to the logbook until it stops.",
-    "status": 409,
-    "error": "A cycle runs on it. Nothing can be added to the logbook until it stops."
+    "status": 409
   }
 }

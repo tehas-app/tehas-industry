@@ -1468,7 +1468,7 @@ async fn every_route_wants_the_key_then_the_session() {
         .send("GET", &path, &[("x-industry-session", &session)], None)
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+    assert_eq!(body["title"], "Obeya's key is missing or wrong");
     let (status, body) = r
         .send(
             "GET",
@@ -1481,7 +1481,7 @@ async fn every_route_wants_the_key_then_the_session() {
         )
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya("not-a-session", "GET", "tickets", None).await;
     assert_eq!(status, 401);
     // A landing cookie is no session here.
@@ -1573,11 +1573,11 @@ async fn a_factory_obeya_is_not_on_for_is_refused() {
             )
             .await;
         assert_eq!(status, 404, "{rest}");
-        assert_eq!(body["error"], "Obeya is not on for that factory", "{rest}");
+        assert_eq!(body["title"], "Obeya is not on for that factory", "{rest}");
     }
     let (status, body) = r.obeya(&session, "GET", "nothing", None).await;
     assert_eq!(status, 404);
-    assert!(body["error"].is_string(), "a sentence, not a page: {body}");
+    assert!(body["title"].is_string(), "a sentence, not a page: {body}");
 }
 
 /// The one sentence a route the annex's grants do not hold is refused
@@ -1709,7 +1709,7 @@ async fn each_route_asks_its_own_grant() {
                 let path = format!("f/{FACTORY}/{rest}");
                 let (_, body) = r.annex(Some(&session), method, &path).await;
                 assert_ne!(
-                    body["error"],
+                    body["title"],
                     GRANT_REFUSED,
                     "{method} {rest} holds {} without {}",
                     other.word(),
@@ -1780,7 +1780,7 @@ async fn an_annex_holding_no_grant_reaches_only_its_key_route() {
         )
         .await;
     assert_eq!(status, 401);
-    assert_eq!(body["error"], "Obeya's key is missing or wrong");
+    assert_eq!(body["title"], "Obeya's key is missing or wrong");
 }
 
 #[tokio::test]
@@ -1809,7 +1809,7 @@ async fn factory_read_reads_a_factory_as_the_annex_with_no_person() {
     // A factory it is not on for is not read.
     let (status, body) = r.annex(None, "GET", &format!("f/{OFF}/tickets")).await;
     assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"], "Obeya is not on for that factory");
+    assert_eq!(body["title"], "Obeya is not on for that factory");
     // What is one person's, and every write, is not the annex's to ask.
     for (method, rest) in [
         ("GET", "ticket/431"),
@@ -1845,7 +1845,7 @@ async fn with_person_and_no_factory_read_a_read_still_wants_a_session() {
     let r = rig_granted(&[Grant::Person, Grant::TicketsRead]).await;
     let (status, body) = r.annex(None, "GET", &format!("f/{FACTORY}/tickets")).await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
 }
 
 #[tokio::test]
@@ -1995,7 +1995,7 @@ async fn before_the_first_sync_the_tickets_are_unread_not_guessed() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     let (status, body) = r
         .obeya(
             &session,
@@ -2005,7 +2005,7 @@ async fn before_the_first_sync_the_tickets_are_unread_not_guessed() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -2467,7 +2467,7 @@ async fn auto_release_is_planned_then_applied_on_the_same_board_only() {
         .await;
     assert_eq!(status, 409);
     assert_eq!(
-        body["error"],
+        body["title"],
         "The releases changed since the plan was made. Look at the new plan."
     );
     assert!(r.milestone_writes().is_empty());
@@ -2566,7 +2566,7 @@ async fn a_move_on_a_board_that_changed_is_not_made() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The releases changed since you last looked. Look at them again, and move it once more."
     );
     assert!(r.milestone_writes().is_empty());
@@ -2675,7 +2675,7 @@ async fn the_ticket_view_carries_its_kind_its_text_and_the_millwrights_ask() {
     assert_eq!(v["millwright"]["ask"], Value::Null);
     let (status, body) = r.obeya(&session, "GET", "ticket/999", None).await;
     assert_eq!(status, 404);
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
     let (status, _) = r.obeya(&session, "GET", "ticket/0431", None).await;
     assert_eq!(status, 400);
     let (status, e) = r
@@ -2715,7 +2715,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
         .await;
     assert_eq!(status, 409);
     assert!(
-        body["error"]
+        body["title"]
             .as_str()
             .unwrap()
             .starts_with("A cycle runs on it"),
@@ -2730,7 +2730,7 @@ async fn a_press_is_the_ticket_pages_own_and_written_as_the_person() {
         )
         .await;
     assert_eq!(status, 400);
-    assert_eq!(body["error"], "A comment is posted with its own press.");
+    assert_eq!(body["title"], "A comment is posted with its own press.");
     let (status, _) = r
         .obeya(
             &session,
@@ -2826,7 +2826,7 @@ async fn a_ticket_in_review_is_closed_as_not_planned_with_a_note() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(body["error"], "A note is at most 2000 characters.");
+    assert_eq!(body["title"], "A note is at most 2000 characters.");
     assert_eq!(r.tracker.writes().len(), 1);
 }
 
@@ -2857,7 +2857,7 @@ async fn a_duplicate_names_a_ticket_here() {
             .obeya(&session, "POST", "ticket/432/act", Some(asked.clone()))
             .await;
         assert_eq!(status, 409, "{asked}: {body}");
-        assert_eq!(body["error"], why, "{asked}");
+        assert_eq!(body["title"], why, "{asked}");
     }
     let (status, _) = r
         .obeya(
@@ -2903,7 +2903,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "#406 is being worked on. It can be closed once that ends."
     );
     let (status, body) = r
@@ -2916,7 +2916,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Epic #405 has 2 open tickets. Close them first."
     );
     // A closed ticket is closed already.
@@ -2930,7 +2930,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "It is closed already.");
+    assert_eq!(body["title"], "It is closed already.");
     assert!(r.tracker.writes().is_empty());
     // Before the queue is read, whether it is worked on cannot be told.
     let r = rig_with(false).await;
@@ -2944,7 +2944,7 @@ async fn a_ticket_being_built_or_an_epic_with_open_parts_is_not_closed() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -2963,7 +2963,7 @@ async fn a_reader_without_access_closes_nothing() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
     assert!(r.tracker.writes().is_empty());
@@ -3020,7 +3020,7 @@ async fn a_press_needs_an_account_the_factory_takes_work_from() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], workshop_sync::ticket_chat::NOT_ALLOWED);
+    assert_eq!(body["title"], workshop_sync::ticket_chat::NOT_ALLOWED);
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -3038,7 +3038,7 @@ async fn a_comment_where_the_millwright_asks_is_held_until_it_answers() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer."
     );
     assert_eq!(
@@ -3230,7 +3230,7 @@ async fn a_keyed_comment_repeated_while_one_is_finishing_its_cut_posts_once() {
         )
         .await;
     assert_eq!(status, 409, "the repeat whose cut was taken: {body}");
-    assert_eq!(body["error"], workshop::web::CUT_TAKEN, "{body}");
+    assert_eq!(body["title"], workshop::web::CUT_TAKEN, "{body}");
     assert_eq!(
         note_posts(&r, "One word."),
         1,
@@ -3318,7 +3318,7 @@ async fn a_comment_with_a_key_repeated_during_an_unfinished_press_posts_nothing_
         )
         .await;
     assert_eq!(status, 409, "the repeat: {body}");
-    assert_eq!(body["error"], workshop::web::KEY_ON_WAY);
+    assert_eq!(body["title"], workshop::web::KEY_ON_WAY);
     let writes = r.tracker.writes();
     assert_eq!(
         writes.len(),
@@ -3350,7 +3350,7 @@ async fn a_comment_key_refused_without_the_persons_own_sign_in_leaves_no_claim()
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    assert_eq!(body["title"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
     // The refusal took no press and left no claim: the key presses now.
     let session = r.session().await;
     let (status, body) = r
@@ -3407,7 +3407,7 @@ async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer."
     );
     let (status, body) = r
@@ -3415,7 +3415,7 @@ async fn a_comment_with_a_key_held_by_the_ask_is_held_by_the_ask_again() {
         .await;
     assert_eq!(status, 409, "the press after the held one: {body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The millwright waits for an answer here. This comment will be taken as your answer.",
         "the ask holds it again: no claim was ever taken"
     );
@@ -3696,7 +3696,7 @@ async fn every_route_wants_a_person_who_may_read_the_repository() {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(status, 403, "{method} {rest}: {body}");
         assert_eq!(
-            body["error"], "Your account cannot read this factory's repository.",
+            body["title"], "Your account cannot read this factory's repository.",
             "{method} {rest}"
         );
     }
@@ -3715,7 +3715,7 @@ async fn a_sign_in_github_no_longer_takes_is_refused_and_ended() {
     r.tracker.world.sign_out(&person_key("jules"));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "{body}");
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
     let (status, _) = r.obeya(&session, "GET", "queue", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
 }
@@ -3740,7 +3740,7 @@ async fn what_github_said_of_a_reader_is_kept_a_while() {
     }));
     let (status, body) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 502, "{body}");
-    assert!(body["error"].is_string());
+    assert!(body["title"].is_string());
 }
 
 #[tokio::test]
@@ -3956,7 +3956,7 @@ async fn a_filing_that_cannot_be_placed_files_nothing() {
     ] {
         let (got, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
         assert_eq!(got, status, "{body}");
-        assert!(body["error"].is_string());
+        assert!(body["title"].is_string());
     }
     assert!(posted(&r).is_empty());
     let r = rig_with(false).await;
@@ -3985,7 +3985,7 @@ async fn a_filing_with_a_secret_in_any_ticket_files_nothing() {
         });
         let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
-        let why = body["error"].as_str().unwrap();
+        let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
         assert!(!why.contains(&s.value), "{why}");
     }
@@ -4204,7 +4204,7 @@ async fn a_filing_pressed_again_while_the_first_may_be_on_its_way_says_so_plainl
     let (status, body) = r.obeya(&session, "POST", "file", Some(filing)).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The last press may still be filing this ticket. Look for it before pressing File again."
     );
 }
@@ -4223,7 +4223,7 @@ async fn a_token_the_tracker_refuses_ends_the_session() {
         )
         .await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "the frame session ended with the token");
     // Signed in again: any other failure of the tracker is not a sign-in.
@@ -4269,7 +4269,7 @@ async fn a_milestone_write_the_tracker_refuses_ends_the_session() {
         )
         .await;
     assert_eq!(status, 401, "{body}");
-    assert_eq!(body["error"], "sign in first");
+    assert_eq!(body["title"], "sign in first");
     assert!(r.milestone_writes().is_empty());
     let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
     assert_eq!(status, 401, "every Obeya session of the login ended");
@@ -4503,7 +4503,7 @@ async fn a_point_is_not_added_while_the_ticket_or_its_epic_is_built() {
             )
             .await;
         assert_eq!(status, 409, "{n}: {body}");
-        assert!(body["error"].as_str().unwrap().starts_with(says), "{body}");
+        assert!(body["title"].as_str().unwrap().starts_with(says), "{body}");
     }
     // The tracker's labels are read again: a cycle that began since the
     // sync refuses too.
@@ -4547,7 +4547,7 @@ async fn change_refused_as_text_is(r: &Rig, n: u64, says: &str) {
         .await;
     assert_eq!(change.0, 409, "{n}: {}", change.1);
     assert!(
-        change.1["error"].as_str().unwrap().starts_with(says),
+        change.1["title"].as_str().unwrap().starts_with(says),
         "{}",
         change.1
     );
@@ -4619,7 +4619,7 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
             .obeya(&session, "POST", "ticket/432/text", Some(asked))
             .await;
         assert_eq!(status, 400, "{body}");
-        assert_eq!(body["error"], says);
+        assert_eq!(body["title"], says);
     }
     let (status, body) = r
         .obeya(
@@ -4643,7 +4643,7 @@ async fn an_empty_or_long_point_or_another_persons_ticket_adds_nothing() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "The work order has not been read yet.");
+    assert_eq!(body["title"], "The work order has not been read yet.");
 }
 
 /// A point that holds what looks like a secret is refused before anything
@@ -4664,7 +4664,7 @@ async fn a_point_with_a_secret_adds_nothing() {
             )
             .await;
         assert_eq!(status, 422, "{:?}: {body}", s.shape);
-        let why = body["error"].as_str().unwrap();
+        let why = body["title"].as_str().unwrap();
         assert!(why.contains(&format!("{:?}", s.shape)), "{why}");
         assert!(!why.contains(&s.value), "{why}");
     }
@@ -4729,7 +4729,7 @@ async fn the_wizard_api_s_refusals_on_obeya_s_routes_are_problems() {
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let (title, named) = said(&body);
         assert!(!title.is_empty(), "{rest}: {body}");
-        assert_eq!(body["error"], title, "{rest}");
+        assert_eq!(body.get("error"), None, "{rest}");
         assert_eq!(body["status"], status, "{rest}");
         assert_eq!(named, kind, "{rest}: {body}");
     }
@@ -4840,7 +4840,7 @@ async fn the_old_answer_press_is_no_press() {
             )
             .await;
         assert_eq!(status, 400, "{label}: {v}");
-        assert_eq!(v["error"], "the body is not a press", "{label}");
+        assert_eq!(v["title"], "the body is not a press", "{label}");
     }
     assert!(r.tracker.writes().is_empty());
     assert!(r.floor.answers().is_empty());
@@ -4929,7 +4929,7 @@ async fn an_answer_to_a_tehas_1_factory_is_refused_before_anything_runs() {
             .obeya(&session, "POST", "ticket/434/act", Some(press.clone()))
             .await;
         assert_eq!(status, 503, "{press}: {v}");
-        assert_eq!(v["error"], tc::lacks("answer"), "{press}");
+        assert_eq!(v["title"], tc::lacks("answer"), "{press}");
     }
     assert!(r.floor.answers().is_empty(), "no tehas answer runs");
     assert!(r.tracker.writes().is_empty());
@@ -4985,7 +4985,7 @@ async fn the_answer_press_goes_to_tehas_answer_as_the_person() {
         .obeya(&session, "POST", "ticket/434/act", Some(again))
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop_sync::ticket_chat::SENT);
+    assert_eq!(v["title"], workshop_sync::ticket_chat::SENT);
     assert_eq!(
         r.floor.answers().len(),
         1,
@@ -5098,7 +5098,7 @@ async fn the_answer_press_says_why_not() {
         ),
     ] {
         let (got, v) = press(body.clone()).await;
-        assert_eq!((got, v["error"].as_str()), (status, Some(says)), "{body}");
+        assert_eq!((got, v["title"].as_str()), (status, Some(says)), "{body}");
     }
     assert!(
         r.floor.answers().is_empty(),
@@ -5120,7 +5120,7 @@ async fn the_answer_press_says_why_not() {
         r.floor.will_say(outcome.clone());
         let (got, v) = press(retry.clone()).await;
         assert_eq!(
-            (got, v["error"].as_str()),
+            (got, v["title"].as_str()),
             (status, Some(says)),
             "{outcome:?}"
         );
@@ -5169,7 +5169,7 @@ async fn a_reply_posts_the_persons_words_to_the_planner() {
         )
         .await;
     assert_eq!(status, 409);
-    assert_eq!(v["error"], "No question of the planner waits for a reply.");
+    assert_eq!(v["title"], "No question of the planner waits for a reply.");
     let (_, v) = r.obeya(&session, "GET", "ticket/432", None).await;
     assert!(
         v["actions"]
@@ -5207,7 +5207,7 @@ async fn a_press_waits_as_pending_and_a_repeat_is_refused_until_the_ticket_moves
         .await;
     assert_eq!(status, 409, "{v}");
     assert_eq!(
-        v["error"],
+        v["title"],
         "That is sent already. The factory acts on it at its next look."
     );
     assert_eq!(r.floor.answers().len(), 1);
@@ -5337,7 +5337,7 @@ async fn a_press_without_the_persons_own_sign_in_is_refused() {
         )
         .await;
     assert_eq!(status, 409, "{v}");
-    assert_eq!(v["error"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
+    assert_eq!(v["title"], workshop_sync::ticket_chat::NO_OWN_SIGN_IN);
     assert!(r.tracker.writes().is_empty());
 }
 
@@ -5947,7 +5947,7 @@ async fn without_release_settings_the_presses_are_shown_and_say_why_not() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("This factory has no release setting."))
     );
 }
@@ -5975,7 +5975,7 @@ async fn a_minor_with_open_tickets_cannot_be_prepared_and_says_how_many() {
         )
         .await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"], "3 tickets in 0.11 are still open.");
+    assert_eq!(body["title"], "3 tickets in 0.11 are still open.");
     assert!(r.proposed().is_empty());
 }
 
@@ -6051,7 +6051,7 @@ async fn prepare_opens_the_bump_as_the_person_and_release_merges_it_as_them() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("A version bump waits to be released."))
     );
 
@@ -6092,7 +6092,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("Prepare the release first."))
     );
     let (status, _) = r
@@ -6113,7 +6113,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (409, &json!("Another version bump waits to be released."))
     );
 
@@ -6138,7 +6138,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The checks of the version bump have not passed yet."
     );
 
@@ -6161,7 +6161,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot merge in this repository."
     );
     *r.bumps.refuse_merge.lock().unwrap() = None;
@@ -6180,7 +6180,7 @@ async fn a_release_is_not_merged_before_it_is_prepared_or_while_its_checks_wait(
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "The version bump has changed since it was prepared."
     );
 
@@ -6333,7 +6333,7 @@ async fn a_ticket_not_worked_on_has_no_session() {
     // A ticket that is not open here.
     let (status, body) = r.obeya(&session, "GET", "ticket/999/session", None).await;
     assert_eq!(status, 404);
-    assert_eq!(body["error"], "There is no such open ticket here.");
+    assert_eq!(body["title"], "There is no such open ticket here.");
 }
 
 #[tokio::test]
@@ -6344,7 +6344,7 @@ async fn a_reader_without_access_gets_no_session() {
     let (status, body) = r.obeya(&session, "GET", "ticket/406/session", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
 }
@@ -6389,7 +6389,7 @@ async fn release_is_refused_and_the_bump_closed_when_next_gained_a_ticket() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "0.11 gained a ticket since the bump was prepared. The bump is closed."
     );
     samples::check("release.gained.json", answer(status, body));
@@ -6644,7 +6644,7 @@ async fn a_reader_without_access_gets_no_debug_output() {
     let (status, body) = r.obeya(&session, "GET", "ticket/431/debug", None).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot read this factory's repository."
     );
 }
@@ -6655,7 +6655,7 @@ async fn an_unknown_ticket_has_no_debug_output() {
     let session = r.session().await;
     let (status, body) = r.obeya(&session, "GET", "ticket/999/debug", None).await;
     assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"], "There is no such ticket here.");
+    assert_eq!(body["title"], "There is no such ticket here.");
 }
 
 #[tokio::test]
@@ -6818,7 +6818,7 @@ async fn a_person_without_access_cannot_file() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     samples::check("report.refused.json", answer(status, body));
@@ -6832,7 +6832,7 @@ async fn a_person_without_access_cannot_file() {
         .await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(
-        body["error"],
+        body["title"],
         "Your account cannot open issues in tehas-app/tehas-annex-obeya."
     );
     assert!(r.report.filed().is_empty());
@@ -6903,7 +6903,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
             )
             .await;
         assert_eq!(status, 413, "POST {rest}: {v}");
-        assert_eq!(v["error"], "the request is too big", "POST {rest}");
+        assert_eq!(v["title"], "the request is too big", "POST {rest}");
         let (status, v) = r
             .obeya(&session, "POST", rest, Some(padded(base, BODY_MAX)))
             .await;
@@ -6930,7 +6930,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .obeya(&session, "POST", "report", Some(padded(filing(), gate + 1)))
         .await;
     assert_eq!(status, 413, "the report gate: {v}");
-    assert_eq!(v["error"], "the request is too big", "the report gate");
+    assert_eq!(v["title"], "the request is too big", "the report gate");
     // The frame code's door, asked with the key alone.
     let (status, v) = r
         .send(
@@ -6945,7 +6945,7 @@ async fn the_obeya_post_doors_answer_413_over_the_body_cap() {
         .await;
     assert_eq!(status, 413, "POST /annex/obeya/take: {v}");
     assert_eq!(
-        v["error"], "the request is too big",
+        v["title"], "the request is too big",
         "POST /annex/obeya/take"
     );
     let (status, v) = r
@@ -7037,7 +7037,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         ] {
             let (status, body) = r.send(method, path, &headers, Some(json!({}))).await;
             assert_eq!(
-                (status, &body["error"], said(&body)),
+                (status, &body["title"], said(&body)),
                 (401, &json!(KEY_REFUSED), (KEY_REFUSED, "key-refused")),
                 "{method} {path}"
             );
@@ -7053,7 +7053,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let path = format!("/annex/obeya/f/{OFF}/{rest}");
         let (status, body) = r.send(method, &path, &person, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"], said(&body)),
+            (status, &body["title"], said(&body)),
             (404, &json!(NOT_ON), (NOT_ON, "not-on")),
             "{method} {path}"
         );
@@ -7061,7 +7061,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     let path = format!("/annex/obeya/who?factory={OFF}");
     let (status, body) = r.send("GET", &path, &person, None).await;
     assert_eq!(
-        (status, &body["error"], said(&body)),
+        (status, &body["title"], said(&body)),
         (404, &json!(NOT_ON), (NOT_ON, "not-on")),
         "{path}"
     );
@@ -7079,7 +7079,7 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
     for (method, rest) in FACTORY_ROUTES {
         let (status, body) = r.obeya(&session, method, rest, Some(json!({}))).await;
         assert_eq!(
-            (status, &body["error"], said(&body)),
+            (status, &body["title"], said(&body)),
             (403, &json!(NOT_A_READER), (NOT_A_READER, "not-a-reader")),
             "{method} {rest}"
         );
@@ -7090,13 +7090,13 @@ async fn obeya_s_sentences_are_sent_where_it_matches_them() {
         let session = r.session().await;
         let (status, body) = r.obeya(&session, "GET", "releases", None).await;
         assert_eq!(
-            (status, &body["error"], said(&body)),
+            (status, &body["title"], said(&body)),
             (404, &json!(NO_RELEASES), (NO_RELEASES, "no-releases")),
             "{mode:?}"
         );
         // The words themselves, as Obeya matches them: the constant alone
         // would follow a change to them.
-        assert_eq!(body["error"], "This factory plans no releases.", "{mode:?}");
+        assert_eq!(body["title"], "This factory plans no releases.", "{mode:?}");
         assert_eq!(body["title"], "This factory plans no releases.", "{mode:?}");
         if mode == settings::Milestones::None {
             samples::check("releases.unplanned.json", answer(status, body));
@@ -7756,7 +7756,7 @@ async fn the_milestones_flow_runs_on_the_world_read_bump_refusal_merge_tag() {
         )
         .await;
     assert_eq!(
-        (status, &body["error"]),
+        (status, &body["title"]),
         (
             409,
             &json!("The checks of the version bump have not passed yet.")
@@ -7861,7 +7861,7 @@ async fn a_signed_out_release_press_or_filing_ends_the_sessions() {
         } else {
             "sign in first"
         };
-        assert_eq!((status, &body["error"]), (401, &json!(says)), "{what}");
+        assert_eq!((status, &body["title"]), (401, &json!(says)), "{what}");
         let (status, _) = r.obeya(&session, "GET", "tickets", None).await;
         assert_eq!(status, 401, "{what}: the sessions ended");
     }

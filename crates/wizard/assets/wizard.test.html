@@ -89,11 +89,10 @@ function json(status, body, type) {
   return Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": type || "application/json" } }));
 }
 
-// A refusal, as web.rs answers it: an RFC 9457 problem whose title is the
-// sentence, kept under error too, with the members the page reads beside.
+// A refusal, as web.rs answers it: an RFC 9457 problem with its title, the
+// sentence, its status and the members the page reads beside them, and no
+// error, which the server writes no more (#2187), so a reader of error fails.
 function problem(status, title, more) {
-  // The server keeps error beside title for now; the page reads title alone, so the
-  // fixture leaves error out and a reader of error fails here.
   return json(status, { title, status, ...more }, "application/problem+json");
 }
 

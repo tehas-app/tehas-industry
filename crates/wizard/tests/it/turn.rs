@@ -288,7 +288,7 @@ async fn issues_are_read_with_the_workshop_s_token_once_it_gives_one() {
     let github = fake::start();
     github.set("/search/issues", 200, &json!({"items": []}));
     let workshop = fake::start();
-    workshop.set("/wizard/token", 502, &json!({"error": "no token"}));
+    workshop.set("/wizard/token", 502, &json!({"title": "no token"}));
     let (mut tools, _) = common::tools(&dir, &github.url);
     let reach = wizard::Workshop::new(
         &workshop.url,

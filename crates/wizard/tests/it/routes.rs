@@ -701,7 +701,7 @@ async fn the_file_side_answers_as_it_does() {
     w.workshop.set(
         "/wizard/file",
         409,
-        &json!({"error": "Wait a few minutes, then press File again."}),
+        &json!({"title": "Wait a few minutes, then press File again."}),
     );
     let (id, _) = w.start().await;
     let v = w.said_twice(id).await;
@@ -785,9 +785,9 @@ fn class_of(status: u64) -> &'static str {
 /// Every refusal the wizard answers is the one error shape (#2093), RFC
 /// 9457's `application/problem+json`: the sentence is its `title`, its
 /// `status` the answer's, its `type` names a kind (the stale draft's own,
-/// else the status's class); the sentence stays under `error` while the
-/// readers move, and the wizard's own members (`sign_in`, `version`,
-/// `stale`, `count`) stay beside them. A `HEAD` carries no body, only
+/// else the status's class); it is said once, with no `error` beside it
+/// (#2187), and the wizard's own members (`sign_in`, `version`, `stale`,
+/// `count`) stay beside them. A `HEAD` carries no body, only
 /// the type of the one a `GET` gets.
 #[test]
 fn every_refusal_is_the_one_error_shape() {
@@ -811,7 +811,7 @@ fn every_refusal_is_the_one_error_shape() {
         assert_eq!(b["status"], status, "{name}");
         let title = b["title"].as_str().unwrap_or_default();
         assert!(!title.is_empty(), "{name}: no title");
-        assert_eq!(b["error"], title, "{name}: the sentence under error");
+        assert_eq!(b.get("error"), None, "{name}: the sentence under error");
         let kind = b["type"].as_str().and_then(|t| t.rsplit(':').next());
         let want = if *name == "wizard.say.stale.json" {
             "stale"

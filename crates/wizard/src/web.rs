@@ -169,10 +169,10 @@ struct Beside {
 }
 
 /// The one error shape, RFC 9457 (#2093): [`site::problem`]'s `type`,
-/// `title` and `status`, the sentence kept under `error` while the
-/// readers move, and the members of `more` the wizard's page reads
-/// beside them (`sign_in`, `version`, `stale`, `count`, `busy`). A member
-/// of `more` never takes the place of a named one.
+/// `title` and `status`, the sentence said in the title alone (#2187),
+/// and the members of `more` the wizard's page reads beside them
+/// (`sign_in`, `version`, `stale`, `count`, `busy`). A member of `more`
+/// never takes the place of a named one.
 fn problem(status: StatusCode, kind: &str, why: &str, more: &Beside) -> Response<Out> {
     let r = site::problem(status, kind, why);
     let more = serde_json::to_value(more).unwrap_or_else(|_| json!({}));
@@ -1935,12 +1935,8 @@ mod one_error_shape {
         let b = r.into_body().collect().await.unwrap().to_bytes();
         let b: Value = serde_json::from_slice(&b).unwrap();
         let keys: Vec<&str> = b.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            ["type", "title", "status", "error", "stale", "version"]
-        );
+        assert_eq!(keys, ["type", "title", "status", "stale", "version"]);
         assert_eq!(b["title"], "Look again.");
-        assert_eq!(b["error"], "Look again.");
         assert_eq!(b["status"], 409);
         assert_eq!(b["stale"], true);
         assert!(b["version"].is_null());
@@ -1949,6 +1945,6 @@ mod one_error_shape {
         let b = r.into_body().collect().await.unwrap().to_bytes();
         let b: Value = serde_json::from_slice(&b).unwrap();
         assert!(b["type"].as_str().unwrap().ends_with(":internal"), "{b}");
-        assert_eq!(b.as_object().unwrap().len(), 4, "{b}");
+        assert_eq!(b.as_object().unwrap().len(), 3, "{b}");
     }
 }

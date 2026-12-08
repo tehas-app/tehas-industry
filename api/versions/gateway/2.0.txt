@@ -31,7 +31,6 @@ shape 404 application/json .error object
 shape 404 application/json .error.message string
 shape 404 application/json .error.type string
 shape 404 application/problem+json . object
-shape 404 application/problem+json .error string
 shape 404 application/problem+json .status integer
 shape 404 application/problem+json .title string
 shape 404 application/problem+json .type string

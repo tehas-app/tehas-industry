@@ -89,7 +89,7 @@ async fn with_no_session_nothing_is_asked() {
 #[tokio::test]
 async fn a_session_the_workshop_refuses_is_not_asked_with_again() {
     let f = fake::start();
-    f.set("/wizard/token", 401, &json!({"error": "sign in first"}));
+    f.set("/wizard/token", 401, &json!({"title": "sign in first"}));
     let t = token(&f);
     assert!(t.get_at(NOW).await.is_none());
     assert!(t.get_at(NOW).await.is_none());
@@ -106,7 +106,7 @@ async fn a_refused_or_unreachable_workshop_gives_no_token() {
     f.set(
         "/wizard/token",
         404,
-        &json!({"error": "the wizard is not on for that factory"}),
+        &json!({"title": "the wizard is not on for that factory"}),
     );
     assert!(token(&f).get_at(NOW).await.is_none());
 
@@ -150,8 +150,8 @@ async fn a_bad_answer_is_no_token() {
 #[tokio::test]
 async fn a_failed_token_ask_names_no_key_session_or_token() {
     for (status, body) in [
-        (401, json!({"error": "sign in first", "token": "ghs_leak"})),
-        (500, json!({"error": "ghs_leak"})),
+        (401, json!({"title": "sign in first", "token": "ghs_leak"})),
+        (500, json!({"title": "ghs_leak"})),
         (200, json!({"token": "ghs_leak two", "expires": NOW + 3600})),
         (200, json!({"token": "ghs_leak"})),
     ] {

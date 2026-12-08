@@ -4,7 +4,6 @@
     "type": "urn:tehas:industry:conflict",
     "title": "The millwright waits for an answer here. This comment will be taken as your answer.",
     "status": 409,
-    "error": "The millwright waits for an answer here. This comment will be taken as your answer.",
     "ask": {
       "question": "Per account or per address?",
       "options": [

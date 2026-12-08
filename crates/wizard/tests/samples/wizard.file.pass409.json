@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:conflict",
     "title": "Wait a few minutes, then press File again.",
     "status": 409,
-    "error": "Wait a few minutes, then press File again.",
     "version": 5
   }
 }

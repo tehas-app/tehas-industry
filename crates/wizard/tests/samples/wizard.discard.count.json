@@ -10,7 +10,6 @@
     "type": "urn:tehas:industry:conflict",
     "title": "The number of drafts changed. Look at the list again.",
     "status": 409,
-    "error": "The number of drafts changed. Look at the list again.",
     "count": 1
   }
 }
