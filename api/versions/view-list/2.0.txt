@@ -7,6 +7,8 @@ core-menu 200 signin
 core-menu 300 chat
 core-menu 400 factories
 core-menu 500 room
+core-menu 600 releases
+core-menu 700 new-ticket
 shape list . object
 shape list .list integer
 shape list .part string
