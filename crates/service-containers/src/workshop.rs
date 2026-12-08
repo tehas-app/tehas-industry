@@ -1384,33 +1384,27 @@ pub fn create<R: Runner>(
             ))
         })?;
     let repo_s = repo.display().to_string();
-    // The checkout is industry's and this runs as root, which git refuses
-    // without safe.directory. These only read.
-    let words = git_argv(&[
-        "-C",
-        &repo_s,
-        "-c",
-        "safe.directory=*",
-        "remote",
-        "get-url",
-        "origin",
-    ]);
-    let remote = asked(r, words[0], &strings(&words[1..]))
+    // The checkout belongs to the industry user, who can change it and the
+    // git config that reaches it. Root asks no git of it: both reads run as
+    // that user, on the one host line the machine port owns for a run as a
+    // user (`provision::host_as_user`), where git reads a checkout of its
+    // own user and needs no `safe.directory` (#2357).
+    let words = provision::host_as_user(
+        HOST_USER,
+        &strings(&git_argv(&["-C", &repo_s, "remote", "get-url", "origin"])),
+    );
+    let remote = asked(r, words.program, &words.args)
         .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout with an origin")))?;
     let settings_url = github_https(&remote).ok_or_else(|| {
         Stop::Settings(format!(
             "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
         ))
     })?;
-    let words = git_argv(&[
-        "-C",
-        &repo_s,
-        "-c",
-        "safe.directory=*",
-        "rev-parse",
-        "--show-prefix",
-    ]);
-    let prefix = asked(r, words[0], &strings(&words[1..]))
+    let words = provision::host_as_user(
+        HOST_USER,
+        &strings(&git_argv(&["-C", &repo_s, "rev-parse", "--show-prefix"])),
+    );
+    let prefix = asked(r, words.program, &words.args)
         .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
     let prefix = prefix.trim_end_matches('/');
     if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
