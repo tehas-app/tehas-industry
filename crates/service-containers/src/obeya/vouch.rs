@@ -1,9 +1,9 @@
 //! The `plugin/` folder of a checked annex package, and the vouched set it
-//! earns (tehas-app/tehas-industry#2527, plugin standard std4 sections 3a
-//! and 11, and the agreed format of pm-factory and pm-industry of
-//! 2026-12-08): the layout of its plugin folders, their index and package
-//! digest, and the claims of their manifests, all read from the package
-//! bytes of the checked tarball. Industry vouches only for what the signed
+//! earns (tehas-app/tehas-industry#2527, the plugin standard std4: its
+//! section 3a reads a release package, and its section 11 gives the format
+//! of the vouched set): the layout of its plugin folders, their index and
+//! package digest, and the claims of their manifests, all read from the
+//! package bytes of the checked tarball. Industry vouches only for what the signed
 //! package states and looks nothing up on its own; every mismatch refuses
 //! the package whole, with nothing kept of a claim. The set itself goes to
 //! a factory in a later step (#2527 A2 and A4): nothing here delivers it.
@@ -42,7 +42,7 @@ pub(crate) struct EntryFile {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// One plugin of the vouched set, as the agreed format writes it.
+/// One plugin of the vouched set, as the standard's section 11 writes it.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct VouchedPlugin {
     /// Its folder's name under `plugin/`.
@@ -55,8 +55,8 @@ pub(crate) struct VouchedPlugin {
     pub(crate) package_sha256: String,
 }
 
-/// The vouched set of one annex release, as the agreed format writes it and
-/// as [`write`] keeps it. `serde_json` keeps the fields in this order.
+/// The vouched set of one annex release, as the standard's section 11 writes
+/// it and as [`write`] keeps it. `serde_json` keeps the fields in this order.
 #[derive(serde::Serialize)]
 pub(crate) struct Vouched {
     pub(crate) annex: String,

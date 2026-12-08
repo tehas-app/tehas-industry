@@ -900,7 +900,10 @@ fn a_backslash_in_a_path_is_refused() {
     let shown = "plugin/room/dist/a\\b.js";
     refused(
         "backslash-tarball",
-        &tarball(&[file(b"tehas-obeya", PROGRAM), file(shown.as_bytes(), b"payload")]),
+        &tarball(&[
+            file(b"tehas-obeya", PROGRAM),
+            file(shown.as_bytes(), b"payload"),
+        ]),
         &format!("{NAME}: {shown:?} is not a plain path under plugin/"),
     );
     // An index path with a backslash is refused by the same plain check,
@@ -927,10 +930,7 @@ fn a_backslash_in_a_path_is_refused() {
         }
         out
     };
-    let (_, bytes) = files
-        .iter_mut()
-        .find(|(p, _)| p == vouch::INDEX)
-        .unwrap();
+    let (_, bytes) = files.iter_mut().find(|(p, _)| p == vouch::INDEX).unwrap();
     *bytes = line;
     let (entries, dirs) = folder_entries("room", &files);
     let e = vouch::checked(NAME, &entries, &dirs, ANNEX, VERSION).unwrap_err();
@@ -1307,7 +1307,13 @@ fn plugins_that_do_not_share_one_repository_or_commit_are_refused() {
     let other: Vec<FolderFile> = vec![
         (
             vouch::MANIFEST.to_owned(),
-            manifest_named("board", &[(ANNEX, VERSION)], Some(REPO_ID), Some(COMMIT), &[]),
+            manifest_named(
+                "board",
+                &[(ANNEX, VERSION)],
+                Some(REPO_ID),
+                Some(COMMIT),
+                &[],
+            ),
         ),
         ("dist/driver/main.js".to_owned(), b"driver".to_vec()),
     ];
