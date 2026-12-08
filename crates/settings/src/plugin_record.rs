@@ -576,6 +576,49 @@ mod tests {
         assert!(!state.origins.contains_key("floorplan"));
     }
 
+    /// The reader the push uses holds the move rule `answer` holds: a grant
+    /// and an origin left at a commit the pin moved away from do not answer
+    /// its return, and only a newer yes does (the probe of #1760's note).
+    #[test]
+    fn a_grant_at_a_moved_pin_is_not_in_force_for_the_push() {
+        let mut records = Records::default();
+        let given = records.add(grant(C1, &["view", "menu"])).unwrap();
+        // The pin moves to C2, which asks less: the set is carried there.
+        records.add(carry(C2, &["view"], given)).unwrap();
+        let origins = records.add(origin(C1, &["https://a.example"])).unwrap();
+        records
+            .add(New {
+                from: Some(origins),
+                ..new(Kind::Carry, C2, &["https://a.example"], Who::Industry)
+            })
+            .unwrap();
+        let pins: std::collections::BTreeMap<String, String> =
+            [("review".to_owned(), C1.to_owned())].into_iter().collect();
+        // The pin is back at C1. The old yes there is in force by the plain
+        // rule, yet it is stale for the push, as it is for `answer`.
+        let state = records.plugin_state("acme-web", &pins);
+        assert!(!state.grants.contains_key("review"), "{state:?}");
+        assert!(!state.origins.contains_key("review"), "{state:?}");
+        // The admin's new yes at the pin answers the return.
+        records.add(grant(C1, &["view"])).unwrap();
+        records.add(origin(C1, &["https://b.example"])).unwrap();
+        let state = records.plugin_state("acme-web", &pins);
+        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
+        assert_eq!(
+            state.origins.get("review"),
+            Some(&vec!["https://b.example".to_owned()])
+        );
+        // A pin that stays where a carry left it keeps its carried set.
+        let at_c2: std::collections::BTreeMap<String, String> =
+            [("review".to_owned(), C2.to_owned())].into_iter().collect();
+        let state = records.plugin_state("acme-web", &at_c2);
+        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
+        assert_eq!(
+            state.origins.get("review"),
+            Some(&vec!["https://a.example".to_owned()])
+        );
+    }
+
     /// A word taken back while a move waits is written at both commits, the
     /// old one first, so the yes never brings it back when the lines move.
     #[test]
