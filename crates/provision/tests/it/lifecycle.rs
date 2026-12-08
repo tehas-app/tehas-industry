@@ -3085,3 +3085,64 @@ async fn upgrade_with_a_tag_loads_the_settings_again_as_root() {
         f.calls()
     );
 }
+
+/// The bump of `--tag` goes through the settings' own edits, which follow
+/// no link into the checkout: a link planted at the factory's
+/// `factory.toml` stops the command with its path, its target is neither
+/// read nor written, and the machine is asked nothing (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_file() {
+    let d = Dirs::release("v2.30.0");
+    let outside = d.root.join("outside.toml");
+    std::fs::write(&outside, factory_toml("v9.9.9")).unwrap();
+    let file = d.repo.join("factories/a/factory.toml");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains("factories/a/factory.toml is a symbolic link"),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        factory_toml("v9.9.9"),
+        "the file behind the link is not read into the bump, nor written"
+    );
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+/// The same with a link at the factory's folder, a parent of the file the
+/// bump writes: the command stops with its path and nothing below the
+/// folder is touched (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_folder() {
+    let d = Dirs::release("v2.30.0");
+    let dir = d.repo.join("factories/a");
+    let outside = d.root.join("elsewhere");
+    std::fs::rename(&dir, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(e.contains("factories/a is a symbolic link"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(outside.join("factory.toml")).unwrap(),
+        factory_toml("v2.30.0"),
+        "nothing was written through the link"
+    );
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
+}
