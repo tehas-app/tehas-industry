@@ -1286,9 +1286,8 @@ components:
         the refusal's sentence, byte for byte the one docs/contract.md
         pins; its status is the answer's; its type is a URN whose last
         word, after the last colon, names the refusal's kind. A reader
-        takes a kind it does not know as unknown. The sentence stays under
-        error too while the readers move to title (#2187). A refusal may
-        carry members of its own beside these, as the millwright's ask.
+        takes a kind it does not know as unknown. A refusal may carry
+        members of its own beside these, as the millwright's ask.
       type: object
       required: [type, title, status]
       properties:
@@ -1298,8 +1297,6 @@ components:
           type: string
         status:
           type: integer
-        error:
-          type: string
     Status:
       $ref: "status.schema.json"
     ViewList:
