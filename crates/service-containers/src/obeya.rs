@@ -35,6 +35,8 @@ use settings::Settings;
 use settings::view::Obeya;
 use settings::view::annex::Release;
 
+mod fits;
+
 use crate::machine;
 use crate::service::{self, Recipe};
 use crate::workshop::{Put, Stop, asked, strings};
@@ -334,17 +336,20 @@ fn release_reach<R: Runner>(
     Ok(provision::github::Reach::App(app))
 }
 
-/// The program of the pinned release, unpacked into a directory of its own
-/// from a tarball that is signed with Obeya's key and has the hash its
-/// `.sha256` names. The tarball is downloaded only when it is not there, or
-/// not as checked; it is checked on every run.
+/// The program of the release the settings name, `(rel, key)` with the key
+/// read from its file, unpacked into a directory of its own from a tarball
+/// that is signed with Obeya's key and has the hash its `.sha256` names,
+/// once the release's signed declaration fits `served`, this industry's
+/// table of the APIs it serves; a misfit is a setting, refused before
+/// anything is unpacked. The files are downloaded only when they are not
+/// there, or not as checked; they are checked on every run.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
     o: &Obeya,
     tokens: &str,
-    rel: &Release,
-    key: &str,
+    (rel, key): (&Release, &str),
+    served: &[(&str, &str)],
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
@@ -377,6 +382,25 @@ fn program<R: Runner>(
     ));
     let [requires, _] = provision::layout::obeya_requires(&rel.tag);
     say(&format!("{requires}: signed with Obeya's key"));
+    fits::fits(&release.requires, served).map_err(|problems| {
+        Stop::Settings(
+            problems
+                .iter()
+                .map(|p| {
+                    format!(
+                        "industry.toml: {} tag {} does not fit this industry: {p}",
+                        settings::view::annex::section(
+                            settings::view::annex::NAME,
+                            Some("release")
+                        ),
+                        rel.tag
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    say(&format!("Obeya {} fits this industry", rel.tag));
     let data = release.tarball;
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
@@ -629,6 +653,9 @@ fn ask_served<R: Runner>(
 pub struct Pair<'a> {
     pub industry_version: &'a str,
     pub obeya_pin: &'a str,
+    /// The APIs this industry serves, `(api, "major.minor")`
+    /// (`industry::SERVED_APIS`): the release's declaration must fit them.
+    pub served_apis: &'a [(&'a str, &'a str)],
 }
 
 /// What `industry settings check` and `annex apply obeya` say of
@@ -700,7 +727,15 @@ pub fn create<R: Runner>(
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
             let bridge = o.bridge().map_err(Stop::Settings)?;
-            let bin = program(r, l, o, &tokens, rel, &release_key, say)?;
+            let bin = program(
+                r,
+                l,
+                o,
+                &tokens,
+                (rel, &release_key),
+                pair.served_apis,
+                say,
+            )?;
             Some((
                 o,
                 obeya_address(bridge),

@@ -42,6 +42,14 @@ const ADDRESS: &str = "192.0.2.252";
 /// industry names, `industry::COMPATIBLE_OBEYA`: the fixtures' key has no
 /// secret half left to sign another tag with.
 const TAG: &str = "v1.1.0-beta.1";
+/// The APIs industry serves, as `api/versions.toml` holds them today; main.rs
+/// passes in `industry::SERVED_APIS`.
+const SERVED: &[(&str, &str)] = &[
+    ("obeya", "2.0"),
+    ("view-list", "2.0"),
+    ("a2ui", "2.0"),
+    ("gateway", "2.0"),
+];
 /// The version main.rs passes in, industry's; a version that is no crate's.
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// The program in the release's tarball.
@@ -234,6 +242,7 @@ fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
             obeya_pin,
+            served_apis: SERVED,
         },
         &mut |l: &str| {
             said.push(l.to_owned());
@@ -293,6 +302,10 @@ fn the_program_comes_from_the_pinned_release_signed_with_obeyas_key() {
     let [requires, _] = provision::layout::obeya_requires(TAG);
     assert!(
         said.contains(&format!("{requires}: signed with Obeya's key")),
+        "{said:#?}"
+    );
+    assert!(
+        said.contains(&format!("Obeya {TAG} fits this industry")),
         "{said:#?}"
     );
     assert_eq!(
@@ -786,6 +799,60 @@ fn a_declaration_not_signed_as_obeyas_for_its_tag_is_refused_before_any_containe
     );
 }
 
+/// The release `TAG` declaring the fixture `name` (signed as `TAG`'s
+/// declaration), refused as a setting before any container, with nothing
+/// unpacked: the refusal.
+fn misfit_refused(name: &str) -> String {
+    let w = world();
+    let f = fake();
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    released_declaring(
+        &f,
+        TAG,
+        &obeya_fixture(&sig),
+        Some(good_sum().as_bytes()),
+        Some((
+            obeya_fixture(name),
+            obeya_fixture(&format!("{name}.minisig")),
+        )),
+    );
+    fresh(&f);
+    let got = run(&f, &w);
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
+    assert!(!w.kept().join("bin").exists());
+    match got {
+        Err(Stop::Settings(e)) => e,
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+}
+
+/// A release that needs a later minor of an API than industry serves is
+/// refused with 78, naming the API and both versions, before any container
+/// and with nothing unpacked (docs/specs/2026-12-01-ui-layer.md, 11.4).
+#[test]
+fn a_release_that_does_not_fit_is_refused_as_a_setting_before_any_container() {
+    assert_eq!(
+        misfit_refused("misfit.requires.json"),
+        format!(
+            "industry.toml: [annex.obeya.release] tag {TAG} does not fit this industry: it \
+             needs obeya 2.1, and this industry serves obeya 2.0"
+        )
+    );
+}
+
+/// A declaration of a shape this industry does not read fails closed.
+#[test]
+fn a_declaration_of_another_shape_is_refused_as_a_setting_before_any_container() {
+    assert_eq!(
+        misfit_refused("requires-2.requires.json"),
+        format!(
+            "industry.toml: [annex.obeya.release] tag {TAG} does not fit this industry: its \
+             declaration is \"requires\" 2, and this industry reads 1"
+        )
+    );
+}
+
 #[test]
 fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_container() {
     let w = world();
@@ -932,6 +999,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
             obeya_pin: TAG,
+            served_apis: SERVED,
         },
         &mut |_| {},
     ) {
@@ -1130,6 +1198,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         obeya::Pair {
             industry_version: "9.8.7",
             obeya_pin: TAG,
+            served_apis: SERVED,
         },
         &mut |_: &str| {},
     )

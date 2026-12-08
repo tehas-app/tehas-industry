@@ -1994,6 +1994,7 @@ dependencies = [
  "github-client",
  "provision",
  "queue",
+ "serde",
  "serde_json",
  "settings",
  "sha2",
