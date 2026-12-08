@@ -268,6 +268,40 @@ fn package(files: &[FolderFile]) -> Vec<u8> {
     gzip(&b.into_inner().unwrap())
 }
 
+/// The good tarball of one plugin folder, with `extra` entries appended at
+/// their exact paths and kinds: duplicates, directories with data and
+/// backslashes aside, as no release packer writes them.
+fn packed(files: &[FolderFile], extra: &[Entry<'_>]) -> Vec<u8> {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_path(super::PROGRAM).unwrap();
+    h.set_mode(0o755);
+    h.set_size(PROGRAM.len() as u64);
+    h.set_cksum();
+    b.append(&h, PROGRAM).unwrap();
+    for (path, bytes) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_path(format!("plugin/room/{path}")).unwrap();
+        h.set_mode(0o644);
+        h.set_size(bytes.len() as u64);
+        h.set_cksum();
+        b.append(&h, bytes.as_slice()).unwrap();
+    }
+    for e in extra {
+        let mut h = tar::Header::new_gnu();
+        h.as_old_mut().name[..e.path.len()].copy_from_slice(e.path);
+        h.set_entry_type(e.kind);
+        h.set_mode(0o644);
+        h.set_size(e.size.unwrap_or(e.data.len() as u64));
+        if let Some(link) = e.link {
+            h.set_link_name(link).unwrap();
+        }
+        h.set_cksum();
+        b.append(&h, e.data).unwrap();
+    }
+    gzip(&b.into_inner().unwrap())
+}
+
 /// The bytes of the file `path` of the good folder, changed: `vouch`'s
 /// index then no longer matches them, until it is rewritten.
 fn mutate(mut files: Vec<FolderFile>, path: &str) -> Vec<FolderFile> {
@@ -791,6 +825,64 @@ fn a_plugin_path_that_is_not_plain_is_refused() {
     }
 }
 
+/// No path may be held twice under `plugin/`, the standard's archive rule
+/// ("no two the same"): a second copy is never digest checked, and an
+/// extractor where the last entry wins would write the unchecked bytes.
+#[test]
+fn a_path_held_twice_under_plugin_is_refused() {
+    // The same dist file twice, the second with other bytes.
+    refused(
+        "file-then-file",
+        &packed(
+            &room_files(false),
+            &[file(b"plugin/room/dist/driver/main.js", b"EVIL")],
+        ),
+        "twice",
+    );
+    // The manifest twice: only the first is read as the manifest.
+    refused(
+        "two-manifests",
+        &packed(
+            &room_files(false),
+            &[file(b"plugin/room/tehas-plugin.json", b"other")],
+        ),
+        "twice",
+    );
+    // The index twice: only the first is read as the index.
+    refused(
+        "two-indexes",
+        &packed(
+            &room_files(false),
+            &[file(b"plugin/room/tehas-package.sha256", b"other")],
+        ),
+        "twice",
+    );
+    // A file, then a directory, at one path.
+    refused(
+        "file-then-dir",
+        &packed(
+            &room_files(false),
+            &[other(
+                b"plugin/room/dist/driver/main.js/",
+                EntryType::Directory,
+            )],
+        ),
+        "twice",
+    );
+    // A directory, then a file, at one path.
+    refused(
+        "dir-then-file",
+        &packed(
+            &room_files(false),
+            &[
+                other(b"plugin/room/dist/other.js/", EntryType::Directory),
+                file(b"plugin/room/dist/other.js", b"data"),
+            ],
+        ),
+        "twice",
+    );
+}
+
 #[test]
 fn more_entries_under_plugin_than_the_cap_is_refused() {
     let files: Vec<FolderFile> = room_files(false);
@@ -883,6 +975,20 @@ fn a_folder_under_plugin_that_is_not_a_plugin_folder_is_refused() {
     let (entries, dirs) = folder_entries("Room", &room_files(false));
     let e = vouch::checked(NAME, &entries, &dirs, ANNEX, VERSION).unwrap_err();
     assert!(e.contains("plugin/Room is not a plugin folder"), "{e}");
+}
+
+/// The read of a folder asserts its uniqueness too, so every lookup of a
+/// plugin file reads one entry: the tarball's seen set refuses a path held
+/// twice first, and a caller of [`vouch::checked`] is held to it as well.
+#[test]
+fn a_folder_holding_one_path_twice_is_refused() {
+    let (mut entries, dirs) = folder_entries("room", &room_files(false));
+    entries.push(vouch::EntryFile {
+        path: "plugin/room/dist/driver/main.js".to_owned(),
+        bytes: b"other".to_vec(),
+    });
+    let e = vouch::checked(NAME, &entries, &dirs, ANNEX, VERSION).unwrap_err();
+    assert!(e.contains("twice"), "{e}");
 }
 
 #[test]

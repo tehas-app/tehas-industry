@@ -611,6 +611,10 @@ fn contents_in(data: &[u8], name: &str, caps: &Caps) -> Result<Contents, String>
     let mut program = None;
     let mut files: Vec<vouch::EntryFile> = Vec::new();
     let mut dirs: Vec<String> = Vec::new();
+    // Paths held already, files and directories alike, each without its
+    // trailing slash: no two entries may share one (the standard's "no two
+    // the same"), so every later lookup of a plugin file is unambiguous.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut plugin_entries: u64 = 0;
     let mut plugin_bytes: u64 = 0;
     for entry in archive.entries().map_err(unreadable)? {
@@ -674,6 +678,12 @@ fn contents_in(data: &[u8], name: &str, caps: &Caps) -> Result<Contents, String>
                 return Err(format!(
                     "{name}: {shown:?} is not a plain path under plugin/: an empty part, \
                      a . part or a .. part is refused, and only a directory may end in /"
+                ));
+            }
+            if !seen.insert(plain.to_owned()) {
+                return Err(format!(
+                    "{name} holds {shown:?} twice: under plugin/ no two entries may \
+                     share a path, whether file or directory"
                 ));
             }
             if kind == tar::EntryType::Directory {

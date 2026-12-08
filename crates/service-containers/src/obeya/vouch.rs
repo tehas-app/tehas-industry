@@ -152,10 +152,13 @@ pub(crate) fn checked(
 }
 
 /// What one folder holds: its files with their paths read from the folder's
-/// root, and the names of the folders it holds at its root.
+/// root, and the names of the folders it holds at its root. No path of the
+/// folder is held by two entries, which is asserted where the files are
+/// read, so every lookup of one reads a single entry.
 struct Held<'a> {
     files: Vec<(&'a str, &'a EntryFile)>,
     tops: BTreeSet<String>,
+    seen: std::collections::HashSet<&'a str>,
 }
 
 /// The folders under `plugin/`, by name, each holding its files and the
@@ -185,7 +188,14 @@ fn folders<'a>(
         let held = of.entry(folder.to_owned()).or_insert_with(|| Held {
             files: Vec::new(),
             tops: BTreeSet::new(),
+            seen: std::collections::HashSet::new(),
         });
+        if !held.seen.insert(rest) {
+            return Err(format!(
+                "{name}: plugin/{folder} holds {rest} twice: no two entries of a folder \
+                 may share a path, so no lookup of one file could read two"
+            ));
+        }
         held.files.push((rest, entry));
         if let Some((top, _)) = rest.split_once('/') {
             held.tops.insert(top.to_owned());
@@ -205,6 +215,7 @@ fn folders<'a>(
         let held = of.entry(folder.to_owned()).or_insert_with(|| Held {
             files: Vec::new(),
             tops: BTreeSet::new(),
+            seen: std::collections::HashSet::new(),
         });
         if let Some(top) = components.next().filter(|c| !c.is_empty()) {
             held.tops.insert(top.to_owned());
