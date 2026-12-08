@@ -50,6 +50,12 @@ pub fn answer(status: StatusCode, v: &impl Serialize) -> Response<Full<Bytes>> {
     }
 }
 
+/// The head of a refusal's `type`: the namespace every kind lives in,
+/// written once here. `cargo xtask api-versions` reads it from this file,
+/// so the `obeya` record names the prefix a reader must see before it
+/// reads a title (#2497).
+const TYPE_PREFIX: &str = "urn:tehas:industry:";
+
 /// The one error shape, RFC 9457: `{"type", "title", "status"}` as
 /// `application/problem+json`. `kind` names the refusal, the type being
 /// `urn:tehas:industry:<kind>`; `title` is the refusal's sentence, said
@@ -91,7 +97,7 @@ pub fn problem_body(
         extra.remove(named);
     }
     Problem {
-        kind: format!("urn:tehas:industry:{kind}"),
+        kind: format!("{TYPE_PREFIX}{kind}"),
         title: title.to_owned(),
         status: status.as_u16(),
         extra,
