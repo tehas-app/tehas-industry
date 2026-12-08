@@ -85,7 +85,8 @@ pub(crate) struct Refused {
     pub(crate) status: StatusCode,
     pub(crate) upstream_error: Option<&'static str>,
     pub(crate) why: &'static str,
-    pub(crate) route: Option<Route>,
+    /// Boxed, so a refusal stays small beside the request it answers.
+    pub(crate) route: Option<Box<Route>>,
     pub(crate) request_id: Option<String>,
 }
 
@@ -123,36 +124,28 @@ pub(crate) fn gate(
     headers: &HeaderMap,
     now: DateTime<Utc>,
 ) -> Result<Passed, Refused> {
-    let request_id = request_id(headers);
-    let with_id = |mut r: Refused| {
-        r.request_id.clone_from(&request_id.as_ref().ok().cloned());
+    let id = request_id(headers);
+    let read_id = id.as_ref().ok().cloned();
+    // A refusal keeps what was read before it, for its record.
+    let keep = |mut r: Refused, route: Option<&Route>| {
+        r.request_id.clone_from(&read_id);
+        r.route = route.cloned().map(Box::new);
         r
     };
     if method == Method::CONNECT {
-        return Err(with_id(bad("CONNECT is not taken")));
+        return Err(keep(bad("CONNECT is not taken"), None));
     }
     if uri.scheme().is_some() || uri.authority().is_some() {
-        return Err(with_id(bad("a full target URL is not taken")));
+        return Err(keep(bad("a full target URL is not taken"), None));
     }
-    let route = route(uri).map_err(with_id)?;
-    let with_route = |mut r: Refused| {
-        r.route = Some(route.clone());
-        with_id(r)
-    };
+    let route = route(uri).map_err(|r| keep(r, None))?;
     let class = match &route {
         Route::Origin { class, .. } => Some(*class),
         Route::Core(_) => None,
     };
-    headers_allowed(headers, class).map_err(with_route)?;
-    let request_id = request_id.map_err(|why| with_route(bad(why)))?;
-    match deadline(headers, now) {
-        Ok(()) => {}
-        Err(mut r) => {
-            r.request_id = Some(request_id);
-            r.route = Some(route);
-            return Err(r);
-        }
-    }
+    headers_allowed(headers, class).map_err(|r| keep(r, Some(&route)))?;
+    let request_id = id.map_err(|why| keep(bad(why), Some(&route)))?;
+    deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
     Ok(Passed { route, request_id })
 }
 
@@ -176,7 +169,9 @@ fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Refused> {
     let (Some(v), None) = (all.next(), all.next()) else {
         return Err(bad("one Tehas-Deadline is needed"));
     };
-    let text = v.to_str().map_err(|_| bad("Tehas-Deadline is not RFC 3339 UTC"))?;
+    let text = v
+        .to_str()
+        .map_err(|_| bad("Tehas-Deadline is not RFC 3339 UTC"))?;
     let at = DateTime::parse_from_rfc3339(text)
         .ok()
         .filter(|t| t.offset().local_minus_utc() == 0 && text.ends_with(['Z', 'z']))
@@ -221,7 +216,11 @@ fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refu
     }
     for n in [PORT_METHOD, PERMISSIONS] {
         if let Some(v) = headers.get(n)
-            && (v.is_empty() || !v.as_bytes().iter().all(|b| b.is_ascii_graphic() || *b == b' '))
+            && (v.is_empty()
+                || !v
+                    .as_bytes()
+                    .iter()
+                    .all(|b| b.is_ascii_graphic() || *b == b' '))
         {
             return Err(bad("a Tehas- header is not visible ASCII"));
         }
@@ -422,7 +421,13 @@ mod tests {
             let target = format!("/v1/{class}/api.github.com/repos/o/r/issues?state=open&page=2");
             let p = run(Method::GET, &target, &good(class)).unwrap();
             assert_eq!(p.request_id, "req-1");
-            let Route::Origin { class: c, host, path, query } = p.route else {
+            let Route::Origin {
+                class: c,
+                host,
+                path,
+                query,
+            } = p.route
+            else {
                 panic!("{p:?}")
             };
             assert_eq!(c.word(), class);
@@ -713,7 +718,7 @@ mod tests {
         let r = run(Method::GET, "/v1/none/api.github.com/x?q=1", &h).unwrap_err();
         assert_eq!(r.request_id.as_deref(), Some("req-1"));
         assert_eq!(
-            r.route,
+            r.route.map(|b| *b),
             Some(Route::Origin {
                 class: Class::None,
                 host: "api.github.com".into(),
