@@ -176,7 +176,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   undrain, hold, api, status, disk [--full], clean
                   [--dry-run], history, history --issue <n>, order, order
                   clear, order --issues <list> --only, plugin-skills
-                  --chat <obeya|wizard|assistant>, answer <n> <choice>
+                  --chat <obeya|wizard|assistant>, plugin-approve <name>
+                  <commit>, answer <n> <choice>
                   --by <login>, answer <n> --text - --by <login> or
                   question <n>, each of a
                   <project> that is a factory of [workshop], with
@@ -2016,6 +2017,19 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
             };
             return gate_answer(&backend, name, &ask, &asked, record).await;
+        }
+        Gated::PluginApprove { .. } => {
+            // The word is the gate's, the command it runs is the
+            // factory's, and that command is still being built
+            // (tehas-factory#3301): nothing of a commit runs before its
+            // approval, so a gate that cannot hand one over refuses,
+            // never passes it by. The `dist/` hash and the account id
+            // come from the code record, never from the request (spec
+            // `2026-12-07-plugin-page.md`, "What each factory runs").
+            record(&format!(
+                "{asked}: refused: the factory's plugin approval command is still being built (tehas-factory#3301)"
+            ));
+            return ExitCode::from(industry::gate::REFUSED);
         }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.
