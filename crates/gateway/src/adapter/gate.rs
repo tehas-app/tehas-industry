@@ -295,13 +295,19 @@ pub(crate) fn is_host(host: &str) -> bool {
 
 /// 10.3's path rules: `^/[!-~]*$`, and no `?`, `#`, `\`, `%2F`, `%5C` (in
 /// either case), `//` or dot segment, in the raw or the percent-decoded
-/// form. An escape that does not decode is refused too.
+/// form. An escape that does not decode is refused too, and so is a
+/// decoded form that holds a NUL, a CR or an LF or is not UTF 8.
 pub(crate) fn path_allowed(path: &str) -> Result<(), Refused> {
     let refused = || bad("the path breaks the path rules");
     if !path.starts_with('/') || !path.bytes().all(|b| (b'!'..=b'~').contains(&b)) {
         return Err(refused());
     }
     let decoded = percent_decoded(path.as_bytes()).ok_or_else(refused)?;
+    if std::str::from_utf8(&decoded).is_err()
+        || decoded.iter().any(|b| matches!(b, 0 | b'\r' | b'\n'))
+    {
+        return Err(refused());
+    }
     for form in [path.as_bytes(), decoded.as_slice()] {
         if holds_refused(form) {
             return Err(refused());
@@ -535,6 +541,26 @@ mod tests {
         assert!(path_allowed("/a\\b").is_err());
         assert!(path_allowed("/a b").is_err());
         assert!(path_allowed("a").is_err());
+    }
+
+    #[test]
+    fn a_decoded_path_holds_no_control_byte_and_is_utf_8() {
+        for path in [
+            "/a%00b",
+            "/a%0d%0ab",
+            "/a%0Db",
+            "/a%0Ab",
+            "/a%c0%af",
+            "/a%ff",
+            "/a%e2%82",
+        ] {
+            get(
+                &format!("/v1/none/api.example.com{path}"),
+                "the path breaks the path rules",
+            );
+        }
+        // UTF 8 beyond ASCII, escaped, is a path the rules take.
+        assert!(path_allowed("/caf%C3%A9").is_ok());
     }
 
     #[test]
