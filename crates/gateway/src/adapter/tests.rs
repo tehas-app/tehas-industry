@@ -468,3 +468,150 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
     assert_eq!(line.class, Some("mint"));
     assert_eq!((line.host, line.path), (None, None));
 }
+
+/// A connection of client a over TLS 1.3, ready for raw bytes.
+async fn connect(addr: SocketAddr) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let name = ServerName::try_from("localhost").unwrap();
+    TlsConnector::from(Arc::new(client(&[&version::TLS13], Some("a"), ALPN_H1)))
+        .connect(name, tcp)
+        .await
+        .unwrap()
+}
+
+/// What comes back on `tls` within `limit`, and whether the server closed
+/// it in that time.
+async fn read_for(
+    tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
+    limit: Duration,
+) -> (String, bool) {
+    let mut out = Vec::new();
+    let closed = tokio::time::timeout(limit, async {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match tls.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => out.extend_from_slice(&chunk[..n]),
+            }
+        }
+    })
+    .await
+    .is_ok();
+    (String::from_utf8_lossy(&out).into_owned(), closed)
+}
+
+#[tokio::test]
+async fn a_raw_hash_in_the_target_is_refused_and_recorded_up_to_the_hash() {
+    let run = start().await;
+    // The target as sent, and the path its record holds: the path up to
+    // the `#`, never past it. A `#` in the host leaves no path at all.
+    let cases = [
+        ("/v1/adapter/api.example.com/a#frag", Some("/a")),
+        ("/v1/adapter/api.example.com/a/#/../b", Some("/a/")),
+        ("/v1/adapter/api.example.com/a?x#y", Some("/a")),
+        ("/v1/adapter/api.exa#mple.com/x", None),
+    ];
+    for (n, (target, path)) in cases.iter().enumerate() {
+        let request = GOOD.replace(
+            "/v1/adapter/api.example.com/items/acme/web/issues?state=open",
+            target,
+        );
+        // Empty lines before the request line, which the parser skips, do
+        // not hide it.
+        let request = if n == 1 {
+            format!("\r\n\n{request}")
+        } else {
+            request
+        };
+        let got = send(
+            run.addr,
+            client(&[&version::TLS13], Some("a"), ALPN_H1),
+            &request,
+        )
+        .await
+        .unwrap();
+        assert!(got.starts_with("HTTP/1.1 400 "), "{target}: {got}");
+        let lines = lines(&run.records, n + 1).await;
+        let (l, text) = &lines[n];
+        assert_eq!(l.status, 400, "{target}: {text}");
+        assert_eq!(l.factory, "acme-web", "{target}: {text}");
+        assert_eq!(l.request_id.as_deref(), Some("req-7"), "{target}: {text}");
+        assert_eq!(l.path.as_deref(), *path, "{target}: {text}");
+        if path.is_some() {
+            assert_eq!(l.class.as_deref(), Some("adapter"), "{target}: {text}");
+            assert_eq!(l.host.as_deref(), Some("api.example.com"), "{target}");
+        }
+        for past in ["frag", "../b", "#"] {
+            assert!(!text.contains(past), "{target}: {past} recorded: {text}");
+        }
+    }
+}
+
+/// The longest first line the listener reads: hyper's own limit on a
+/// request's head, which the listener keeps.
+const FIRST_LINE_MAX: usize = 8192 + 4096 * 100;
+
+#[tokio::test]
+async fn an_over_long_first_line_is_refused_and_recorded() {
+    let run = start().await;
+    let mut tls = connect(run.addr).await;
+    // One byte past the limit and no line end: all of it is read before
+    // the refusal, so the close carries no unread byte.
+    let mut line = b"GET /v1/adapter/api.example.com/".to_vec();
+    line.resize(FIRST_LINE_MAX + 1, b'a');
+    tls.write_all(&line).await.unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(10)).await;
+    assert!(got.starts_with("HTTP/1.1 400 "), "{got:.200}");
+    assert!(closed, "the connection stayed open");
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!((&l.class, &l.path), (&None, &None), "{text}");
+}
+
+#[tokio::test]
+async fn a_first_line_not_complete_in_time_is_refused_and_recorded() {
+    let run = start().await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(b"GET /v1/adapter/api.example.com/a")
+        .await
+        .unwrap();
+    let began = std::time::Instant::now();
+    // The limit is 5 s; the head's own limit is 10 s.
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(8)).await;
+    assert!(got.starts_with("HTTP/1.1 400 "), "{got}");
+    assert!(closed, "the connection stayed open");
+    assert!(
+        began.elapsed() >= Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!((&l.class, &l.path), (&None, &None), "{text}");
+}
+
+#[tokio::test]
+async fn one_request_per_connection() {
+    let run = start().await;
+    let mut tls = connect(run.addr).await;
+    // Two requests that ask the connection to stay open, sent at once:
+    // the first is answered, and the connection closes without the second.
+    let keep = GOOD.replace("Connection: close\r\n", "");
+    tls.write_all(format!("{keep}{keep}").as_bytes())
+        .await
+        .unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(5)).await;
+    assert_eq!(got.matches("HTTP/1.1 ").count(), 1, "{got}");
+    assert!(got.starts_with("HTTP/1.1 503 "), "{got}");
+    assert!(
+        got.to_ascii_lowercase()
+            .contains("tehas-upstream-error: not-served"),
+        "{got}"
+    );
+    assert!(closed, "the connection stayed open");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
