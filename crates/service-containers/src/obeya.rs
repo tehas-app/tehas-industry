@@ -11,9 +11,11 @@
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:
 //!
-//! 1. With Obeya on for any factory: the pinned release, downloaded once
-//!    into a folder of root's alone and checked on every run against its
-//!    `.sha256` and Obeya's key, and its program unpacked from it, the one
+//! 1. With Obeya on for any factory: the release the settings name,
+//!    downloaded once into a folder of root's alone and checked on every
+//!    run against its `.sha256` and Obeya's key, its signed declaration of
+//!    the APIs it needs fitting the ones industry serves (a misfit is a
+//!    setting, refused before anything is unpacked), and its program unpacked from it, the one
 //!    file it may hold ([`unpack`]), and seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -34,6 +36,8 @@ use serde_json::json;
 use settings::Settings;
 use settings::view::Obeya;
 use settings::view::annex::Release;
+
+mod fits;
 
 use crate::machine;
 use crate::service::{self, Recipe};
@@ -146,9 +150,11 @@ pub fn page(o: &Obeya, factory: &str) -> String {
 /// on for (the spec's section 2). No secret is in it, and nothing of
 /// `[annex.obeya.release]`, which is industry's. Each factory's dashboard is the
 /// one origin that may frame its pages. The workshop is reached through Caddy
-/// on the bridge, as the landing site. `industry_version` is the release
-/// industry runs, the binary's, passed in.
-pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
+/// on the bridge, as the landing site. From `pair`: `industry_version`, the
+/// release industry runs, the binary's, and `industry_apis`, the APIs
+/// industry serves and the version of each, in the table's order, which
+/// Obeya checks at start (docs/specs/2026-12-01-ui-layer.md, section 11.3).
+pub fn config_json(o: &Obeya, pair: Pair<'_>) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
     let f = o.workshop.as_ref().ok_or_else(|| {
         setting(&format!(
@@ -187,7 +193,13 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
         "workshop".to_owned(),
         json!({"url": format!("http://{bridge}"), "landing": landing}),
     );
-    object.insert("industry_version".to_owned(), json!(industry_version));
+    object.insert("industry_version".to_owned(), json!(pair.industry_version));
+    let apis: serde_json::Map<_, _> = pair
+        .served_apis
+        .iter()
+        .map(|(api, v)| ((*api).to_owned(), json!(v)))
+        .collect();
+    object.insert("industry_apis".to_owned(), json!(apis));
     object.insert("factories".to_owned(), json!(factories));
     let v = serde_json::Value::Object(object);
     let mut text =
@@ -261,18 +273,61 @@ pub fn releases(l: &Layout) -> PathBuf {
     l.obeya_releases()
 }
 
-/// The tarball of `tag` for `arch` in `dir`, once two checks hold, each on
-/// its own: its SHA-256 is the one its `.sha256` names, and it is signed with
-/// Obeya's `key`. Its bytes are what is unpacked, so what is unpacked is what
-/// was checked.
-fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
+/// A release of `tag` in `dir`, checked: the tarball for `arch` and the
+/// declaration of what the release needs of industry.
+struct Checked {
+    /// The tarball's bytes, which are what is unpacked, so what is unpacked
+    /// is what was checked.
+    tarball: Vec<u8>,
+    /// The declaration's bytes, `tehas-obeya-<tag>-requires.json`.
+    requires: Vec<u8>,
+}
+
+/// The files of `tag` for `arch` that are downloaded: the tarball, its
+/// `.sha256` and its signature, then the declaration and its signature.
+fn release_files(tag: &str, arch: &str) -> Vec<String> {
+    let mut files = provision::layout::obeya_files(tag, arch).to_vec();
+    files.extend(provision::layout::obeya_requires(tag));
+    files
+}
+
+/// The release of `tag` for `arch` in `dir`, once its checks hold, each on
+/// its own: the tarball's SHA-256 is the one its `.sha256` names, the
+/// tarball is signed with Obeya's `key`, and so is the declaration, each
+/// signature naming its own file of that tag.
+fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
     let [tarball, sum, sig] = provision::layout::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
     provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
     provision::layout::verify_obeya(key, &data, &signature, tag, &tarball)?;
-    Ok(data)
+    let [requires, requires_sig] = provision::layout::obeya_requires(tag);
+    let declared = std::fs::read(dir.join(&requires)).map_err(|e| format!("{requires}: {e}"))?;
+    let signature = std::fs::read_to_string(dir.join(&requires_sig))
+        .map_err(|e| format!("{requires_sig}: {e}"))?;
+    provision::layout::verify_obeya(key, &declared, &signature, tag, &requires)?;
+    Ok(Checked {
+        tarball: data,
+        requires: declared,
+    })
+}
+
+/// The refusal of a release of `tag` that carries no declaration, when
+/// `e` is the download's word that the release has no such file: a
+/// setting, since the tag is the settings' choice (spec section 11.4).
+fn undeclared(tag: &str, e: &str) -> Option<Stop> {
+    provision::layout::obeya_requires(tag)
+        .iter()
+        .any(|file| e == format!("the release {tag} has no {file}"))
+        .then(|| {
+            Stop::Settings(format!(
+                "industry.toml: {} tag {tag}: this release does not say which industry it \
+                 fits ({e}); set a tag of an Obeya release that declares it \
+                 (deploy/README.md, \"Obeya\")",
+                settings::view::annex::section(settings::view::annex::NAME, Some("release")),
+            ))
+        })
 }
 
 /// Who Obeya's releases are read as: a stranger when its repository is
@@ -291,25 +346,28 @@ fn release_reach<R: Runner>(
     Ok(provision::github::Reach::App(app))
 }
 
-/// The program of the pinned release, unpacked into a directory of its own
-/// from a tarball that is signed with Obeya's key and has the hash its
-/// `.sha256` names. The tarball is downloaded only when it is not there, or
-/// not as checked; it is checked on every run.
+/// The program of the release the settings name, `(rel, key)` with the key
+/// read from its file, unpacked into a directory of its own from a tarball
+/// that is signed with Obeya's key and has the hash its `.sha256` names,
+/// once the release's signed declaration fits `served`, this industry's
+/// table of the APIs it serves; a misfit is a setting, refused before
+/// anything is unpacked. The files are downloaded only when they are not
+/// there, or not as checked; they are checked on every run.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
     o: &Obeya,
     tokens: &str,
-    rel: &Release,
-    key: &str,
+    (rel, key): (&Release, &str),
+    served: &[(&str, &str)],
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
-    let data = if let Ok(data) = checked(&dir, key, &rel.tag, arch) {
-        data
+    let release = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
+        release
     } else {
         // A file left from a broken download, or one changed since, goes.
         clear(&dir).map_err(failed)?;
@@ -321,17 +379,39 @@ fn program<R: Runner>(
             r,
             provision::layout::OBEYA_REPO,
             &rel.tag,
-            &provision::layout::obeya_files(&rel.tag, arch),
+            &release_files(&rel.tag, arch),
             &dir,
             &reach,
         )
-        .map_err(failed)?;
+        .map_err(|e| undeclared(&rel.tag, &e).unwrap_or_else(|| failed(e)))?;
         checked(&dir, key, &rel.tag, arch).map_err(failed)?
     };
     let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
     say(&format!(
         "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
     ));
+    let [requires, _] = provision::layout::obeya_requires(&rel.tag);
+    say(&format!("{requires}: signed with Obeya's key"));
+    fits::fits(&release.requires, served).map_err(|problems| {
+        Stop::Settings(
+            problems
+                .iter()
+                .map(|p| {
+                    format!(
+                        "industry.toml: {} tag {} does not fit this industry: {p}",
+                        settings::view::annex::section(
+                            settings::view::annex::NAME,
+                            Some("release")
+                        ),
+                        rel.tag
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })?;
+    say(&format!("Obeya {} fits this industry", rel.tag));
+    let data = release.tarball;
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
@@ -574,32 +654,32 @@ fn ask_served<R: Runner>(
     service::ask_served(&recipe(), r, landing, w.port, key)
 }
 
-/// The releases of the pair, as [`create`] is given them.
-/// `industry_version` goes into Obeya's `config.json` ([`config_json`]);
-/// `obeya_pin` is the one tehas-obeya release this industry runs
-/// (`industry::COMPATIBLE_OBEYA`): a `[annex.obeya.release]` tag other than it
-/// stops the command as a setting (tehas-industry#2105).
+/// What [`create`] is given of this industry: both go into Obeya's
+/// `config.json` ([`config_json`]), and the release the settings name must
+/// fit `served_apis` by its signed declaration, or the command stops as a
+/// setting (tehas-industry#2105). Industry names no Obeya release.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
+    /// The release industry runs, the binary's version.
     pub industry_version: &'a str,
-    pub obeya_pin: &'a str,
+    /// The APIs this industry serves, `(api, "major.minor")`
+    /// (`industry::SERVED_APIS`): the release's declaration must fit them.
+    pub served_apis: &'a [(&'a str, &'a str)],
 }
 
 /// What `industry settings check` and `annex apply obeya` say of
-/// `[annex.obeya.plant] memory = "vipune"`, naming `obeya_pin`, the Obeya
-/// release this industry runs (`industry::COMPATIBLE_OBEYA`): that release
-/// does not build the vipune memory and stops at start with it, so it is
-/// refused up front until an Obeya that builds it
-/// (tehas-app/tehas-annex-obeya#571, tehas-industry#2479). None for any
-/// other memory, or with no `[annex.obeya]`.
-pub fn memory_refused(s: &Settings, obeya_pin: &str) -> Option<String> {
+/// `[annex.obeya.plant] memory = "vipune"`: no Obeya release builds the
+/// vipune memory yet, and each stops at start with it, so it is refused up
+/// front until an Obeya that builds it (tehas-app/tehas-annex-obeya#571,
+/// tehas-industry#2479). None for any other memory, or with no
+/// `[annex.obeya]`.
+pub fn memory_refused(s: &Settings) -> Option<String> {
     let o = Obeya::of(s)?;
     (o.section.memory == settings::view::Memory::Vipune).then(|| {
         format!(
-            "industry.toml: {} memory \"vipune\" is refused: Obeya {obeya_pin}, the \
-             release this industry runs, does not start with it, and vipune waits on an \
-             Obeya that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" \
-             or leave it out",
+            "industry.toml: {} memory \"vipune\" is refused: no Obeya release starts with \
+             it yet, and vipune waits on an Obeya that builds it \
+             (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave it out",
             settings::view::annex::section(settings::view::annex::NAME, Some("plant")),
         )
     })
@@ -621,7 +701,7 @@ pub fn create<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let (s, repo) = (&loaded.settings, loaded.checkout());
-    if let Some(refused) = memory_refused(s, pair.obeya_pin) {
+    if let Some(refused) = memory_refused(s) {
         return Err(Stop::Settings(refused));
     }
     // `s` itself only for Caddy's names, which every container writes.
@@ -630,7 +710,7 @@ pub fn create<R: Runner>(
     // before any machine and any download.
     let container = match &obeya {
         Some(o) if !o.factories.is_empty() => {
-            let config = config_json(o, pair.industry_version)?;
+            let config = config_json(o, pair)?;
             let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(o, &suffix);
@@ -639,22 +719,11 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(o, loaded.dir())?;
-            if rel.tag != pair.obeya_pin {
-                return Err(Stop::Settings(format!(
-                    "industry.toml: {} tag {} is not the Obeya release this \
-                     industry runs, {}: set the tag to {} \
-                     (deploy/README.md, \"Obeya\")",
-                    settings::view::annex::section(settings::view::annex::NAME, Some("release")),
-                    rel.tag,
-                    pair.obeya_pin,
-                    pair.obeya_pin
-                )));
-            }
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
             let bridge = o.bridge().map_err(Stop::Settings)?;
-            let bin = program(r, l, o, &tokens, rel, &release_key, say)?;
+            let bin = program(r, l, o, &tokens, (rel, &release_key), pair.served_apis, say)?;
             Some((
                 o,
                 obeya_address(bridge),

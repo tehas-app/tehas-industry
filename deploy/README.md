@@ -1879,8 +1879,8 @@ the owner's steps, done once and again for each new Obeya release:
 
    ```toml
    [annex.obeya.release]
-   tag = "v2.0.0-alpha.3"        # the release of tehas-obeya to run: the one
-                                 # this industry names, industry::COMPATIBLE_OBEYA
+   tag = "v2.0.0-alpha.4"        # the release of tehas-obeya to run: one whose
+                                 # declaration fits this industry
    key = "obeya-minisign.pub"    # the file of step 1, in this repository
    ```
 
@@ -1888,13 +1888,14 @@ the owner's steps, done once and again for each new Obeya release:
    settings check refuses a tag that is not `vX.Y.Z`, a tag older than
    `v1.1.0-beta.1` (the lowest Obeya industry 2.1 runs, the first with the
    annex door), and a file that is not there; `annex apply` refuses a file
-   that holds no public key. The pair is exact: industry runs the one Obeya
-   release it names, and `annex apply` stops with 78 on any other tag,
-   naming the release to set. The
-   two move together at each Obeya release: `industry::COMPATIBLE_OBEYA`
-   names it, the one owner of that fact, and the settings repository pins
-   the same tag in the same change (tehas-industry#2105; the end-to-end
-   repository's manifest records the sets).
+   that holds no public key. Industry names no Obeya release: each release
+   declares the industry APIs and versions it needs in a signed file beside
+   its tarball, `tehas-obeya-<tag>-requires.json`, and `annex apply` checks
+   it with the same key and refuses with 78, before any machine, a release
+   that declares nothing or needs an API this industry does not serve at
+   that major and at least that minor, naming the API and both versions
+   (tehas-industry#2105; the end-to-end repository's manifest records the
+   sets tested together).
 3. Run it:
 
    ```
@@ -1991,10 +1992,9 @@ through the workshop's `/annex/obeya/*` routes.
 ### vipune and its model
 
 `memory = "vipune"` is refused until an Obeya that builds it
-(tehas-app/tehas-annex-obeya#571): the Obeya this industry runs,
-`industry::COMPATIBLE_OBEYA`, stops at start with it. `industry settings
-check` and `annex apply` refuse it with 78 before anything is placed, with
-one sentence that names that release, and `annex apply` downloads and
+(tehas-app/tehas-annex-obeya#571): no Obeya release starts with it yet.
+`industry settings check` and `annex apply` refuse it with 78 before
+anything is placed, with one sentence, and `annex apply` downloads and
 installs nothing of vipune or its model. Set `memory = "local"`, or leave
 it out.
 

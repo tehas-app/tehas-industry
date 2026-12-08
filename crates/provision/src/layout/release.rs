@@ -1,6 +1,7 @@
 //! The names of industry's releases and their files, and Obeya's: where
 //! Obeya's are released and where industry's are downloaded from, what a tag's files are called for an architecture,
-//! the line of a file's `.sha256`, and the signature each file carries:
+//! the line of a file's `.sha256`, Obeya's declaration of the APIs it
+//! needs, and the signature each file carries:
 //! industry's made with industry's own key, Obeya's with Obeya's. This
 //! program's own version and industry's key are `host::release`'s.
 
@@ -61,6 +62,15 @@ pub fn obeya_tarball(tag: &str, arch: &str) -> String {
 pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
     let t = obeya_tarball(tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
+}
+
+/// Obeya's declaration of a tag and its signature: the industry APIs and
+/// versions the release needs and serves, one file per tag, not per
+/// architecture, signed with Obeya's key like the tarball
+/// (docs/specs/2026-12-01-ui-layer.md, section 11.4).
+pub fn obeya_requires(tag: &str) -> [String; 2] {
+    let r = format!("{OBEYA_PROGRAM}-{tag}-requires.json");
+    [r.clone(), format!("{r}.minisig")]
 }
 
 /// `data` has the SHA-256 that `line`, the release's `<file>.sha256`, names.

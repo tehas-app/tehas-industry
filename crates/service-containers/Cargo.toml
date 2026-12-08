@@ -19,6 +19,8 @@ github-client = { path = "../github-client" }
 provision = { path = "../provision" }
 # `login::is_repo`.
 queue = { path = "../queue" }
+# Obeya's declaration, read into its one shape.
+serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 sha2.workspace = true
