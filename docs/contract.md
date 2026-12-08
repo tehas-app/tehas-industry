@@ -722,8 +722,8 @@ generator's `NOT_PUBLIC` as building.
   settings check reads and checks each entry, naming its place and the key,
   never a value, and nothing else reads the list yet. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`
-  or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since industry writes them from the
-  list and its record. The list stays building until the release that
+  or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since industry is to write them from
+  the list and its record (#1760). The list stays building until the release that
   ships plugins, and may change until then (the generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
