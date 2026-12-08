@@ -1620,7 +1620,9 @@ fn the_adapter_listener_is_building_not_public() {
         assert!(!surface.contains(line), "{line} is on the surface");
     }
     assert!(
-        !surface.iter().any(|l| l.contains("/v1/<class>") || l.contains("tehas-upstream-error")),
+        !surface
+            .iter()
+            .any(|l| l.contains("/v1/<class>") || l.contains("tehas-upstream-error")),
         "an adapter listener route or header is on the surface"
     );
     let adapter: Vec<&(&str, Why)> = NOT_PUBLIC

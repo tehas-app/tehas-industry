@@ -1839,7 +1839,9 @@ fn a_pin_belongs_to_one_factory() {
     );
     refused(
         &repo,
-        &format!("factories/acme-web/factory.toml: adapter_spki {PIN_A:?} is also factory acme-api's"),
+        &format!(
+            "factories/acme-web/factory.toml: adapter_spki {PIN_A:?} is also factory acme-api's"
+        ),
     );
 }
 
