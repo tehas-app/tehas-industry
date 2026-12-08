@@ -2487,16 +2487,19 @@ function hrefRoute(r) {
 function routeFromLocation() { return parseRoute(location.hash.startsWith("#/") ? location.hash.slice(1) : "/"); }
 // The core's items of the shell's top bar, each with its number (spec
 // 7.2.1, N2): the hundreds, the factories as one run at 400, and the core
-// sorting as the part "industry" in a tie. New ticket is drawn here ahead
-// of the build, which has no entry for it yet (#2104): it keeps its place
-// before the room until its number is decided. The sheets each view's
-// template links follow (beside the theme, always on).
+// sorting as the part "industry" in a tie. Releases (600) and New ticket
+// (700) stand after the room, each for a factory that offers its page:
+// Releases for one with milestones, New ticket for one the wizard serves
+// (#2104); like the factories, they are signed-in content. The sheets
+// each view's template links follow (beside the theme, always on).
 const CORE = "industry";
 const NAV = [
   [100, "industry", "Industry", "/", "landing"], [200, "signin", "Sign in", "/signin", "signin"], [300, "chat", "Chat", "/chat", "chat"],
-  [400, "factories", "acme-web", "/factory/acme-web", "factory"],
-  [470, "new-ticket", "New ticket", "/wizard/acme-web", "wizard"], [500, "room", "Room", "/room", "room"],
+  [400, "factories", "acme-web", "/factory/acme-web", "factory"], [500, "room", "Room", "/room", "room"],
+  [600, "releases", "Releases", "/factory/acme-web/releases", "releases"], [700, "new-ticket", "New ticket", "/wizard/acme-web", "wizard"],
 ].map(([order, id, label, href, view]) => ({ order, part: CORE, id, label, href, view }));
+// The core's items drawn only once someone is signed in: those of a factory.
+const PER_FACTORY = ["factory", "releases", "wizard"];
 const SHEETS = {
   landing: ["pages", "industry", "chat"], signin: ["pages", "industry", "chat"], chat: ["pages", "kit", "industry", "chat"],
   ticket: ["pages", "industry", "chat", "ticket"], factory: ["pages", "industry", "chat"], milestones: ["pages", "industry", "chat"],
@@ -2520,8 +2523,9 @@ function drawShell(r) {
   // The Releases view is the dashboard's frame: a frame draws no bar.
   document.querySelector(".shell-bar").hidden = $("view").dataset.view === "releases";
   const nav = $("shell-nav");
-  // The factories are signed-in content: signed out, the bar names none.
-  const core = NAV.filter((e) => !(e.id === "signin" && W.login) && !(e.view === "factory" && !W.login));
+  // The factories are signed-in content: signed out, the bar names none,
+  // nor their Releases and New ticket.
+  const core = NAV.filter((e) => !(e.id === "signin" && W.login) && !(PER_FACTORY.includes(e.view) && !W.login));
   const parts = !W.login || r.view === "signin" ? [] :
     W.views.filter((v) => !core.some((e) => e.label === v.label && e.href === v.href));
   const shown = [...core, ...parts].sort(byOrder);
