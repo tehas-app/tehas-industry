@@ -1220,7 +1220,7 @@ async fn a_press_whose_page_goes_away_still_files_and_frees_the_draft() {
     assert_eq!(filings.filed(), 1);
     assert!(!w.app.filing_kept(id));
     let (_, a) = w.say_only(id, v, "one more thing").await;
-    assert_ne!(a["error"], web::BUSY, "{a}");
+    assert_ne!(a["title"], web::BUSY, "{a}");
 }
 
 #[tokio::test]

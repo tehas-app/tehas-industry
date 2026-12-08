@@ -1709,7 +1709,7 @@ async fn each_route_asks_its_own_grant() {
                 let path = format!("f/{FACTORY}/{rest}");
                 let (_, body) = r.annex(Some(&session), method, &path).await;
                 assert_ne!(
-                    body["error"],
+                    body["title"],
                     GRANT_REFUSED,
                     "{method} {rest} holds {} without {}",
                     other.word(),

@@ -426,7 +426,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
     {
         all.insert(format!("feature-word {w}"));
     }
-    // The sentences tehas-obeya matches in an answer's "error".
+    // The sentences tehas-obeya matches in a refusal's "title".
     for s in code.str_consts(OBEYA_SAYS)?.into_values() {
         all.insert(format!("obeya-sentence {s}"));
     }
