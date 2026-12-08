@@ -21,6 +21,16 @@
 //! `Tehas-Request-Id` and the status. Never another header's value, a
 //! credential or a body. The records file and its lines are not touched.
 //!
+//! The listener caps its connections (#2487): [`CONNECTIONS_MAX`] open at
+//! once, of which one factory holds [`CONNECTIONS_PER_FACTORY_MAX`] at
+//! most. Past the whole cap a connection is closed at the door, before its
+//! bytes are read; past a factory's cap, after its handshake and before
+//! its first line, without an answer. The record queue holds
+//! [`RECORDS_QUEUE`] lines: a request whose line finds no room is refused
+//! with a `503` and `Tehas-Upstream-Error: busy` rather than answered with
+//! its line lost, so a refused request of that kind leaves no line of its
+//! own.
+//!
 //! The module is the binary's, not the library's: the library's public
 //! modules, and so its surface, stay as they are while the feature is
 //! building.
@@ -29,10 +39,11 @@ mod first_line;
 mod gate;
 mod tls;
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -46,7 +57,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 
 use gate::Route;
@@ -60,6 +71,19 @@ const RECORDS: &str = "adapter.jsonl";
 const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a client has for a request's head.
 const HEAD: Duration = Duration::from_secs(10);
+/// The most connections the listener has open at once, whole: past it a
+/// connection is closed at the door, so a flood cannot eat the host.
+const CONNECTIONS_MAX: usize = 48;
+/// The most connections of one factory at once, so no single factory can
+/// fill the listener's whole cap.
+const CONNECTIONS_PER_FACTORY_MAX: usize = 16;
+/// The most record lines waiting for the writer: past it a new request is
+/// refused, so a slow disk never answers a request whose line would be
+/// lost.
+const RECORDS_QUEUE: usize = 256;
+/// The word of the `503` a request is refused with when the record queue
+/// is full.
+const BUSY: &str = "busy";
 
 /// What the settings say of the adapter listener.
 pub(crate) struct Setup {
@@ -138,11 +162,23 @@ pub(crate) struct Ready {
 /// said and the loop goes on, as the pool listener's does; it returns only
 /// if the records writer is gone.
 pub(crate) async fn serve(ready: Ready, listener: TcpListener) -> Result<(), String> {
-    let acceptor = TlsAcceptor::from(Arc::clone(&ready.tls));
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (queue, rx) = Queue::channel();
     let writer = tokio::spawn(write(ready.records.clone(), rx));
+    serve_with(ready, listener, queue, Some(writer)).await
+}
+
+/// The accept loop, over a queue whose receiver the caller holds: None
+/// for no writer, which only the tests give.
+async fn serve_with(
+    ready: Ready,
+    listener: TcpListener,
+    queue: Queue,
+    writer: Option<tokio::task::JoinHandle<()>>,
+) -> Result<(), String> {
+    let acceptor = TlsAcceptor::from(Arc::clone(&ready.tls));
+    let limits = Arc::new(Limits::new());
     loop {
-        if writer.is_finished() {
+        if writer.as_ref().is_some_and(|w| w.is_finished()) {
             return Err("adapter records writer stopped".to_owned());
         }
         let tcp = match listener.accept().await {
@@ -153,8 +189,76 @@ pub(crate) async fn serve(ready: Ready, listener: TcpListener) -> Result<(), Str
                 continue;
             }
         };
-        let (acceptor, pins, tx) = (acceptor.clone(), Arc::clone(&ready.pins), tx.clone());
-        tokio::spawn(async move { connection(acceptor, &pins, tx, tcp).await });
+        // The whole cap is looked at at the door: past it the connection
+        // is closed before any of its bytes are read.
+        let Some(all) = limits.acquire_all() else {
+            drop(tcp);
+            continue;
+        };
+        let (acceptor, pins, limits, queue) = (
+            acceptor.clone(),
+            Arc::clone(&ready.pins),
+            Arc::clone(&limits),
+            queue.clone(),
+        );
+        tokio::spawn(async move { connection(acceptor, &pins, &limits, all, queue, tcp).await });
+    }
+}
+
+/// The listener's caps on open connections (#2487): the whole and one
+/// factory's share. A permit lives as long as its connection task, so the
+/// caps count open connections, not answered requests.
+struct Limits {
+    all: Arc<Semaphore>,
+    factories: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+impl Limits {
+    fn new() -> Limits {
+        Limits {
+            all: Arc::new(Semaphore::new(CONNECTIONS_MAX)),
+            factories: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// A permit of the whole listener, or None when it is full.
+    fn acquire_all(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.all).try_acquire_owned().ok()
+    }
+
+    /// A permit of one factory, or None when that factory is at its cap.
+    /// The map grows with the factories the pins name, and no further.
+    fn acquire_factory(&self, factory: &str) -> Option<OwnedSemaphorePermit> {
+        let sem = {
+            let mut map = self.factories.lock().unwrap();
+            Arc::clone(
+                map.entry(factory.to_owned())
+                    .or_insert_with(|| Arc::new(Semaphore::new(CONNECTIONS_PER_FACTORY_MAX))),
+            )
+        };
+        Arc::clone(&sem).try_acquire_owned().ok()
+    }
+}
+
+/// The record queue (#2487): bounded, so a writer that falls behind backs
+/// the listener up to refusals rather than to lost lines. A request whose
+/// line finds no room is refused with [`queue_full`] before it is
+/// answered, so a line is only ever held by a request that was answered.
+#[derive(Clone)]
+struct Queue {
+    tx: mpsc::Sender<Line>,
+}
+
+impl Queue {
+    /// The queue with its bound, and the receiver for the writer.
+    fn channel() -> (Queue, mpsc::Receiver<Line>) {
+        let (tx, rx) = mpsc::channel(RECORDS_QUEUE);
+        (Queue { tx }, rx)
+    }
+
+    /// Take `line`, or say it found no room.
+    fn admit(&self, line: Line) -> bool {
+        self.tx.try_send(line).is_ok()
     }
 }
 
@@ -166,9 +270,14 @@ pub(crate) async fn serve(ready: Ready, listener: TcpListener) -> Result<(), Str
 async fn connection(
     acceptor: TlsAcceptor,
     pins: &Pins,
-    records: mpsc::UnboundedSender<Line>,
+    limits: &Limits,
+    all: OwnedSemaphorePermit,
+    records: Queue,
     tcp: tokio::net::TcpStream,
 ) {
+    // The whole permit is held until this function ends: the caps count
+    // open connections, so closing frees the room.
+    let _all = all;
     let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp)).await else {
         return;
     };
@@ -184,6 +293,12 @@ async fn connection(
     else {
         return;
     };
+    // Past its cap a factory is closed after the handshake and before its
+    // first line, without an answer; it reconnects when one of its own
+    // connections ends.
+    let Some(_factory) = limits.acquire_factory(&bound.factory) else {
+        return;
+    };
     let mut stream = stream;
     let first = match first_line::read(&mut stream, first_line::MAX, first_line::TIME).await {
         Ok(first) => first,
@@ -194,7 +309,9 @@ async fn connection(
                 first_line::Stop::Gone => return,
             };
             first_line::refuse(&mut stream, why).await;
-            let _ = records.send(Line {
+            // A refusal of the first line the queue cannot hold is said
+            // to the client all the same; its line waits nowhere.
+            records.admit(Line {
                 time: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
                 factory: bound.factory.clone(),
                 class: None,
@@ -210,9 +327,14 @@ async fn connection(
     let bound = Arc::new(bound);
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
         let (reply, line) = answer(&bound, &req, raw_hash, Utc::now());
-        // A line the writer cannot take is lost with the writer, which the
-        // accept loop sees.
-        let _ = records.send(line);
+        // A line the queue cannot take means the request is refused, not
+        // answered with its line lost; a line the writer cannot keep is
+        // lost with the writer, which the accept loop sees.
+        let reply = if records.admit(line) {
+            reply
+        } else {
+            queue_full()
+        };
         async move { Ok::<_, Infallible>(reply) }
     });
     let _ = http1::Builder::new()
@@ -297,9 +419,21 @@ fn answer<B>(
     (response, line)
 }
 
+/// The answer when the record queue is full: a `503` of the upstream's
+/// own, named `busy`. The request is refused rather than answered with its
+/// line lost.
+fn queue_full() -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from("the record queue is full\n")));
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    headers.insert(UPSTREAM_ERROR, HeaderValue::from_static(BUSY));
+    response
+}
+
 /// Append each line to `path`, opening it again after a failure. A failure
 /// is said once until a line is written again.
-async fn write(path: PathBuf, mut lines: mpsc::UnboundedReceiver<Line>) {
+async fn write(path: PathBuf, mut lines: mpsc::Receiver<Line>) {
     let mut file = None;
     let mut failing = false;
     while let Some(line) = lines.recv().await {
