@@ -16,8 +16,10 @@
 //!    run against its `.sha256` and Obeya's key, its signed declaration of
 //!    the APIs it needs fitting the ones industry serves (a misfit is a
 //!    setting, refused before anything is unpacked, and its declaration is
-//!    downloaded and checked before its tarball is asked for at all), and its
-//!    program unpacked from it, the one
+//!    downloaded and checked before its tarball is asked for at all; a
+//!    release that carries no declaration is refused from the list of files
+//!    the release carries, by that value and not by a failed download), and
+//!    its program unpacked from it, the one
 //!    file it may hold ([`unpack`]), and seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -319,21 +321,19 @@ fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, Stri
     })
 }
 
-/// The refusal of a release of `tag` that carries no declaration, when
-/// `e` is the download's word that the release has no such file: a
-/// setting, since the tag is the settings' choice (spec section 11.4).
-fn undeclared(tag: &str, e: &str) -> Option<Stop> {
-    provision::layout::obeya_requires(tag)
-        .iter()
-        .any(|file| e == format!("the release {tag} has no {file}"))
-        .then(|| {
-            Stop::Settings(format!(
-                "industry.toml: {} tag {tag}: this release does not say which industry it \
-                 fits ({e}); set a tag of an Obeya release that declares it \
-                 (deploy/README.md, \"Obeya\")",
-                settings::view::annex::section(settings::view::annex::NAME, Some("release")),
-            ))
-        })
+/// The refusal of a release of `tag` whose files lack the declaration file
+/// `file`: a setting, since the tag is the settings' choice (spec section
+/// 11.4). Recognition is the release's own list of files, read as a value
+/// ([`provision::github::release_files_if_any`]): the refusal does not wait
+/// on a failed download whose sentence would have to be matched: a rewording
+/// there must not turn this refusal from a setting into a failure (#2499).
+fn undeclared(tag: &str, file: &str) -> Stop {
+    Stop::Settings(format!(
+        "industry.toml: {} tag {tag}: this release does not say which industry it \
+         fits (the release {tag} has no {file}); set a tag of an Obeya release that \
+         declares it (deploy/README.md, \"Obeya\")",
+        settings::view::annex::section(settings::view::annex::NAME, Some("release")),
+    ))
 }
 
 /// Who Obeya's releases are read as: a stranger when its repository is
@@ -380,10 +380,12 @@ fn fits_or_refuse(tag: &str, requires: &[u8], served: &[(&str, &str)]) -> Result
 /// that is signed with Obeya's key and has the hash its `.sha256` names,
 /// once the release's signed declaration fits `served`, this industry's
 /// table of the APIs it serves; a misfit is a setting, refused before
-/// anything is unpacked. The declaration and its signature are downloaded
-/// and checked first, and the tarball only for a release that fits (#2500).
-/// The files are downloaded only when they are not there, or not as
-/// checked; they are checked on every run.
+/// anything is unpacked. The release's own list of files is asked first, and
+/// a release that carries no declaration is refused from it (#2499); the
+/// declaration and its signature are then downloaded and checked first, and
+/// the tarball only for a release that fits (#2500). The files are
+/// downloaded only when they are not there, or not as checked; they are
+/// checked on every run.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -408,11 +410,30 @@ fn program<R: Runner>(
         say(&format!("Obeya {} fits this industry", rel.tag));
         release.tarball
     } else {
+        let reach = release_reach(r, o, tokens).map_err(failed)?;
+        // What the release carries, asked as a value before anything of it
+        // is downloaded or written: a release that carries no declaration is
+        // refused there, not by the sentence a failed download would answer
+        // with (#2499). With no published release at the tag there is no
+        // list, and the download's own refusal of that is kept.
+        let carried = provision::github::release_files_if_any(
+            r,
+            provision::layout::OBEYA_REPO,
+            &rel.tag,
+            &reach,
+        )
+        .map_err(failed)?;
+        if let Some(carried) = &carried {
+            for file in provision::layout::obeya_requires(&rel.tag) {
+                if !carried.contains(&file) {
+                    return Err(undeclared(&rel.tag, &file));
+                }
+            }
+        }
         // A file left from a broken download, or one changed since, goes.
         clear(&dir).map_err(failed)?;
         make_private(&releases(l)).map_err(failed)?;
         make_private(&dir).map_err(failed)?;
-        let reach = release_reach(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
         // The declaration first: a release whose declaration does not fit is
         // a setting, refused with 78, and its tarball costs this host
@@ -425,7 +446,7 @@ fn program<R: Runner>(
             &dir,
             &reach,
         )
-        .map_err(|e| undeclared(&rel.tag, &e).unwrap_or_else(|| failed(e)))?;
+        .map_err(failed)?;
         let declared = checked_requires(&dir, key, &rel.tag).map_err(failed)?;
         say(&format!("{requires}: signed with Obeya's key"));
         fits_or_refuse(&rel.tag, &declared, served)?;
@@ -725,7 +746,8 @@ pub fn memory_refused(s: &Settings) -> Option<String> {
 /// `secrets` is industry's secrets (the shared layer with
 /// millwright's over it). No factory is touched: the Obeya item reaches each
 /// dashboard through the host bridge, which the workshop answers.
-/// `pair` carries the releases of the pair ([`Pair`]).
+/// `pair` carries industry's version and the table of the APIs it serves
+/// ([`Pair`]).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,

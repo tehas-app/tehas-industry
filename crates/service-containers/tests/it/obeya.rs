@@ -81,13 +81,13 @@ fn fake() -> Fake {
     )))
 }
 
-/// Each file downloaded from the release, the two reads of it aside (the
-/// release is read once per download, and the tarball only for a release
-/// whose declaration fits).
+/// Each file downloaded from the release, the three reads of it aside (the
+/// list of files it carries is asked first, and the release is read once
+/// per download, the tarball's only for a release whose declaration fits).
 fn downloads(f: &Fake) -> u64 {
     f.code()
         .sent_by(&Actor::Ours(Scope::Files))
-        .saturating_sub(2)
+        .saturating_sub(3)
 }
 
 /// The container there from an earlier run, and running.
@@ -741,6 +741,35 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
         );
         assert!(!w.kept().join("bin").exists(), "{what}");
     }
+}
+
+/// The refusal of a release with no declaration comes from what the release
+/// carries, read as a value, and not from the words of a failed download:
+/// the run is refused before any file of the release is asked for, and
+/// leaves nothing of it on the host's disk (#2499).
+#[test]
+fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
+    let w = world();
+    let f = fake();
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    released_declaring(&f, TAG, &obeya_fixture(&sig), Some(good_sum().as_bytes()), None);
+    fresh(&f);
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains(&format!("(the release {TAG} has no {requires})")),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
+    assert_eq!(downloads(&f), 0);
+    assert!(
+        !w.kept().exists(),
+        "a release refused for carrying no declaration leaves no folder: {}",
+        w.kept().display()
+    );
 }
 
 /// The declaration is checked as the tarball is: signed with Obeya's key,

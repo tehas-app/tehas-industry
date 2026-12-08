@@ -9,8 +9,10 @@
 //! major, or an industry minor below the need is a misfit. For each API the
 //! release serves for industry to read, one industry does not read, another
 //! major, or a minor above the one industry reads is a misfit. An API
-//! industry serves and the release does not name is fine. A declaration that
-//! does not read, or whose `requires` is not 1, does not fit: fail closed.
+//! industry serves and the release does not name is fine. A name two
+//! entries of one map share is a misfit too, refused rather than read with
+//! the last value winning. A declaration that does not read, or whose
+//! `requires` is not 1, does not fit: fail closed.
 //! A version is two whole numbers joined by one dot, digits only, with no
 //! leading zero, on both sides, as Obeya reads it.
 
@@ -51,13 +53,43 @@ fn version(s: &str) -> Option<Version> {
     })
 }
 
-/// The declaration as it is written.
+/// The declaration as it is written. Each map is read as the pairs it holds,
+/// in order, so a name the file gives twice is seen and refused rather than
+/// read with the last value winning (#2499).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Declaration {
     requires: u32,
-    apis: BTreeMap<String, String>,
-    serves: BTreeMap<String, String>,
+    #[serde(deserialize_with = "pairs")]
+    apis: Vec<(String, String)>,
+    #[serde(deserialize_with = "pairs")]
+    serves: Vec<(String, String)>,
+}
+
+/// A map of the declaration, read as its pairs: a name given twice is kept
+/// twice, which a map would read with the last value alone.
+fn pairs<'de, D>(deserializer: D) -> Result<Vec<(String, String)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Pairs;
+    impl<'de> serde::de::Visitor<'de> for Pairs {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map of API names to major.minor versions")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some((api, v)) = map.next_entry::<String, String>()? {
+                out.push((api, v));
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_map(Pairs)
 }
 
 /// Every problem of the declaration `requires` against `served`, this
@@ -84,18 +116,29 @@ pub(super) fn fits(requires: &[u8], served: &[(&str, &str)]) -> Result<(), Vec<S
             )),
         }
     }
-    for (side, map) in [
+    for (side, entries) in [
         (Side::Needs, &declared.apis),
         (Side::Serves, &declared.serves),
     ] {
-        for (api, v) in map {
+        // By name, so the problems come out in one order however the file
+        // is written, and a name the file holds twice stands out.
+        let mut by_name: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (api, v) in entries {
+            by_name.entry(api.as_str()).or_default().push(v.as_str());
+        }
+        for (api, versions) in by_name {
+            if versions.len() > 1 {
+                problems.push(format!("its declaration names {api} twice"));
+                continue;
+            }
+            let v = versions[0];
             let Some(theirs) = version(v) else {
                 problems.push(format!(
                     "its declaration names {api} at {v:?}, which is not major.minor"
                 ));
                 continue;
             };
-            let ours = table.get(api.as_str()).copied();
+            let ours = table.get(api).copied();
             if let Some(problem) = side.misfit(api, theirs, ours) {
                 problems.push(problem);
             }
@@ -318,6 +361,31 @@ mod tests {
                 "it needs obeya 2.1, and this industry serves obeya 2.0".to_owned(),
                 "it serves view-list 2.4, and this industry reads view-list 2.0".to_owned(),
             ])
+        );
+    }
+
+    /// A declaration that names one API twice in a map is refused, not read
+    /// with the last value winning: a signed file of Obeya's own making
+    /// holds no repeat, and reading one as it comes is not failing closed
+    /// (#2499).
+    #[test]
+    fn a_declaration_that_names_an_api_twice_is_refused() {
+        assert_eq!(
+            fits(&declaring("\"obeya\":\"2.0\",\"obeya\":\"2.1\"", ""), SERVED),
+            Err(vec!["its declaration names obeya twice".to_owned()])
+        );
+        assert_eq!(
+            fits(
+                &declaring("", "\"view-list\":\"2.0\",\"view-list\":\"2.0\""),
+                SERVED
+            ),
+            Err(vec!["its declaration names view-list twice".to_owned()])
+        );
+        // Named on both sides is not named twice in a map: the release may
+        // need an API and serve one of that name's own.
+        assert_eq!(
+            fits(&declaring("\"obeya\":\"2.0\"", "\"obeya\":\"2.0\""), SERVED),
+            Ok(())
         );
     }
 
