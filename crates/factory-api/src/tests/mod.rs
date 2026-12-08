@@ -10,6 +10,7 @@ mod factory_api;
 mod host_message;
 mod mcp;
 mod order;
+mod plugin_features;
 mod plugin_skills;
 mod question;
 mod refresh;

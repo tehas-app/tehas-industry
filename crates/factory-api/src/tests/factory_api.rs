@@ -1,5 +1,10 @@
 //! The factory API's JSON, parsed from the examples in tehas's
-//! `docs/specs/2026-10-17-factories.md` (copied verbatim into `tests/fixtures/`).
+//! `docs/specs/2026-10-17-factories.md` (copied verbatim into `tests/fixtures/`
+//! except that `api.json` names the two plugin words of the fleet release
+//! (`plugin-fleet`, `plugin-list`, #1760): the example stands for a factory
+//! industry manages, and industry 2.1 manages only such a factory. No kit
+//! sample carries the words yet; the signed beta.1 re vendor replaces this
+//! fixture's line with what `tehas api --json` really says).
 //! The other cases change one field of those examples, as agreed with the
 //! session building tehas #299 to #301.
 
@@ -550,7 +555,9 @@ fn the_limit_and_drain_features() {
             "settings-rules",
             "status-previews",
             "answer",
-            "question"
+            "question",
+            "plugin-fleet",
+            "plugin-list"
         ])
     }))
     .unwrap();
