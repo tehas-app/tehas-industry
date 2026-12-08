@@ -3225,6 +3225,34 @@ unchanged.
 | A refusal carries no `error`; its sentence is its `title` alone. A departure from "public from 2.0.0" for the `error` of Obeya's refusal samples, made for the exact pin `industry::COMPATIBLE_OBEYA` = `v2.0.0-alpha.2`, the first Obeya release that reads the `title` alone: the pair is exact, so no Obeya that reads `error` runs with this industry | answer shape, departure | Obeya at `v2.0.0-alpha.2`, which reads `title`; the wizard's, chat's, ticket's and Milestones pages, which ship with industry and read `title`; the wizard's workshop client, the mcp chat client, the workshop's queue subcommand, its refusal bridge and its filing compare, which read `title`. A program of its own that read a refusal's `error` reads `title` (#2187) |
 | `industry::COMPATIBLE_OBEYA` is `v2.0.0-alpha.2`, where it was `v1.1.0-beta.2` | pin | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` moves in the same change as the upgrade; the end-to-end repository, whose manifest records the pair (#2187) |
 
+### `memory = "vipune"` is refused until an Obeya builds it
+
+The Obeya this industry runs, `industry::COMPATIBLE_OBEYA`, stops at
+start with `memory = "vipune"`: its configuration check says the vipune
+memory is not built yet. So `industry settings check` and `annex apply
+obeya` refuse `[annex.obeya.plant] memory = "vipune"` with 78, before
+anything is placed, with one sentence that names the pin as
+`industry::COMPATIBLE_OBEYA` holds it: `industry.toml: [annex.obeya.plant]
+memory "vipune" is refused: Obeya <pin>, the release this industry runs,
+does not start with it, and vipune waits on an Obeya that builds it
+(tehas-app/tehas-annex-obeya#571); set memory = "local" or leave it out`.
+`memory = "local"`, and no `memory`, are as before; the value `vipune`
+stays on the surface, since the settings still read it. With it refused,
+what "Obeya's container gets vipune and its model" added goes: `annex
+apply obeya` downloads and installs nothing of vipune or its model, the
+container's package step installs `ca-certificates` alone and says
+`install the trusted roots`, and that section's refusals cannot come.
+`service_containers::obeya::VIPUNE_PIN` and its types go, `obeya::Pair`
+loses `vipune`, and `provision`'s `Runner` loses `fetch_pinned`. A
+container a run placed vipune or its model in keeps them, and nothing runs
+them. vipune waits on an Obeya that builds it
+(tehas-app/tehas-annex-obeya#571). (#2479)
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `[annex.obeya.plant] memory = "vipune"` is refused with 78 by `industry settings check` and `annex apply obeya`, before anything is placed, with the sentence above | refusal, message | Operators and settings repository authors who set it: set `memory = "local"` or leave it out. `industry upgrade` asks the new release's check, so it stops on such a tree with nothing changed |
+| `annex apply obeya` downloads and installs nothing of vipune or its model; the package step installs `ca-certificates` alone and says `install the trusted roots` | behaviour, message | Operators of each host that runs Obeya. With `memory = "local"` the digest is as before, so no host applies Obeya again for this |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
