@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -61,7 +62,8 @@ pub(crate) struct VouchedPlugin {
 pub(crate) struct Vouched {
     pub(crate) annex: String,
     pub(crate) tag: String,
-    /// The sha256 of the release public key the package was verified with.
+    /// The sha256 of the 42 decoded bytes of the release public key the
+    /// package was verified with, the digest of [`key_sha256`].
     pub(crate) key_sha256: String,
     pub(crate) plugins: Vec<VouchedPlugin>,
 }
@@ -92,6 +94,32 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The `key_sha256` of a vouched set, from the release public key `key` as
+/// its file holds it: the digest is taken over the decoded bytes of the
+/// key, the 42 bytes of its base64 line (2 algorithm, 8 key id, 32 key),
+/// so the untrusted comment line and the line endings of the file never
+/// change the value. A key whose line does not decode to exactly those 42
+/// bytes is refused here; the settings' read of the file already refuses
+/// it through [`provision::layout::is_key`], this is the last look before
+/// a set is written.
+pub(crate) fn key_sha256(key: &str) -> Result<String, String> {
+    let line = key
+        .lines()
+        .nth(1)
+        .ok_or("the release key: no base64 line after the comment")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(line.trim())
+        .map_err(|e| format!("the release key: its base64 line does not read: {e}"))?;
+    if bytes.len() != 42 {
+        return Err(format!(
+            "the release key: its base64 line decodes to {} bytes, not the 42 \
+             (2 algorithm, 8 key id, 32 key) a minisign public key holds",
+            bytes.len()
+        ));
+    }
+    Ok(hex(&bytes))
 }
 
 /// Every plugin folder of the package's `plugin/` folder checked, and its
@@ -609,7 +637,55 @@ pub(crate) fn write(dir: &Path, vouched: &Vouched) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vouched, VouchedPlugin, hex, write};
+    use super::{Vouched, VouchedPlugin, hex, key_sha256, write};
+
+    /// Two key files of one key that differ only in their comment line and
+    /// in their line endings, with and without a final one, give one and
+    /// the same digest: the sha256 of the 42 decoded bytes, not of the
+    /// file's bytes.
+    #[test]
+    fn the_key_digest_ignores_the_comment_and_the_line_endings() {
+        use base64::Engine;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"Ed");
+        raw.extend_from_slice(&[7u8; 8]);
+        raw.extend_from_slice(&[3u8; 32]);
+        let line = base64::engine::general_purpose::STANDARD.encode(&raw);
+        let file = |comment: &str, end: &str, final_newline: bool| {
+            format!(
+                "{comment}{end}{line}{}",
+                if final_newline { end } else { "" }
+            )
+        };
+        let lf = key_sha256(&file(
+            "untrusted comment: minisign public key 0707070707070707",
+            "\n",
+            true,
+        ))
+        .unwrap();
+        let crlf = key_sha256(&file("untrusted comment: any note at all", "\r\n", false)).unwrap();
+        assert_eq!(lf, crlf, "the comment or the endings changed the digest");
+        assert_eq!(lf, hex(&raw));
+    }
+
+    /// A key file whose base64 line does not decode to exactly 42 bytes is
+    /// refused: too few bytes, too many, no line at all, and a line that
+    /// is not base64.
+    #[test]
+    fn a_key_that_does_not_decode_to_forty_two_bytes_is_refused() {
+        use base64::Engine;
+        assert!(key_sha256("untrusted comment: one line only\n").is_err());
+        assert!(key_sha256("untrusted comment: one byte\nMQ==\n").is_err());
+        let mut raw = vec![0u8; 45];
+        raw[0] = b'E';
+        raw[1] = b'd';
+        let long = format!(
+            "untrusted comment: three bytes too many\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(&raw)
+        );
+        assert!(key_sha256(&long).is_err());
+        assert!(key_sha256("untrusted comment: not base64\n!!!!\n").is_err());
+    }
 
     /// The set goes beside the kept files by a rename to a name of its
     /// own, holds the agreed fields in the agreed order, and is there once

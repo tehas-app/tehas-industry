@@ -1693,17 +1693,36 @@ impl TestKey {
         TestKey { pair, key_id }
     }
 
-    /// The public half as a key file: the comment, and the base64 of the
-    /// algorithm, the key id and the key, as minisign writes them.
-    fn public_text(&self) -> String {
+    /// The 42 bytes the key's base64 line holds: the algorithm, the key id
+    /// and the key, as minisign writes them.
+    fn public_bytes(&self) -> Vec<u8> {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"Ed");
         raw.extend_from_slice(&self.key_id);
         raw.extend_from_slice(self.pair.public_key().as_ref());
-        let id: String = self.key_id.iter().map(|b| format!("{b:02X}")).collect();
+        raw
+    }
+
+    /// The public half as a key file with `comment` as its untrusted
+    /// comment, its lines ending in `end`, and a final line ending only
+    /// when `final_newline`: two such files of one key may differ in the
+    /// comment and the endings alone.
+    fn public_text_as(&self, comment: &str, end: &str, final_newline: bool) -> String {
         format!(
-            "untrusted comment: minisign public key {id}\n{}\n",
-            base64::engine::general_purpose::STANDARD.encode(&raw)
+            "{comment}{end}{}{}",
+            base64::engine::general_purpose::STANDARD.encode(self.public_bytes()),
+            if final_newline { end } else { "" }
+        )
+    }
+
+    /// The public half as a key file: the comment, and the base64 of the
+    /// algorithm, the key id and the key, as minisign writes them.
+    fn public_text(&self) -> String {
+        let id: String = self.key_id.iter().map(|b| format!("{b:02X}")).collect();
+        self.public_text_as(
+            &format!("untrusted comment: minisign public key {id}"),
+            "\n",
+            true,
         )
     }
 
@@ -1881,7 +1900,7 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["annex"], ANNEX);
     assert_eq!(v["tag"], TAG);
-    assert_eq!(v["key_sha256"], sha256_hex(key.public_text().as_bytes()));
+    assert_eq!(v["key_sha256"], sha256_hex(&key.public_bytes()));
     let plugins = v["plugins"].as_array().unwrap();
     assert_eq!(plugins.len(), 1, "{text}");
     assert_eq!(plugins[0]["name"], "room");
@@ -1906,6 +1925,75 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
     );
 }
 
+/// The key digest the set vouches with is taken over the decoded bytes of
+/// the key, not over the file's bytes: two key files of one key that
+/// differ only in their comment line and in their line endings, with and
+/// without a final one, give one and the same `key_sha256`, the sha256 of
+/// the 42 decoded bytes of the key's base64 line.
+#[test]
+fn the_vouched_key_digest_ignores_the_comment_and_the_line_endings() {
+    let key = TestKey::new();
+    let digest = |comment: &str, end: &str, final_newline: bool| {
+        let w = world();
+        std::fs::write(
+            w.repo.join("obeya-minisign.pub"),
+            key.public_text_as(comment, end, final_newline),
+        )
+        .unwrap();
+        let data = plugin_tarball(&room_files(ANNEX, VERSION));
+        let f = fake();
+        let [requires, _] = provision::layout::obeya_requires(TAG);
+        fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["key_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let lf = digest(
+        "untrusted comment: minisign public key DEADBEEF",
+        "\n",
+        true,
+    );
+    let crlf = digest(
+        "untrusted comment: Obeya says something else",
+        "\r\n",
+        false,
+    );
+    assert_eq!(lf, crlf, "the comment or the endings changed the digest");
+    assert_eq!(lf, sha256_hex(&key.public_bytes()));
+}
+
+/// A key file whose base64 line does not decode to the 42 bytes of a
+/// minisign public key refuses the run, before anything of the release is
+/// kept: no folder of the tag at all, so no set and no unpacked program.
+#[test]
+fn a_key_that_is_not_forty_two_decoded_bytes_refuses_and_keeps_nothing() {
+    let key = TestKey::new();
+    let w = world();
+    // The key's own bytes with three more behind them: 45, not 42.
+    let mut raw = key.public_bytes();
+    raw.extend_from_slice(b"###");
+    std::fs::write(
+        w.repo.join("obeya-minisign.pub"),
+        format!(
+            "untrusted comment: not a key\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(&raw)
+        ),
+    )
+    .unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("not a minisign public key"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(!w.kept().exists(), "the refused key left a kept folder");
+}
+
 /// A package with no plugin folder vouches for the empty set: an annex UI
 /// is optional, and the set is still there for the factory to read.
 #[test]
@@ -1918,10 +2006,18 @@ fn a_release_with_no_plugin_folder_vouches_for_the_empty_set() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["annex"], "obeya");
     assert_eq!(v["tag"], TAG);
-    assert_eq!(
-        v["key_sha256"],
-        sha256_hex(obeya_fixture("key.pub").as_slice())
-    );
+    // The digest is taken over the 42 decoded bytes of the key's base64
+    // line, read here the same way, from the fixture's bytes.
+    let line = String::from_utf8(obeya_fixture("key.pub"))
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&line)
+        .unwrap();
+    assert_eq!(v["key_sha256"], sha256_hex(&decoded));
     assert_eq!(v["plugins"].as_array().unwrap().len(), 0, "{text}");
 }
 

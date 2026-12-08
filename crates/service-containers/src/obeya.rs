@@ -399,6 +399,11 @@ fn program<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
+    // The digest of the key is taken over its decoded bytes, asked before
+    // anything of the release is kept: a file whose key line does not
+    // decode to the 42 bytes of a minisign public key refuses the run here,
+    // as the settings' read of it already does through `is_key`.
+    let key_sha256 = vouch::key_sha256(key).map_err(failed)?;
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
@@ -487,7 +492,7 @@ fn program<R: Runner>(
     let vouched = vouch::Vouched {
         annex: settings::view::annex::NAME.to_owned(),
         tag: rel.tag.to_owned(),
-        key_sha256: vouch::hex(key.as_bytes()),
+        key_sha256,
         plugins,
     };
     say(&format!("write {}", vouch::VOUCHED));
