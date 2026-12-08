@@ -343,6 +343,24 @@
 //! outbox = "/var/lib/tehas-om/shop/outbox"
 //! ```
 //!
+//! The plugins industry offers are its list, `[[plugin]]`, building
+//! (spec `2026-12-07-plugin-page.md`, #1758): each names the plugin, its
+//! repository, its pin and its ceiling, the most it may be granted. A
+//! listed plugin reaches every factory off and ungranted. The load reads
+//! only the file and fetches nothing; a malformed entry is refused with its
+//! place in the list and the key, never a value. A factory's
+//! `instance.env` may not write `TEHAS_PLUGINS`,
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: industry
+//! writes them from the list and its record.
+//!
+//! ```toml
+//! [[plugin]]
+//! name = "review"                # a letter, then up to 11 letters or digits
+//! repo = "https://github.com/tehas-app/tehas-plugin-review"
+//! commit = "0123456789abcdef0123456789abcdef01234567" # the full commit
+//! ceiling = "view menu history record keep model:2000000"
+//! ```
+//!
 //! Anything else missing or malformed is refused, with every problem listed, so a
 //! command stops before it touches a machine (AGENTS.md rule 2). So is a
 //! secret in an instance directory (rule 5). The values of a factory's
@@ -2224,6 +2242,10 @@ struct IndustryFile {
     models: Option<BTreeMap<String, String>>,
     #[serde(rename = "skills", default)]
     skills: Vec<SkillsFile>,
+    /// The plugins industry offers, `[[plugin]]` (#1758); [`plugin_list`]
+    /// checks them.
+    #[serde(rename = "plugin", default)]
+    plugins: Vec<PluginFile>,
     /// Industry's own MCP server's table (#1605).
     #[serde(rename = "mcp")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
@@ -2241,6 +2263,17 @@ struct IndustryFile {
     #[serde(rename = "patrol")]
     #[expect(dead_code, reason = "an ignored key: serde takes it, nothing reads it")]
     gone_patrol: Gone,
+}
+
+/// One plugin industry offers, `[[plugin]]` as written (spec
+/// `2026-12-07-plugin-page.md`, "The available list").
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginFile {
+    name: String,
+    repo: String,
+    commit: String,
+    ceiling: String,
 }
 
 #[derive(Deserialize)]
@@ -4410,6 +4443,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             .map(|c| format!("industry's secrets: {c}")),
     );
     let skills = skill_repos(file.skills, &mut problems);
+    plugin_list(&file.plugins, &mut problems);
     notes.extend(renamed_notes(backend.as_ref(), &factories, &skills));
 
     match backend {
@@ -4587,6 +4621,92 @@ fn skill_repos(files: Vec<SkillsFile>, problems: &mut Vec<String>) -> Vec<SkillR
     out
 }
 
+/// What is wrong with the plugins of `[[plugin]]`, each said with its
+/// entry's place in the file and the key, never a value (spec
+/// `2026-12-07-plugin-page.md`, "The available list"). The load reads only
+/// the file: what the manifest at the pin asks is the check's before a
+/// push, not the load's.
+fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
+    for (i, f) in files.iter().enumerate() {
+        let at = format!("industry.toml: [[plugin]] entry {}", i + 1);
+        if !is_plugin_name(&f.name) {
+            problems.push(format!(
+                "{at}: name is not a plugin name: a lower-case letter, then up to 11 lower-case letters or digits"
+            ));
+        } else if files[..i].iter().any(|g| g.name == f.name) {
+            problems.push(format!(
+                "{at}: name is an earlier entry's too; list each plugin once"
+            ));
+        }
+        if !is_plugin_repo(&f.repo) {
+            problems.push(format!(
+                "{at}: repo is not an https:// address with no user, password, query or fragment"
+            ));
+        }
+        if !is_commit(&f.commit) {
+            problems.push(format!(
+                "{at}: commit is not a full commit, 40 lower-case hex digits; a plugin is pinned to a commit, never a tag"
+            ));
+        }
+        if !is_ceiling(&f.ceiling) {
+            problems.push(format!(
+                "{at}: ceiling is not grant words separated by single spaces, each once"
+            ));
+        }
+    }
+}
+
+/// Whether `name`, set in a factory's `instance.env`, is one of the plugin
+/// lines industry writes from its list and the plugin record (spec
+/// `2026-12-07-plugin-page.md`, "What each factory runs"): `TEHAS_PLUGINS`,
+/// `TEHAS_PLUGIN_GRANTS_<NAME>` and `TEHAS_PLUGIN_ORIGINS_<NAME>`, as
+/// tehas's settings rules name them. A line written by hand has no record,
+/// so it is refused.
+fn is_plugin_line(name: &str) -> bool {
+    name == "TEHAS_PLUGINS"
+        || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
+            .iter()
+            .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
+}
+
+/// Whether `s` is a plugin's name by the manifest's rule: a lower-case
+/// letter, then up to 11 lower-case letters or digits
+/// (`vendor/tehas/api/plugin-manifest.schema.json`).
+fn is_plugin_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=12).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// Whether `s` is a plugin's repository as the list takes it: `https://`,
+/// a host, and no user, password, query or fragment.
+fn is_plugin_repo(s: &str) -> bool {
+    s.strip_prefix("https://").is_some_and(|rest| {
+        let host = rest.split('/').next().unwrap_or("");
+        !host.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b"@?#".contains(&b))
+    })
+}
+
+/// Whether `s` is a ceiling as written: grant words parted by single
+/// spaces, none twice. Which words the manifest at the pin asks is not the
+/// load's to know, since the load fetches nothing.
+fn is_ceiling(s: &str) -> bool {
+    let words: Vec<&str> = s.split(' ').collect();
+    !s.is_empty()
+        && words
+            .iter()
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_graphic()))
+        && words
+            .iter()
+            .enumerate()
+            .all(|(i, w)| !words[..i].contains(w))
+}
+
 /// The people of `[[developer]]`, each checked. A name says one thing in a
 /// record's `caller`, so it may be no factory's and none of industry's own.
 fn developers(
@@ -4751,6 +4871,18 @@ fn factory(
                     "{at}/instance.env: {name} looks like a secret; secrets go in industry's secrets, never in the repository"
                 )
             });
+        }
+        // Read by the shell grammar's reader, as every instance.env read
+        // is (#2029), each name said once however often it is set.
+        let plugin_lines: BTreeSet<String> = env_assignments(env)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| is_plugin_line(name))
+            .collect();
+        for name in plugin_lines {
+            problems.push(format!(
+                "{at}/instance.env: {name} is written by industry from industry.toml's [[plugin]] list and the plugin record; take it out"
+            ));
         }
     }
     // millwright.env is read by the skill, not copied to the factory, but it
