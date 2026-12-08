@@ -735,6 +735,8 @@ generator's `NOT_PUBLIC` as building.
   takes mutual TLS alone, on a socket of its own apart from the pool
   listener, and gates every request; no class forwards yet, so a request
   that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
+  It serves one request per connection (keep alive is off) and refuses a
+  request line with a raw `#`, or one too long or too slow, with `400`.
   It stays building, and may change, until the release that forwards (the
   generator's `NOT_PUBLIC`).
 
