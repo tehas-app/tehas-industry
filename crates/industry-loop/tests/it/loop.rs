@@ -233,6 +233,7 @@ fn settings_with(
                     remanufacture: settings::Remanufacture::default(),
                     om_outbox: None,
                     sandbox: None,
+                    adapter_spki: Vec::new(),
                     app: None,
                 },
             )
@@ -298,6 +299,9 @@ fn gateway(path: &std::path::Path) -> settings::Gateway {
         servers: BTreeMap::new(),
         models: "{}".to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     }
 }
 

@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 49] = [
+pub const NOT_PUBLIC: [(&str, Why); 51] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -156,6 +156,13 @@ pub const NOT_PUBLIC: [(&str, Why); 49] = [
     ),
     // The fake factory the sandbox's tests use, behind its feature.
     ("factory-api * fake::*", Why::Internal),
+    // The gateway's adapter listener, the factories' mutual TLS route to
+    // their suppliers (#1773): its settings come first, and it serves
+    // nothing until its forwarding ships (docs/contract.md, "What is
+    // building"). Its routes are in a module the generator does not read
+    // yet.
+    ("setting industry.toml [gateway] adapter_*", Why::Building),
+    ("setting factory.toml adapter_spki", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the

@@ -1671,6 +1671,180 @@ fn gateway_settings_fail_closed() {
     );
 }
 
+// --- The gateway's adapter listener (building, #1773) -----------------------
+
+/// A pin as factory.toml writes one: a sha256 in lower-case hex.
+const PIN_A: &str = "0000000000000000000000000000000000000000000000000000000000000a0a";
+const PIN_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// The adapter keys of `[gateway]`, as a host with the listener writes them.
+const ADAPTER_KEYS: &str = "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/industry/adapter/cert.pem\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+
+/// A gateway whose `[gateway]` ends with `keys`.
+fn with_adapter_keys(repo: &Repo, keys: &str) {
+    with_gateway(repo);
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{keys}"));
+}
+
+/// Factory `name` with `pins` as its first line.
+fn factory_with_pins(repo: &Repo, name: &str, pins: &str) {
+    repo.factory(name);
+    repo.write(
+        &format!("factories/{name}/factory.toml"),
+        &format!("{pins}\n{FACTORY}"),
+    );
+}
+
+fn hex32(s: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+#[test]
+fn the_adapter_listener_and_a_factorys_pins_load() {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, ADAPTER_KEYS);
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        &format!("adapter_spki = [\"{PIN_A}\", \"{PIN_B}\"]"),
+    );
+    repo.factory("acme-api");
+    let s = repo.load().unwrap();
+    let g = s.gateway.unwrap();
+    assert_eq!(
+        g.adapter_listen.map(|a| a.to_string()).as_deref(),
+        Some("192.0.2.1:8481")
+    );
+    assert_eq!(
+        g.adapter_cert.as_deref(),
+        Some(Path::new("/etc/industry/adapter/cert.pem"))
+    );
+    assert_eq!(
+        g.adapter_cert_key.as_deref(),
+        Some(Path::new("/etc/industry/adapter/key.pem"))
+    );
+    assert_eq!(
+        s.factories["acme-web"].adapter_spki,
+        [hex32(PIN_A), hex32(PIN_B)],
+        "current and next, in the order written"
+    );
+    assert!(s.factories["acme-api"].adapter_spki.is_empty());
+}
+
+#[test]
+fn without_the_adapter_keys_there_is_no_adapter_listener() {
+    let repo = Repo::new();
+    with_gateway(&repo);
+    let g = repo.load().unwrap().gateway.unwrap();
+    assert_eq!(g.adapter_listen, None);
+    assert_eq!(g.adapter_cert, None);
+    assert_eq!(g.adapter_cert_key, None);
+}
+
+#[test]
+fn malformed_adapter_listener_keys_are_refused() {
+    let cases = [
+        (
+            ADAPTER_KEYS.replace("192.0.2.1:8481", "nowhere"),
+            "industry.toml: gateway adapter_listen \"nowhere\" is not an address and port",
+        ),
+        (
+            "adapter_listen = \"192.0.2.1:8481\"\n".to_owned(),
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key",
+        ),
+        (
+            "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/c.pem\"\n".to_owned(),
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key",
+        ),
+        (
+            "adapter_cert = \"/etc/c.pem\"\nadapter_cert_key = \"/etc/k.pem\"\n".to_owned(),
+            "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/cert.pem", "cert.pem"),
+            "industry.toml: gateway adapter_cert \"cert.pem\" is not an absolute path",
+        ),
+        (
+            ADAPTER_KEYS.replace("/etc/industry/adapter/key.pem", "key.pem"),
+            "industry.toml: gateway adapter_cert_key \"key.pem\" is not an absolute path",
+        ),
+        (
+            format!("{ADAPTER_KEYS}adapter_other = 1\n"),
+            "unknown field `adapter_other`",
+        ),
+    ];
+    for (keys, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &keys);
+        refused(&repo, says);
+    }
+}
+
+#[test]
+fn malformed_adapter_pins_are_refused() {
+    let short = &PIN_A[..62];
+    let upper = PIN_B.to_uppercase();
+    let cases = [
+        (
+            format!("adapter_spki = [\"{short}\"]"),
+            format!(
+                "factories/acme-web/factory.toml: adapter_spki {short:?} is not a sha256 in 64 lower-case hex digits"
+            ),
+        ),
+        (
+            format!("adapter_spki = [\"{upper}\"]"),
+            format!(
+                "factories/acme-web/factory.toml: adapter_spki {upper:?} is not a sha256 in 64 lower-case hex digits"
+            ),
+        ),
+        (
+            "adapter_spki = []".to_owned(),
+            "factories/acme-web/factory.toml: adapter_spki is empty; leave it out for a factory with no client certificate".to_owned(),
+        ),
+        (
+            format!("adapter_spki = [\"{PIN_A}\", \"{PIN_B}\", \"{PIN_A}\"]"),
+            "factories/acme-web/factory.toml: adapter_spki holds 3 pins; at most 2, the current and the next".to_owned(),
+        ),
+        (
+            format!("adapter_spki = [\"{PIN_A}\", \"{PIN_A}\"]"),
+            format!("factories/acme-web/factory.toml: adapter_spki {PIN_A:?} twice"),
+        ),
+        (
+            format!("adapter_spki = \"{PIN_A}\""),
+            "factories/acme-web/factory.toml".to_owned(),
+        ),
+    ];
+    for (pins, says) in cases {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &pins);
+        refused(&repo, &says);
+    }
+}
+
+/// A certificate maps to one factory and its one repository, so a pin two
+/// factories share is refused.
+#[test]
+fn a_pin_belongs_to_one_factory() {
+    let repo = Repo::new();
+    factory_with_pins(&repo, "acme-web", &format!("adapter_spki = [\"{PIN_A}\"]"));
+    factory_with_pins(
+        &repo,
+        "acme-api",
+        &format!("adapter_spki = [\"{PIN_B}\", \"{PIN_A}\"]"),
+    );
+    refused(
+        &repo,
+        &format!(
+            "factories/acme-web/factory.toml: adapter_spki {PIN_A:?} is also factory acme-api's"
+        ),
+    );
+}
+
 /// Pool main under a `[gateway]`, with both endpoints left empty.
 fn empty_main(repo: &Repo) {
     let mut text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();

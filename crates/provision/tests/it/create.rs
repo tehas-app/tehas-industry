@@ -749,6 +749,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
         sandbox: None,
+        adapter_spki: Vec::new(),
         app: None,
     };
     let size = settings::Size {
@@ -870,6 +871,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         remanufacture: settings::Remanufacture::default(),
         om_outbox: None,
         sandbox: None,
+        adapter_spki: Vec::new(),
         app: None,
     };
     let size = settings::Size {
@@ -1335,6 +1337,7 @@ impl Dirs {
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
                 sandbox: None,
+                adapter_spki: Vec::new(),
                 app: None,
             },
         )]);
@@ -1828,6 +1831,9 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         servers: main_served(),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
     let fake = fresh_machine();
     create(
@@ -1901,6 +1907,9 @@ fn a_factory_on_industrys_models_needs_a_server_in_its_pool() {
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
@@ -1919,6 +1928,9 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"fleet":{"models":[]}}}"#.to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
     let fake = fresh_machine();
     run_create(&fake, &d, &s).unwrap();
@@ -2537,6 +2549,9 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         servers: main_served(),
         models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();
