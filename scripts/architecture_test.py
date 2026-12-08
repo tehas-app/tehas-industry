@@ -366,11 +366,11 @@ class Standard(unittest.TestCase):
         self.assertEqual(code, 1)
 
     def test_a_later_standard_needs_a_later_script(self):
-        # v3 is this script's own; the first later one is v4
-        code, out = self.breaking("v4").run()
+        # std4 is this script's own; the first later one is std5
+        code, out = self.breaking("std5").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard v4 is newer than this script; this script is tehas-standard v3, "
-                      "take the script of v4 for v4", out)
+        self.assertIn("standard std5 is newer than this script; this script is tehas-standard std4, "
+                      "take the script of std5 for std5", out)
 
     def test_another_value_is_refused(self):
         code, out = self.breaking("strict").run()
@@ -586,10 +586,10 @@ class Standard(unittest.TestCase):
         self.assertIn("the version must be a string", out)
 
     def test_a_minor_needs_a_later_script(self):
-        # v2.1 and v3.1 are this script's to enforce; a minor of v4 is not
-        code, out = self.breaking("v4.1").run()
+        # v2.1, v3.1 and std4.1 are this script's to enforce; a minor of std5 is not
+        code, out = self.breaking("std5.1").run()
         self.assertEqual(code, 2)
-        self.assertIn("standard v4.1 is newer than this script", out)
+        self.assertIn("standard std5.1 is newer than this script", out)
 
     def test_a_file_that_is_not_utf8_is_refused(self):
         r = self.breaking(None)
@@ -1064,7 +1064,7 @@ class FollowUps(unittest.TestCase):
             text = f.read()
         after = text.split('"""', 2)[2]
         self.assertEqual(after.split("\n")[1], f"# tehas-standard {architecture.SCRIPT}")
-        self.assertEqual(after.split("\n")[1], "# tehas-standard v3")
+        self.assertEqual(after.split("\n")[1], "# tehas-standard std4")
 
     def test_6_the_skip_hint_can_be_followed_as_written(self):
         r = base_repo(standard=None)
@@ -1123,11 +1123,11 @@ class FollowUps(unittest.TestCase):
         self.assertEqual(code, 2, out)
 
     def test_7_a_later_standard_at_the_base_is_no_repair(self):
-        r = self.repo_at({"tehas.toml": pointer("v4")})
+        r = self.repo_at({"tehas.toml": pointer("std5")})
         self.head(r, {"tehas.toml": pointer("v2")})
         code, out = r.run("--base", "main")
         self.assertEqual(code, 2, out)
-        self.assertIn("main:tehas.toml: standard v4 is newer than this script", out)
+        self.assertIn("main:tehas.toml: standard std5 is newer than this script", out)
 
     def test_7_a_malformed_head_file_is_still_refused(self):
         r = self.repo_at({"tehas.toml": pointer("v2")})
@@ -1259,7 +1259,7 @@ WEB_CHECKS = RS_ESCAPE + "".join(check(cid, rule, "NEVER", ["**/*.js"]) for cid,
 
 
 class Versions(unittest.TestCase):
-    """The v3 script knows v1, v2 and v3 and their minors, and enforces
+    """The std4 script knows v1, v2, v3 and std4 and their minors, and enforces
     from v2 on, in order (architecture-script.md items 1, 2, 9)."""
 
     def test_v3_is_enforced_not_skipped(self):
@@ -1282,6 +1282,58 @@ class Versions(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("rs-escape (R12): required at v3.1, since it holds Rust", out)
 
+    def test_std4_is_enforced_with_the_checks_of_v3(self):
+        # std4 adds no mechanical check (std4/architecture-script.md)
+        for version in ("std4.0", "std4.1"):  # the bare line resolves its head over the network
+            with self.subTest(version=version):
+                r = v3_repo(version)
+                code, out = r.run()
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("Skipped", out)
+                r.write("architecture.toml", config())
+                code, out = r.run()
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"rs-escape (R12): required at {version}, since it holds Rust", out)
+
+    def test_std4_knows_r1_to_r14_only(self):
+        r = v3_repo("std4.0", checks=RS_ESCAPE + check("later", "R15", "NEVER", ["**/*.rs"]))
+        code, out = r.run()
+        self.assertEqual(code, 2, out)
+        self.assertIn("R15", out)
+
+    def test_from_std4_a_major_is_named_stdn(self):
+        for version in ("v4", "v4.1", "v5"):
+            with self.subTest(version=version):
+                code, out = v3_repo(version).run()
+                self.assertEqual(code, 2, out)
+                self.assertIn(f"from std4 a major is named stdN, write \"std{version[1:]}\"", out)
+
+    def test_std2_and_std3_are_v2_and_v3(self):
+        r = v3_repo("std3.1")
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        r.write("architecture.toml", config())
+        code, out = r.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("rs-escape (R12): required at v3.1, since it holds Rust", out)
+        r = base_repo(standard="std2")
+        code, out = r.run()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("Skipped", out)
+        for version in ("std1", "std0", "std3.01"):
+            with self.subTest(version=version):
+                code, out = v3_repo(version).run()
+                self.assertEqual(code, 2, out)
+                self.assertIn("is not a standard", out)
+
+    def test_agents_may_name_either_spelling_of_v3(self):
+        code, out = v3_repo("std3.1", agents_version="v3.1").run()
+        self.assertEqual(code, 0, out)
+        code, out = v3_repo("v3.1", agents_version="std3.1").run()
+        self.assertEqual(code, 0, out)
+        code, out = v3_repo("std3.1", agents_version="v3").run()
+        self.assertEqual(code, 1, out)
+
     def test_v2_1_is_enforced_as_v2(self):
         r = base_repo(standard="v2.1")
         code, out = r.run()
@@ -1291,12 +1343,12 @@ class Versions(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("routes (R1): 2 places, 1 allowed", out)
 
-    def test_v4_is_refused_by_name(self):
-        for version in ("v4", "v4.1", "v10"):
+    def test_std5_is_refused_by_name(self):
+        for version in ("std5", "std5.1", "std10"):
             with self.subTest(version=version):
                 code, out = v3_repo(version).run()
                 self.assertEqual(code, 2, out)
-                self.assertIn(f"this script is tehas-standard v3, take the script of {version} for {version}", out)
+                self.assertIn(f"this script is tehas-standard std4, take the script of {version} for {version}", out)
 
     def test_shapes_that_are_no_version_are_refused(self):
         for version in ("v1.1", "v2.0", "v2.01", "v3.", "V3", "v3.1.2"):
@@ -1367,40 +1419,37 @@ class Versions(unittest.TestCase):
 
 class LivingLine(unittest.TestCase):
     """The living line's pointer shapes (proposals/v4-living-line.md):
-    `version = "v4"` names the line and records the stamp it resolved to,
-    `version = "v4.2"` is frozen. The script's tables grow when `v4` exists;
-    these patch what the script knows and drive the mechanism."""
-
-    def knows_v4(self):
-        return (mock.patch.object(architecture, "STANDARDS", ("v1", "v2", "v3", "v4")),
-                mock.patch.object(architecture, "MINORED", ("v2", "v3", "v4")),
-                mock.patch.object(architecture, "SCRIPT", "v4"))
+    `version = "std4"` names the line and follows it, a date `stamp`
+    freezes it, `version = "std4.2"` is frozen. Named stamps (`v3.2`) are
+    v3's, made before stamps became date tags."""
 
     def in_doc(self, table):
-        p1, p2, p3 = self.knows_v4()
-        with p1, p2, p3:
-            return architecture.standard_in_doc({"standard": dict(table)}, "tehas.toml")
+        return architecture.standard_in_doc({"standard": dict(table)}, "tehas.toml")
 
     def test_a_line_pointer_names_the_line_and_records_its_stamp(self):
-        self.assertEqual(self.in_doc({"url": URL, "version": "v4", "stamp": "v4.2"}), "v4")
+        self.assertEqual(self.in_doc({"url": URL, "version": "std4", "stamp": "2026-12-06"}), "std4")
+        self.assertEqual(self.in_doc({"url": URL, "version": "v3", "stamp": "v3.2"}), "v3")
+        self.assertEqual(self.in_doc({"url": URL, "version": "std3", "stamp": "v3.2"}), "v3")
 
     def test_the_first_stamp_of_a_line_is_vN0(self):
-        self.assertEqual(self.in_doc({"url": URL, "version": "v4", "stamp": "v4.0"}), "v4")
+        self.assertEqual(self.in_doc({"url": URL, "version": "v3", "stamp": "v3.0"}), "v3")
+        self.assertEqual(self.in_doc({"url": URL, "version": "std4.0"}), "std4.0")
 
     def test_a_line_with_no_stamp_follows_it(self):
-        self.assertEqual(self.in_doc({"url": URL, "version": "v4"}), "v4")
-        self.assertEqual(architecture.follows({"standard": {"url": URL, "version": "v4"}}), "v4")
-        self.assertIsNone(architecture.follows({"standard": {"url": URL, "version": "v4", "stamp": "2026-12-05"}}))
+        self.assertEqual(self.in_doc({"url": URL, "version": "std4"}), "std4")
+        self.assertEqual(architecture.follows({"standard": {"url": URL, "version": "std4"}}), "std4")
+        self.assertEqual(architecture.follows({"standard": {"url": URL, "version": "std3"}}), "v3")
+        self.assertIsNone(architecture.follows({"standard": {"url": URL, "version": "std4", "stamp": "2026-12-05"}}))
         self.assertIsNone(architecture.follows({"standard": {"url": URL, "version": "v2"}}))
 
     def test_a_stamp_of_another_line_is_refused(self):
         with self.assertRaises(architecture.Unreadable) as e:
-            self.in_doc({"url": URL, "version": "v4", "stamp": "v3.2"})
-        self.assertIn("not a stamp of v4", str(e.exception))
+            self.in_doc({"url": URL, "version": "std4", "stamp": "v3.2"})
+        self.assertIn("not a stamp of std4", str(e.exception))
 
     def test_a_stamp_pointer_carries_no_stamp_key(self):
         with self.assertRaises(architecture.Unreadable) as e:
-            self.in_doc({"url": URL, "version": "v4.1", "stamp": "v4.1"})
+            self.in_doc({"url": URL, "version": "std4.1", "stamp": "2026-12-06"})
         self.assertIn("is a stamp itself", str(e.exception))
 
     def test_a_frozen_version_records_no_stamp(self):
@@ -1419,20 +1468,18 @@ class LivingLine(unittest.TestCase):
             def where(self, path):
                 return path
 
-        text = f'[standard]\nurl = "{URL}"\nversion = "v4"\nstamp = "v4.2"\n'
-        p1, p2, p3 = self.knows_v4()
-        with p1, p2, p3:
-            level, doc = architecture.read_pointer(Tree({"tehas.toml": text}), False)
-        self.assertEqual(level, "v4.2")
-        self.assertEqual(doc["standard"]["version"], "v4")
+        text = f'[standard]\nurl = "{URL}"\nversion = "v3"\nstamp = "v3.2"\n'
+        level, doc = architecture.read_pointer(Tree({"tehas.toml": text}), False)
+        self.assertEqual(level, "v3.2")
+        self.assertEqual(doc["standard"]["version"], "v3")
 
     def test_agents_names_the_line_the_pointer_names(self):
         r = Repo()
-        r.write("AGENTS.md", agents("v4"))
-        self.assertEqual(architecture.agents_named(r.root, "v4.2", named="v4"), [])
-        r.write("AGENTS.md", agents("v4.2"))
-        self.assertEqual(architecture.agents_named(r.root, "v4.2", named="v4.2"), [])
-        self.assertTrue(architecture.agents_named(r.root, "v4.2", named="v4"))
+        r.write("AGENTS.md", agents("std4"))
+        self.assertEqual(architecture.agents_named(r.root, "std4.2", named="std4"), [])
+        r.write("AGENTS.md", agents("std4.2"))
+        self.assertEqual(architecture.agents_named(r.root, "std4.2", named="std4.2"), [])
+        self.assertTrue(architecture.agents_named(r.root, "std4.2", named="std4"))
 
 
 class TurnedLiving(unittest.TestCase):
@@ -1833,8 +1880,8 @@ class Published(unittest.TestCase):
         with open(os.path.join(here, "architecture.py.sha256"), encoding="utf-8") as f:
             published = f.read().split()[0]
         self.assertEqual(hashlib.sha256(data).hexdigest(), published)
-        self.assertIn(b"\n# tehas-standard v3\n", data)
-        changed = data.replace(b"# tehas-standard v3\n", b"# tehas-standard v3 \n", 1)
+        self.assertIn(b"\n# tehas-standard std4\n", data)
+        changed = data.replace(b"# tehas-standard std4\n", b"# tehas-standard std4 \n", 1)
         self.assertNotEqual(hashlib.sha256(changed).hexdigest(), published)
 
 
