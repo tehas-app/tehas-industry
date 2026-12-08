@@ -13,6 +13,9 @@
 //! address cannot be listened on, the serving stopped, or the serving
 //! ever returned, without answering, with the step named.
 
+#[expect(dead_code, reason = "the gate's tests come before the listener that calls it")]
+mod adapter;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
