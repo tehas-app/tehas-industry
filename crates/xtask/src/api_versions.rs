@@ -40,7 +40,8 @@ const LOCK: &str = "api/versions.lock";
 const OBEYA_SAMPLES: &str = "crates/workshop/tests/samples/obeya";
 
 /// The status words Obeya reads in every answer under `/annex/obeya/`
-/// (pm-obeya's word list, #2497): 200 and 201 are a yes, the named
+/// (its industry adapter, read at tehas-app/tehas-annex-obeya at its
+/// release v2.0.0-beta.1): 200 and 201 are a yes, the named
 /// statuses each by name, any other 500 and up as failed, and anything
 /// else as other. Obeya reads no refusal kind word: the kind after the
 /// type's prefix is never compared.
@@ -1343,8 +1344,8 @@ mod tests {
     }
 
     /// The prefix `site::problem_body` puts at the head of a refusal's
-    /// `type`, read from its own const (R1: the record names site's word,
-    /// and the tests name no second copy of it).
+    /// `type`, read from its own const, so the record names site's word
+    /// and the tests name no second copy of it.
     fn site_type_prefix() -> String {
         xtask::surface::Code::load(&root(), &[SITE])
             .and_then(|code| code.str_const(SITE, "TYPE_PREFIX"))
@@ -1490,7 +1491,8 @@ mod tests {
         );
     }
 
-    /// Obeya's word list (pm-obeya, #2497), held by the `obeya` record:
+    /// What Obeya's industry adapter reads (tehas-app/tehas-annex-obeya at
+    /// its release v2.0.0-beta.1, #2497), held by the `obeya` record:
     /// every status word it reads in an answer under `/annex/obeya/`, the
     /// prefix an answer's type must start with for its title to be read,
     /// and the two exact titles at their statuses, the event stream's two
