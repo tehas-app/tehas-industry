@@ -1084,6 +1084,42 @@ fn a_plugin_whose_folder_and_manifest_name_differ_is_refused() {
     refused_folder("no-name", &files, "name is needed");
 }
 
+/// A manifest that holds one key twice is refused instead of read by
+/// keeping the last of the two: a reader that kept the first would read
+/// another manifest than the one that was checked.
+#[test]
+fn a_manifest_holding_a_key_twice_is_refused() {
+    // requires.annex names this annex twice, the last of them the fitting
+    // version: read by keeping the last, the manifest fits.
+    let raw = format!(
+        "{{\"plugin\":2,\"name\":\"room\",\"requires\":{{\"annex\":{{\"{ANNEX}\":\"9\",\"\
+         {ANNEX}\":\"{VERSION}\"}}}},\"repo_id\":\"{REPO_ID}\",\"commit\":\"{COMMIT}\",\
+         \"skills\":[]}}"
+    );
+    let mut files = room_files(false);
+    let (_, bytes) = files
+        .iter_mut()
+        .find(|(p, _)| p == vouch::MANIFEST)
+        .unwrap();
+    *bytes = raw.into_bytes();
+    let files = reindexed(&files);
+    refused_folder("twice-annex", &files, "held twice");
+    // A key twice at the root of the manifest, the last of them fitting.
+    let raw = format!(
+        "{{\"repo_id\":\"other\",\"repo_id\":\"{REPO_ID}\",\"plugin\":2,\"name\":\"room\",\
+         \"requires\":{{\"annex\":{{\"{ANNEX}\":\"{VERSION}\"}}}},\"commit\":\"{COMMIT}\",\
+         \"skills\":[]}}"
+    );
+    let mut files = room_files(false);
+    let (_, bytes) = files
+        .iter_mut()
+        .find(|(p, _)| p == vouch::MANIFEST)
+        .unwrap();
+    *bytes = raw.into_bytes();
+    let files = reindexed(&files);
+    refused_folder("twice-repo", &files, "held twice");
+}
+
 #[test]
 fn a_manifest_that_does_not_read_is_refused() {
     let files = room_files(true);

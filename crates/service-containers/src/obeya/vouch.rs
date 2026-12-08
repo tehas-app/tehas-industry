@@ -246,6 +246,80 @@ fn is_plugin_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// The first key the bytes hold twice, wherever it sits in them. JSON
+/// allows a key to be held twice and `serde_json` reads it by keeping the
+/// last of the pair, so a reader that kept the first would read another
+/// manifest than the one that was checked: a manifest that does is refused.
+/// Malformed bytes answer nothing here; the manifest read gives those its
+/// own sentence.
+struct DuplicateKey(Option<String>);
+
+impl<'de> serde::Deserialize<'de> for DuplicateKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(DuplicateKeyVisitor)
+    }
+}
+
+struct DuplicateKeyVisitor;
+
+impl<'de> serde::de::Visitor<'de> for DuplicateKeyVisitor {
+    type Value = DuplicateKey;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a manifest that holds each key once")
+    }
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(DuplicateKey(None))
+    }
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        while let Some(DuplicateKey(child)) = seq.next_element::<DuplicateKey>()? {
+            if child.is_some() {
+                return Ok(DuplicateKey(child));
+            }
+        }
+        Ok(DuplicateKey(None))
+    }
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut seen = std::collections::HashSet::new();
+        let mut found: Option<String> = None;
+        while let Some(key) = map.next_key::<String>()? {
+            let fresh = seen.insert(key.clone());
+            let DuplicateKey(child) = map.next_value::<DuplicateKey>()?;
+            if found.is_none() {
+                if !fresh {
+                    found = Some(key);
+                } else {
+                    found = child;
+                }
+            }
+        }
+        Ok(DuplicateKey(found))
+    }
+}
+
 /// The manifest of a plugin folder, read for the fields vouching needs.
 fn read_manifest(name: &str, folder: &str, held: &Held<'_>) -> Result<Manifest, String> {
     let entry = held
@@ -259,6 +333,12 @@ fn read_manifest(name: &str, folder: &str, held: &Held<'_>) -> Result<Manifest, 
                  is a plugin folder and holds its manifest"
             )
         })?;
+    if let Ok(DuplicateKey(Some(key))) = serde_json::from_slice::<DuplicateKey>(&entry.bytes) {
+        return Err(format!(
+            "{name}: plugin/{folder}/{MANIFEST}: the key {key} is held twice: a reader \
+             that kept the other one would read another manifest, so the whole is refused"
+        ));
+    }
     serde_json::from_slice(&entry.bytes)
         .map_err(|e| format!("{name}: plugin/{folder}/{MANIFEST} does not read as a manifest: {e}"))
 }
