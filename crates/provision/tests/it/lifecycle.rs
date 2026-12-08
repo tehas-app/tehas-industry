@@ -2217,9 +2217,10 @@ async fn no_drain_upgrade_refuses_a_checkout_source() {
 
 // --- Upgrade with --tag -----------------------------------------------------
 
-/// The command's own check of the settings checkout.
+/// The command's own check of the settings checkout: git run as the
+/// industry user, never as root in a checkout that user can change.
 fn git_status(repo: &str) -> String {
-    format!("git -C {repo} status --porcelain -- factories/a/factory.toml")
+    format!("runuser -u industry -- git -C {repo} status --porcelain -- factories/a/factory.toml")
 }
 
 #[tokio::test]
@@ -2234,7 +2235,7 @@ async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
     in_order(
         &calls,
         &[
-            "git -C ",
+            "runuser -u industry -- git -C ",
             "tehas@a api --json",
             "tehas@a drain --wait",
             up.as_str(),
@@ -2459,8 +2460,10 @@ async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     );
     let lines = f.calls.lock().unwrap().clone();
     assert!(
-        lines.iter().all(|c| c.starts_with("git ")),
-        "only git ran on the host: {lines:#?}"
+        lines
+            .iter()
+            .all(|c| c.starts_with("runuser -u industry -- git ")),
+        "only git, as the industry user, ran on the host: {lines:#?}"
     );
     assert_eq!(
         d.factory(),
@@ -2484,6 +2487,28 @@ async fn upgrade_with_a_tag_refuses_a_checkout_it_cannot_read() {
     assert_eq!(d.factory(), factory_toml("v2.30.0"));
 }
 
+/// The check that the file to be bumped holds no uncommitted change runs as
+/// the industry user, on the one host line for a run as a user: root asks
+/// no git of the checkout, so git never reads that user's config as root,
+/// and no dubious ownership refusal can stop the bump (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_checks_the_checkout_as_the_industry_user() {
+    let d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    r.unwrap();
+    let calls = f.calls();
+    let check = format!(
+        "runuser -u industry -- git -C {} status --porcelain -- factories/a/factory.toml",
+        d.repo.display()
+    );
+    assert!(calls.iter().any(|c| c == &check), "{calls:#?}");
+    assert!(
+        !calls.iter().any(|c| c.starts_with("git ")),
+        "root asks no git of the checkout: {calls:#?}"
+    );
+}
+
 #[tokio::test]
 async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
     let d = Dirs::release("v2.30.0");
@@ -2505,7 +2530,9 @@ async fn upgrade_without_a_tag_changes_no_settings() {
     run_upgrade(&f, &d).await.0.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"));
     assert!(
-        f.calls().iter().all(|c| !c.starts_with("git -C")),
+        f.calls()
+            .iter()
+            .all(|c| !c.starts_with("runuser -u industry -- git ")),
         "no settings check, no settings change: {:#?}",
         f.calls()
     );
@@ -2527,7 +2554,7 @@ async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
         &f.calls(),
         &[
             "tehas@a status --json",
-            "git -C ",
+            "runuser -u industry -- git -C ",
             "tehas@a drain --wait",
             up.as_str(),
         ],
@@ -2576,7 +2603,10 @@ async fn upgrade_without_a_tag_of_a_factory_that_is_not_behind_moves_nothing_in_
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"));
-    assert!(!f.ran("git -C "), "no bump, so no check of the checkout");
+    assert!(
+        !f.ran("runuser -u industry -- git "),
+        "no bump, so no check of the checkout"
+    );
 }
 
 #[tokio::test]
