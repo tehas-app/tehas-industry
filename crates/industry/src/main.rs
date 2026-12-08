@@ -1769,7 +1769,8 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
 }
 
 /// `annex apply obeya`: 78 for a setting, a secret, the release key or a
-/// tag that is not the pinned Obeya release, before any machine.
+/// release whose declaration does not fit the APIs this industry serves,
+/// before any machine.
 fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
@@ -1785,7 +1786,6 @@ fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
         secrets,
         service_containers::obeya::Pair {
             industry_version: industry::version(),
-            obeya_pin: industry::COMPATIBLE_OBEYA,
             served_apis: industry::SERVED_APIS,
         },
         &mut say,

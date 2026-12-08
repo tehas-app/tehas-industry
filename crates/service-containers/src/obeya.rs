@@ -11,9 +11,11 @@
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:
 //!
-//! 1. With Obeya on for any factory: the pinned release, downloaded once
-//!    into a folder of root's alone and checked on every run against its
-//!    `.sha256` and Obeya's key, and its program unpacked from it, the one
+//! 1. With Obeya on for any factory: the release the settings name,
+//!    downloaded once into a folder of root's alone and checked on every
+//!    run against its `.sha256` and Obeya's key, its signed declaration of
+//!    the APIs it needs fitting the ones industry serves (a misfit is a
+//!    setting, refused before anything is unpacked), and its program unpacked from it, the one
 //!    file it may hold ([`unpack`]), and seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -652,35 +654,32 @@ fn ask_served<R: Runner>(
     service::ask_served(&recipe(), r, landing, w.port, key)
 }
 
-/// The releases of the pair, as [`create`] is given them.
-/// `industry_version` goes into Obeya's `config.json` ([`config_json`]);
-/// `obeya_pin` is the one tehas-obeya release this industry runs
-/// (`industry::COMPATIBLE_OBEYA`): a `[annex.obeya.release]` tag other than it
-/// stops the command as a setting (tehas-industry#2105).
+/// What [`create`] is given of this industry: both go into Obeya's
+/// `config.json` ([`config_json`]), and the release the settings name must
+/// fit `served_apis` by its signed declaration, or the command stops as a
+/// setting (tehas-industry#2105). Industry names no Obeya release.
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
+    /// The release industry runs, the binary's version.
     pub industry_version: &'a str,
-    pub obeya_pin: &'a str,
     /// The APIs this industry serves, `(api, "major.minor")`
     /// (`industry::SERVED_APIS`): the release's declaration must fit them.
     pub served_apis: &'a [(&'a str, &'a str)],
 }
 
 /// What `industry settings check` and `annex apply obeya` say of
-/// `[annex.obeya.plant] memory = "vipune"`, naming `obeya_pin`, the Obeya
-/// release this industry runs (`industry::COMPATIBLE_OBEYA`): that release
-/// does not build the vipune memory and stops at start with it, so it is
-/// refused up front until an Obeya that builds it
-/// (tehas-app/tehas-annex-obeya#571, tehas-industry#2479). None for any
-/// other memory, or with no `[annex.obeya]`.
-pub fn memory_refused(s: &Settings, obeya_pin: &str) -> Option<String> {
+/// `[annex.obeya.plant] memory = "vipune"`: no Obeya release builds the
+/// vipune memory yet, and each stops at start with it, so it is refused up
+/// front until an Obeya that builds it (tehas-app/tehas-annex-obeya#571,
+/// tehas-industry#2479). None for any other memory, or with no
+/// `[annex.obeya]`.
+pub fn memory_refused(s: &Settings) -> Option<String> {
     let o = Obeya::of(s)?;
     (o.section.memory == settings::view::Memory::Vipune).then(|| {
         format!(
-            "industry.toml: {} memory \"vipune\" is refused: Obeya {obeya_pin}, the \
-             release this industry runs, does not start with it, and vipune waits on an \
-             Obeya that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" \
-             or leave it out",
+            "industry.toml: {} memory \"vipune\" is refused: no Obeya release starts with \
+             it yet, and vipune waits on an Obeya that builds it \
+             (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave it out",
             settings::view::annex::section(settings::view::annex::NAME, Some("plant")),
         )
     })
@@ -702,7 +701,7 @@ pub fn create<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let (s, repo) = (&loaded.settings, loaded.checkout());
-    if let Some(refused) = memory_refused(s, pair.obeya_pin) {
+    if let Some(refused) = memory_refused(s) {
         return Err(Stop::Settings(refused));
     }
     // `s` itself only for Caddy's names, which every container writes.
@@ -720,17 +719,6 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(o, loaded.dir())?;
-            if rel.tag != pair.obeya_pin {
-                return Err(Stop::Settings(format!(
-                    "industry.toml: {} tag {} is not the Obeya release this \
-                     industry runs, {}: set the tag to {} \
-                     (deploy/README.md, \"Obeya\")",
-                    settings::view::annex::section(settings::view::annex::NAME, Some("release")),
-                    rel.tag,
-                    pair.obeya_pin,
-                    pair.obeya_pin
-                )));
-            }
             let tokens =
                 create::tokens(secrets, repo, settings::MILLWRIGHT).map_err(Stop::Settings)?;
             let (secret_files, key) = service_secrets(&tokens)?;
