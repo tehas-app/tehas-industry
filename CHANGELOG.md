@@ -2,6 +2,10 @@
 
 Industry's changes, one section per release, newest first. Industry 1.x kept no changelog; the notes of its releases are on the repository's [releases page](https://github.com/tehas-app/tehas-industry/releases).
 
+## Unreleased
+
+- The deploy guide's `[annex.obeya.release]` example now names Obeya `v2.0.0-beta.1`, whose signed declaration fits this industry: the tests hold the release's own declaration, `tehas-obeya-v2.0.0-beta.1-requires.json`, byte for byte, against the APIs industry serves, and the settings docs' example names it too. Obeya `v2.0.0-alpha.3` stays refused with 78, since it carries no declaration.
+
 ## v2.1.0-alpha.4 (2026-12-08)
 
 The fourth 2.1 alpha: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-alpha.4`), since `latest` never points at a pre-release. An alpha carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It carries everything on the v2.1 line since v2.1.0-beta.2, the tag published as v2.1.0-alpha.2, and so everything v2.1.0-alpha.3 carried too.

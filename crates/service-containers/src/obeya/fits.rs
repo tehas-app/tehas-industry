@@ -174,6 +174,16 @@ mod tests {
         assert_eq!(fits(alpha4, SERVED), Ok(()));
     }
 
+    /// Obeya v2.0.0-beta.1's own declaration, byte for byte, as its release
+    /// writes `tehas-obeya-v2.0.0-beta.1-requires.json`: the same 66 bytes as
+    /// v2.0.0-alpha.4's, the trailing newline included.
+    #[test]
+    fn obeyas_beta1_declaration_fits() {
+        let beta1 =
+            b"{\"requires\":1,\"apis\":{\"gateway\":\"2.0\",\"obeya\":\"2.0\"},\"serves\":{}}\n";
+        assert_eq!(fits(beta1, SERVED), Ok(()));
+    }
+
     #[test]
     fn an_equal_version_fits_and_an_api_it_does_not_name_is_fine() {
         assert_eq!(fits(&declaring("\"obeya\":\"2.0\"", ""), SERVED), Ok(()));
