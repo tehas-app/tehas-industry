@@ -7159,6 +7159,22 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
         ("ceiling", "view  menu", "ceiling is not grant words"),
         ("ceiling", "view menu view", "ceiling is not grant words"),
         ("ceiling", "view\tmenu", "ceiling is not grant words"),
+        // A word is a grant word's shape, so a ceiling written into a
+        // sourced instance.env can never run or quote anything there.
+        ("ceiling", "view $(x)", "ceiling is not grant words"),
+        ("ceiling", "view `x`", "ceiling is not grant words"),
+        ("ceiling", "view \"menu\"", "ceiling is not grant words"),
+        ("ceiling", "view 'menu'", "ceiling is not grant words"),
+        ("ceiling", "view;menu", "ceiling is not grant words"),
+        ("ceiling", "view ;", "ceiling is not grant words"),
+        ("ceiling", "view $HOME", "ceiling is not grant words"),
+        ("ceiling", "View", "ceiling is not grant words"),
+        ("ceiling", ":view", "ceiling is not grant words"),
+        (
+            "ceiling",
+            "view model:2000000 hook:after:change.offered clock:mon-fri@06:00,07:30 skill:make-a-plugin",
+            "",
+        ),
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
@@ -7224,9 +7240,9 @@ fn a_plugin_entry_with_an_unknown_key_is_refused() {
     refused(&repo, "grants");
 }
 
-/// Industry writes a factory's plugin lines from its list and record, so
-/// the factory's own `instance.env` may not, exported or not; tehas's other
-/// plugin settings stay the factory's.
+/// A factory's plugin lines are industry's to write from its list and
+/// record, so the factory's own `instance.env` may not, exported or not;
+/// tehas's other plugin settings stay the factory's.
 #[test]
 fn a_hand_written_plugin_line_is_refused() {
     for line in [
@@ -7234,6 +7250,8 @@ fn a_hand_written_plugin_line_is_refused() {
         "export TEHAS_PLUGINS=",
         "TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"",
         "TEHAS_PLUGIN_ORIGINS_REVIEW=https://example.com",
+        "TEHAS_PLUGINS_OFF=review",
+        "export TEHAS_PLUGINS_OFF=\"review floorplan\"",
     ] {
         let repo = Repo::new();
         repo.factory("acme-web");
@@ -7247,7 +7265,7 @@ fn a_hand_written_plugin_line_is_refused() {
             &repo,
             "factories/acme-web/instance.env: ",
             &format!(
-                "{name} is written by industry from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
             ),
         );
     }
@@ -7273,7 +7291,7 @@ fn a_plugin_line_is_read_by_the_shell_grammar() {
     let problems = repo.load().err().unwrap_or_default();
     let said = problems
         .iter()
-        .filter(|p| p.contains("TEHAS_PLUGINS is written by industry"))
+        .filter(|p| p.contains("TEHAS_PLUGINS is industry's to write"))
         .count();
     assert_eq!(said, 1, "{problems:#?}");
 

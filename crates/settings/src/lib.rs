@@ -349,9 +349,11 @@
 //! listed plugin reaches every factory off and ungranted. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
 //! place in the list and the key, never a value. A factory's
-//! `instance.env` may not write `TEHAS_PLUGINS`,
-//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: industry
-//! writes them from the list and its record.
+//! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
+//! industry's to write from the list and its record (#1760). A ceiling's
+//! words have a grant word's shape, so none can run or quote anything in
+//! the sourced `instance.env` they are to go into.
 //!
 //! ```toml
 //! [[plugin]]
@@ -4665,13 +4667,14 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
 }
 
 /// Whether `name`, set in a factory's `instance.env`, is one of the plugin
-/// lines industry writes from its list and the plugin record (spec
-/// `2026-12-07-plugin-page.md`, "What each factory runs"): `TEHAS_PLUGINS`,
-/// `TEHAS_PLUGIN_GRANTS_<NAME>` and `TEHAS_PLUGIN_ORIGINS_<NAME>`, as
-/// tehas's settings rules name them. A line written by hand has no record,
-/// so it is refused.
+/// lines that are industry's to write from its list and the plugin record
+/// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
+/// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
+/// push that writes them is still to come (#1760). A line written by hand
+/// has no record, so it is refused.
 fn is_plugin_line(name: &str) -> bool {
-    name == "TEHAS_PLUGINS"
+    ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
         || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
             .iter()
             .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
@@ -4706,13 +4709,23 @@ fn is_plugin_repo(s: &str) -> bool {
 fn is_ceiling(s: &str) -> bool {
     let words: Vec<&str> = s.split(' ').collect();
     !s.is_empty()
-        && words
-            .iter()
-            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_graphic()))
+        && words.iter().all(|w| is_grant_word(w))
         && words
             .iter()
             .enumerate()
             .all(|(i, w)| !words[..i].contains(w))
+}
+
+/// Whether `w` has a grant word's shape, as `tehas plugin review` prints
+/// one: a lower-case letter, then lower-case letters, digits and `:`, `.`,
+/// `,`, `@` or `-` (`view`, `model:2000000`, `hook:after:change.offered`,
+/// `clock:mon-fri@06:00,07:30`). The words go into a sourced
+/// `instance.env`, so no quote, `$`, `;` or other character the shell reads
+/// may pass. Whether the word is one tehas knows is the review's to say.
+fn is_grant_word(w: &str) -> bool {
+    w.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && w.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b":.,@-".contains(&b))
 }
 
 /// The people of `[[developer]]`, each checked. A name says one thing in a
@@ -4889,7 +4902,7 @@ fn factory(
             .collect();
         for name in plugin_lines {
             problems.push(format!(
-                "{at}/instance.env: {name} is written by industry from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
             ));
         }
     }
