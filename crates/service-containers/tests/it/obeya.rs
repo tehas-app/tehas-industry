@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use provision::{Op, Service, Times};
 use serde_json::json;
-use service_containers::obeya::{
-    self, CONFIG, CONTAINER, KEY_FILE, ModelFile, SECRETS, VipuneBuild, VipunePin, vipune_kept,
-};
+use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
@@ -194,7 +192,6 @@ fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
     released(f, TAG, signature, sum);
     f.answer(&["uname -m"], 0, "x86_64\n");
     common::well_host(f, &SUITE, ADDRESS);
-    vipune_released(f, VIPUNE_TARBALL, VIPUNE_PROGRAM, MODEL_FILES);
 }
 
 /// create with the obeya pin the caller names, for the pair's exactness.
@@ -208,7 +205,6 @@ fn run_pin(f: &Fake, w: &World, obeya_pin: &str) -> Result<Vec<String>, Stop> {
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
             obeya_pin,
-            vipune: vipune_pin(),
         },
         &mut |l: &str| {
             said.push(l.to_owned());
@@ -786,7 +782,6 @@ fn a_bad_setting_stops_create_before_any_machine() {
         obeya::Pair {
             industry_version: INDUSTRY_VERSION,
             obeya_pin: TAG,
-            vipune: vipune_pin(),
         },
         &mut |_| {},
     ) {
@@ -847,9 +842,10 @@ fn the_container_is_pinned_and_filtered_at_obeyas_address() {
         .find(|l| l.contains("apt-get install"))
         .unwrap_or_else(|| panic!("{ran:#?}"));
     assert!(
-        install.ends_with("--no-install-recommends ca-certificates libstdc++6"),
+        install.ends_with("--no-install-recommends ca-certificates"),
         "{install}"
     );
+    assert!(!ran.iter().any(|l| l.contains("vipune")), "no vipune yet");
 }
 
 #[test]
@@ -984,7 +980,6 @@ fn the_config_has_the_specs_names_and_no_more() {
         obeya::Pair {
             industry_version: "9.8.7",
             obeya_pin: TAG,
-            vipune: vipune_pin(),
         },
         &mut |_: &str| {},
     )
@@ -1335,6 +1330,19 @@ fn vipune_refused(pin: &str) -> String {
     )
 }
 
+/// `memory = "vipune"` in Obeya's `[annex.obeya.plant]` of `w`.
+fn vipune_on(w: &World) {
+    let toml = w.repo.join("industry.toml");
+    let plant = "[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains(plant), "{text}");
+    std::fs::write(
+        &toml,
+        text.replace(plant, &format!("{plant}memory = \"vipune\"\n")),
+    )
+    .unwrap();
+}
+
 /// The pinned Obeya refuses `memory = "vipune"` at start, so `annex apply`
 /// refuses it first, as a setting, naming the pin it is given: nothing is
 /// downloaded, kept or run, and no container is touched.
@@ -1349,7 +1357,6 @@ fn a_vipune_memory_stops_the_apply_before_anything() {
         other => panic!("{other:?}"),
     }
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
-    assert!(f.fetched().is_empty(), "{:?}", f.fetched());
     assert_eq!(downloads(&f), 0);
     assert!(!obeya::releases(&w.l).exists());
     // The sentence names the pin it was given, not a word of its own.
@@ -1361,520 +1368,21 @@ fn a_vipune_memory_stops_the_apply_before_anything() {
     }
 }
 
-// --- vipune and its model (#2364) ---------------------------------------------
-
-/// The tarball of vipune these tests serve, the program `xz` gives back
-/// from it, and the model's files: the test pin ([`vipune_pin`]) holds
-/// their sums.
-const VIPUNE_TARBALL: &[u8] = b"vipune's release tarball, as the tests serve it";
-const VIPUNE_PROGRAM: &str = "vipune's program";
-const MODEL_FILES: [(&str, &str); 2] = [
-    ("onnx/model.onnx", "the model's graph"),
-    ("tokenizer.json", "the model's tokenizer"),
-];
-const VIPUNE_REPO: &str = "randomm/vipune";
-const MODEL_REVISION: &str = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a";
-/// Where the model is placed in the container, and where it is put
-/// together first.
-const MODELS: &str = "/var/lib/tehas-obeya/vipune-models";
-const STAGED: &str = "/var/lib/tehas-obeya-vipune-models.new";
-const SNAPSHOT: &str =
-    "hub/models--BAAI--bge-small-en-v1.5/snapshots/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a";
-const REF: &str =
-    "hub/models--BAAI--bge-small-en-v1.5/refs/5c38ec7c405ec4b44b94cc5a9bb96e735b38267a";
-
-/// The pin the tests pass, as `obeya::VIPUNE_PIN` is shaped, its sums those of
-/// the files above.
-fn vipune_pin() -> &'static VipunePin<'static> {
-    static PIN: std::sync::OnceLock<VipunePin<'static>> = std::sync::OnceLock::new();
-    PIN.get_or_init(|| {
-        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-        let builds = Box::leak(Box::new([VipuneBuild {
-            arch: "x86_64",
-            tarball_sha256: leak(sha256_hex(VIPUNE_TARBALL)),
-            program_sha256: leak(sha256_hex(VIPUNE_PROGRAM.as_bytes())),
-        }]));
-        let files = Box::leak(Box::new(MODEL_FILES.map(|(path, text)| ModelFile {
-            path,
-            sha256: leak(sha256_hex(text.as_bytes())),
-        })));
-        VipunePin {
-            repo: VIPUNE_REPO,
-            version: "0.20.3",
-            builds,
-            model: "BAAI/bge-small-en-v1.5",
-            revision: MODEL_REVISION,
-            files,
-        }
-    })
-}
-
-/// The tarball `xz` unpacks, as vipune's release packs it: a folder named
-/// for the build, the program in it with its text files.
-fn unpacked(program: &str) -> String {
-    let mut b = tar::Builder::new(Vec::new());
-    for (name, text) in [
-        ("vipune-x86_64-unknown-linux-gnu/README.md", "read me"),
-        ("vipune-x86_64-unknown-linux-gnu/vipune", program),
-    ] {
-        let mut h = tar::Header::new_gnu();
-        h.set_size(text.len() as u64);
-        h.set_mode(0o755);
-        h.set_cksum();
-        b.append_data(&mut h, name, text.as_bytes()).unwrap();
-    }
-    String::from_utf8(b.into_inner().unwrap()).unwrap()
-}
-
-/// vipune's release on the fake GitHub holding `tarball`, `xz` giving back
-/// `program` from it, the model's files served as `files` say, and no
-/// model placed in the container yet.
-fn vipune_released(f: &Fake, tarball: &[u8], program: &str, files: [(&str, &str); 2]) {
-    f.also(
-        VIPUNE_REPO,
-        CodeWorld::new()
-            .named(VIPUNE_REPO)
-            .release("v0.20.3", &[(&VipunePin::tarball("x86_64"), tarball)]),
-    );
-    f.answer(&["xz --decompress --stdout --"], 0, &unpacked(program));
-    for (path, text) in files {
-        f.serve(&vipune_pin().model_url(path), text.as_bytes());
-    }
-    f.answer(&[&format!("test ! -L {MODELS}")], 1, "");
-}
-
-/// The example settings of [`world`], Obeya's `memory = "vipune"`: only
-/// then does industry give Obeya's container vipune and its model.
-fn vipune_world() -> World {
-    let w = world();
-    vipune_on(&w);
-    w
-}
-
-/// `memory = "vipune"` in Obeya's `[annex.obeya.plant]` of `w`.
-fn vipune_on(w: &World) {
-    let toml = w.repo.join("industry.toml");
-    let plant = "[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n";
-    let text = std::fs::read_to_string(&toml).unwrap();
-    assert!(text.contains(plant), "{text}");
-    std::fs::write(
-        &toml,
-        text.replace(plant, &format!("{plant}memory = \"vipune\"\n")),
-    )
-    .unwrap();
-}
-
-/// A host that is well, vipune's release and the model as `vipune_as` says.
-fn fresh_vipune(f: &Fake, vipune_as: impl FnOnce(&Fake)) {
-    vipune_as(f);
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
-    released(f, TAG, &obeya_fixture(&sig), Some(good_sum().as_bytes()));
-    f.answer(&["uname -m"], 0, "x86_64\n");
-    common::well_host(f, &SUITE, ADDRESS);
-}
-
-/// The line of a step that ran holding every one of `parts`, and where.
-fn ran_at(ran: &[String], parts: &[&str]) -> usize {
-    ran.iter()
-        .position(|l| parts.iter().all(|p| l.contains(p)))
-        .unwrap_or_else(|| panic!("no line holds {parts:?}: {ran:#?}"))
-}
-
-/// vipune is installed in Obeya's container from the pinned release, its
-/// program checked on the host against the pinned sums of the tarball and
-/// of the program, and again in place; the model is put together in a
-/// folder of root's, checked there, and only then moved to where Obeya
-/// reads it, root's and read only, its ref holding the revision with no
-/// newline. All of it before Obeya is started with what was written.
+/// Obeya's container gets nothing of vipune: no program, no model, and no
+/// C++ runtime for it. The package step installs the trusted roots alone.
 #[test]
-fn vipune_and_its_model_are_installed_and_checked() {
-    let w = vipune_world();
+fn obeyas_container_gets_nothing_of_vipune() {
+    let w = world();
     let f = fake();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let (dir, model) = vipune_kept(&w.l, vipune_pin());
-    // On the host: the tarball as released, read with no credential, and
-    // the program from it; each model file from its pinned revision.
-    assert_eq!(
-        std::fs::read(dir.join(VipunePin::tarball("x86_64"))).unwrap(),
-        VIPUNE_TARBALL
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("bin/vipune")).unwrap(),
-        VIPUNE_PROGRAM
-    );
-    assert!(f.reaches.borrow().contains(&"anonymous"), "{:?}", f.reaches);
-    for (path, text) in MODEL_FILES {
-        assert_eq!(std::fs::read_to_string(model.join(path)).unwrap(), text);
-    }
-    assert_eq!(
-        f.fetched(),
-        MODEL_FILES.map(|(p, _)| format!(
-            "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/{MODEL_REVISION}/{p}"
-        ))
-    );
-    for at in [&dir, &model] {
-        assert!(at.starts_with(obeya::releases(&w.l)), "{}", at.display());
-        let mode = std::fs::metadata(at).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700, "{}", at.display());
+    let ran = f.every_line();
+    for word in ["vipune", "libstdc++6"] {
+        assert!(!said.iter().any(|l| l.contains(word)), "{word}: {said:#?}");
+        assert!(!ran.iter().any(|l| l.contains(word)), "{word}: {ran:#?}");
     }
     assert!(
-        said.iter()
-            .any(|l| l == "vipune-x86_64-unknown-linux-gnu.tar.xz: the SHA-256 industry pins"),
+        said.iter().any(|l| l == "install the trusted roots"),
         "{said:#?}"
-    );
-    // In the container, in this order.
-    let ran = f.ran();
-    let pin = vipune_pin();
-    let program = ran_at(
-        &ran,
-        &[
-            "install ",
-            &dir.join("bin/vipune").display().to_string(),
-            "/usr/local/bin/vipune",
-        ],
-    );
-    let checked = ran_at(
-        &ran,
-        &[
-            &format!(
-                "printf '%s  %s\\n' {} /usr/local/bin/vipune",
-                pin.builds[0].program_sha256
-            ),
-            "sha256sum --check --strict --quiet",
-        ],
-    );
-    let room = ran_at(&ran, &[&format!("rm -rf {STAGED}")]);
-    let dirs = ran_at(&ran, &["install -d -m 0755 -o root -g root", STAGED]);
-    let pushes: Vec<usize> = MODEL_FILES
-        .iter()
-        .map(|(path, _)| {
-            ran_at(
-                &ran,
-                &[
-                    "push ",
-                    &model.join(path).display().to_string(),
-                    &format!("obeya:{STAGED}/{SNAPSHOT}/{path}"),
-                ],
-            )
-        })
-        .collect();
-    let reference = ran_at(
-        &ran,
-        &["put ", &format!("{STAGED}/{REF}"), "root:root 0644"],
-    );
-    let owned = ran_at(&ran, &["chown -R --no-dereference root:root", STAGED]);
-    let read_only = ran_at(&ran, &["chmod -R u=rwX,go=rX", STAGED]);
-    let sums = format!(
-        "printf '%s  %s\\n' {} onnx/model.onnx {} tokenizer.json | sha256sum --check --strict --quiet",
-        pin.files[0].sha256, pin.files[1].sha256
-    );
-    let model_checked = ran_at(&ran, &[&format!("cd {STAGED}/{SNAPSHOT} && {sums}")]);
-    let placed = ran_at(
-        &ran,
-        &[&format!("rm -rf {MODELS} && mv -T {STAGED} {MODELS}")],
-    );
-    let restart = ran_at(&ran, &["systemctl restart tehas-obeya.service"]);
-    let mut order = vec![program, checked, room, dirs];
-    order.extend(&pushes);
-    order.extend([reference, owned, read_only, model_checked, placed, restart]);
-    assert!(order.is_sorted(), "{order:?}: {ran:#?}");
-    assert_eq!(
-        f.input_of(&format!("{STAGED}/{REF}")).as_deref(),
-        Some(MODEL_REVISION),
-        "the ref holds the revision, with no newline"
-    );
-}
-
-/// Only the program's own folder, `bin`, is pushed for vipune: the
-/// tarball and the model's files are not on the program's path.
-#[test]
-fn the_vipune_program_is_the_one_file_of_its_folder() {
-    let w = vipune_world();
-    let f = fake();
-    fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let (dir, _) = vipune_kept(&w.l, vipune_pin());
-    let names: Vec<_> = std::fs::read_dir(dir.join("bin"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["vipune"]);
-}
-
-/// A run whose files are all kept with their pinned sums downloads none
-/// again; a placed model that checks out in the container is not placed
-/// again, while the program is installed and checked as before.
-#[test]
-fn what_is_kept_and_placed_is_not_fetched_or_placed_again() {
-    let w = vipune_world();
-    let first = fake();
-    fresh(&first);
-    run(&first, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        // Nothing is served: a download would find nothing.
-        f.also(VIPUNE_REPO, CodeWorld::new().named(VIPUNE_REPO));
-        f.answer(
-            &["xz --decompress --stdout --"],
-            0,
-            &unpacked(VIPUNE_PROGRAM),
-        );
-        // The model placed in the container checks out.
-        f.answer(&[&format!("test ! -L {MODELS}")], 0, "");
-    });
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(f.fetched().is_empty(), "{:?}", f.fetched());
-    let ran = f.ran();
-    ran_at(&ran, &["/usr/local/bin/vipune", "sha256sum --check"]);
-    // The staging folder an earlier run may have left goes on every run,
-    // and nothing else is done with it while the placed model checks out.
-    let staged: Vec<&String> = ran.iter().filter(|l| l.contains(STAGED)).collect();
-    assert_eq!(
-        staged,
-        [&format!("exec obeya: rm -rf {STAGED}")],
-        "{ran:#?}"
-    );
-}
-
-/// The placed model is kept only when everything in it is root's, written
-/// by no group and no other user, and a plain file or folder: the check
-/// finds that first, and only then reads the files and their sums, so Obeya's
-/// user can neither keep a copy of its own there nor have root read a
-/// FIFO or a device it planted.
-#[test]
-fn the_placed_model_is_seen_to_be_roots_before_it_is_read() {
-    let w = vipune_world();
-    let f = fake();
-    fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let ran = f.asked();
-    let probe = ran
-        .iter()
-        .find(|l| l.contains(&format!("test ! -L {MODELS}")))
-        .unwrap_or_else(|| panic!("{ran:#?}"));
-    let find = format!(
-        "test -z \"$(find {MODELS} \\( ! -user root -o ! -group root -o -perm /022 -o ! \\( -type f -o -type d \\) \\) -print -quit)\""
-    );
-    let at = |part: &str| {
-        probe
-            .find(part)
-            .unwrap_or_else(|| panic!("{part} is not in {probe}"))
-    };
-    assert!(at(&format!("test -d {MODELS}")) < at(&find), "{probe}");
-    assert!(at(&format!("test ! -L {MODELS}")) < at(&find), "{probe}");
-    assert!(at(&find) < at(&format!("cd {MODELS}/")), "{probe}");
-    assert!(at(&find) < at("sha256sum"), "{probe}");
-    assert!(at(&find) < at("$(cat "), "{probe}");
-}
-
-/// With `memory = "local"`, Obeya's default, nothing of vipune is fetched,
-/// kept or put in the container: a host that does not use vipune needs
-/// neither vipune's release nor the model's site.
-#[test]
-fn a_local_memory_gets_no_vipune() {
-    let w = world();
-    assert_eq!(w.obeya().section.memory, settings::view::Memory::Local);
-    let f = fake();
-    fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(f.fetched().is_empty(), "{:?}", f.fetched());
-    let (dir, model) = vipune_kept(&w.l, vipune_pin());
-    assert!(!dir.exists() && !model.exists());
-    let every = f.every_line();
-    assert!(!every.iter().any(|l| l.contains("vipune")), "{every:#?}");
-    ran_at(&f.ran(), &["systemctl restart tehas-obeya.service"]);
-}
-
-/// Turning vipune on is a settings change alone: the next apply, its
-/// config changed, fetches and places vipune and its model.
-#[test]
-fn turning_vipune_on_installs_it_at_the_next_apply() {
-    let w = world();
-    let first = fake();
-    fresh(&first);
-    run(&first, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(first.fetched().is_empty());
-    vipune_on(&w);
-    let f = fake();
-    fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(f.fetched().len(), MODEL_FILES.len(), "{:?}", f.fetched());
-    ran_at(&f.ran(), &[&format!("mv -T {STAGED} {MODELS}")]);
-}
-
-/// What a refused vipune file leaves: the run stops before any container
-/// is touched, says the file and both sums, and the file is not kept.
-fn refused(f: &Fake, w: &World, names: &str) {
-    let e = match run(f, w) {
-        Err(Stop::Failed(e)) => e,
-        other => panic!("{other:?}"),
-    };
-    assert!(e.contains(names), "{e}");
-    assert!(
-        e.contains("not ") && e.contains("the one industry pins"),
-        "{e}"
-    );
-    let ran = f.ran();
-    assert!(
-        !ran.iter()
-            .any(|l| l.starts_with(&format!("launch {CONTAINER} "))),
-        "{ran:#?}"
-    );
-    assert!(!ran.iter().any(|l| l.contains("vipune")), "{ran:#?}");
-}
-
-#[test]
-fn a_vipune_tarball_whose_sum_is_not_pinned_stops_the_apply() {
-    let w = vipune_world();
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        vipune_released(f, b"another tarball", VIPUNE_PROGRAM, MODEL_FILES);
-    });
-    refused(
-        &f,
-        &w,
-        "vipune-x86_64-unknown-linux-gnu.tar.xz: its SHA-256 is",
-    );
-    let (dir, _) = vipune_kept(&w.l, vipune_pin());
-    assert!(!dir.join(VipunePin::tarball("x86_64")).exists());
-}
-
-#[test]
-fn a_vipune_program_whose_sum_is_not_pinned_stops_the_apply() {
-    let w = vipune_world();
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        vipune_released(f, VIPUNE_TARBALL, "another program", MODEL_FILES);
-    });
-    refused(
-        &f,
-        &w,
-        "vipune-x86_64-unknown-linux-gnu/vipune in vipune-x86_64-unknown-linux-gnu.tar.xz: its SHA-256 is",
-    );
-    let (dir, _) = vipune_kept(&w.l, vipune_pin());
-    assert!(!dir.join("bin/vipune").exists());
-}
-
-#[test]
-fn a_model_file_whose_sum_is_not_pinned_stops_the_apply() {
-    let w = vipune_world();
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        vipune_released(
-            f,
-            VIPUNE_TARBALL,
-            VIPUNE_PROGRAM,
-            [MODEL_FILES[0], ("tokenizer.json", "another tokenizer")],
-        );
-    });
-    refused(
-        &f,
-        &w,
-        "BAAI/bge-small-en-v1.5 tokenizer.json: its SHA-256 is",
-    );
-    let (_, model) = vipune_kept(&w.l, vipune_pin());
-    assert!(!model.join("tokenizer.json").exists());
-}
-
-/// A tarball that holds no program where the build's folder puts it is
-/// refused, with nothing installed.
-#[test]
-fn a_vipune_tarball_with_no_program_stops_the_apply() {
-    let w = vipune_world();
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        vipune_released(f, VIPUNE_TARBALL, VIPUNE_PROGRAM, MODEL_FILES);
-        f.answer(&["xz --decompress --stdout --", "x86_64"], 0, "");
-    });
-    let e = match run(&f, &w) {
-        Err(Stop::Failed(e)) => e,
-        other => panic!("{other:?}"),
-    };
-    assert!(
-        e.contains("holds no vipune-x86_64-unknown-linux-gnu/vipune"),
-        "{e}"
-    );
-}
-
-/// The model's file is fetched from the pinned revision on the model's
-/// site, and a model file missing there stops the apply.
-#[test]
-fn a_model_file_that_is_not_there_stops_the_apply() {
-    let w = vipune_world();
-    let f = fake();
-    fresh_vipune(&f, |f| {
-        f.also(
-            VIPUNE_REPO,
-            CodeWorld::new().named(VIPUNE_REPO).release(
-                "v0.20.3",
-                &[(&VipunePin::tarball("x86_64"), VIPUNE_TARBALL)],
-            ),
-        );
-        f.answer(
-            &["xz --decompress --stdout --"],
-            0,
-            &unpacked(VIPUNE_PROGRAM),
-        );
-    });
-    let e = match run(&f, &w) {
-        Err(Stop::Failed(e)) => e,
-        other => panic!("{other:?}"),
-    };
-    assert!(e.contains("onnx/model.onnx: missing or refused"), "{e}");
-}
-
-/// The pin industry runs names what Obeya v1.1.0-beta.2's `MANIFEST`
-/// names, a build for each architecture Obeya is released for, and sums
-/// that read as SHA-256.
-#[test]
-fn the_pin_is_vipune_0_20_3_and_the_manifests_model() {
-    let p = obeya::VIPUNE_PIN;
-    assert_eq!(p.version, "0.20.3");
-    assert_eq!(p.model, "BAAI/bge-small-en-v1.5");
-    assert_eq!(p.revision, MODEL_REVISION);
-    let arches: Vec<&str> = p.builds.iter().map(|b| b.arch).collect();
-    assert_eq!(arches, ["x86_64", "aarch64"]);
-    let paths: Vec<&str> = p.files.iter().map(|f| f.path).collect();
-    assert_eq!(paths, ["onnx/model.onnx", "tokenizer.json"]);
-    let hex = |s: &str| {
-        s.len() == 64
-            && s.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    for b in p.builds {
-        assert!(hex(b.tarball_sha256) && hex(b.program_sha256), "{b:?}");
-    }
-    for f in p.files {
-        assert!(hex(f.sha256), "{f:?}");
-    }
-}
-
-/// The vipune version, the model, its revision and each file's sum are the
-/// ones the vendored tehas pins for vipune
-/// (`vendor/tehas/host/versions.env`): a change to either is seen here, not
-/// on a host.
-#[test]
-fn the_pin_agrees_with_the_vendored_versions() {
-    let env: std::collections::HashMap<&str, &str> = service_containers::toolchain::VENDORED
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .collect();
-    let named = |k: &str| {
-        *env.get(k)
-            .unwrap_or_else(|| panic!("versions.env has no {k}"))
-    };
-    let p = obeya::VIPUNE_PIN;
-    assert_eq!(p.version, named("VIPUNE_VERSION"));
-    assert_eq!(p.model, named("VIPUNE_MODEL"));
-    assert_eq!(p.revision, named("VIPUNE_MODEL_REVISION"));
-    let sums: Vec<(&str, &str)> = p.files.iter().map(|f| (f.path, f.sha256)).collect();
-    assert_eq!(
-        sums,
-        [
-            ("onnx/model.onnx", named("VIPUNE_MODEL_SHA256_ONNX")),
-            ("tokenizer.json", named("VIPUNE_MODEL_SHA256_TOKENIZER")),
-        ]
     );
 }
