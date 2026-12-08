@@ -752,7 +752,13 @@ fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
     let w = world();
     let f = fake();
     let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
-    released_declaring(&f, TAG, &obeya_fixture(&sig), Some(good_sum().as_bytes()), None);
+    released_declaring(
+        &f,
+        TAG,
+        &obeya_fixture(&sig),
+        Some(good_sum().as_bytes()),
+        None,
+    );
     fresh(&f);
     let [requires, _] = provision::layout::obeya_requires(TAG);
     match run(&f, &w) {

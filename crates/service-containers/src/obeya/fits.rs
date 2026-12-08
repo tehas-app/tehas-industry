@@ -371,7 +371,10 @@ mod tests {
     #[test]
     fn a_declaration_that_names_an_api_twice_is_refused() {
         assert_eq!(
-            fits(&declaring("\"obeya\":\"2.0\",\"obeya\":\"2.1\"", ""), SERVED),
+            fits(
+                &declaring("\"obeya\":\"2.0\",\"obeya\":\"2.1\"", ""),
+                SERVED
+            ),
             Err(vec!["its declaration names obeya twice".to_owned()])
         );
         assert_eq!(
