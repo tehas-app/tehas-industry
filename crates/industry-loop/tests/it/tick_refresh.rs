@@ -39,8 +39,20 @@ fn exit(code: i32, stderr: &str) -> Output {
     }
 }
 
-fn api(features: &[&str]) -> String {
+/// The two plugin words of the fleet release (#1760): the loop manages a
+/// factory only when it lists every word of `factory_api::NEEDED`, which now
+/// holds them, so a fake of a managed factory names them too. [`Fake::older`]
+/// leaves them out: such a factory is not managed and gets nothing, as for
+/// every word of the table (spec `2026-12-07-plugin-page.md`, "What industry
+/// reads from a factory").
+const FLEET: [&str; 2] = ["plugin-fleet", "plugin-list"];
+
+fn api_of(features: &[&str]) -> String {
     json!({"api": 1, "tehas": "v0.29.0", "repo": "acme/acme-web", "features": features}).to_string()
+}
+
+fn api(features: &[&str]) -> String {
+    api_of(&features.iter().copied().chain(FLEET).collect::<Vec<_>>())
 }
 
 const V029: &[&str] = &[
@@ -81,6 +93,15 @@ struct Fake {
 }
 
 impl Fake {
+    /// A factory of a release before the fleet: it lists `features` and none
+    /// of the two plugin words, so it is not managed (#1760).
+    fn older(features: &[&str]) -> Fake {
+        Fake {
+            api: api_of(features),
+            ..Fake::new(features)
+        }
+    }
+
     fn new(features: &[&str]) -> Fake {
         Fake {
             api: api(features),
@@ -245,6 +266,21 @@ fn outcome(m: &Memory, pr: u64) -> Option<&Outcome> {
 #[tokio::test]
 async fn a_factory_without_the_refresh_features_is_never_asked() {
     let fake = Fake::new(&["status", "limit", "start-order", "refresh-pr"]);
+    let mut m = Memory::default();
+    turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
+    assert!(fake.refreshes().is_empty());
+    assert!(m.managed_names().is_empty());
+    assert!(m.saved.refreshes.is_empty());
+}
+
+/// A factory of a release before the fleet lists every old word and lacks
+/// one of the two plugin words: it is not managed, so the loop reads it for
+/// nothing and asks nothing (#1760, spec `2026-12-07-plugin-page.md`,
+/// "What industry reads from a factory": no line held back for an older
+/// factory).
+#[tokio::test]
+async fn a_factory_without_the_plugin_fleet_words_is_never_asked() {
+    let fake = Fake::older(V029);
     let mut m = Memory::default();
     turn(&fake, &mut m, T, vec![pull(1, HEAD)]).await;
     assert!(fake.refreshes().is_empty());
