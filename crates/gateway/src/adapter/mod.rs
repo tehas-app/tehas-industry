@@ -6,6 +6,11 @@
 //! connection is bound to the one factory whose `adapter_spki` holds its
 //! client certificate's key, and to that factory's one repository.
 //!
+//! A connection carries one request: keep alive is off. Its first line is
+//! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
+//! in the target that hyper's parser drops; a line too long or too slow is
+//! refused with `400` and recorded.
+//!
 //! Each request goes through the whole version 1 gate ([`gate`]). In this
 //! part no class forwards: a request that passes is answered with the
 //! gateway's own `503` and `Tehas-Upstream-Error: not-served`, and one that
@@ -20,6 +25,7 @@
 //! modules, and so its surface, stay as they are while the feature is
 //! building.
 
+mod first_line;
 mod gate;
 mod tls;
 
@@ -152,9 +158,11 @@ pub(crate) async fn serve(ready: Ready, listener: TcpListener) -> Result<(), Str
     }
 }
 
-/// One connection: the handshake, the binding to its factory, then its
-/// requests over HTTP/1.1. A handshake that fails or takes too long ends
-/// it with nothing answered.
+/// One connection: the handshake, the binding to its factory, its first
+/// line, then its one request over HTTP/1.1. A handshake that fails or
+/// takes too long ends it with nothing answered, and so does a client gone
+/// before its first line ends. A first line too long or too slow is
+/// answered `400` and recorded, without a request.
 async fn connection(
     acceptor: TlsAcceptor,
     pins: &Pins,
@@ -176,9 +184,32 @@ async fn connection(
     else {
         return;
     };
+    let mut stream = stream;
+    let first = match first_line::read(&mut stream, first_line::MAX, first_line::TIME).await {
+        Ok(first) => first,
+        Err(stop) => {
+            let why = match stop {
+                first_line::Stop::OverLong => "the request line is too long",
+                first_line::Stop::Late => "the request line did not come in time",
+                first_line::Stop::Gone => return,
+            };
+            first_line::refuse(&mut stream, why).await;
+            let _ = records.send(Line {
+                time: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                factory: bound.factory.clone(),
+                class: None,
+                host: None,
+                path: None,
+                request_id: None,
+                status: StatusCode::BAD_REQUEST.as_u16(),
+            });
+            return;
+        }
+    };
+    let raw_hash = first.raw_hash;
     let bound = Arc::new(bound);
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-        let (reply, line) = answer(&bound, &req, Utc::now());
+        let (reply, line) = answer(&bound, &req, raw_hash, Utc::now());
         // A line the writer cannot take is lost with the writer, which the
         // accept loop sees.
         let _ = records.send(line);
@@ -187,7 +218,12 @@ async fn connection(
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEAD)
-        .serve_connection(TokioIo::new(stream), service)
+        .keep_alive(false)
+        .max_buf_size(first_line::MAX)
+        .serve_connection(
+            TokioIo::new(first_line::Replay::new(first.bytes, stream)),
+            service,
+        )
         .await;
 }
 
@@ -209,9 +245,15 @@ struct Line {
 }
 
 /// The answer to `req` from the factory `bound`, at `now`, and its record.
-fn answer<B>(bound: &Bound, req: &Request<B>, now: DateTime<Utc>) -> (Response<Full<Bytes>>, Line) {
+/// `raw_hash`: the request line as sent held a `#`.
+fn answer<B>(
+    bound: &Bound,
+    req: &Request<B>,
+    raw_hash: bool,
+    now: DateTime<Utc>,
+) -> (Response<Full<Bytes>>, Line) {
     let (status, upstream_error, why, route, request_id) =
-        match gate::gate(req.method(), req.uri(), req.headers(), now) {
+        match gate::gate(req.method(), req.uri(), raw_hash, req.headers(), now) {
             Ok(p) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Some(gate::NOT_SERVED),

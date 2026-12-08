@@ -439,7 +439,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .body(())
         .unwrap();
     let now: DateTime<Utc> = "2026-12-08T12:00:00Z".parse().unwrap();
-    let (resp, line) = answer(&acme(), &req, now);
+    let (resp, line) = answer(&acme(), &req, false, now);
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "not-served");
     assert_eq!(
@@ -462,7 +462,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .header("tehas-permissions", "contents:write")
         .body(())
         .unwrap();
-    let (resp, line) = answer(&acme(), &core, now);
+    let (resp, line) = answer(&acme(), &core, false, now);
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "not-served");
     assert_eq!(line.class, Some("mint"));

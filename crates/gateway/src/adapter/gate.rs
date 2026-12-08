@@ -117,10 +117,13 @@ fn bad(why: &'static str) -> Refused {
     }
 }
 
-/// Gate one request at `now`.
+/// Gate one request at `now`. `raw_hash`: the request line as the client
+/// sent it held a `#`, which the parsed `uri` no longer shows; the request
+/// is refused, and its record keeps the route read up to the `#`.
 pub(crate) fn gate(
     method: &Method,
     uri: &Uri,
+    raw_hash: bool,
     headers: &HeaderMap,
     now: DateTime<Utc>,
 ) -> Result<Passed, Refused> {
@@ -138,7 +141,14 @@ pub(crate) fn gate(
     if uri.scheme().is_some() || uri.authority().is_some() {
         return Err(keep(bad("a full target URL is not taken"), None));
     }
-    let route = route(uri).map_err(|r| keep(r, None))?;
+    let route = route(uri);
+    if raw_hash {
+        return Err(keep(
+            bad("the path breaks the path rules"),
+            route.as_ref().ok(),
+        ));
+    }
+    let route = route.map_err(|r| keep(r, None))?;
     let class = match &route {
         Route::Origin { class, .. } => Some(*class),
         Route::Core(_) => None,
@@ -403,7 +413,7 @@ mod tests {
 
     fn run(method: Method, target: &str, h: &HeaderMap) -> Result<Passed, Refused> {
         let uri: Uri = target.parse().unwrap();
-        gate(&method, &uri, h, now())
+        gate(&method, &uri, false, h, now())
     }
 
     #[track_caller]
