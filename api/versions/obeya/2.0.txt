@@ -124,12 +124,10 @@ shape act 200 .walk.may_change boolean
 shape act 200 .walk.may_withdraw boolean
 shape act 200 .you string
 shape act 403 . object
-shape act 403 .error string
 shape act 403 .status integer
 shape act 403 .title string
 shape act 403 .type string
 shape act 409 . object
-shape act 409 .error string
 shape act 409 .status integer
 shape act 409 .title string
 shape act 409 .type string
@@ -140,7 +138,6 @@ shape activity 200 .[].detail string
 shape activity 200 .[].issue integer
 shape activity 200 .[].verb string
 shape activity 503 . object
-shape activity 503 .error string
 shape activity 503 .status integer
 shape activity 503 .title string
 shape activity 503 .type string
@@ -149,7 +146,6 @@ shape apply 200 .moved integer
 shape apply 200 .ok boolean
 shape apply 200 .said string
 shape apply 409 . object
-shape apply 409 .error string
 shape apply 409 .status integer
 shape apply 409 .title string
 shape apply 409 .type string
@@ -163,7 +159,6 @@ shape comment 409 .ask object
 shape comment 409 .ask.options array
 shape comment 409 .ask.options[] string
 shape comment 409 .ask.question string
-shape comment 409 .error string
 shape comment 409 .status integer
 shape comment 409 .title string
 shape comment 409 .type string
@@ -208,17 +203,14 @@ shape debug 200 .events[].wrote.what string
 shape debug 200 .issue integer
 shape debug 200 .unread array
 shape error 401 . object
-shape error 401 .error string
 shape error 401 .status integer
 shape error 401 .title string
 shape error 401 .type string
 shape error 403 . object
-shape error 403 .error string
 shape error 403 .status integer
 shape error 403 .title string
 shape error 403 .type string
 shape error 404 . object
-shape error 404 .error string
 shape error 404 .status integer
 shape error 404 .title string
 shape error 404 .type string
@@ -381,7 +373,6 @@ shape prepare 200 .pull.url string
 shape prepare 200 .said string
 shape prepare 200 .version string
 shape prepare 409 . object
-shape prepare 409 .error string
 shape prepare 409 .status integer
 shape prepare 409 .title string
 shape prepare 409 .type string
@@ -426,7 +417,6 @@ shape release 200 .pull.url string
 shape release 200 .said string
 shape release 200 .version string
 shape release 409 . object
-shape release 409 .error string
 shape release 409 .status integer
 shape release 409 .title string
 shape release 409 .type string
@@ -511,7 +501,6 @@ shape releases 200 .slots[].units[].title string
 shape releases 200 .slots[].units[].urgent boolean
 shape releases 200 .slots[].version string
 shape releases 404 . object
-shape releases 404 .error string
 shape releases 404 .status integer
 shape releases 404 .title string
 shape releases 404 .type string
@@ -522,7 +511,6 @@ shape report 200 .private boolean
 shape report 200 .repo string
 shape report 200 .url string optional
 shape report 403 . object
-shape report 403 .error string
 shape report 403 .status integer
 shape report 403 .title string
 shape report 403 .type string
@@ -553,14 +541,12 @@ shape skills 200 .skills[].plugin string
 shape skills 200 .skills[].sha256 string
 shape skills 200 .skills[].text string
 shape skills 404 . object
-shape skills 404 .error string
 shape skills 404 .status integer
 shape skills 404 .title string
 shape skills 404 .type string
 shape take 200 . object
 shape take 200 .session string
 shape take 401 . object
-shape take 401 .error string
 shape take 401 .status integer
 shape take 401 .title string
 shape take 401 .type string
@@ -568,7 +554,6 @@ shape text 200 . object
 shape text 200 .ok boolean
 shape text 200 .url string
 shape text 409 . object
-shape text 409 .error string
 shape text 409 .status integer
 shape text 409 .title string
 shape text 409 .type string
@@ -657,7 +642,6 @@ shape ticket 200 .walk.may_change boolean
 shape ticket 200 .walk.may_withdraw boolean
 shape ticket 200 .you string
 shape ticket 404 . object
-shape ticket 404 .error string
 shape ticket 404 .status integer
 shape ticket 404 .title string
 shape ticket 404 .type string
@@ -711,7 +695,6 @@ shape who 200 .can_read boolean optional
 shape who 200 .login string
 shape who 200 .visibility string optional
 shape who 404 . object
-shape who 404 .error string
 shape who 404 .status integer
 shape who 404 .title string
 shape who 404 .type string
