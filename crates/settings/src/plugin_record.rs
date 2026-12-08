@@ -1,0 +1,413 @@
+//! The plugin record (#1760, spec `2026-12-07-plugin-page.md`, "The
+//! record"): each person's yes for what a plugin may do on one factory, and
+//! the carries that move it to a moved pin, only ever added to.
+//!
+//! A person is named by the account id, never the login. A record's set is
+//! the grant words or the origins: a grant or origin record holds the whole
+//! set at its commit, and a carry the whole set of the record it names, found
+//! by following `from` back to the first grant or origin record. Of the
+//! records that hold one set at one commit, the newest is in force and the
+//! older ones count for nothing.
+//!
+//! Industry's own state keeps the records; the plugin page writes a
+//! person's yes and the push reads what is in force. Neither is built yet,
+//! so nothing calls this outside its tests.
+
+/// What a record says (spec, "The record": `kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A person approved a third-party commit's `dist/` at its hash.
+    Code,
+    /// The grant words given at a commit, the whole set.
+    Grant,
+    /// The origins named at a commit, the whole set.
+    Origin,
+    /// Industry moved a set to a moved pin's commit, narrowed.
+    Carry,
+    /// The plugin turned on.
+    On,
+    /// The plugin turned off.
+    Off,
+}
+
+/// Which of a factory's two sets for a plugin at a commit a record holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Set {
+    /// The grant words.
+    Grant,
+    /// The origins.
+    Origin,
+}
+
+/// Who wrote a record (spec, "The record": `who`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Who {
+    /// A person, by the account id, never the login.
+    Account(u64),
+    /// The signed list, for a vetted auto-approval: its serial and signature.
+    List {
+        /// The accepted list's serial.
+        serial: u64,
+        /// The list's signature as accepted.
+        signature: String,
+    },
+    /// Industry, for a carry only.
+    Industry,
+}
+
+/// A record as asked for; [`Records::add`] gives it its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct New {
+    pub(crate) factory: String,
+    pub(crate) plugin: String,
+    pub(crate) kind: Kind,
+    /// The full commit the yes is for.
+    pub(crate) commit: String,
+    /// The `dist/` hash, a code record's only, and there required.
+    pub(crate) dist_sha256: Option<String>,
+    /// The grant words or the origins; for a carry, the words it carries.
+    pub(crate) words: Vec<String>,
+    /// A carry's only, and there required: the record it carries.
+    pub(crate) from: Option<u64>,
+    pub(crate) who: Who,
+    /// Seconds since the epoch.
+    pub(crate) when: i64,
+}
+
+/// A record as kept: what was asked, with its own number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    /// The record's own number, never reused.
+    pub(crate) id: u64,
+    pub(crate) new: New,
+}
+
+/// Every record, in the order written; the store is only added to.
+#[derive(Debug, Default)]
+pub(crate) struct Records {
+    all: Vec<Record>,
+}
+
+impl Records {
+    /// Adds `new` and gives its id, or says why it is refused. Nothing is
+    /// ever changed or taken out: a withdrawal is a newer record.
+    pub(crate) fn add(&mut self, new: New) -> Result<u64, String> {
+        self.refusal(&new).map_or(Ok(()), Err)?;
+        let id = self.all.last().map_or(1, |r| r.id + 1);
+        self.all.push(Record { id, new });
+        Ok(id)
+    }
+
+    /// Why `new` cannot be added, if it cannot.
+    fn refusal(&self, new: &New) -> Option<String> {
+        if !crate::is_commit(&new.commit) {
+            return Some("commit is not a full commit, 40 lower-case hex digits".to_owned());
+        }
+        match (new.kind, &new.dist_sha256) {
+            (Kind::Code, None) => return Some("a code record needs the dist/ hash".to_owned()),
+            (Kind::Code, Some(h)) if !is_sha256(h) => {
+                return Some("dist/ hash is not 64 lower-case hex digits".to_owned());
+            }
+            (Kind::Code, Some(_)) => {}
+            (_, Some(_)) => return Some("only a code record holds a dist/ hash".to_owned()),
+            (_, None) => {}
+        }
+        let words: Vec<&String> = new.words.iter().collect();
+        if words
+            .iter()
+            .enumerate()
+            .any(|(i, w)| words[..i].contains(w))
+        {
+            return Some("a word is written twice".to_owned());
+        }
+        match (new.kind, &new.who) {
+            (Kind::Carry, Who::Industry) => {}
+            (Kind::Carry, _) => return Some("a carry is industry's, never a person's".to_owned()),
+            (_, Who::Industry) => {
+                return Some(
+                    "industry never grants on its own; only a carry is industry's".to_owned(),
+                );
+            }
+            (Kind::Code, Who::List { .. }) => {}
+            (_, Who::List { .. }) => {
+                return Some("the signed list approves code only".to_owned());
+            }
+            (_, Who::Account(_)) => {}
+        }
+        match (new.kind, new.from) {
+            (Kind::Carry, None) => Some("a carry names the record it carries".to_owned()),
+            (Kind::Carry, Some(from)) => self.carry_refusal(new, from),
+            (_, Some(_)) => Some("only a carry names a record it carries".to_owned()),
+            (_, None) => None,
+        }
+    }
+
+    /// Why a carry of record `from` cannot be added: the record must be the
+    /// one in force for its set at its commit, of the same factory and
+    /// plugin, at another commit, and the carry holds none of its words more.
+    fn carry_refusal(&self, new: &New, from: u64) -> Option<String> {
+        let Some(carried) = self.get(from) else {
+            return Some(format!(
+                "a carry names record {from}, which is not on the record"
+            ));
+        };
+        let Some(set) = self.set_of(carried) else {
+            return Some("a carry carries a grant, origin or carry record only".to_owned());
+        };
+        if carried.new.factory != new.factory || carried.new.plugin != new.plugin {
+            return Some("a carry stays with its factory and plugin".to_owned());
+        }
+        if carried.new.commit == new.commit {
+            return Some("a carry moves a set to another commit".to_owned());
+        }
+        let in_force = self.in_force(&new.factory, &new.plugin, &carried.new.commit, set);
+        if in_force.map(|r| r.id) != Some(from) {
+            return Some("a carry copies only the record in force at its commit".to_owned());
+        }
+        if new.words.iter().any(|w| !carried.new.words.contains(w)) {
+            return Some("a carry holds a word the record it carries does not".to_owned());
+        }
+        None
+    }
+
+    fn get(&self, id: u64) -> Option<&Record> {
+        self.all.iter().find(|r| r.id == id)
+    }
+
+    /// The set `r` holds: its own for a grant or origin record, and for a
+    /// carry that of the first grant or origin record its `from` leads to.
+    fn set_of(&self, r: &Record) -> Option<Set> {
+        let mut r = r;
+        loop {
+            match r.new.kind {
+                Kind::Grant => return Some(Set::Grant),
+                Kind::Origin => return Some(Set::Origin),
+                Kind::Carry => r = self.get(r.new.from?)?,
+                Kind::Code | Kind::On | Kind::Off => return None,
+            }
+        }
+    }
+
+    /// The records of `set` for `factory`'s `plugin` at `commit`, oldest
+    /// first.
+    fn holding(&self, factory: &str, plugin: &str, commit: &str, set: Set) -> Vec<&Record> {
+        self.all
+            .iter()
+            .filter(|r| {
+                r.new.factory == factory
+                    && r.new.plugin == plugin
+                    && r.new.commit == commit
+                    && self.set_of(r) == Some(set)
+            })
+            .collect()
+    }
+
+    /// The record in force for `set` at `commit`, the newest that holds it;
+    /// its words are the set. None when no record holds it.
+    pub(crate) fn in_force(
+        &self,
+        factory: &str,
+        plugin: &str,
+        commit: &str,
+        set: Set,
+    ) -> Option<&Record> {
+        self.holding(factory, plugin, commit, set).pop()
+    }
+
+    /// The code approval for `factory`'s `plugin` at exactly `commit` and
+    /// `dist_sha256`, the newest, if there is one: bytes that do not hash to
+    /// what was approved have none.
+    pub(crate) fn approved(
+        &self,
+        factory: &str,
+        plugin: &str,
+        commit: &str,
+        dist_sha256: &str,
+    ) -> Option<&Record> {
+        self.all.iter().rev().find(|r| {
+            r.new.kind == Kind::Code
+                && r.new.factory == factory
+                && r.new.plugin == plugin
+                && r.new.commit == commit
+                && r.new.dist_sha256.as_deref() == Some(dist_sha256)
+        })
+    }
+}
+
+/// Whether `s` is a sha256 as the review prints it: 64 lower-case hex digits.
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const C1: &str = "1111111111111111111111111111111111111111";
+    const C2: &str = "2222222222222222222222222222222222222222";
+    const DIST: &str = "abababababababababababababababababababababababababababababababab";
+
+    fn new(kind: Kind, commit: &str, words: &[&str], who: Who) -> New {
+        New {
+            factory: "acme-web".to_owned(),
+            plugin: "review".to_owned(),
+            kind,
+            commit: commit.to_owned(),
+            dist_sha256: None,
+            words: words.iter().map(|w| (*w).to_owned()).collect(),
+            from: None,
+            who,
+            when: 1_800_000_000,
+        }
+    }
+
+    fn grant(commit: &str, words: &[&str]) -> New {
+        new(Kind::Grant, commit, words, Who::Account(4_242))
+    }
+
+    fn origin(commit: &str, words: &[&str]) -> New {
+        new(Kind::Origin, commit, words, Who::Account(4_242))
+    }
+
+    fn carry(commit: &str, words: &[&str], from: u64) -> New {
+        New {
+            from: Some(from),
+            ..new(Kind::Carry, commit, words, Who::Industry)
+        }
+    }
+
+    fn words(r: Option<&Record>) -> Option<Vec<&str>> {
+        r.map(|r| r.new.words.iter().map(String::as_str).collect())
+    }
+
+    fn force<'a>(records: &'a Records, commit: &str, set: Set) -> Option<Vec<&'a str>> {
+        words(records.in_force("acme-web", "review", commit, set))
+    }
+
+    #[test]
+    fn ids_are_given_in_order_and_never_reused() {
+        let mut records = Records::default();
+        assert_eq!(records.add(grant(C1, &["view"])), Ok(1));
+        assert!(records.add(grant("v1.0.0", &["view"])).is_err());
+        assert_eq!(records.add(grant(C1, &["view", "menu"])), Ok(2));
+        assert_eq!(records.all.len(), 2);
+    }
+
+    #[test]
+    fn the_newest_record_of_a_set_at_a_commit_is_in_force_and_records_never_add_up() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view", "menu"])).unwrap();
+        records.add(origin(C1, &["https://a.example"])).unwrap();
+        assert_eq!(force(&records, C1, Set::Grant), Some(vec!["view", "menu"]));
+        // A withdrawal is a newer record with fewer words; the older one
+        // counts for nothing, and the origins are their own set.
+        records.add(grant(C1, &["view"])).unwrap();
+        assert_eq!(force(&records, C1, Set::Grant), Some(vec!["view"]));
+        assert_eq!(
+            force(&records, C1, Set::Origin),
+            Some(vec!["https://a.example"])
+        );
+        assert_eq!(force(&records, C2, Set::Grant), None);
+    }
+
+    #[test]
+    fn a_carry_copies_only_the_record_in_force_narrowed_and_traces_to_the_first_record() {
+        let mut records = Records::default();
+        let old = records.add(grant(C1, &["view", "menu"])).unwrap();
+        let now = records.add(grant(C1, &["view"])).unwrap();
+        assert!(
+            records.add(carry(C2, &["view"], old)).is_err(),
+            "carried a superseded record"
+        );
+        assert!(
+            records.add(carry(C2, &["view", "menu"], now)).is_err(),
+            "carried a word taken back"
+        );
+        assert!(
+            records.add(carry(C1, &["view"], now)).is_err(),
+            "carried to its own commit"
+        );
+        let moved = records.add(carry(C2, &["view"], now)).unwrap();
+        assert_eq!(force(&records, C2, Set::Grant), Some(vec!["view"]));
+        assert_eq!(force(&records, C2, Set::Origin), None);
+        // A carry of a carry holds the set of the first grant record.
+        let c3 = "3333333333333333333333333333333333333333";
+        records.add(carry(c3, &[], moved)).unwrap();
+        assert_eq!(force(&records, c3, Set::Grant), Some(vec![]));
+    }
+
+    #[test]
+    fn a_person_is_an_account_id_and_a_carry_is_industrys_alone() {
+        let mut records = Records::default();
+        let given = records.add(grant(C1, &["view"])).unwrap();
+        assert!(
+            records
+                .add(new(Kind::Grant, C1, &["view"], Who::Industry))
+                .is_err()
+        );
+        let by_person = New {
+            who: Who::Account(4_242),
+            ..carry(C2, &["view"], given)
+        };
+        assert!(records.add(by_person).is_err());
+        let listed = Who::List {
+            serial: 7,
+            signature: "sig".to_owned(),
+        };
+        assert!(
+            records
+                .add(new(Kind::Grant, C1, &["view"], listed))
+                .is_err()
+        );
+        let record = records
+            .in_force("acme-web", "review", C1, Set::Grant)
+            .unwrap();
+        assert_eq!(record.new.who, Who::Account(4_242));
+    }
+
+    /// On and off are a person's records and touch neither set.
+    #[test]
+    fn on_and_off_are_a_persons_and_hold_no_set() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view"])).unwrap();
+        let on = records
+            .add(new(Kind::On, C1, &[], Who::Account(4_242)))
+            .unwrap();
+        assert!(records.add(new(Kind::Off, C1, &[], Who::Industry)).is_err());
+        records
+            .add(new(Kind::Off, C1, &[], Who::Account(4_242)))
+            .unwrap();
+        assert_eq!(force(&records, C1, Set::Grant), Some(vec!["view"]));
+        assert!(
+            records.add(carry(C2, &[], on)).is_err(),
+            "carried an on record"
+        );
+    }
+
+    #[test]
+    fn a_code_approval_binds_its_commit_and_dist_hash() {
+        let mut records = Records::default();
+        assert!(
+            records
+                .add(new(Kind::Code, C1, &[], Who::Account(4_242)))
+                .is_err()
+        );
+        let with = |h: &str| New {
+            dist_sha256: Some(h.to_owned()),
+            ..new(Kind::Code, C1, &[], Who::Account(4_242))
+        };
+        assert!(records.add(with("ABAB")).is_err());
+        records.add(with(DIST)).unwrap();
+        assert!(records.approved("acme-web", "review", C1, DIST).is_some());
+        let other = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+        assert!(records.approved("acme-web", "review", C1, other).is_none());
+        assert!(records.approved("acme-web", "review", C2, DIST).is_none());
+        let grant_with_hash = New {
+            dist_sha256: Some(DIST.to_owned()),
+            ..grant(C1, &["view"])
+        };
+        assert!(records.add(grant_with_hash).is_err());
+    }
+}

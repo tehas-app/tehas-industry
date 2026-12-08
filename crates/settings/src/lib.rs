@@ -375,6 +375,14 @@ pub mod bridge;
 mod checkout;
 mod edit;
 pub mod envfile;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the plugin page writes it and the push reads it, both later (#1759, #1760)"
+    )
+)]
+mod plugin_record;
 mod rewrite;
 pub mod secrets;
 pub mod view;
