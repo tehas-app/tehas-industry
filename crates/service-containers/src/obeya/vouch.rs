@@ -270,25 +270,25 @@ impl<'de> serde::de::Visitor<'de> for DuplicateKeyVisitor {
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a manifest that holds each key once")
     }
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+    fn visit_unit<E: serde::de::Error>(self) -> Result<DuplicateKey, E> {
         Ok(DuplicateKey(None))
     }
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    fn visit_seq<A>(self, mut seq: A) -> Result<DuplicateKey, A::Error>
     where
         A: serde::de::SeqAccess<'de>,
     {
@@ -299,7 +299,7 @@ impl<'de> serde::de::Visitor<'de> for DuplicateKeyVisitor {
         }
         Ok(DuplicateKey(None))
     }
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    fn visit_map<A>(self, mut map: A) -> Result<DuplicateKey, A::Error>
     where
         A: serde::de::MapAccess<'de>,
     {
