@@ -28,11 +28,15 @@
 //! code, the samples and the schemas, with its line in
 //! `api/versions.lock`, when it has none (`api_versions::api_write`). A record
 //! is never written again: when the code makes other lines, the API's
-//! version in `api/versions.toml` moves first. `--rewrite` writes the
-//! current record and its lock line again, for the alpha line alone
-//! (docs/specs/2026-12-01-ui-layer.md, section 11.2, P6).
-//! `cargo xtask api-versions check` fails with each problem of the
-//! records, as the xtask's tests do.
+//! version in `api/versions.toml` moves first, and a missing record that
+//! the lock still names or that a release candidate or release tag
+//! carries is refused, not written anew. `--rewrite` writes the current
+//! record and its lock line again, for the alphas and betas, before the
+//! first release candidate (docs/specs/2026-12-01-ui-layer.md, section
+//! 11.2, P6); it refuses a record a release candidate or release carries.
+//! Only these writes read the tags; `cargo xtask api-versions check`
+//! reads no git and fails with each problem of the records, as the
+//! xtask's tests do.
 //! `cargo xtask config-check --settings <path>` copies each instance of a
 //! settings checkout, rewrites the copy as `industry upgrade` does and loads
 //! it as 2.0 ([`xtask::config_check`]), with a `pass` line for each factory
@@ -363,7 +367,10 @@ fn surface(check: bool) -> Result<(), String> {
 }
 
 /// Writes each served API's current record and its lock line where there
-/// is none, or with `rewrite` writes them again (the alpha line's way).
+/// is none, or with `rewrite` writes them again (the way of the alphas and
+/// betas, before the first release candidate, section 11.2, P6). Both
+/// refuse a record a release candidate or release carries, and the plain
+/// run also a missing record the lock still names.
 fn api_versions(rewrite: bool) -> Result<(), String> {
     for line in api_versions::api_write(&root(), wire::SERVED_APIS, rewrite)? {
         println!("{line}");
