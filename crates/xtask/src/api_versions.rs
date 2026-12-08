@@ -65,9 +65,11 @@ const OBEYA_STATUS_WORDS: [(&str, &str); 12] = [
 /// same two, on those statuses only.
 const OBEYA_TITLE_WORDS: [(u64, &str); 2] = [(401, KEY_REFUSED), (403, NOT_A_READER)];
 
-/// The prefix an answer's `type` must start with for Obeya to read its
-/// `title` as industry's sentence (#2497). `site::problem_body` writes it.
-const OBEYA_TYPE_PREFIX: &str = "urn:tehas:industry:";
+/// The site crate's own code, whose `TYPE_PREFIX` const heads a refusal's
+/// `type`. Obeya reads a body's title only under that prefix (#2497), so
+/// the record names it; the const is private to site, so it is read from
+/// its source the way the wizard's header and the shell's table are.
+const SITE: &str = "crates/site/src/lib.rs";
 
 /// The gateway's own answers per route arm, `{status, headers, body}`.
 const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples-routes";
@@ -526,7 +528,8 @@ fn generate(root: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
         })
         .cloned()
         .collect();
-    obeya.extend(obeya_samples(&root.join(OBEYA_SAMPLES))?);
+    let type_prefix = xtask::surface::Code::load(root, &[SITE])?.str_const(SITE, "TYPE_PREFIX")?;
+    obeya.extend(obeya_samples(&root.join(OBEYA_SAMPLES), &type_prefix)?);
     let mut gateway: BTreeSet<String> = surface
         .iter()
         .filter(|n| n.starts_with("gateway-"))
@@ -602,8 +605,9 @@ fn read_json(root: &Path, rel: &str) -> Result<Json, String> {
 /// <status>`, its name the file's up to the first dot, and the events of
 /// each stream file by name. A refusal's kind, the word after its type's
 /// last colon, is a word of its answer, and the kinds are open (#2093): a
-/// kind added later is a minor.
-fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
+/// kind added later is a minor. `type_prefix` is site's own: an answer's
+/// title is read under it, and the record names it (#2497).
+fn obeya_samples(dir: &Path, type_prefix: &str) -> Result<BTreeSet<String>, String> {
     let mut answers: BTreeMap<String, Shapes> = BTreeMap::new();
     let mut kinds: BTreeSet<(String, String)> = BTreeSet::new();
     let mut titles: BTreeSet<(u64, String)> = BTreeSet::new();
@@ -638,7 +642,7 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
         {
             kinds.insert((answer.clone(), kind.to_owned()));
         }
-        if let Some(title) = obeya_title(body) {
+        if let Some(title) = obeya_title(body, type_prefix) {
             titles.insert((status, title.to_owned()));
         }
         answers.entry(answer).or_default().add(body);
@@ -670,7 +674,7 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
     for (status, word) in OBEYA_STATUS_WORDS {
         lines.insert(format!("obeya-read status {status} {word}"));
     }
-    lines.insert(format!("obeya-read title type-prefix {OBEYA_TYPE_PREFIX}"));
+    lines.insert(format!("obeya-read title type-prefix {type_prefix}"));
     for (status, title) in &titles {
         lines.insert(format!("obeya-read title answer {status} {title}"));
         lines.insert(format!("obeya-read title events {status} {title}"));
@@ -679,14 +683,16 @@ fn obeya_samples(dir: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 /// The title of a sample's body `body`, when Obeya would read it: its
-/// type is a string starting with [`OBEYA_TYPE_PREFIX`] and its title is
-/// one of the two sentences [`OBEYA_TITLE_WORDS`] names. A title beside
-/// the prefix is shown but decides nothing, and a kind is never read.
-fn obeya_title(body: &Json) -> Option<&str> {
+/// type is a string starting with `type_prefix` (site's own) and its
+/// title is one of the two sentences [`OBEYA_TITLE_WORDS`] names. A title
+/// beside the prefix is shown but decides nothing, and a kind is never
+/// read. The title it returns is one of the two sentences the const
+/// holds, so it is `'static`.
+fn obeya_title(body: &Json, type_prefix: &str) -> Option<&'static str> {
     let typed = body
         .get("type")
         .and_then(Json::as_str)
-        .is_some_and(|t| t.starts_with(OBEYA_TYPE_PREFIX));
+        .is_some_and(|t| t.starts_with(type_prefix));
     if !typed {
         return None;
     }
@@ -1336,6 +1342,15 @@ mod tests {
             .unwrap_or_else(|e| panic!("cargo xtask api-versions: {e}"))
     }
 
+    /// The prefix `site::problem_body` puts at the head of a refusal's
+    /// `type`, read from its own const (R1: the record names site's word,
+    /// and the tests name no second copy of it).
+    fn site_type_prefix() -> String {
+        xtask::surface::Code::load(&root(), &[SITE])
+            .and_then(|code| code.str_const(SITE, "TYPE_PREFIX"))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
     /// The four served APIs, each at a version, compiled from
     /// `api/versions.toml`, each with its generator.
     #[test]
@@ -1502,7 +1517,10 @@ mod tests {
         ] {
             has(&format!("obeya-read status {status} {word}"));
         }
-        has("obeya-read title type-prefix urn:tehas:industry:");
+        has(&format!(
+            "obeya-read title type-prefix {}",
+            site_type_prefix()
+        ));
         for scope in ["answer", "events"] {
             has(&format!("obeya-read title {scope} 401 {KEY_REFUSED}"));
             has(&format!("obeya-read title {scope} 403 {NOT_A_READER}"));
@@ -1563,7 +1581,10 @@ mod tests {
                         "`{line}`: a title read at {status}"
                     );
                 }
-                None => assert_eq!(line, "obeya-read title type-prefix urn:tehas:industry:"),
+                None => assert_eq!(
+                    line,
+                    format!("obeya-read title type-prefix {}", site_type_prefix())
+                ),
             }
         }
         // A kind, the word after the prefix's last colon, is never a word
