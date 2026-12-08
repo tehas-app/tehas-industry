@@ -75,6 +75,10 @@ regex = "1"
 ring = "0.17"
 rpassword = "7"
 rusqlite = { version = "0.41", features = ["bundled"] }
+# The gateway's adapter listener (#1773): rustls's server with ring, the
+# provider hyper-rustls already brings, and TLS 1.2 for its AEAD suites.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "ring"] }
 serde = { version = "1", features = ["derive"] }
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as
 # a path crate and kept out of the members (docs/specs/2026-11-23-taking-tehas-ports.md).
@@ -84,6 +88,7 @@ sha2 = "0.10"
 syn = { version = "2", features = ["extra-traits", "full", "visit"] }
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 toml = "0.8"
 toml_edit = "0.22"
 tower-service = "0.3"

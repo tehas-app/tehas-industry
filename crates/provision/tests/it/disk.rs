@@ -66,6 +66,7 @@ fn settings() -> Settings {
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
                 sandbox: None,
+                adapter_spki: Vec::new(),
                 app: None,
             },
         )

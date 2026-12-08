@@ -42,12 +42,14 @@ for them.
   writers" below has the rest, as tehas's contract has them.
 - **Events from industry's polls.** Industry raises a factory's events from
   what it reads of the factory by its polls, so which events a reader sees
-  depends on industry's release as well as the factory's. The events tehas
-  adds in 2.1 that industry raises from its polls, `phase.*`,
-  `question.answered` and `plugin.verdict`, reach Obeya only with industry
-  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
-  not arrive, and a reader does not take their absence as a sign that
-  nothing happened.
+  depends on industry's release as well as the factory's. Industry 2.1
+  raises from its polls the names industry 2.0 raises, `cycle.started`,
+  `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and none of
+  the events tehas adds in 2.1 (`phase.*`, `question.answered` and
+  `plugin.verdict`): a tehas 2.1 factory's events of those names do not
+  arrive, and a reader does not take their absence as a sign that nothing
+  happened. A later 2.x release may raise them, as an addition ("What 2.x
+  may add").
 - **Plugins are not promised yet** (the owner's word). Industry 2.x
   promises nothing of tehas's plugins: no plugin's setting, command, grant,
   label, event, skill or page is on the list, and what industry already
@@ -317,7 +319,8 @@ the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
 and the wizard's model test of a line of an unknown kind hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
-`obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
+`obeya-sentence` in `api/surface-2.0.txt`, and from 2.1 a fifth, the annex
+grant's, listed so in `api/surface-2.1.txt` (#2471). Obeya compares them as they are,
 so a change of a character is a change of the contract. From 2.1 each is
 the `title` of its refusal, an `application/problem+json` problem (RFC
 9457) whose `type` ends, after its last colon, in the kind below and
@@ -331,6 +334,7 @@ words:
 | `Your account cannot read this factory's repository.` | 403 | `not-a-reader` | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
 | `This factory plans no releases.` | 404 | `no-releases` | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
 | `Obeya is not on for that factory` | 404 | `not-on` | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
+| `The annex holds no grant for this route.` | 403 | `grant-refused` | every route under an annex's door, `/annex/<name>/...`, that the grants the admin wrote for that annex do not hold, the same sentence for every annex ("An annex's routes ask its grants") |
 
 `crates/workshop/tests/it/obeya_routes.rs`
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
@@ -343,7 +347,7 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 "not on" on `who?factory=`; "plans no releases" on `GET releases` for
 milestones `none` and `hand`.
 
-**Every other refusal's words.** Only these four are compared as they
+**Every other refusal's words.** Only these five are compared as they
 are. Every other refusal, on any `/annex/obeya/*` route and on the
 workshop's other call paths, is the same problem: its `title` is a
 sentence for a person, not a key, and its text may change in any 2.x
@@ -352,8 +356,7 @@ a refusal is its status, and the kind its `type` names, one per status
 class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
 `forbidden` (403), `not-found` (404), `conflict` (409), `too-large`
 (413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
-`internal` (500 and another 5xx); the annex grant's refusal is
-`grant-refused`. For example 401 sign
+`internal` (500 and another 5xx). For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
 not, 502 the code host failed, 503 the factory cannot be reached. Within
 one kind the refusals are not told apart for programs: a 409 is a running
@@ -726,6 +729,19 @@ generator's `NOT_PUBLIC` as building.
   the list and its record (#1760). The list stays building until the
   release that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
+- The gateway's adapter listener (#1773), the factories' route to their
+  suppliers under version 1 of the upstream protocol (tehas-factory's
+  operator spec, part 10.4): `[gateway]` `adapter_listen`, `adapter_cert`
+  and `adapter_cert_key` in industry.toml and `adapter_spki` in
+  factory.toml, its `/v1/<class>/<host><path>` routes and the core-only
+  routes, its headers and statuses, and its `adapter.jsonl` records. It
+  takes mutual TLS alone, on a socket of its own apart from the pool
+  listener, and gates every request; no class forwards yet, so a request
+  that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
+  It serves one request per connection (keep alive is off) and refuses a
+  request line with a raw `#`, or one too long or too slow, with `400`.
+  It stays building, and may change, until the release that forwards (the
+  generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
@@ -2991,7 +3007,8 @@ item 5), once the key is taken and before anything else of the request is
 read. A route the grants do not hold is refused with 403 and `The annex
 holds no grant for this route.`, the same sentence for every annex. It is
 listed as `obeya-sentence` in `api/surface-2.1.txt` and is compared as it
-is, as the four sentences above are. An entry that writes no `grants`
+is, as the four sentences above are: it is the fifth row of their table,
+kind `grant-refused`. An entry that writes no `grants`
 holds none: its key reaches `GET /annex/<name>/serves` alone.
 
 The grants, and the routes of Obeya's door each asks: `person` (`take`,

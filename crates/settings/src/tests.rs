@@ -450,6 +450,9 @@ fn gateway(pools: &[(&str, &[Option<&[&str]>])]) -> Gateway {
             .collect(),
         models: String::new(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     }
 }
 
