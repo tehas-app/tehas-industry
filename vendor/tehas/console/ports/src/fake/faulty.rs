@@ -271,6 +271,8 @@ pub enum IdentityOp {
     TokenOver,
     /// `Identity::signed_in`.
     SignedIn,
+    /// `Identity::public`.
+    Public,
 }
 
 /// A method of the joined reads.
@@ -1633,6 +1635,9 @@ impl<H: Identity + ?Sized> Identity for Wrap<H> {
         self.call(Op::Identity(IdentityOp::SignedIn), Err, |h| {
             h.signed_in(code)
         })
+    }
+    fn public(&mut self) -> Got<bool> {
+        self.call(Op::Identity(IdentityOp::Public), Err, |h| h.public())
     }
 }
 

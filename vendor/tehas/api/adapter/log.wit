@@ -1,0 +1,8 @@
+// The adapter's log, `log.log` (docs/specs/2026-11-25-plugins-2.0.0-operator.md,
+// 10.2). Written by hand: no port type is written here, so the ports'
+// writer leaves this file alone. Its package is adapter.wit's.
+
+/// The pass's log, kept under the caps of part 1.4. Always granted.
+interface log {
+  log: func(line: string);
+}

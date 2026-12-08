@@ -42,7 +42,9 @@
   "flags": {
     "lean": false,
     "plugins": false,
-    "adapter": false
+    "adapter": false,
+    "work-orders": false,
+    "remote-runner": false
   },
   "millwright": "millbot[bot]",
   "poll": {

@@ -1,0 +1,6 @@
+{
+  "api": 1,
+  "token": "tok_sample",
+  "expiresAt": "2026-12-07T10:01:00Z",
+  "expiresInMs": 3300000
+}

@@ -1,0 +1,112 @@
+// The adapter's one way to the network, `http.request`
+// (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.3 and 10.4): the
+// host sends each request for the adapter, to an origin the grant names,
+// on a route of the port call in flight, and attaches the credential
+// itself. Written by hand: no port type is written here, so the ports'
+// writer leaves this file alone. Its package is adapter.wit's.
+
+/// A request the adapter asks the host to send, and what comes back.
+interface http {
+  use outcome.{sent};
+
+  /// One request. The adapter names where it goes and the host builds the
+  /// URL: it never sees one, nor the credential.
+  record outbound {
+    /// The id of a granted origin, never a URL.
+    origin: string,
+    /// A method in capitals, one the origin and the route allow.
+    method: string,
+    /// A route's path template, such as `/items/{item}`, as the route
+    /// table names it.
+    path: string,
+    /// The value of each template variable the adapter fills, unencoded:
+    /// the host checks its type and encodes it as one segment. A variable
+    /// the host fills is refused here.
+    args: list<tuple<string, string>>,
+    /// The query's keys and values, unencoded; the host encodes them. A
+    /// key the route does not list is refused.
+    query: list<tuple<string, string>>,
+    /// Headers on the allow-list only. Never a credential.
+    headers: list<tuple<string, string>>,
+    /// None for a request with no body.
+    body: option<list<u8>>,
+  }
+
+  /// What the origin answered, after the host followed its redirects.
+  record answer {
+    status: u16,
+    /// The headers on the answer's allow-list, the rest dropped.
+    headers: list<tuple<string, string>>,
+    body: list<u8>,
+  }
+
+  /// The rule of the host a refused request broke. It names no value of
+  /// the request. From the 2.1.0 final on, a new case of this enum or of
+  /// `error` is appended at the end, never inserted, so the numbering of
+  /// the cases only grows.
+  enum rule {
+    /// No port call is in flight.
+    no-call,
+    /// The origin is not granted.
+    origin,
+    /// The method is not the origin's or the route's.
+    method,
+    /// No route of the port call in flight matches.
+    route,
+    /// The path or a value filled into it breaks the path rules.
+    path,
+    /// A query key is not the route's, or a value is not of its type.
+    query,
+    /// A header is not on the allow-list, or a value holds CR, LF or NUL.
+    header,
+    /// A body where none is allowed, or one past its cap.
+    body,
+    /// A write past the number the port call allows, or a write again on
+    /// a path named by a route whose last write may have gone out. Every
+    /// hop onto a write route counts as one, the first included, and is
+    /// charged to every route its path names.
+    writes,
+    /// A redirect off the granted origins, from `https`, to no route, or
+    /// onto a route not of the first route's class: a read onto a write
+    /// route or a write onto a read route, since a redirect never changes
+    /// what a request is charged to.
+    redirect,
+    /// The answer holds a secret the host keeps.
+    secret,
+    /// A redirect hop past the port call's requests: the paging limit.
+    paging,
+    /// A redirect hop past the pass's request budget.
+    budget,
+    /// A rule this copy does not know.
+    unknown,
+  }
+
+  /// Why a request has no answer. Never a URL's query or a header value.
+  /// From the 2.1.0 final on, a new case is appended at the end only.
+  variant error {
+    /// The host refused it before its first byte: nothing left the host.
+    refused(rule),
+    /// The request was sent and the host refused its answer: a redirect
+    /// it may not follow, a hop past the call's writes, its requests or
+    /// the pass's budget, an answer that holds a secret it keeps. A write
+    /// may have happened. The host never sends the request again on its
+    /// own and gives no retry hint: the adapter decides.
+    refused-after-send(rule),
+    /// Its deadline passed. `no` only while nothing has left the host.
+    timeout(sent),
+    /// The origin could not be reached, or the credential could not be
+    /// had for it. `no` only while nothing has left the host.
+    unavailable(sent),
+    /// The answer's body passed its cap.
+    too-large,
+    /// The port call has made all the requests it may: the paging limit.
+    /// Only before the first byte left.
+    cut,
+    /// The pass's request budget is spent. Only before the first byte
+    /// left.
+    spent,
+  }
+
+  /// Sends `req` for the port call in flight.
+  request: func(req: outbound) -> result<answer, error>;
+}

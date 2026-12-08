@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::words::key_of;
 use super::{rfc3339, How, Key, Name, Source, When, API};
 use crate::ids::checked;
-use crate::{At, BlueprintNo, Login, TicketKey};
+use crate::{At, BlueprintNo, Login, TicketKey, WorkOrderId};
 
 /// The payload of a gate: the `data` of an `Ask`.
 pub trait GatePayload: Serialize + DeserializeOwned + Clone + 'static {
@@ -40,6 +40,11 @@ pub struct StartAsk {
     /// The approval's time.
     #[serde(with = "rfc3339")]
     pub approval: At,
+    /// The work order it serves, given by the program that ordered the
+    /// work; left out when there is none. Nothing fills it yet (feature
+    /// `work-orders`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_order: Option<WorkOrderId>,
 }
 
 new!(
@@ -49,7 +54,8 @@ new!(
         approval: At
     },
     ticket,
-    by
+    by,
+    work_order
 );
 
 impl GatePayload for StartAsk {

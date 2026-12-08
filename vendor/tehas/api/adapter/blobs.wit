@@ -1,0 +1,15 @@
+// The files a write call was given, `blobs.read`
+// (docs/specs/2026-11-25-plugins-2.0.0-operator.md, 10.2). Written by hand:
+// no port type is written here, so the ports' writer leaves this file
+// alone. Its package is adapter.wit's.
+
+/// The files the write port call in flight was given, by sum (the ports'
+/// `Blobs`). Outside a write call given files, every read is
+/// `refused(invalid)`. Bytes that do not match the sum never reach the
+/// adapter: the host checks before it answers.
+interface blobs {
+  use outcome.{outcome, sum};
+  /// At most `len` bytes of the file `file` from byte `at`. A file is read
+  /// in pieces; `at` and `len` are u32, so one file is under 4 GiB.
+  read: func(file: sum, at: u32, len: u32) -> result<list<u8>, outcome>;
+}

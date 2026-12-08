@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-ctx.schema.json",
+  "title": "The ctx of driver.run",
+  "description": "What a plugin's driver is told when it runs: the string ctx that driver.run of the tehas:plugin world (api/wit/plugin.wit) is called with, as JSON. Plugins are a feature still being built, so this is not contract until the release that ships them. trigger is always there; every other member is left out when it is unknown or does not apply, and is never null. Its members only ever grow: a driver ignores a member it does not know, and reads a trigger word it does not know as unknown. No host builds a ctx yet. console/tests/json_contract.rs holds the samples beside this file to it, and a ctx with a work order of another UUID version is refused.",
+  "type": "object",
+  "required": ["trigger"],
+  "additionalProperties": false,
+  "properties": {
+    "trigger": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Why the run started: clock (a due time of every: or clock:), press (a person's press in a view), once (a run by hand), hook (a hook point), gate (a gate point) or call (a call of a tool). A later release may add a word, and a driver reads one it does not know as unknown."},
+    "clock": {
+      "type": "object",
+      "required": ["word", "due", "local", "zone", "missed"],
+      "additionalProperties": false,
+      "description": "Only with the trigger clock: the due time the run stands for, computed by the host, so the driver needs no zone data.",
+      "properties": {
+        "word": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The granted word, as every:5m or clock:mon-fri@06:00."},
+        "due": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", "description": "When the run was due, in UTC, to the second, with the offset Z."},
+        "local": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}$", "description": "The same moment as the host's wall time, with no offset."},
+        "zone": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The host's zone by its IANA name, or UTC."},
+        "missed": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "The due times this one run stands for: 1, or more after the plugin or the host was held."}
+      }
+    },
+    "viewer": {
+      "type": "object",
+      "required": ["login"],
+      "additionalProperties": false,
+      "description": "Only on a press by a person, with the grant viewer:login: who pressed, from the session the host checked.",
+      "properties": {
+        "login": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The login of the person who pressed, and nothing else of the account."}
+      }
+    },
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The plugin's own commit, its pin's."},
+    "head": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "The product's commit the run sees, with the grant product."},
+    "workOrder": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", "description": "The work order the run serves, given by an industry: the canonical lowercase text of a version 7 UUID with the RFC 4122 variant, as the ports' WorkOrderId. Nothing fills it yet."},
+    "item": {
+      "type": "object",
+      "required": ["number"],
+      "additionalProperties": false,
+      "description": "On a hook or a gate: the issue the run is about, with the ids the adapter's ticket digest gives. Each id is left out where the site gives none.",
+      "properties": {
+        "number": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The issue's key on the site, as text."},
+        "stableId": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The issue's own id on the site, which survives a move of the issue."},
+        "url": {"type": "string", "pattern": "^https://[^/?#@\\s\u0000-\u001f\u007f-\u009f]+([/?#][^\\s\u0000-\u001f\u007f-\u009f]*)?$", "maxLength": 8192, "description": "Where the site itself holds the issue's page: https, with a host, no user part and no space or control character, as the ports' WebLink."},
+        "parentStableId": {"type": "string", "minLength": 1, "maxLength": 256, "description": "The stable id of the issue this one is a part of."}
+      }
+    }
+  }
+}

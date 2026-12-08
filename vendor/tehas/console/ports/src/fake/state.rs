@@ -8,9 +8,9 @@ use crate::{
     Account, AccountKind, Actor, At, Attachment, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, ChangedFile, Check, CloseReason, Closer, CommentId, CommitId, DeployCredential,
     Edit, EventId, GrantId, Happened, Item, KeyText, Kind, Mark, MarkId, MarkSpec, Marker,
-    Mergeable, PersonKey, Priority, ProjectName, Proposal, Realm, Release, RepoPath, Review, Scope,
-    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketEvent, TicketKey, Token,
-    WebLink,
+    Mergeable, PersonKey, Priority, ProjectId, ProjectName, Proposal, Realm, Release, RepoPath,
+    Review, Scope, SignInCode, StableId, Standing, Status, Tag, TagName, Target, TargetId,
+    TicketEvent, TicketKey, Token, WebLink,
 };
 
 use super::world::{Wrote, FACTORY, KEY_PREFIX, OPERATOR};
@@ -31,6 +31,10 @@ pub(crate) enum Layout {
 pub(crate) struct ItemRec {
     pub ticket: Option<TicketKey>,
     pub blueprint: Option<BlueprintNo>,
+    /// The site's own id of the item, which a move keeps: the text the
+    /// digest answers as `stable_id`. None where this item has none, as
+    /// `TicketSpec::no_stable` leaves it.
+    pub stable: Option<crate::StableId>,
     pub title: String,
     pub text: String,
     /// The raw text a spec's `raw` set, until the text or the markers
@@ -174,11 +178,17 @@ pub(crate) struct ProposalRec {
     pub head: CommitId,
 }
 
+/// The id of a new world's project.
+pub(crate) const PROJECT_ID: &str = "project-1";
+
 /// Everything a world holds.
 #[derive(Debug)]
 pub(crate) struct State {
     pub layout: Layout,
     pub project: ProjectName,
+    /// The project's own id, which a rename keeps and a project made again
+    /// under its name does not.
+    pub project_id: ProjectId,
     pub public: bool,
     pub tracker_on: bool,
     pub archived: bool,
@@ -444,6 +454,7 @@ impl State {
         let mut state = State {
             layout,
             project: ProjectName::new("fake/project"),
+            project_id: ProjectId::new(PROJECT_ID),
             public: true,
             tracker_on: true,
             archived: false,
@@ -653,6 +664,67 @@ impl State {
         self.items.iter().position(|i| i.blueprint == Some(no))
     }
 
+    /// Move the ticket `from` to the key `to`, as a move moves an item on
+    /// the site: the key changes and the item's own stable id keeps, and
+    /// what named the old key names the new one. Where ticket and
+    /// blueprint are one item the blueprint moves with it, so the item
+    /// stays one item. False where there is no ticket at `from`, an item
+    /// already holds `to` or its blueprint number, or ticket and blueprint
+    /// are one item and `to` is a key, not a number. A move to a key the
+    /// fake would hand out later moves its counter past it, so no new
+    /// ticket gets the moved one's key.
+    pub fn move_ticket(&mut self, from: &TicketKey, to: TicketKey) -> bool {
+        let Some(at) = self.ticket_at(from) else {
+            return false;
+        };
+        if self.ticket_at(&to).is_some_and(|other| other != at) {
+            return false;
+        }
+        let blueprint = match (self.layout, self.items[at].blueprint, &to) {
+            (Layout::SameItem, Some(_), TicketKey::Number(n)) => {
+                let no = BlueprintNo::from(*n);
+                if self.blueprint_at(no).is_some_and(|other| other != at) {
+                    return false;
+                }
+                Some(no)
+            }
+            (Layout::SameItem, Some(_), TicketKey::Key(_)) => return false,
+            (_, blueprint, _) => blueprint,
+        };
+        let issued = match &to {
+            TicketKey::Number(n) => Some(n.get()),
+            TicketKey::Key(k) => k
+                .as_str()
+                .strip_prefix(KEY_PREFIX)
+                .and_then(|n| n.parse::<u64>().ok()),
+        };
+        if let Some(n) = issued {
+            self.next_ticket = self.next_ticket.max(n.saturating_add(1));
+        }
+        self.items[at].ticket = Some(to.clone());
+        self.items[at].blueprint = blueprint;
+        for item in self.items.iter_mut() {
+            for p in item.parts.iter_mut() {
+                if *p == *from {
+                    *p = to.clone();
+                }
+            }
+            for b in item.blockers.iter_mut() {
+                if let Item::Ticket(k) = b {
+                    if *k == *from {
+                        *k = to.clone();
+                    }
+                }
+            }
+        }
+        for (k, _) in self.links.iter_mut() {
+            if *k == *from {
+                *k = to.clone();
+            }
+        }
+        true
+    }
+
     pub fn change_at(&self, no: ChangeNo) -> Option<usize> {
         self.changes.iter().position(|c| c.no == no)
     }
@@ -807,9 +879,15 @@ impl State {
         now: At,
     ) -> usize {
         let seq = self.bump();
+        // The stable id rides on the item's own sequence number, not on
+        // `fresh_id`: a fresh id here would shift every comment, mark and
+        // event id the fake hands out after it, which callers name.
+        let stable =
+            StableId::new(format!("item-{seq}")).expect("the fake's own item id keeps the rule");
         self.items.push(ItemRec {
             ticket,
             blueprint,
+            stable: Some(stable),
             title: String::new(),
             text: String::new(),
             raw: None,
