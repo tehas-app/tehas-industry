@@ -2,6 +2,29 @@ header x-industry-annex
 header x-industry-annex-key
 header x-industry-apis
 header x-industry-session
+obeya-read status answer * other
+obeya-read status answer 200 yes
+obeya-read status answer 201 yes
+obeya-read status answer 400 name
+obeya-read status answer 401 name
+obeya-read status answer 403 name
+obeya-read status answer 404 name
+obeya-read status answer 409 name
+obeya-read status answer 413 name
+obeya-read status answer 500+ failed
+obeya-read status answer 503 name
+obeya-read status answer 504 name
+obeya-read status events * unreachable
+obeya-read status events 200 open
+obeya-read status events 401 title
+obeya-read status events 403 title
+obeya-read title answer 401 Obeya's key is missing or wrong
+obeya-read title answer 403 Your account cannot read this factory's repository.
+obeya-read title comment 409 The comment with that key is already on its way.
+obeya-read title events 401 Obeya's key is missing or wrong
+obeya-read title events 403 Your account cannot read this factory's repository.
+obeya-read title releases 404 This factory plans no releases.
+obeya-read title type-prefix urn:tehas:industry:
 obeya-sentence Obeya is not on for that factory
 obeya-sentence Obeya's key is missing or wrong
 obeya-sentence The annex holds no grant for this route.
