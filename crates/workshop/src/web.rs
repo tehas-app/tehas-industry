@@ -3395,7 +3395,12 @@ impl App {
         // one: a path that climbs, or hides a slash, a dot or a percent, could
         // pass the door as one route and reach another here.
         if !plain_path(&path) {
-            return error(StatusCode::BAD_REQUEST, "the path is not a plain one");
+            let refused = error(StatusCode::BAD_REQUEST, "the path is not a plain one");
+            // Under the annex door it is the door's answer too (#2457).
+            if site == Site::Industry && obeya_door(&path) {
+                return says_served_apis(refused);
+            }
+            return refused;
         }
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
@@ -3427,13 +3432,8 @@ impl App {
         }
         // Obeya's routes hold their own gate too, at its annex door alone.
         if site == Site::Industry && obeya_door(&path) {
-            let mut answer = self.obeya_route(&method, &path, req).await;
-            if let Ok(v) = HeaderValue::from_str(&served_apis()) {
-                answer
-                    .headers_mut()
-                    .insert(settings::view::annex::APIS_HEADER, v);
-            }
-            return answer;
+            let answer = self.obeya_route(&method, &path, req).await;
+            return says_served_apis(answer);
         }
         if site == Site::Industry {
             // The landing table's arms answer the page and the factory's
@@ -6642,6 +6642,17 @@ impl Stream {
             }
         }
     }
+}
+
+/// `answer` with the annex door's [`settings::view::annex::APIS_HEADER`],
+/// which each answer under `/annex/obeya/` carries (#2226).
+fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
+    if let Ok(v) = HeaderValue::from_str(&served_apis()) {
+        answer
+            .headers_mut()
+            .insert(settings::view::annex::APIS_HEADER, v);
+    }
+    answer
 }
 
 /// Whether `path` is under the door of the annex the module names,
