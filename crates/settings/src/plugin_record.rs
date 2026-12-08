@@ -262,6 +262,9 @@ impl Records {
     /// maps a listed plugin's name to the commit its entry holds; the
     /// records are asked only at those commits, so a line traces to a
     /// record at the commit it names (spec, "What each factory runs").
+    /// The move rule of [`Records::answer`] holds: a record left at a
+    /// commit the pin moved away from is stale and counts for nothing when
+    /// the pin comes back, until a newer yes answers the return.
     pub(crate) fn plugin_state(
         &self,
         factory: &str,
@@ -272,14 +275,40 @@ impl Records {
             if self.is_on(factory, name) {
                 state.on.insert(name.clone());
             }
-            if let Some(r) = self.in_force(factory, name, commit, Set::Grant) {
+            if let Some(r) = self.in_force(factory, name, commit, Set::Grant)
+                && !self.moved_after(factory, name, commit, Set::Grant, r.id)
+            {
                 state.grants.insert(name.clone(), r.new.words.clone());
             }
-            if let Some(r) = self.in_force(factory, name, commit, Set::Origin) {
+            if let Some(r) = self.in_force(factory, name, commit, Set::Origin)
+                && !self.moved_after(factory, name, commit, Set::Origin, r.id)
+            {
                 state.origins.insert(name.clone(), r.new.words.clone());
             }
         }
         state
+    }
+
+    /// Whether the pin moved away from `commit` after record `id` was
+    /// written: a carry of `set` to another commit holds a newer id, so the
+    /// record is one the pin left behind, stale for its return as
+    /// [`Records::answer`] says of a move.
+    fn moved_after(
+        &self,
+        factory: &str,
+        plugin: &str,
+        commit: &str,
+        set: Set,
+        id: u64,
+    ) -> bool {
+        self.all.iter().any(|r| {
+            r.new.kind == Kind::Carry
+                && r.new.factory == factory
+                && r.new.plugin == plugin
+                && r.new.commit != commit
+                && r.id > id
+                && self.set_of(r) == Some(set)
+        })
     }
 
     /// The code approval for `factory`'s `plugin` at exactly `commit` and
