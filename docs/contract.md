@@ -726,6 +726,17 @@ generator's `NOT_PUBLIC` as building.
   the list and its record (#1760). The list stays building until the
   release that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
+- The gateway's adapter listener (#1773), the factories' route to their
+  suppliers under version 1 of the upstream protocol (tehas-factory's
+  operator spec, part 10.4): `[gateway]` `adapter_listen`, `adapter_cert`
+  and `adapter_cert_key` in industry.toml and `adapter_spki` in
+  factory.toml, its `/v1/<class>/<host><path>` routes and the core-only
+  routes, its headers and statuses, and its `adapter.jsonl` records. It
+  takes mutual TLS alone, on a socket of its own apart from the pool
+  listener, and gates every request; no class forwards yet, so a request
+  that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
+  It stays building, and may change, until the release that forwards (the
+  generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
