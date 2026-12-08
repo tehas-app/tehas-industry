@@ -42,12 +42,14 @@ for them.
   writers" below has the rest, as tehas's contract has them.
 - **Events from industry's polls.** Industry raises a factory's events from
   what it reads of the factory by its polls, so which events a reader sees
-  depends on industry's release as well as the factory's. The events tehas
-  adds in 2.1 that industry raises from its polls, `phase.*`,
-  `question.answered` and `plugin.verdict`, reach Obeya only with industry
-  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
-  not arrive, and a reader does not take their absence as a sign that
-  nothing happened.
+  depends on industry's release as well as the factory's. Industry 2.1
+  raises from its polls the names industry 2.0 raises, `cycle.started`,
+  `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and none of
+  the events tehas adds in 2.1 (`phase.*`, `question.answered` and
+  `plugin.verdict`): a tehas 2.1 factory's events of those names do not
+  arrive, and a reader does not take their absence as a sign that nothing
+  happened. A later 2.x release may raise them, as an addition ("What 2.x
+  may add").
 - **Plugins are not promised yet** (the owner's word). Industry 2.x
   promises nothing of tehas's plugins: no plugin's setting, command, grant,
   label, event, skill or page is on the list, and what industry already
