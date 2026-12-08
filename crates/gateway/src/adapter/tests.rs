@@ -140,7 +140,7 @@ fn client(
     config
 }
 
-const GOOD: &str = "GET /v1/adapter/api.github.com/repos/acme/web/issues?state=open HTTP/1.1\r\n\
+const GOOD: &str = "GET /v1/adapter/api.example.com/items/acme/web/issues?state=open HTTP/1.1\r\n\
 Host: localhost\r\nTehas-Request-Id: req-7\r\nTehas-Deadline: 2999-01-01T00:00:00Z\r\n\
 Tehas-Port-Method: issues.list\r\nTehas-Permissions: issues:read\r\nConnection: close\r\n\r\n";
 
@@ -160,14 +160,27 @@ async fn send(addr: SocketAddr, config: ClientConfig, request: &str) -> std::io:
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The adapter records once they hold `n` lines.
-async fn lines(path: &Path, n: usize) -> Vec<serde_json::Value> {
+/// A record line as read back: every field it may have, and no other.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    time: String,
+    factory: String,
+    class: Option<String>,
+    host: Option<String>,
+    path: Option<String>,
+    request_id: Option<String>,
+    status: u16,
+}
+
+/// The adapter records once they hold `n` lines, each with its text.
+async fn lines(path: &Path, n: usize) -> Vec<(Seen, String)> {
     for _ in 0..200 {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         if text.lines().count() >= n {
             return text
                 .lines()
-                .map(|l| serde_json::from_str(l).unwrap())
+                .map(|l| (serde_json::from_str(l).unwrap(), l.to_owned()))
                 .collect();
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -212,15 +225,18 @@ async fn both_pins_of_a_rotation_reach_the_not_served_503() {
         );
     }
     let lines = lines(&run.records, 2).await;
-    for l in &lines {
-        assert_eq!(l["factory"], "acme-web");
-        assert_eq!(l["class"], "adapter");
-        assert_eq!(l["host"], "api.github.com");
-        assert_eq!(l["path"], "/repos/acme/web/issues", "no query");
-        assert_eq!(l["request_id"], "req-7");
-        assert_eq!(l["status"], 503);
-        assert!(l["time"].as_str().is_some_and(|t| t.ends_with('Z')));
-        let text = l.to_string();
+    for (l, text) in &lines {
+        assert_eq!(l.factory, "acme-web");
+        assert_eq!(l.class.as_deref(), Some("adapter"));
+        assert_eq!(l.host.as_deref(), Some("api.example.com"));
+        assert_eq!(
+            l.path.as_deref(),
+            Some("/items/acme/web/issues"),
+            "no query"
+        );
+        assert_eq!(l.request_id.as_deref(), Some("req-7"));
+        assert_eq!(l.status, 503);
+        assert!(l.time.ends_with('Z'), "{}", l.time);
         for value in ["issues:read", "issues.list", "2999", "state=open"] {
             assert!(!text.contains(value), "{value} recorded: {text}");
         }
@@ -241,9 +257,14 @@ async fn a_refusal_answers_its_status_and_is_recorded() {
     assert!(got.starts_with("HTTP/1.1 400 "), "{got}");
     assert!(!got.to_ascii_lowercase().contains("tehas-upstream-error"));
     let lines = lines(&run.records, 1).await;
-    assert_eq!(lines[0]["status"], 400);
-    assert_eq!(lines[0]["request_id"], "req-7");
-    assert!(lines[0].get("class").is_none(), "{}", lines[0]);
+    let (l, text) = &lines[0];
+    assert_eq!(l.status, 400);
+    assert_eq!(l.request_id.as_deref(), Some("req-7"));
+    assert_eq!(
+        (&l.class, &l.host, &l.path),
+        (&None, &None, &None),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -411,7 +432,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
 #[test]
 fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
     let req = Request::builder()
-        .uri("/v1/none/api.github.com/x?secret=1")
+        .uri("/v1/none/api.example.com/x?secret=1")
         .header("tehas-request-id", "r-1")
         .header("tehas-deadline", "2999-01-01T00:00:00Z")
         .header("tehas-port-method", "m.n")
@@ -427,7 +448,7 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
             time: "2026-12-08T12:00:00.000Z".into(),
             factory: "acme-web".into(),
             class: Some("none"),
-            host: Some("api.github.com".into()),
+            host: Some("api.example.com".into()),
             path: Some("/x".into()),
             request_id: Some("r-1".into()),
             status: 503,

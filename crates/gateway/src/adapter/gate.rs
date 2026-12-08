@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn a_good_request_of_each_class_passes() {
         for class in ["adapter", "person", "none"] {
-            let target = format!("/v1/{class}/api.github.com/repos/o/r/issues?state=open&page=2");
+            let target = format!("/v1/{class}/api.example.com/items/o/r/issues?state=open&page=2");
             let p = run(Method::GET, &target, &good(class)).unwrap();
             assert_eq!(p.request_id, "req-1");
             let Route::Origin {
@@ -431,14 +431,14 @@ mod tests {
                 panic!("{p:?}")
             };
             assert_eq!(c.word(), class);
-            assert_eq!(host, "api.github.com");
-            assert_eq!(path, "/repos/o/r/issues", "the query kept apart");
+            assert_eq!(host, "api.example.com");
+            assert_eq!(path, "/items/o/r/issues", "the query kept apart");
             assert_eq!(query.as_deref(), Some("state=open&page=2"));
         }
         // A percent escape that decodes to nothing refused is taken.
         run(
             Method::GET,
-            "/v1/none/api.github.com/repos/o/r/labels/good%20first",
+            "/v1/none/api.example.com/items/o/r/labels/good%20first",
             &good("none"),
         )
         .unwrap();
@@ -460,7 +460,7 @@ mod tests {
     fn connect_is_refused() {
         refused(
             Method::CONNECT,
-            "api.github.com:443",
+            "api.example.com:443",
             &good("adapter"),
             400,
             "CONNECT is not taken",
@@ -470,21 +470,21 @@ mod tests {
     #[test]
     fn a_full_target_url_is_refused() {
         get(
-            "https://api.github.com/repos/o/r",
+            "https://api.example.com/items/o/r",
             "a full target URL is not taken",
         );
     }
 
     #[test]
     fn another_version_is_refused() {
-        get("/v2/adapter/api.github.com/repos", "not a /v1/ path");
-        get("/adapter/api.github.com/repos", "not a /v1/ path");
+        get("/v2/adapter/api.example.com/items", "not a /v1/ path");
+        get("/adapter/api.example.com/items", "not a /v1/ path");
     }
 
     #[test]
     fn an_unknown_class_is_refused_with_400() {
-        get("/v1/github-read/api.github.com/repos", "an unknown class");
-        get("/v1/Adapter/api.github.com/repos", "an unknown class");
+        get("/v1/github-read/api.example.com/items", "an unknown class");
+        get("/v1/Adapter/api.example.com/items", "an unknown class");
         get("/v1/adapter", "no class");
         get("/v1/mint/other", "an unknown class");
     }
@@ -492,17 +492,17 @@ mod tests {
     #[test]
     fn a_host_that_is_not_a_name_is_refused() {
         for host in [
-            "api.github.com:443",
-            "user@api.github.com",
+            "api.example.com:443",
+            "user@api.example.com",
             "192.0.2.7",
-            "API.github.com",
+            "API.example.com",
             "localhost",
             "-a.example",
             "a..example",
         ] {
             get(&format!("/v1/none/{host}/x"), "not a host name");
         }
-        get("/v1/none/api.github.com", "no path after the host");
+        get("/v1/none/api.example.com", "no path after the host");
     }
 
     #[test]
@@ -527,7 +527,7 @@ mod tests {
             "/a%2",
         ] {
             get(
-                &format!("/v1/none/api.github.com{path}"),
+                &format!("/v1/none/api.example.com{path}"),
                 "the path breaks the path rules",
             );
         }
@@ -546,7 +546,7 @@ mod tests {
         );
         refused(
             Method::GET,
-            "/v1/adapter/api.github.com/x",
+            "/v1/adapter/api.example.com/x",
             &h,
             400,
             "a Tehas- header the protocol does not have",
@@ -559,7 +559,7 @@ mod tests {
         h.append(DEADLINE, HeaderValue::from_static(LATER));
         refused(
             Method::GET,
-            "/v1/adapter/api.github.com/x",
+            "/v1/adapter/api.example.com/x",
             &h,
             400,
             "a Tehas- header twice",
@@ -572,7 +572,7 @@ mod tests {
         h.insert(COOKIE, HeaderValue::from_static("a=b"));
         refused(
             Method::GET,
-            "/v1/person/api.github.com/x",
+            "/v1/person/api.example.com/x",
             &h,
             400,
             "Cookie is not taken",
@@ -585,7 +585,7 @@ mod tests {
         h.insert(IDEMPOTENCY_KEY, HeaderValue::from_static("k"));
         refused(
             Method::POST,
-            "/v1/adapter/api.github.com/x",
+            "/v1/adapter/api.example.com/x",
             &h,
             400,
             "Idempotency-Key is reserved",
@@ -599,7 +599,7 @@ mod tests {
             h.insert(AUTHORIZATION, HeaderValue::from_static("Bearer x"));
             refused(
                 Method::GET,
-                &format!("/v1/{class}/api.github.com/x"),
+                &format!("/v1/{class}/api.example.com/x"),
                 &h,
                 400,
                 "Authorization is taken in person alone",
@@ -618,7 +618,7 @@ mod tests {
         h.remove(AUTHORIZATION);
         refused(
             Method::GET,
-            "/v1/person/api.github.com/x",
+            "/v1/person/api.example.com/x",
             &h,
             400,
             "person needs Authorization",
@@ -631,7 +631,7 @@ mod tests {
         h.remove(PERMISSIONS);
         refused(
             Method::GET,
-            "/v1/adapter/api.github.com/x",
+            "/v1/adapter/api.example.com/x",
             &h,
             400,
             "adapter needs Tehas-Permissions",
@@ -644,7 +644,7 @@ mod tests {
         h.remove(REQUEST_ID);
         refused(
             Method::GET,
-            "/v1/none/api.github.com/x",
+            "/v1/none/api.example.com/x",
             &h,
             400,
             "one Tehas-Request-Id is needed",
@@ -652,7 +652,7 @@ mod tests {
         h.insert(REQUEST_ID, HeaderValue::from_static("two words"));
         refused(
             Method::GET,
-            "/v1/none/api.github.com/x",
+            "/v1/none/api.example.com/x",
             &h,
             400,
             "Tehas-Request-Id is not a token",
@@ -663,7 +663,7 @@ mod tests {
         );
         refused(
             Method::GET,
-            "/v1/none/api.github.com/x",
+            "/v1/none/api.example.com/x",
             &h,
             400,
             "Tehas-Request-Id is not a token",
@@ -682,7 +682,7 @@ mod tests {
             h.insert(DEADLINE, HeaderValue::from_str(value).unwrap());
             refused(
                 Method::GET,
-                "/v1/none/api.github.com/x",
+                "/v1/none/api.example.com/x",
                 &h,
                 400,
                 "Tehas-Deadline is not RFC 3339 UTC",
@@ -692,7 +692,7 @@ mod tests {
         h.remove(DEADLINE);
         refused(
             Method::GET,
-            "/v1/none/api.github.com/x",
+            "/v1/none/api.example.com/x",
             &h,
             400,
             "one Tehas-Deadline is needed",
@@ -704,7 +704,7 @@ mod tests {
         for value in [NOW, "2026-12-08T11:59:59Z"] {
             let mut h = good("none");
             h.insert(DEADLINE, HeaderValue::from_str(value).unwrap());
-            let r = run(Method::GET, "/v1/none/api.github.com/x", &h).unwrap_err();
+            let r = run(Method::GET, "/v1/none/api.example.com/x", &h).unwrap_err();
             assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(r.upstream_error, Some("deadline"));
             assert_eq!(r.request_id.as_deref(), Some("req-1"), "recorded");
@@ -715,13 +715,13 @@ mod tests {
     fn a_refusal_keeps_what_was_read_for_its_record() {
         let mut h = good("none");
         h.insert(COOKIE, HeaderValue::from_static("a=b"));
-        let r = run(Method::GET, "/v1/none/api.github.com/x?q=1", &h).unwrap_err();
+        let r = run(Method::GET, "/v1/none/api.example.com/x?q=1", &h).unwrap_err();
         assert_eq!(r.request_id.as_deref(), Some("req-1"));
         assert_eq!(
             r.route.map(|b| *b),
             Some(Route::Origin {
                 class: Class::None,
-                host: "api.github.com".into(),
+                host: "api.example.com".into(),
                 path: "/x".into(),
                 query: Some("q=1".into()),
             })
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn the_built_url_is_checked_again() {
-        assert!(built_again("api.github.com", "/x", Some("a=1")).is_ok());
-        assert!(built_again("api.github.com", "/x", None).is_ok());
+        assert!(built_again("api.example.com", "/x", Some("a=1")).is_ok());
+        assert!(built_again("api.example.com", "/x", None).is_ok());
     }
 }
