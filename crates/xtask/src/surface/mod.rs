@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 47] = [
+pub const NOT_PUBLIC: [(&str, Why); 49] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -129,6 +129,11 @@ pub const NOT_PUBLIC: [(&str, Why); 47] = [
     ("value industry.toml [backend] *", Why::Building),
     ("section factory.toml [machine]", Why::Building),
     ("setting factory.toml [machine] *", Why::Building),
+    // The plugins industry offers, its list (#1758, spec
+    // 2026-12-07-plugin-page.md): plugins are building until the release
+    // that ships them (docs/contract.md, "What is building").
+    ("section industry.toml [[plugin]]", Why::Building),
+    ("setting industry.toml [[plugin]] *", Why::Building),
     // The sandbox, a person's own session on a factory's line (epic
     // #1843): its settings come first, and nothing reads them until the
     // front door ships (docs/contract.md, "What is building").

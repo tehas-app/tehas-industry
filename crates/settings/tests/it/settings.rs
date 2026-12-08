@@ -7073,3 +7073,215 @@ fn no_factory_may_take_the_front_doors_name() {
         "factories/sandbox: sandbox.<domain> is industry's own name; pick another project name",
     );
 }
+
+// --- The plugins industry offers (#1758) --------------------------------------
+
+/// A good `[[plugin]]` entry with `key` written as `value` instead.
+fn plugin_entry(key: &str, value: &str) -> String {
+    let mut entry = [
+        ("name", "review".to_owned()),
+        (
+            "repo",
+            "https://github.com/tehas-app/tehas-plugin-review".to_owned(),
+        ),
+        (
+            "commit",
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        ),
+        (
+            "ceiling",
+            "view menu history record keep model:2000000".to_owned(),
+        ),
+    ];
+    for (k, v) in entry.iter_mut() {
+        if *k == key {
+            *v = value.to_owned();
+        }
+    }
+    let lines: String = entry
+        .iter()
+        .map(|(k, v)| format!("{k} = {v:?}\n"))
+        .collect();
+    format!("\n[[plugin]]\n{lines}")
+}
+
+#[test]
+fn a_good_plugin_list_loads() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let second = plugin_entry("name", "floorplan2");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}{second}", plugin_entry("", "")),
+    );
+    repo.load().unwrap();
+}
+
+/// A malformed entry stops the load, naming the entry and the key and
+/// never the value (spec `2026-12-07-plugin-page.md`, "The available
+/// list").
+#[test]
+fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
+    for (key, value, says) in [
+        ("name", "Review", "name is not a plugin name"),
+        ("name", "r", ""),
+        ("name", "pluginname123", "name is not a plugin name"),
+        ("name", "9review", "name is not a plugin name"),
+        (
+            "repo",
+            "http://github.com/a/b",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://user@github.com/a/b",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b?x=1",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b#top",
+            "repo is not an https:// address",
+        ),
+        ("repo", "https:///a/b", "repo is not an https:// address"),
+        ("commit", "v1.0.0", "commit is not a full commit"),
+        (
+            "commit",
+            "0123456789ABCDEF0123456789ABCDEF01234567",
+            "commit is not a full commit",
+        ),
+        ("commit", "0123456789abcdef", "commit is not a full commit"),
+        ("ceiling", "", "ceiling is not grant words"),
+        ("ceiling", "view  menu", "ceiling is not grant words"),
+        ("ceiling", "view menu view", "ceiling is not grant words"),
+        ("ceiling", "view\tmenu", "ceiling is not grant words"),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}", plugin_entry(key, value)),
+        );
+        if says.is_empty() {
+            repo.load().unwrap();
+            continue;
+        }
+        let problems = repo.load().err().unwrap_or_default();
+        let found: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.starts_with("industry.toml: [[plugin]] entry 1: ") && p.contains(says))
+            .collect();
+        assert_eq!(found.len(), 1, "{key} = {value:?}: {problems:#?}");
+        if !value.is_empty() {
+            assert!(!found[0].contains(value), "{found:?} says the value");
+        }
+    }
+}
+
+/// A password in a repository address is a secret, and the secret check
+/// refuses it before the list's own check says anything.
+#[test]
+fn a_plugin_repo_with_a_password_is_refused_as_a_secret() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!(
+            "{INDUSTRY}{}",
+            plugin_entry("repo", "https://user:pw@github.com/a/b")
+        ),
+    );
+    refused(&repo, "plugin[0].repo holds what looks like a secret");
+}
+
+#[test]
+fn a_plugin_listed_twice_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    let again = plugin_entry("commit", "89abcdef0123456789abcdef0123456789abcdef");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}{again}", plugin_entry("", "")),
+    );
+    refused(
+        &repo,
+        "industry.toml: [[plugin]] entry 2: name is an earlier entry's too; list each plugin once",
+    );
+}
+
+#[test]
+fn a_plugin_entry_with_an_unknown_key_is_refused() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}{}grants = \"view\"\n", plugin_entry("", "")),
+    );
+    refused(&repo, "grants");
+}
+
+/// Industry writes a factory's plugin lines from its list and record, so
+/// the factory's own `instance.env` may not, exported or not; tehas's other
+/// plugin settings stay the factory's.
+#[test]
+fn a_hand_written_plugin_line_is_refused() {
+    for line in [
+        "TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"",
+        "export TEHAS_PLUGINS=",
+        "TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"",
+        "TEHAS_PLUGIN_ORIGINS_REVIEW=https://example.com",
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &format!("{ENV}{line}\n"));
+        let name = line
+            .trim_start_matches("export ")
+            .split('=')
+            .next()
+            .unwrap_or_default();
+        refused_in(
+            &repo,
+            "factories/acme-web/instance.env: ",
+            &format!(
+                "{name} is written by industry from industry.toml's [[plugin]] list and the plugin record; take it out"
+            ),
+        );
+    }
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_PLUGIN=on\nTEHAS_PLUGIN_LIMITS=\"memory=2 cpus=2 disk=4\"\n"),
+    );
+    repo.load().unwrap();
+}
+
+/// The file is read as the shell reads it (#2029): a name set twice is
+/// said once, and a line of a here document sets nothing.
+#[test]
+fn a_plugin_line_is_read_by_the_shell_grammar() {
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_PLUGINS=\nexport TEHAS_PLUGINS=\n"),
+    );
+    let problems = repo.load().err().unwrap_or_default();
+    let said = problems
+        .iter()
+        .filter(|p| p.contains("TEHAS_PLUGINS is written by industry"))
+        .count();
+    assert_eq!(said, 1, "{problems:#?}");
+
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}cat >/dev/null <<'EOF'\nTEHAS_PLUGINS=\nEOF\n"),
+    );
+    repo.load().unwrap();
+}
