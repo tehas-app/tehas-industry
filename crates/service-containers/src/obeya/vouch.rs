@@ -491,10 +491,11 @@ fn lines<'a>(name: &str, at: &str, bytes: &'a [u8]) -> Result<Vec<(&'a str, Vec<
 }
 
 /// Whether an index path names a file within its folder: no absolute form,
-/// no `.` or `..` part, no empty part.
+/// no `.` or `..` part, no empty part, no backslash.
 fn is_plain(path: &str) -> bool {
     !path.starts_with('/')
         && !path.is_empty()
+        && !path.contains('\\')
         && path
             .split('/')
             .all(|c| !c.is_empty() && c != "." && c != "..")

@@ -526,7 +526,8 @@ pub(crate) fn as_checked(l: &Layout, bin: &Path, data: &[u8], name: &str) -> Res
 /// before anything is written ([`contents_in`], [`vouch::checked`]).
 /// The tarball must hold the program and, under `plugin/`, regular files
 /// and directories only: no link of any kind, no device or fifo, no
-/// absolute path, no `.` or `..` part, no entry but the program outside
+/// absolute path, no `.` or `..` part, no backslash, no path held by two
+/// entries, no entry but the program outside
 /// `plugin/`, no more than [`PLUGIN_ENTRIES_MAX`] entries or
 /// [`PLUGIN_BYTES_MAX`] bytes under it, and every folder there a plugin
 /// folder with its manifest, its index and that index agreeing with its
@@ -674,11 +675,13 @@ fn contents_in(data: &[u8], name: &str, caps: &Caps) -> Result<Contents, String>
             let mut components = plain.split('/');
             let ok = components.next() == Some("plugin")
                 && components.all(|c| !c.is_empty() && c != "." && c != "..")
+                && !text.contains('\\')
                 && (kind == tar::EntryType::Directory || !text.ends_with('/'));
             if !ok {
                 return Err(format!(
                     "{name}: {shown:?} is not a plain path under plugin/: an empty part, \
-                     a . part or a .. part is refused, and only a directory may end in /"
+                     a . part, a .. part or a backslash is refused, and only a directory \
+                     may end in /"
                 ));
             }
             if !seen.insert(plain.to_owned()) {

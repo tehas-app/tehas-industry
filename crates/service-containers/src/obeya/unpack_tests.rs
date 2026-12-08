@@ -893,6 +893,50 @@ fn a_path_held_twice_under_plugin_is_refused() {
     );
 }
 
+/// A path may hold no backslash, the standard's archive rule ("no \\"):
+/// neither under `plugin/` in the tarball nor in an index path.
+#[test]
+fn a_backslash_in_a_path_is_refused() {
+    let shown = "plugin/room/dist/a\\b.js";
+    refused(
+        "backslash-tarball",
+        &tarball(&[file(b"tehas-obeya", PROGRAM), file(shown.as_bytes(), b"payload")]),
+        &format!("{NAME}: {shown:?} is not a plain path under plugin/"),
+    );
+    // An index path with a backslash is refused by the same plain check,
+    // not by the package not holding the file.
+    let mut files = room_files(false);
+    let line = {
+        let kept: Vec<FolderFile> = files
+            .iter()
+            .filter(|(p, _)| p != vouch::INDEX)
+            .cloned()
+            .collect();
+        let mut lines: Vec<(&str, Vec<u8>)> = kept
+            .iter()
+            .map(|(p, b)| (p.as_str(), vouch::hex(b).into_bytes()))
+            .collect();
+        lines.push(("dist/a\\b.js", vouch::hex(b"whatever").into_bytes()));
+        lines.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut out = Vec::new();
+        for (p, sum) in lines {
+            out.extend_from_slice(&sum);
+            out.extend_from_slice(b"  ");
+            out.extend_from_slice(p.as_bytes());
+            out.push(b'\n');
+        }
+        out
+    };
+    let (_, bytes) = files
+        .iter_mut()
+        .find(|(p, _)| p == vouch::INDEX)
+        .unwrap();
+    *bytes = line;
+    let (entries, dirs) = folder_entries("room", &files);
+    let e = vouch::checked(NAME, &entries, &dirs, ANNEX, VERSION).unwrap_err();
+    assert!(e.contains("an index path is plain"), "{e}");
+}
+
 #[test]
 fn more_entries_under_plugin_than_the_cap_is_refused() {
     let files: Vec<FolderFile> = room_files(false);
