@@ -7374,6 +7374,99 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
     }
 }
 
+/// The factory's own `plugins` rule reads each entry as its load will: the
+/// address holds letters, digits and `._~/-` and nothing else, and none of
+/// the secret word names, which would make the plugin's grants line a
+/// setting the factory refuses for a secret. The check says it before
+/// anything is pushed, naming the entry and the key and never a value
+/// (tehas-factory's `plugins` row and its secret word list at the commit
+/// the fixture names; the vendored rows replace them at the beta.1 re
+/// vendor, #1760).
+#[test]
+fn a_plugin_entry_the_factory_would_refuse_at_its_load_is_refused() {
+    for (key, value, says) in [
+        // An address the factory's rule takes no one of these characters.
+        (
+            "repo",
+            "https://github.com/a/b%20c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b+c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b;c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b:c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b\"c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b$c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b`c",
+            "repo is not an https:// address",
+        ),
+        (
+            "repo",
+            "https://github.com/a/b\\c",
+            "repo is not an https:// address",
+        ),
+        // The factory's rule takes these: a host with a port, and a path
+        // of letters, digits and `._~/-`.
+        ("repo", "https://git.example.com:8080/org/repo_v2.git", ""),
+        // The names the factory refuses as secret words of a setting's
+        // name, the whole list of it.
+        ("name", "key", "name is one of the words"),
+        ("name", "keys", "name is one of the words"),
+        ("name", "token", "name is one of the words"),
+        ("name", "tokens", "name is one of the words"),
+        ("name", "secret", "name is one of the words"),
+        ("name", "secrets", "name is one of the words"),
+        ("name", "private", "name is one of the words"),
+        ("name", "privates", "name is one of the words"),
+        ("name", "password", "name is one of the words"),
+        ("name", "passwords", "name is one of the words"),
+        ("name", "passwd", "name is one of the words"),
+        ("name", "passwds", "name is one of the words"),
+        // A name that only holds one of the words is the factory's to take.
+        ("name", "keystone", ""),
+    ] {
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write(
+            "industry.toml",
+            &format!("{INDUSTRY}{}", plugin_entry(key, value)),
+        );
+        if says.is_empty() {
+            repo.load()
+                .unwrap_or_else(|p| panic!("refused {key} = {value:?}: {p:#?}"));
+            continue;
+        }
+        let problems = repo.load().err().unwrap_or_default();
+        let found: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.starts_with("industry.toml: [[plugin]] entry 1: ") && p.contains(says))
+            .collect();
+        assert_eq!(found.len(), 1, "{key} = {value:?}: {problems:#?}");
+        assert!(!found[0].contains(value), "{found:?} says the value");
+    }
+}
+
 /// A password in a repository address is a secret, and the secret check
 /// refuses it before the list's own check says anything.
 #[test]
@@ -7781,6 +7874,18 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
             Some("10000000000"),
             1,
             "TEHAS_PLUGINS_MAX: expected at most 9 digits",
+        ),
+        // The factory's count rule takes digits and nothing else, so a
+        // padded value is refused, not trimmed into a bound.
+        (
+            Some("\" 5\""),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
+        ),
+        (
+            Some("\"5 \""),
+            1,
+            "TEHAS_PLUGINS_MAX: expected a positive whole number",
         ),
     ] {
         let repo = Repo::new();
