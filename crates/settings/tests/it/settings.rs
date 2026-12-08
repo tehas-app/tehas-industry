@@ -4132,16 +4132,26 @@ const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: writ
 [annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
 (deploy/README.md, \"Obeya from 2.0\")";
 
-/// The sentence that refuses 2.0's flag in industry.toml.
+/// The sentence that refuses 2.0's flag in industry.toml. It names its own
+/// file in the false case, so its `delete it` is never read as advice for
+/// a factory's line, which is a different thing (#2443).
 const FLAG_2_0_SAYS: &str = "industry.toml: [workshop] obeya is not read since 2.1: \
-where it was true, write annexes = [\"obeya\"]; where it was false, delete it; \
-a host on 2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+where it was true, write annexes = [\"obeya\"]; where it was false, delete it from \
+industry.toml; a host on 2.0 takes it out before the upgrade \
+(deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in acme-web's factory.toml: there
 /// a false flag is an empty list, as a factory with no list takes
 /// industry.toml's.
 const FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-web/factory.toml: [workshop] obeya is \
 not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
+write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
+takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// The same sentence for the fixtures' acme-api, whose flag is false
+/// (`on-2.0` and `off` of "Obeya from 2.0").
+const HOP_FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-api/factory.toml: [workshop] obeya \
+is not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
 write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
 
@@ -4262,6 +4272,33 @@ fn the_2_0_workshop_obeya_flag_is_refused_in_a_factory_toml() {
         let s = settings::load_each(repo.path()).unwrap();
         assert!(s.refused.contains_key("acme-web"), "{:?}", s.refused);
     }
+}
+
+/// One run names every 2.0 Obeya line, in industry.toml and in each
+/// factory.toml (#2443): the check reads the factories even when
+/// industry.toml still holds 2.0's names, so the operator takes them all
+/// out before running the check again, as `industry help` promises that
+/// every problem is listed. The sentences come in file order: the two of
+/// industry.toml, then each factory's in name order.
+#[test]
+fn one_run_names_the_2_0_obeya_lines_of_every_file() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA_2_0}"));
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = true\n",
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, FACTORY_FLAG_2_0_SAYS]
+    );
 }
 
 /// The view holds what Obeya's container reads beside its section: the
@@ -4388,12 +4425,18 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
 /// kept): 2.1 refuses both with the sentences that name the guide, so a
-/// host on 2.0 that upgrades too early is told where to read.
+/// host on 2.0 that upgrades too early is told where to read. The two
+/// files' lines are named in the one run (#2443): acme-api holds its own
+/// 2.0 flag in both states, and its sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
         let problems = load(&hop(state)).unwrap_err().0;
-        assert_eq!(problems, [OBEYA_2_0_SAYS, FLAG_2_0_SAYS], "{state}");
+        assert_eq!(
+            problems,
+            [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, HOP_FACTORY_FLAG_2_0_SAYS],
+            "{state}"
+        );
         for p in &problems {
             assert!(p.ends_with("(deploy/README.md, \"Obeya from 2.0\")"), "{p}");
         }

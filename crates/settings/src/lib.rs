@@ -4033,9 +4033,23 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
     // 2.0's names for Obeya's settings stop the load before anything is
     // read, each with what to write in its place (#2263): none of them is
-    // read, not even as a fallback.
-    let retired = view::annex::retired("industry.toml", &text, true);
+    // read, not even as a fallback. The factories are read for their own
+    // sentences first, so one run names every 2.0 Obeya line of the tree
+    // and an operator takes them all out before running the check again
+    // (#2443). Only their sentences are taken from a factory: the rest of
+    // its files are checked once industry.toml loads.
+    let mut retired = view::annex::retired("industry.toml", &text, true);
     if !retired.is_empty() {
+        let (dirs, _) = factory_dirs(root);
+        for (name, dir) in dirs {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("factory.toml")) {
+                retired.extend(view::annex::retired(
+                    &format!("factories/{name}/factory.toml"),
+                    &raw,
+                    false,
+                ));
+            }
+        }
         return Err(Problems(retired));
     }
     let file: IndustryFile = match toml::from_str(&text) {

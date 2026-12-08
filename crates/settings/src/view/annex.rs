@@ -190,9 +190,11 @@ pub(crate) fn retired(file: &str, text: &str, top_level: bool) -> Vec<String> {
         .is_some_and(|w| w.contains_key(NAME))
     {
         let off = if top_level {
-            "delete it"
+            // The file's own name, so the deletion is never read as
+            // advice for a factory's line (#2443).
+            format!("delete it from {file}")
         } else {
-            "write annexes = [], as without a list the factory takes industry.toml's"
+            "write annexes = [], as without a list the factory takes industry.toml's".to_owned()
         };
         out.push(format!(
             "{file}: [workshop] {NAME} is not read since {RETIRED_SINCE}: \
@@ -291,7 +293,8 @@ mod tests {
                 ),
                 format!(
                     "industry.toml: [workshop] {NAME} is not read since 2.1: where it \
-                     was true, write annexes = [\"{NAME}\"]; where it was false, delete it; \
+                     was true, write annexes = [\"{NAME}\"]; where it was false, delete it \
+                     from industry.toml; \
                      a host on 2.0 takes it out before the upgrade \
                      (deploy/README.md, \"Obeya from 2.0\")"
                 ),
