@@ -1849,6 +1849,7 @@ pub fn upgrade_files(
     millwright: Option<&str>,
     tokens: &str,
     models: &[(String, String)],
+    plugins: &[(String, String)],
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
@@ -1861,6 +1862,7 @@ pub fn upgrade_files(
             millwright,
             concurrency: size.concurrency,
             slice_containers: f.cycles,
+            plugins,
         },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -3010,6 +3012,10 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
+    // The record's store read joins the edge when the page (#1759)
+    // writes records: until then every listed plugin goes off and
+    // ungranted, as the spec says a listed plugin reaches every factory.
+    let plugin_lines = settings.plugin_lines(f, &settings::PluginState::default())?;
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or
@@ -3083,6 +3089,7 @@ pub fn install<R: Runner>(
                     millwright: apps.millwright.as_deref(),
                     concurrency: size.concurrency,
                     slice_containers: f.cycles,
+                    plugins: &plugin_lines,
                 },
             ),
         )

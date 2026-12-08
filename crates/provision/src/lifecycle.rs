@@ -916,10 +916,22 @@ async fn move_at<R: Runner, B: Backend>(
                 .map_err(|e| format!("{e}{stays}"))?;
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
-            create::upgrade_files(f, size, app.id, apps.millwright.as_deref(), tokens, &models)
-                .map_err(|e| format!("{e}{stays}"))?
-                .run(runner, &m, ids, say)
+            // The record's store read joins the edge with the page (#1759).
+            let plugins = settings
+                .plugin_lines(f, &settings::PluginState::default())
                 .map_err(|e| format!("{e}{stays}"))?;
+            create::upgrade_files(
+                f,
+                size,
+                app.id,
+                apps.millwright.as_deref(),
+                tokens,
+                &models,
+                &plugins,
+            )
+            .map_err(|e| format!("{e}{stays}"))?
+            .run(runner, &m, ids, say)
+            .map_err(|e| format!("{e}{stays}"))?;
         }
         // tehas update downloads the release with gh, signed in as the bot.
         // A login shell is signed in through tehas's env.sh, with the app's
