@@ -381,13 +381,12 @@ fn settings_check_refuses_tehas_s_old_repository_name() {
     assert_eq!(code, Some(0), "{said}");
 }
 
-/// The pinned Obeya refuses `memory = "vipune"` at start (#2479), so the
-/// check refuses it with 78, one sentence that names the pin,
-/// `industry::COMPATIBLE_OBEYA`, and says vipune waits on an Obeya that
-/// builds it. `memory = "local"` passes. This is the check `industry
-/// upgrade` asks of the new release before it swaps anything.
+/// No Obeya release starts with `memory = "vipune"` yet (#2479), so the
+/// check refuses it with 78, one sentence that says vipune waits on an
+/// Obeya that builds it. `memory = "local"` passes. This is the check
+/// `industry upgrade` asks of the new release before it swaps anything.
 #[test]
-fn settings_check_refuses_obeyas_vipune_memory_naming_the_pin() {
+fn settings_check_refuses_obeyas_vipune_memory() {
     let d = TestDir::new("industry-check-vipune");
     let repo = d.path().join("settings");
     copy_tree(&example_dir(), &repo);
@@ -417,14 +416,10 @@ fn settings_check_refuses_obeyas_vipune_memory_naming_the_pin() {
     std::fs::write(&toml, with("vipune")).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(78), "{said}");
-    let sentence = format!(
-        "industry.toml: [annex.obeya.plant] memory \"vipune\" is refused: Obeya {}, the \
-         release this industry runs, does not start with it, and vipune waits on an Obeya \
-         that builds it (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave \
-         it out",
-        industry::COMPATIBLE_OBEYA
-    );
-    assert!(said.contains(&sentence), "{said}");
+    let sentence = "industry.toml: [annex.obeya.plant] memory \"vipune\" is refused: no \
+        Obeya release starts with it yet, and vipune waits on an Obeya that builds it \
+        (tehas-app/tehas-annex-obeya#571); set memory = \"local\" or leave it out";
+    assert!(said.contains(sentence), "{said}");
     assert_eq!(said.matches("vipune waits").count(), 1, "{said}");
     assert!(!said.contains("the settings are good"), "{said}");
 }

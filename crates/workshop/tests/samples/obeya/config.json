@@ -17,6 +17,12 @@
     "landing": "http://industry.tehas"
   },
   "industry_version": "0.0.0",
+  "industry_apis": {
+    "obeya": "2.0",
+    "view-list": "2.0",
+    "a2ui": "2.0",
+    "gateway": "2.0"
+  },
   "factories": {
     "acme-web": {
       "dashboard": "http://acme-web.tehas"

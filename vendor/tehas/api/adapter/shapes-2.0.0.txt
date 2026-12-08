@@ -1,0 +1,1424 @@
+# The shapes of the adapter's WIT package, written by
+# `cargo xtask adapter-shapes --root .` from api/adapter. Do not edit: change the
+# WIT and run it again. In blocks: a head line and its members, each
+# indented by two spaces, in the WIT's order. A head ends in its block's
+# law. closed: the members are exactly these, in this order. appends: these
+# come first, in this order, and new ones may follow. grows: these stay, in
+# this order, and new ones may join. A law holds every block here to the
+# WIT: a block the WIT no longer makes, or whose members break its law,
+# fails it.
+package tehas:adapter@2.0.0, grows
+  interface outcome
+  interface blobs
+  interface http
+  interface site
+  interface log
+interface outcome, grows
+  outcome.access enum
+  outcome.account-id = string
+  outcome.account-kind enum
+  outcome.act enum
+  outcome.at = s64
+  outcome.attachment-id = string
+  outcome.author variant
+  outcome.blocker-state enum
+  outcome.blueprint-no = string
+  outcome.blueprint-hit record
+  outcome.bound = u32
+  outcome.branch = string
+  outcome.caller = string
+  outcome.change-no = string
+  outcome.change-state-closed record
+  outcome.change-states enum
+  outcome.change-token = string
+  outcome.choice enum
+  outcome.closer-change record
+  outcome.colour = string
+  outcome.comment-id = string
+  outcome.commit-id = string
+  outcome.compared variant
+  outcome.conclusion enum
+  outcome.check-status variant
+  outcome.check record
+  outcome.cursor = string
+  outcome.depth-cut record
+  outcome.depth-last record
+  outcome.depth variant
+  outcome.event-id = string
+  outcome.file-name = string
+  outcome.finish-result enum
+  outcome.finish-marker record
+  outcome.git-remote = string
+  outcome.happened-kind enum
+  outcome.happened-retitled record
+  outcome.item-name = string
+  outcome.key-text = string
+  outcome.login = string
+  outcome.lost enum
+  outcome.mark-id = string
+  outcome.mark-name = string
+  outcome.kind variant
+  outcome.mark-spec record
+  outcome.marker-declined record
+  outcome.marker-key = string
+  outcome.marker-kind variant
+  outcome.marker-link record
+  outcome.marker-project record
+  outcome.marker-unreadable record
+  outcome.marker-word = string
+  outcome.merge-how enum
+  outcome.millwright-action enum
+  outcome.millwright-marker record
+  outcome.not-mergeable enum
+  outcome.mergeable variant
+  outcome.overall enum
+  outcome.checks record
+  outcome.passing enum
+  outcome.person-key = string
+  outcome.pool enum
+  outcome.outcome-spent record
+  outcome.port-name enum
+  outcome.meter-row record
+  outcome.priority enum
+  outcome.project-id = string
+  outcome.project-name = string
+  outcome.facts record
+  outcome.proposal-part enum
+  outcome.question-kind enum
+  outcome.marker-question record
+  outcome.realm enum
+  outcome.account record
+  outcome.change-state-merged record
+  outcome.change-state variant
+  outcome.ref-blueprint-no-elsewhere record
+  outcome.ref-blueprint-no variant
+  outcome.ref-change-no-elsewhere record
+  outcome.ref-change-no variant
+  outcome.ref-item-elsewhere record
+  outcome.ref-ticket-key-elsewhere record
+  outcome.refusal enum
+  outcome.relation enum
+  outcome.release-file record
+  outcome.release-id = string
+  outcome.repo-path = string
+  outcome.changed-file record
+  outcome.review-note record
+  outcome.revision = string
+  outcome.blueprint-change record
+  outcome.scope enum
+  outcome.actor variant
+  outcome.sent enum
+  outcome.outcome-unavailable record
+  outcome.sha256 = string
+  outcome.last-attempt-marker record
+  outcome.park-marker record
+  outcome.sign-in-state = string
+  outcome.size record
+  outcome.stable-id = string
+  outcome.standing enum
+  outcome.state enum
+  outcome.mark variant
+  outcome.change-filter record
+  outcome.change-happened variant
+  outcome.change-event record
+  outcome.mark-held record
+  outcome.status-state enum
+  outcome.step-part variant
+  outcome.sum record
+  outcome.body variant
+  outcome.new-change record
+  outcome.tag-name = string
+  outcome.new-release record
+  outcome.rev variant
+  outcome.tag record
+  outcome.takeover-same-shape record
+  outcome.takeover variant
+  outcome.proposal record
+  outcome.target-edit variant
+  outcome.target-id = string
+  outcome.filter record
+  outcome.target record
+  outcome.target-name record
+  outcome.ticket-key variant
+  outcome.close-reason variant
+  outcome.item variant
+  outcome.ref-item variant
+  outcome.blocker record
+  outcome.ref-ticket-key variant
+  outcome.marker-blocked record
+  outcome.marker-inner variant
+  outcome.marker-bare record
+  outcome.marker variant
+  outcome.cite variant
+  outcome.edit record
+  outcome.marker-edit record
+  outcome.new-blueprint record
+  outcome.new-ticket record
+  outcome.part record
+  outcome.step record
+  outcome.ticket-state variant
+  outcome.took-blueprint-hit record
+  outcome.took-change-event record
+  outcome.took-tag record
+  outcome.unread enum
+  outcome.outcome variant
+  outcome.applied-proposal-part record
+  outcome.applied-step-part record
+  outcome.report record
+  outcome.unprepared record
+  outcome.verdict enum
+  outcome.review record
+  outcome.web-link = string
+  outcome.attachment record
+  outcome.change-digest record
+  outcome.change-review record
+  outcome.closer-change-elsewhere record
+  outcome.closer variant
+  outcome.comment record
+  outcome.blueprint-delta record
+  outcome.change record
+  outcome.change-delta record
+  outcome.filed record
+  outcome.happened-closed record
+  outcome.happened variant
+  outcome.posted-blueprint-no record
+  outcome.posted-change-no record
+  outcome.posted-comment-id record
+  outcome.posted-release-id record
+  outcome.posted-ticket-key record
+  outcome.proposed record
+  outcome.release record
+  outcome.review-comment record
+  outcome.status record
+  outcome.ticket-digest record
+  outcome.closed-ticket record
+  outcome.ticket-change record
+  outcome.ticket-delta record
+  outcome.ticket-event record
+  outcome.took-change-digest record
+  outcome.took-closed-ticket record
+  outcome.took-comment record
+  outcome.blueprint record
+  outcome.took-release record
+  outcome.took-ticket-digest record
+  outcome.took-ticket-event record
+  outcome.ticket record
+  outcome.whole-attachment = list<outcome.attachment>
+  outcome.whole-blocker = list<outcome.blocker>
+  outcome.whole-change-digest = list<outcome.change-digest>
+  outcome.whole-change-review = list<outcome.change-review>
+  outcome.whole-changed-file = list<outcome.changed-file>
+  outcome.change-item record
+  outcome.whole-change-item = list<outcome.change-item>
+  outcome.whole-closed-ticket = list<outcome.closed-ticket>
+  outcome.whole-comment = list<outcome.comment>
+  outcome.whole-edit = list<outcome.edit>
+  outcome.whole-filed = list<outcome.filed>
+  outcome.whole-kind = list<outcome.kind>
+  outcome.whole-mark-held = list<outcome.mark-held>
+  outcome.whole-part = list<outcome.part>
+  outcome.whole-release = list<outcome.release>
+  outcome.whole-review-comment = list<outcome.review-comment>
+  outcome.whole-tag = list<outcome.tag>
+  outcome.whole-target = list<outcome.target>
+  outcome.whole-ticket-digest = list<outcome.ticket-digest>
+  outcome.whole-ticket-key = list<outcome.ticket-key>
+  outcome.window variant
+  outcome.board-ask record
+  outcome.change-ask record
+  outcome.with-closer record
+  outcome.within enum
+  outcome.work-item record
+  outcome.whole-tuple-ticket-key-result-work-item-outcome = list<tuple<outcome.ticket-key, result<outcome.work-item, outcome.outcome>>>
+  outcome.open-work record
+outcome.access enum, closed
+  outcome.access.fetch
+  outcome.access.push
+outcome.account-kind enum, appends
+  outcome.account-kind.ours
+  outcome.account-kind.bot
+  outcome.account-kind.person
+  outcome.account-kind.unknown
+outcome.act enum, appends
+  outcome.act.approve
+  outcome.act.plan
+  outcome.act.refine
+  outcome.act.finish
+  outcome.act.block
+  outcome.act.pause
+  outcome.act.unknown
+outcome.author variant, closed
+  outcome.author.me
+  outcome.author.account(outcome.account-id)
+outcome.blocker-state enum, closed
+  outcome.blocker-state.open
+  outcome.blocker-state.closed
+  outcome.blocker-state.merged
+outcome.blueprint-hit record, closed
+  outcome.blueprint-hit.no: outcome.blueprint-no
+  outcome.blueprint-hit.title: string
+  outcome.blueprint-hit.open: bool
+outcome.change-state-closed record, closed
+  outcome.change-state-closed.at: outcome.at
+outcome.change-states enum, closed
+  outcome.change-states.open
+  outcome.change-states.merged
+  outcome.change-states.closed
+  outcome.change-states.all
+outcome.choice enum, appends
+  outcome.choice.lean
+  outcome.choice.classic
+  outcome.choice.unknown
+outcome.closer-change record, closed
+  outcome.closer-change.no: outcome.change-no
+  outcome.closer-change.merged: bool
+outcome.compared variant, closed
+  outcome.compared.identical
+  outcome.compared.behind(u32)
+  outcome.compared.ahead(u32)
+  outcome.compared.diverged
+outcome.conclusion enum, appends
+  outcome.conclusion.passed
+  outcome.conclusion.failed
+  outcome.conclusion.cancelled
+  outcome.conclusion.skipped
+  outcome.conclusion.unknown
+outcome.check-status variant, closed
+  outcome.check-status.queued
+  outcome.check-status.running
+  outcome.check-status.done(outcome.conclusion)
+outcome.check record, closed
+  outcome.check.name: string
+  outcome.check.status: outcome.check-status
+outcome.depth-cut record, closed
+  outcome.depth-cut.notes: u8
+outcome.depth-last record, closed
+  outcome.depth-last.notes: u32
+outcome.depth variant, closed
+  outcome.depth.cut(outcome.depth-cut)
+  outcome.depth.last(outcome.depth-last)
+  outcome.depth.all
+outcome.finish-result enum, closed
+  outcome.finish-result.opened
+  outcome.finish-result.refused
+  outcome.finish-result.stopped
+outcome.finish-marker record, closed
+  outcome.finish-marker.blueprint: outcome.blueprint-no
+  outcome.finish-marker.result: outcome.finish-result
+  outcome.finish-marker.by-poll: bool
+outcome.happened-kind enum, appends
+  outcome.happened-kind.marked
+  outcome.happened-kind.unmarked
+  outcome.happened-kind.kind
+  outcome.happened-kind.priority
+  outcome.happened-kind.blocker-added
+  outcome.happened-kind.blocker-removed
+  outcome.happened-kind.assigned
+  outcome.happened-kind.unassigned
+  outcome.happened-kind.targeted
+  outcome.happened-kind.retitled
+  outcome.happened-kind.closed
+  outcome.happened-kind.reopened
+  outcome.happened-kind.unknown
+outcome.happened-retitled record, closed
+  outcome.happened-retitled.from: string
+  outcome.happened-retitled.to: string
+outcome.lost enum, closed
+  outcome.lost.changed
+  outcome.lost.gone
+  outcome.lost.head-moved
+  outcome.lost.elsewhere
+outcome.kind variant, closed
+  outcome.kind.feature
+  outcome.kind.bug
+  outcome.kind.task
+  outcome.kind.epic
+  outcome.kind.other(outcome.mark-name)
+  outcome.kind.unknown
+outcome.mark-spec record, closed
+  outcome.mark-spec.name: outcome.mark-name
+  outcome.mark-spec.colour: option<outcome.colour>
+  outcome.mark-spec.about: option<string>
+outcome.marker-declined record, closed
+  outcome.marker-declined.question: outcome.comment-id
+outcome.marker-kind variant, closed
+  outcome.marker-kind.question
+  outcome.marker-kind.blocked
+  outcome.marker-kind.hold-cleared
+  outcome.marker-kind.park
+  outcome.marker-kind.finish
+  outcome.marker-kind.last-attempt
+  outcome.marker-kind.millwright
+  outcome.marker-kind.ticket-of
+  outcome.marker-kind.link
+  outcome.marker-kind.declined
+  outcome.marker-kind.project(outcome.mark-name)
+  outcome.marker-kind.unknown
+outcome.marker-link record, closed
+  outcome.marker-link.blueprint: outcome.blueprint-no
+  outcome.marker-link.remove: bool
+outcome.marker-project record, closed
+  outcome.marker-project.name: outcome.mark-name
+  outcome.marker-project.key: option<outcome.marker-key>
+  outcome.marker-project.fields: list<tuple<string, string>>
+outcome.marker-unreadable record, closed
+  outcome.marker-unreadable.kind: outcome.marker-kind
+outcome.merge-how enum, appends
+  outcome.merge-how.merge
+  outcome.merge-how.squash
+  outcome.merge-how.rebase
+  outcome.merge-how.site
+  outcome.merge-how.unknown
+outcome.millwright-action enum, closed
+  outcome.millwright-action.retry
+  outcome.millwright-action.change
+  outcome.millwright-action.answer
+  outcome.millwright-action.finish
+  outcome.millwright-action.person
+  outcome.millwright-action.ask
+outcome.millwright-marker record, closed
+  outcome.millwright-marker.blueprint: outcome.blueprint-no
+  outcome.millwright-marker.action: outcome.millwright-action
+outcome.not-mergeable enum, appends
+  outcome.not-mergeable.conflict
+  outcome.not-mergeable.behind
+  outcome.not-mergeable.checks-failing
+  outcome.not-mergeable.review-wanted
+  outcome.not-mergeable.draft
+  outcome.not-mergeable.blocked
+  outcome.not-mergeable.unknown
+outcome.mergeable variant, closed
+  outcome.mergeable.yes
+  outcome.mergeable.no(outcome.not-mergeable)
+  outcome.mergeable.unknown
+outcome.overall enum, appends
+  outcome.overall.pass
+  outcome.overall.fail
+  outcome.overall.pending
+  outcome.overall.none
+  outcome.overall.unknown
+outcome.checks record, closed
+  outcome.checks.runs: list<outcome.check>
+  outcome.checks.overall: outcome.overall
+outcome.passing enum, closed
+  outcome.passing.timeout
+  outcome.passing.unreachable
+  outcome.passing.server
+  outcome.passing.broken
+outcome.pool enum, appends
+  outcome.pool.calls
+  outcome.pool.priced
+  outcome.pool.search
+  outcome.pool.writes
+  outcome.pool.unknown
+outcome.outcome-spent record, closed
+  outcome.outcome-spent.pool: outcome.pool
+  outcome.outcome-spent.until: outcome.at
+outcome.port-name enum, appends
+  outcome.port-name.tickets
+  outcome.port-name.blueprints
+  outcome.port-name.code-host
+  outcome.port-name.identity
+  outcome.port-name.board
+  outcome.port-name.unknown
+outcome.meter-row record, closed
+  outcome.meter-row.caller: outcome.caller
+  outcome.meter-row.port: outcome.port-name
+  outcome.meter-row.pool: outcome.pool
+  outcome.meter-row.calls: u32
+  outcome.meter-row.points: u32
+outcome.priority enum, closed
+  outcome.priority.urgent
+  outcome.priority.normal
+outcome.facts record, closed
+  outcome.facts.id: option<outcome.project-id>
+  outcome.facts.name: outcome.project-name
+  outcome.facts.public: bool
+  outcome.facts.tracker-on: bool
+  outcome.facts.archived: bool
+  outcome.facts.default-branch: outcome.branch
+outcome.proposal-part enum, closed
+  outcome.proposal-part.branch
+  outcome.proposal-part.commit
+  outcome.proposal-part.change
+outcome.question-kind enum, appends
+  outcome.question-kind.park
+  outcome.question-kind.plan
+  outcome.question-kind.unknown
+outcome.marker-question record, closed
+  outcome.marker-question.kind: outcome.question-kind
+  outcome.marker-question.blueprint: outcome.blueprint-no
+  outcome.marker-question.turn: u32
+outcome.realm enum, closed
+  outcome.realm.code-host
+  outcome.realm.issues
+  outcome.realm.tickets
+outcome.account record, closed
+  outcome.account.realm: outcome.realm
+  outcome.account.login: outcome.login
+  outcome.account.id: option<outcome.account-id>
+  outcome.account.kind: outcome.account-kind
+outcome.change-state-merged record, closed
+  outcome.change-state-merged.at: outcome.at
+  outcome.change-state-merged.by: option<outcome.account>
+  outcome.change-state-merged.commit: option<outcome.commit-id>
+outcome.change-state variant, closed
+  outcome.change-state.open
+  outcome.change-state.merged(outcome.change-state-merged)
+  outcome.change-state.closed(outcome.change-state-closed)
+outcome.ref-blueprint-no-elsewhere record, closed
+  outcome.ref-blueprint-no-elsewhere.project: outcome.project-name
+  outcome.ref-blueprint-no-elsewhere.item: outcome.item-name
+outcome.ref-blueprint-no variant, closed
+  outcome.ref-blueprint-no.here(outcome.blueprint-no)
+  outcome.ref-blueprint-no.elsewhere(outcome.ref-blueprint-no-elsewhere)
+outcome.ref-change-no-elsewhere record, closed
+  outcome.ref-change-no-elsewhere.project: outcome.project-name
+  outcome.ref-change-no-elsewhere.item: outcome.item-name
+outcome.ref-change-no variant, closed
+  outcome.ref-change-no.here(outcome.change-no)
+  outcome.ref-change-no.elsewhere(outcome.ref-change-no-elsewhere)
+outcome.ref-item-elsewhere record, closed
+  outcome.ref-item-elsewhere.project: outcome.project-name
+  outcome.ref-item-elsewhere.item: outcome.item-name
+outcome.ref-ticket-key-elsewhere record, closed
+  outcome.ref-ticket-key-elsewhere.project: outcome.project-name
+  outcome.ref-ticket-key-elsewhere.item: outcome.item-name
+outcome.refusal enum, appends
+  outcome.refusal.invalid
+  outcome.refusal.cycle
+  outcome.refusal.not-mergeable
+  outcome.refusal.exists
+  outcome.refusal.unsupported
+  outcome.refusal.read-only
+  outcome.refusal.unknown
+outcome.relation enum, appends
+  outcome.relation.owner
+  outcome.relation.member
+  outcome.relation.collaborator
+  outcome.relation.outside
+  outcome.relation.unknown
+outcome.release-file record, closed
+  outcome.release-file.name: outcome.file-name
+  outcome.release-file.size: string
+outcome.changed-file record, closed
+  outcome.changed-file.path: outcome.repo-path
+  outcome.changed-file.added: u32
+  outcome.changed-file.deleted: u32
+outcome.review-note record, closed
+  outcome.review-note.by: option<outcome.account>
+  outcome.review-note.path: option<outcome.repo-path>
+  outcome.review-note.body: string
+outcome.blueprint-change record, closed
+  outcome.blueprint-change.no: outcome.blueprint-no
+  outcome.blueprint-change.title: string
+  outcome.blueprint-change.body: string
+  outcome.blueprint-change.open: bool
+  outcome.blueprint-change.closed: option<outcome.at>
+  outcome.blueprint-change.revision: outcome.revision
+outcome.scope enum, appends
+  outcome.scope.full
+  outcome.scope.cycle
+  outcome.scope.cycle-merge
+  outcome.scope.session
+  outcome.scope.read
+  outcome.scope.files
+  outcome.scope.agent
+  outcome.scope.unknown
+outcome.actor variant, closed
+  outcome.actor.ours(outcome.scope)
+  outcome.actor.person(outcome.person-key)
+  outcome.actor.operator
+  outcome.actor.deploy(outcome.person-key)
+  outcome.actor.given(outcome.person-key)
+  outcome.actor.anonymous
+outcome.sent enum, closed
+  outcome.sent.no
+  outcome.sent.maybe
+outcome.outcome-unavailable record, closed
+  outcome.outcome-unavailable.why: outcome.passing
+  outcome.outcome-unavailable.sent: outcome.sent
+outcome.last-attempt-marker record, closed
+  outcome.last-attempt-marker.base: outcome.sha256
+  outcome.last-attempt-marker.note: string
+outcome.park-marker record, closed
+  outcome.park-marker.blueprint: outcome.blueprint-no
+  outcome.park-marker.step: outcome.marker-word
+  outcome.park-marker.kind: outcome.marker-word
+  outcome.park-marker.provider: bool
+  outcome.park-marker.sig: outcome.sha256
+outcome.size record, closed
+  outcome.size.files: u32
+  outcome.size.added: u32
+  outcome.size.deleted: u32
+outcome.standing enum, closed
+  outcome.standing.none
+  outcome.standing.read
+  outcome.standing.triage
+  outcome.standing.write
+  outcome.standing.maintain
+  outcome.standing.admin
+outcome.state enum, appends
+  outcome.state.running
+  outcome.state.planning
+  outcome.state.refreshing
+  outcome.state.awaiting-merge
+  outcome.state.shipped
+  outcome.state.question
+  outcome.state.needs-person
+  outcome.state.replaced
+  outcome.state.refined
+  outcome.state.escalated
+  outcome.state.proposal
+  outcome.state.unknown
+outcome.mark variant, closed
+  outcome.mark.act(outcome.act)
+  outcome.mark.state(outcome.state)
+  outcome.mark.choice(outcome.choice)
+  outcome.mark.epic
+  outcome.mark.project(outcome.mark-name)
+  outcome.mark.unknown
+outcome.change-filter record, closed
+  outcome.change-filter.states: outcome.change-states
+  outcome.change-filter.author: option<outcome.author>
+  outcome.change-filter.head: option<outcome.branch>
+  outcome.change-filter.carrying: list<outcome.mark>
+  outcome.change-filter.closing: list<outcome.blueprint-no>
+  outcome.change-filter.merged-since: option<outcome.at>
+  outcome.change-filter.updated-since: option<outcome.at>
+  outcome.change-filter.numbers: list<outcome.change-no>
+  outcome.change-filter.bodies: bool
+outcome.change-happened variant, closed
+  outcome.change-happened.pushed
+  outcome.change-happened.commented
+  outcome.change-happened.reviewed
+  outcome.change-happened.marked(outcome.mark)
+  outcome.change-happened.unmarked(outcome.mark)
+  outcome.change-happened.merged
+  outcome.change-happened.closed
+  outcome.change-happened.reopened
+  outcome.change-happened.unknown
+outcome.change-event record, closed
+  outcome.change-event.what: outcome.change-happened
+  outcome.change-event.by: option<outcome.account>
+  outcome.change-event.at: outcome.at
+  outcome.change-event.committed: option<outcome.at>
+outcome.mark-held record, closed
+  outcome.mark-held.mark: outcome.mark
+  outcome.mark-held.id: outcome.mark-id
+outcome.status-state enum, closed
+  outcome.status-state.pending
+  outcome.status-state.passed
+  outcome.status-state.failed
+  outcome.status-state.errored
+outcome.step-part variant, closed
+  outcome.step-part.note
+  outcome.step-part.unmark(outcome.mark)
+  outcome.step-part.mark(outcome.mark)
+  outcome.step-part.close
+outcome.sum record, closed
+  outcome.sum.sha256: outcome.sha256
+  outcome.sum.len: string
+outcome.body variant, closed
+  outcome.body.text(string)
+  outcome.body.summed(outcome.sum)
+outcome.new-change record, closed
+  outcome.new-change.head: outcome.branch
+  outcome.new-change.base: outcome.branch
+  outcome.new-change.title: string
+  outcome.new-change.body: outcome.body
+  outcome.new-change.draft: bool
+  outcome.new-change.closes: list<outcome.blueprint-no>
+outcome.new-release record, closed
+  outcome.new-release.tag: outcome.tag-name
+  outcome.new-release.title: string
+  outcome.new-release.notes: outcome.body
+  outcome.new-release.draft: bool
+  outcome.new-release.prerelease: bool
+outcome.rev variant, closed
+  outcome.rev.commit(outcome.commit-id)
+  outcome.rev.branch(outcome.branch)
+  outcome.rev.tag(outcome.tag-name)
+outcome.tag record, closed
+  outcome.tag.name: outcome.tag-name
+  outcome.tag.commit: outcome.commit-id
+  outcome.tag.at: option<outcome.at>
+  outcome.tag.annotated: bool
+outcome.takeover-same-shape record, closed
+  outcome.takeover-same-shape.message: string
+outcome.takeover variant, closed
+  outcome.takeover.never
+  outcome.takeover.own-without-change
+  outcome.takeover.same-shape(outcome.takeover-same-shape)
+  outcome.takeover.unknown
+outcome.proposal record, closed
+  outcome.proposal.base: outcome.commit-id
+  outcome.proposal.branch: outcome.branch
+  outcome.proposal.files: list<tuple<outcome.repo-path, outcome.sum>>
+  outcome.proposal.message: string
+  outcome.proposal.change: outcome.new-change
+  outcome.proposal.takeover: outcome.takeover
+outcome.target-edit variant, closed
+  outcome.target-edit.retitle(string)
+  outcome.target-edit.due(option<outcome.at>)
+  outcome.target-edit.close
+  outcome.target-edit.reopen
+outcome.filter record, closed
+  outcome.filter.open: option<bool>
+  outcome.filter.carrying: list<outcome.mark>
+  outcome.filter.carrying-any: list<outcome.mark>
+  outcome.filter.kind: option<outcome.kind>
+  outcome.filter.target: option<outcome.target-id>
+outcome.target record, closed
+  outcome.target.id: outcome.target-id
+  outcome.target.title: string
+  outcome.target.due: option<outcome.at>
+  outcome.target.created: outcome.at
+  outcome.target.open: bool
+  outcome.target.open-count: u32
+  outcome.target.closed-count: u32
+outcome.target-name record, closed
+  outcome.target-name.id: outcome.target-id
+  outcome.target-name.title: string
+  outcome.target-name.open: option<bool>
+  outcome.target-name.due: option<outcome.at>
+outcome.ticket-key variant, closed
+  outcome.ticket-key.number(string)
+  outcome.ticket-key.key(outcome.key-text)
+outcome.close-reason variant, closed
+  outcome.close-reason.done
+  outcome.close-reason.not-planned
+  outcome.close-reason.duplicate(outcome.ticket-key)
+outcome.item variant, closed
+  outcome.item.ticket(outcome.ticket-key)
+  outcome.item.change(outcome.change-no)
+outcome.ref-item variant, closed
+  outcome.ref-item.here(outcome.item)
+  outcome.ref-item.elsewhere(outcome.ref-item-elsewhere)
+outcome.blocker record, closed
+  outcome.blocker.on: outcome.ref-item
+  outcome.blocker.state: outcome.blocker-state
+outcome.ref-ticket-key variant, closed
+  outcome.ref-ticket-key.here(outcome.ticket-key)
+  outcome.ref-ticket-key.elsewhere(outcome.ref-ticket-key-elsewhere)
+outcome.marker-blocked record, closed
+  outcome.marker-blocked.by: list<outcome.ref-ticket-key>
+outcome.marker-inner variant, closed
+  outcome.marker-inner.question(outcome.marker-question)
+  outcome.marker-inner.blocked(outcome.marker-blocked)
+  outcome.marker-inner.hold-cleared
+  outcome.marker-inner.park(outcome.park-marker)
+  outcome.marker-inner.finish(outcome.finish-marker)
+  outcome.marker-inner.last-attempt(outcome.last-attempt-marker)
+  outcome.marker-inner.millwright(outcome.millwright-marker)
+  outcome.marker-inner.ticket-of(outcome.ref-ticket-key)
+  outcome.marker-inner.link(outcome.marker-link)
+  outcome.marker-inner.declined(outcome.marker-declined)
+  outcome.marker-inner.project(outcome.marker-project)
+  outcome.marker-inner.unreadable(outcome.marker-unreadable)
+  outcome.marker-inner.unknown
+outcome.marker-bare record, closed
+  outcome.marker-bare.kind: outcome.marker-kind
+  outcome.marker-bare.read: option<outcome.marker-inner>
+outcome.marker variant, closed
+  outcome.marker.question(outcome.marker-question)
+  outcome.marker.blocked(outcome.marker-blocked)
+  outcome.marker.hold-cleared
+  outcome.marker.park(outcome.park-marker)
+  outcome.marker.finish(outcome.finish-marker)
+  outcome.marker.last-attempt(outcome.last-attempt-marker)
+  outcome.marker.millwright(outcome.millwright-marker)
+  outcome.marker.ticket-of(outcome.ref-ticket-key)
+  outcome.marker.link(outcome.marker-link)
+  outcome.marker.declined(outcome.marker-declined)
+  outcome.marker.project(outcome.marker-project)
+  outcome.marker.unreadable(outcome.marker-unreadable)
+  outcome.marker.bare(outcome.marker-bare)
+  outcome.marker.unknown
+outcome.cite variant, closed
+  outcome.cite.ticket(outcome.ref-ticket-key)
+  outcome.cite.blueprint(outcome.ref-blueprint-no)
+  outcome.cite.change(outcome.ref-change-no)
+  outcome.cite.account(outcome.login)
+  outcome.cite.marker(outcome.marker)
+  outcome.cite.mark(outcome.mark)
+outcome.edit record, closed
+  outcome.edit.by: option<outcome.account>
+  outcome.edit.at: outcome.at
+  outcome.edit.after: string
+  outcome.edit.markers: list<outcome.marker>
+outcome.marker-edit record, closed
+  outcome.marker-edit.set: list<outcome.marker>
+  outcome.marker-edit.drop: list<tuple<outcome.marker-kind, option<outcome.marker-key>>>
+outcome.new-blueprint record, closed
+  outcome.new-blueprint.title: string
+  outcome.new-blueprint.body: outcome.body
+  outcome.new-blueprint.markers: list<outcome.marker>
+outcome.new-ticket record, closed
+  outcome.new-ticket.title: string
+  outcome.new-ticket.text: outcome.body
+  outcome.new-ticket.markers: list<outcome.marker>
+  outcome.new-ticket.marks: list<outcome.mark>
+  outcome.new-ticket.kind: option<outcome.kind>
+  outcome.new-ticket.priority: outcome.priority
+  outcome.new-ticket.target: option<outcome.target-id>
+  outcome.new-ticket.parent: option<outcome.ticket-key>
+outcome.part record, closed
+  outcome.part.key: outcome.ref-ticket-key
+  outcome.part.open: bool
+outcome.step record, closed
+  outcome.step.note: option<string>
+  outcome.step.markers: list<outcome.marker>
+  outcome.step.unmark: list<outcome.mark>
+  outcome.step.mark: list<outcome.mark>
+  outcome.step.close: option<outcome.close-reason>
+outcome.ticket-state variant, closed
+  outcome.ticket-state.open
+  outcome.ticket-state.closed(outcome.close-reason)
+outcome.took-blueprint-hit record, closed
+  outcome.took-blueprint-hit.items: list<outcome.blueprint-hit>
+  outcome.took-blueprint-hit.more: bool
+outcome.took-change-event record, closed
+  outcome.took-change-event.items: list<outcome.change-event>
+  outcome.took-change-event.more: bool
+outcome.took-tag record, closed
+  outcome.took-tag.items: list<outcome.tag>
+  outcome.took-tag.more: bool
+outcome.unread enum, appends
+  outcome.unread.cut
+  outcome.unread.inconsistent
+  outcome.unread.too-large
+  outcome.unread.malformed
+  outcome.unread.unknown
+outcome.outcome variant, closed
+  outcome.outcome.not-found
+  outcome.outcome.conflict(outcome.lost)
+  outcome.outcome.refused(outcome.refusal)
+  outcome.outcome.forbidden
+  outcome.outcome.signed-out
+  outcome.outcome.spent(outcome.outcome-spent)
+  outcome.outcome.unavailable(outcome.outcome-unavailable)
+  outcome.outcome.unread(outcome.unread)
+outcome.applied-proposal-part record, closed
+  outcome.applied-proposal-part.done: list<outcome.proposal-part>
+  outcome.applied-proposal-part.stopped: option<tuple<outcome.proposal-part, outcome.outcome>>
+outcome.applied-step-part record, closed
+  outcome.applied-step-part.done: list<outcome.step-part>
+  outcome.applied-step-part.stopped: option<tuple<outcome.step-part, outcome.outcome>>
+outcome.report record, closed
+  outcome.report.port: outcome.port-name
+  outcome.report.outcome: outcome.outcome
+  outcome.report.calls: u32
+outcome.unprepared record, closed
+  outcome.unprepared.mark: option<outcome.mark-name>
+  outcome.unprepared.why: outcome.outcome
+outcome.verdict enum, appends
+  outcome.verdict.approved
+  outcome.verdict.changes-asked
+  outcome.verdict.commented
+  outcome.verdict.unknown
+outcome.review record, closed
+  outcome.review.by: option<outcome.account>
+  outcome.review.verdict: outcome.verdict
+  outcome.review.at: outcome.at
+  outcome.review.notes: list<outcome.review-note>
+outcome.attachment record, closed
+  outcome.attachment.id: outcome.attachment-id
+  outcome.attachment.link: outcome.web-link
+  outcome.attachment.name: option<string>
+  outcome.attachment.size: option<string>
+outcome.change-digest record, closed
+  outcome.change-digest.no: outcome.change-no
+  outcome.change-digest.title: string
+  outcome.change-digest.state: outcome.change-state
+  outcome.change-digest.head: outcome.branch
+  outcome.change-digest.head-commit: outcome.commit-id
+  outcome.change-digest.base: outcome.branch
+  outcome.change-digest.base-commit: outcome.commit-id
+  outcome.change-digest.author: option<outcome.account>
+  outcome.change-digest.author-relation: option<outcome.relation>
+  outcome.change-digest.from-fork: bool
+  outcome.change-digest.draft: bool
+  outcome.change-digest.merge-state: outcome.mergeable
+  outcome.change-digest.marks: list<outcome.mark>
+  outcome.change-digest.closes: list<outcome.ref-blueprint-no>
+  outcome.change-digest.says-closes: list<outcome.ref-blueprint-no>
+  outcome.change-digest.size: option<outcome.size>
+  outcome.change-digest.body: option<string>
+  outcome.change-digest.created: outcome.at
+  outcome.change-digest.updated: outcome.at
+  outcome.change-digest.edited: option<outcome.at>
+  outcome.change-digest.editor: option<outcome.account>
+  outcome.change-digest.link: outcome.web-link
+outcome.change-review record, closed
+  outcome.change-review.id: string
+  outcome.change-review.by: option<outcome.account>
+  outcome.change-review.at: outcome.at
+  outcome.change-review.body: string
+  outcome.change-review.link: outcome.web-link
+outcome.closer-change-elsewhere record, closed
+  outcome.closer-change-elsewhere.project: outcome.project-name
+  outcome.closer-change-elsewhere.item: outcome.item-name
+  outcome.closer-change-elsewhere.link: outcome.web-link
+outcome.closer variant, closed
+  outcome.closer.change(outcome.closer-change)
+  outcome.closer.commit(outcome.commit-id)
+  outcome.closer.account(outcome.account)
+  outcome.closer.change-elsewhere(outcome.closer-change-elsewhere)
+  outcome.closer.unknown
+outcome.comment record, closed
+  outcome.comment.id: outcome.comment-id
+  outcome.comment.author: option<outcome.account>
+  outcome.comment.editor: option<outcome.account>
+  outcome.comment.created: outcome.at
+  outcome.comment.edited: option<outcome.at>
+  outcome.comment.body: string
+  outcome.comment.markers: list<outcome.marker>
+  outcome.comment.revision: outcome.revision
+  outcome.comment.raw: option<string>
+  outcome.comment.link: outcome.web-link
+outcome.blueprint-delta record, closed
+  outcome.blueprint-delta.blueprints: list<outcome.blueprint-change>
+  outcome.blueprint-delta.comments: list<tuple<outcome.blueprint-no, outcome.comment>>
+  outcome.blueprint-delta.next: outcome.cursor
+  outcome.blueprint-delta.more: bool
+outcome.change record, closed
+  outcome.change.digest: outcome.change-digest
+  outcome.change.body: string
+  outcome.change.files: list<outcome.changed-file>
+  outcome.change.reviews: list<outcome.review>
+  outcome.change.comments: list<outcome.comment>
+outcome.change-delta record, closed
+  outcome.change-delta.changes: list<outcome.change-digest>
+  outcome.change-delta.comments: list<tuple<outcome.change-no, outcome.comment>>
+  outcome.change-delta.next: outcome.cursor
+  outcome.change-delta.more: bool
+outcome.filed record, closed
+  outcome.filed.key: outcome.ticket-key
+  outcome.filed.title: string
+  outcome.filed.first-line: string
+  outcome.filed.link: outcome.web-link
+outcome.happened-closed record, closed
+  outcome.happened-closed.reason: outcome.close-reason
+  outcome.happened-closed.closer: option<outcome.closer>
+outcome.happened variant, closed
+  outcome.happened.marked(outcome.mark)
+  outcome.happened.unmarked(outcome.mark)
+  outcome.happened.kind(option<outcome.kind>)
+  outcome.happened.priority(outcome.priority)
+  outcome.happened.blocker-added(outcome.ref-item)
+  outcome.happened.blocker-removed(outcome.ref-item)
+  outcome.happened.assigned(outcome.account)
+  outcome.happened.unassigned(outcome.account)
+  outcome.happened.targeted(option<outcome.target-id>)
+  outcome.happened.retitled(outcome.happened-retitled)
+  outcome.happened.closed(outcome.happened-closed)
+  outcome.happened.reopened
+  outcome.happened.unknown
+outcome.posted-blueprint-no record, closed
+  outcome.posted-blueprint-no.id: outcome.blueprint-no
+  outcome.posted-blueprint-no.link: outcome.web-link
+outcome.posted-change-no record, closed
+  outcome.posted-change-no.id: outcome.change-no
+  outcome.posted-change-no.link: outcome.web-link
+outcome.posted-comment-id record, closed
+  outcome.posted-comment-id.id: outcome.comment-id
+  outcome.posted-comment-id.link: outcome.web-link
+outcome.posted-release-id record, closed
+  outcome.posted-release-id.id: outcome.release-id
+  outcome.posted-release-id.link: outcome.web-link
+outcome.posted-ticket-key record, closed
+  outcome.posted-ticket-key.id: outcome.ticket-key
+  outcome.posted-ticket-key.link: outcome.web-link
+outcome.proposed record, closed
+  outcome.proposed.change: outcome.posted-change-no
+  outcome.proposed.head: outcome.commit-id
+outcome.release record, closed
+  outcome.release.id: outcome.release-id
+  outcome.release.tag: outcome.tag-name
+  outcome.release.title: string
+  outcome.release.draft: bool
+  outcome.release.prerelease: bool
+  outcome.release.published: option<outcome.at>
+  outcome.release.notes: string
+  outcome.release.files: list<outcome.release-file>
+  outcome.release.link: outcome.web-link
+outcome.review-comment record, closed
+  outcome.review-comment.id: string
+  outcome.review-comment.by: option<outcome.account>
+  outcome.review-comment.at: outcome.at
+  outcome.review-comment.edited: option<outcome.at>
+  outcome.review-comment.body: string
+  outcome.review-comment.path: option<outcome.repo-path>
+  outcome.review-comment.line: option<u32>
+  outcome.review-comment.link: outcome.web-link
+outcome.status record, closed
+  outcome.status.name: string
+  outcome.status.state: outcome.status-state
+  outcome.status.about: string
+  outcome.status.link: option<outcome.web-link>
+outcome.ticket-digest record, closed
+  outcome.ticket-digest.key: outcome.ticket-key
+  outcome.ticket-digest.title: string
+  outcome.ticket-digest.state: outcome.ticket-state
+  outcome.ticket-digest.kind: option<outcome.kind>
+  outcome.ticket-digest.priority: outcome.priority
+  outcome.ticket-digest.marks: list<outcome.mark>
+  outcome.ticket-digest.labels: list<string>
+  outcome.ticket-digest.marks-held: list<outcome.mark-held>
+  outcome.ticket-digest.target: option<outcome.target-name>
+  outcome.ticket-digest.author: option<outcome.account>
+  outcome.ticket-digest.parent: option<outcome.ref-ticket-key>
+  outcome.ticket-digest.stable-id: option<outcome.stable-id>
+  outcome.ticket-digest.url: option<outcome.web-link>
+  outcome.ticket-digest.parent-stable-id: option<outcome.stable-id>
+  outcome.ticket-digest.created: outcome.at
+  outcome.ticket-digest.updated: outcome.at
+  outcome.ticket-digest.revision: outcome.revision
+  outcome.ticket-digest.link: outcome.web-link
+outcome.closed-ticket record, closed
+  outcome.closed-ticket.digest: outcome.ticket-digest
+  outcome.closed-ticket.closed: outcome.at
+  outcome.closed-ticket.closer: option<outcome.closer>
+  outcome.closed-ticket.part-count: u32
+  outcome.closed-ticket.merged: list<outcome.change-digest>
+outcome.ticket-change record, closed
+  outcome.ticket-change.digest: outcome.ticket-digest
+  outcome.ticket-change.text: string
+  outcome.ticket-change.closed: option<outcome.at>
+outcome.ticket-delta record, closed
+  outcome.ticket-delta.tickets: list<outcome.ticket-change>
+  outcome.ticket-delta.notes: list<tuple<outcome.ticket-key, outcome.comment>>
+  outcome.ticket-delta.next: outcome.cursor
+  outcome.ticket-delta.more: bool
+outcome.ticket-event record, closed
+  outcome.ticket-event.what: outcome.happened
+  outcome.ticket-event.by: option<outcome.account>
+  outcome.ticket-event.at: option<outcome.at>
+  outcome.ticket-event.mark-id: option<outcome.mark-id>
+  outcome.ticket-event.event-id: option<outcome.event-id>
+outcome.took-change-digest record, closed
+  outcome.took-change-digest.items: list<outcome.change-digest>
+  outcome.took-change-digest.more: bool
+outcome.took-closed-ticket record, closed
+  outcome.took-closed-ticket.items: list<outcome.closed-ticket>
+  outcome.took-closed-ticket.more: bool
+outcome.took-comment record, closed
+  outcome.took-comment.items: list<outcome.comment>
+  outcome.took-comment.more: bool
+outcome.blueprint record, closed
+  outcome.blueprint.no: outcome.blueprint-no
+  outcome.blueprint.title: string
+  outcome.blueprint.body: string
+  outcome.blueprint.raw: option<string>
+  outcome.blueprint.open: bool
+  outcome.blueprint.author: option<outcome.account>
+  outcome.blueprint.author-relation: option<outcome.relation>
+  outcome.blueprint.editor: option<outcome.account>
+  outcome.blueprint.created: outcome.at
+  outcome.blueprint.edited: option<outcome.at>
+  outcome.blueprint.revision: outcome.revision
+  outcome.blueprint.markers: list<outcome.marker>
+  outcome.blueprint.comments: outcome.took-comment
+  outcome.blueprint.link: outcome.web-link
+outcome.took-release record, closed
+  outcome.took-release.items: list<outcome.release>
+  outcome.took-release.more: bool
+outcome.took-ticket-digest record, closed
+  outcome.took-ticket-digest.items: list<outcome.ticket-digest>
+  outcome.took-ticket-digest.more: bool
+outcome.took-ticket-event record, closed
+  outcome.took-ticket-event.items: list<outcome.ticket-event>
+  outcome.took-ticket-event.more: bool
+outcome.ticket record, closed
+  outcome.ticket.digest: outcome.ticket-digest
+  outcome.ticket.text: string
+  outcome.ticket.raw: option<string>
+  outcome.ticket.closed: option<outcome.at>
+  outcome.ticket.closer: option<outcome.closer>
+  outcome.ticket.parts: list<outcome.part>
+  outcome.ticket.blockers: list<outcome.blocker>
+  outcome.ticket.assignees: list<outcome.account>
+  outcome.ticket.markers: list<outcome.marker>
+  outcome.ticket.mentioned-by: list<outcome.ref-change-no>
+  outcome.ticket.history: outcome.took-ticket-event
+outcome.change-item record, closed
+  outcome.change-item.change: outcome.change-digest
+  outcome.change-item.files: option<outcome.whole-changed-file>
+  outcome.change-item.closing: list<tuple<outcome.blueprint, option<outcome.ticket-digest>>>
+  outcome.change-item.siblings: list<outcome.change-digest>
+  outcome.change-item.activity: option<outcome.took-change-event>
+outcome.window variant, closed
+  outcome.window.whole(outcome.bound)
+  outcome.window.last(u32)
+outcome.board-ask record, closed
+  outcome.board-ask.depth: outcome.depth
+  outcome.board-ask.history: option<outcome.window>
+  outcome.board-ask.history-by-kind: list<tuple<outcome.happened-kind, outcome.window>>
+  outcome.board-ask.changes: option<tuple<outcome.change-states, outcome.window>>
+  outcome.board-ask.filter: outcome.filter
+  outcome.board-ask.control: option<outcome.ticket-key>
+  outcome.board-ask.marks-not-read: list<outcome.mark>
+outcome.change-ask record, closed
+  outcome.change-ask.filter: outcome.change-filter
+  outcome.change-ask.files: option<outcome.bound>
+  outcome.change-ask.closing: bool
+  outcome.change-ask.siblings: option<outcome.bound>
+  outcome.change-ask.activity: option<outcome.window>
+outcome.with-closer record, closed
+  outcome.with-closer.digest: outcome.ticket-digest
+  outcome.with-closer.closer: option<outcome.closer>
+  outcome.with-closer.merged: list<outcome.change-digest>
+outcome.within enum, closed
+  outcome.within.titles
+  outcome.within.everything
+outcome.work-item record, closed
+  outcome.work-item.ticket: outcome.ticket
+  outcome.work-item.notes: outcome.took-comment
+  outcome.work-item.blueprints: list<outcome.blueprint>
+  outcome.work-item.changes: outcome.took-change-digest
+outcome.open-work record, closed
+  outcome.open-work.items: outcome.whole-tuple-ticket-key-result-work-item-outcome
+  outcome.open-work.control: option<result<outcome.ticket, outcome.outcome>>
+interface blobs, grows
+  blobs.outcome = outcome.outcome
+  blobs.sum = outcome.sum
+  blobs.read: func(file: blobs.sum, at: u32, len: u32) -> result<list<u8>, blobs.outcome>
+interface http, grows
+  http.sent = outcome.sent
+  http.outbound record
+  http.answer record
+  http.rule enum
+  http.error variant
+  http.request: func(req: http.outbound) -> result<http.answer, http.error>
+http.outbound record, closed
+  http.outbound.origin: string
+  http.outbound.method: string
+  http.outbound.path: string
+  http.outbound.args: list<tuple<string, string>>
+  http.outbound.query: list<tuple<string, string>>
+  http.outbound.headers: list<tuple<string, string>>
+  http.outbound.body: option<list<u8>>
+http.answer record, closed
+  http.answer.status: u16
+  http.answer.headers: list<tuple<string, string>>
+  http.answer.body: list<u8>
+http.rule enum, appends
+  http.rule.no-call
+  http.rule.origin
+  http.rule.method
+  http.rule.route
+  http.rule.path
+  http.rule.query
+  http.rule.header
+  http.rule.body
+  http.rule.writes
+  http.rule.redirect
+  http.rule.secret
+  http.rule.paging
+  http.rule.budget
+  http.rule.unknown
+http.error variant, closed
+  http.error.refused(http.rule)
+  http.error.refused-after-send(http.rule)
+  http.error.timeout(http.sent)
+  http.error.unavailable(http.sent)
+  http.error.too-large
+  http.error.cut
+  http.error.spent
+interface site, closed
+  site.access = outcome.access
+  site.account = outcome.account
+  site.account-id = outcome.account-id
+  site.actor = outcome.actor
+  site.applied-proposal-part = outcome.applied-proposal-part
+  site.applied-step-part = outcome.applied-step-part
+  site.at = outcome.at
+  site.attachment = outcome.attachment
+  site.attachment-id = outcome.attachment-id
+  site.blocker = outcome.blocker
+  site.blueprint = outcome.blueprint
+  site.blueprint-delta = outcome.blueprint-delta
+  site.blueprint-hit = outcome.blueprint-hit
+  site.blueprint-no = outcome.blueprint-no
+  site.board-ask = outcome.board-ask
+  site.bound = outcome.bound
+  site.branch = outcome.branch
+  site.caller = outcome.caller
+  site.change = outcome.change
+  site.change-ask = outcome.change-ask
+  site.change-delta = outcome.change-delta
+  site.change-digest = outcome.change-digest
+  site.change-event = outcome.change-event
+  site.change-filter = outcome.change-filter
+  site.change-item = outcome.change-item
+  site.change-no = outcome.change-no
+  site.change-review = outcome.change-review
+  site.change-token = outcome.change-token
+  site.changed-file = outcome.changed-file
+  site.checks = outcome.checks
+  site.cite = outcome.cite
+  site.close-reason = outcome.close-reason
+  site.closed-ticket = outcome.closed-ticket
+  site.comment = outcome.comment
+  site.comment-id = outcome.comment-id
+  site.commit-id = outcome.commit-id
+  site.compared = outcome.compared
+  site.cursor = outcome.cursor
+  site.depth = outcome.depth
+  site.edit = outcome.edit
+  site.facts = outcome.facts
+  site.file-name = outcome.file-name
+  site.filed = outcome.filed
+  site.filter = outcome.filter
+  site.git-remote = outcome.git-remote
+  site.happened-kind = outcome.happened-kind
+  site.item = outcome.item
+  site.kind = outcome.kind
+  site.login = outcome.login
+  site.mark = outcome.mark
+  site.mark-held = outcome.mark-held
+  site.mark-spec = outcome.mark-spec
+  site.marker = outcome.marker
+  site.marker-edit = outcome.marker-edit
+  site.marker-key = outcome.marker-key
+  site.marker-kind = outcome.marker-kind
+  site.merge-how = outcome.merge-how
+  site.meter-row = outcome.meter-row
+  site.new-blueprint = outcome.new-blueprint
+  site.new-change = outcome.new-change
+  site.new-release = outcome.new-release
+  site.new-ticket = outcome.new-ticket
+  site.open-work = outcome.open-work
+  site.outcome = outcome.outcome
+  site.part = outcome.part
+  site.posted-blueprint-no = outcome.posted-blueprint-no
+  site.posted-change-no = outcome.posted-change-no
+  site.posted-comment-id = outcome.posted-comment-id
+  site.posted-release-id = outcome.posted-release-id
+  site.posted-ticket-key = outcome.posted-ticket-key
+  site.priority = outcome.priority
+  site.proposal = outcome.proposal
+  site.proposal-part = outcome.proposal-part
+  site.proposed = outcome.proposed
+  site.realm = outcome.realm
+  site.release = outcome.release
+  site.release-id = outcome.release-id
+  site.repo-path = outcome.repo-path
+  site.report = outcome.report
+  site.rev = outcome.rev
+  site.review-comment = outcome.review-comment
+  site.revision = outcome.revision
+  site.sign-in-state = outcome.sign-in-state
+  site.standing = outcome.standing
+  site.status = outcome.status
+  site.step = outcome.step
+  site.step-part = outcome.step-part
+  site.sum = outcome.sum
+  site.tag = outcome.tag
+  site.tag-name = outcome.tag-name
+  site.target = outcome.target
+  site.target-edit = outcome.target-edit
+  site.target-id = outcome.target-id
+  site.ticket = outcome.ticket
+  site.ticket-delta = outcome.ticket-delta
+  site.ticket-digest = outcome.ticket-digest
+  site.ticket-event = outcome.ticket-event
+  site.ticket-key = outcome.ticket-key
+  site.took-blueprint-hit = outcome.took-blueprint-hit
+  site.took-change-event = outcome.took-change-event
+  site.took-closed-ticket = outcome.took-closed-ticket
+  site.took-comment = outcome.took-comment
+  site.took-release = outcome.took-release
+  site.took-tag = outcome.took-tag
+  site.took-ticket-digest = outcome.took-ticket-digest
+  site.took-ticket-event = outcome.took-ticket-event
+  site.unprepared = outcome.unprepared
+  site.web-link = outcome.web-link
+  site.whole-attachment = outcome.whole-attachment
+  site.whole-blocker = outcome.whole-blocker
+  site.whole-change-digest = outcome.whole-change-digest
+  site.whole-change-item = outcome.whole-change-item
+  site.whole-change-review = outcome.whole-change-review
+  site.whole-changed-file = outcome.whole-changed-file
+  site.whole-closed-ticket = outcome.whole-closed-ticket
+  site.whole-comment = outcome.whole-comment
+  site.whole-edit = outcome.whole-edit
+  site.whole-filed = outcome.whole-filed
+  site.whole-kind = outcome.whole-kind
+  site.whole-mark-held = outcome.whole-mark-held
+  site.whole-part = outcome.whole-part
+  site.whole-release = outcome.whole-release
+  site.whole-review-comment = outcome.whole-review-comment
+  site.whole-tag = outcome.whole-tag
+  site.whole-target = outcome.whole-target
+  site.whole-ticket-digest = outcome.whole-ticket-digest
+  site.whole-ticket-key = outcome.whole-ticket-key
+  site.whole-tuple-ticket-key-result-work-item-outcome = outcome.whole-tuple-ticket-key-result-work-item-outcome
+  site.window = outcome.window
+  site.with-closer = outcome.with-closer
+  site.within = outcome.within
+  site.work-item = outcome.work-item
+  site.outbound = http.outbound
+  site.identity resource
+  site.tickets resource
+  site.ticket-writes resource
+  site.blueprints resource
+  site.blueprint-writes resource
+  site.code-host resource
+  site.code-host-writes resource
+  site.board resource
+  site.realms: func() -> list<site.realm>
+  site.meter: func() -> list<site.meter-row>
+  site.mark-name: func(mark: site.mark) -> string
+  site.marker-text: func(marker: site.marker) -> string
+  site.identity.open: static(by: site.actor, caller: site.caller) -> result<own<site.identity>, site.outcome>
+  site.identity.take-reports: method(self: borrow<site.identity>) -> list<site.report>
+  site.identity.me: method(self: borrow<site.identity>) -> result<site.account, site.outcome>
+  site.identity.standing: method(self: borrow<site.identity>, who: site.account-id) -> result<site.standing, site.outcome>
+  site.identity.account: method(self: borrow<site.identity>, who: site.account-id) -> result<site.account, site.outcome>
+  site.identity.account-by-login: method(self: borrow<site.identity>, login: site.login) -> result<site.account, site.outcome>
+  site.identity.is-organisation: method(self: borrow<site.identity>, name: site.login) -> result<bool, site.outcome>
+  site.identity.assignable: method(self: borrow<site.identity>, who: site.account-id) -> result<bool, site.outcome>
+  site.identity.sign-in-link: method(self: borrow<site.identity>, state: site.sign-in-state) -> result<site.web-link, site.outcome>
+  site.tickets.open: static(by: site.actor, caller: site.caller) -> result<own<site.tickets>, site.outcome>
+  site.tickets.take-reports: method(self: borrow<site.tickets>) -> list<site.report>
+  site.tickets.cite: method(self: borrow<site.tickets>, what: site.cite) -> string
+  site.tickets.link: method(self: borrow<site.tickets>, what: site.cite) -> option<site.web-link>
+  site.tickets.ticket: method(self: borrow<site.tickets>, key: site.ticket-key, depth: site.depth, history: option<site.window>) -> result<site.ticket, site.outcome>
+  site.tickets.what-is: method(self: borrow<site.tickets>, number: string) -> result<site.item, site.outcome>
+  site.tickets.what-are: method(self: borrow<site.tickets>, numbers: list<string>) -> list<tuple<string, result<site.item, site.outcome>>>
+  site.tickets.list: method(self: borrow<site.tickets>, filter: site.filter, bound: site.bound) -> result<site.whole-ticket-digest, site.outcome>
+  site.tickets.recent: method(self: borrow<site.tickets>, filter: site.filter, first: u32) -> result<site.took-ticket-digest, site.outcome>
+  site.tickets.recently-closed: method(self: borrow<site.tickets>, first: u32) -> result<site.took-closed-ticket, site.outcome>
+  site.tickets.count: method(self: borrow<site.tickets>, filter: site.filter) -> result<string, site.outcome>
+  site.tickets.several: method(self: borrow<site.tickets>, keys: list<site.ticket-key>) -> list<tuple<site.ticket-key, result<site.ticket-digest, site.outcome>>>
+  site.tickets.several-with-closers: method(self: borrow<site.tickets>, keys: list<site.ticket-key>) -> list<tuple<site.ticket-key, result<site.with-closer, site.outcome>>>
+  site.tickets.history: method(self: borrow<site.tickets>, key: site.ticket-key, window: site.window, only: option<list<site.happened-kind>>) -> result<site.took-ticket-event, site.outcome>
+  site.tickets.notes: method(self: borrow<site.tickets>, key: site.ticket-key, window: site.window) -> result<site.took-comment, site.outcome>
+  site.tickets.note-edits: method(self: borrow<site.tickets>, id: site.comment-id, bound: site.bound) -> result<site.whole-edit, site.outcome>
+  site.tickets.blockers: method(self: borrow<site.tickets>, key: site.ticket-key) -> result<site.whole-blocker, site.outcome>
+  site.tickets.parts: method(self: borrow<site.tickets>, key: site.ticket-key) -> result<site.whole-part, site.outcome>
+  site.tickets.closed-since: method(self: borrow<site.tickets>, filter: site.filter, since: site.at, bound: site.bound) -> result<site.whole-closed-ticket, site.outcome>
+  site.tickets.search: method(self: borrow<site.tickets>, words: string, within: site.within, open: option<bool>, first: u32) -> result<site.took-ticket-digest, site.outcome>
+  site.tickets.filed-by: method(self: borrow<site.tickets>, by: site.account-id, since: site.at, bound: site.bound) -> result<site.whole-filed, site.outcome>
+  site.tickets.find-marked: method(self: borrow<site.tickets>, mark: site.mark, kind: site.marker-kind, key: site.marker-key, open: option<bool>) -> result<site.whole-ticket-key, site.outcome>
+  site.tickets.kinds: method(self: borrow<site.tickets>) -> result<site.whole-kind, site.outcome>
+  site.tickets.marks: method(self: borrow<site.tickets>, bound: site.bound) -> result<site.whole-mark-held, site.outcome>
+  site.tickets.targets: method(self: borrow<site.tickets>, bound: site.bound) -> result<site.whole-target, site.outcome>
+  site.tickets.members: method(self: borrow<site.tickets>, target: site.target-id, bound: site.bound) -> result<site.whole-ticket-digest, site.outcome>
+  site.tickets.changed: method(self: borrow<site.tickets>, since: option<site.change-token>) -> result<tuple<bool, site.change-token>, site.outcome>
+  site.tickets.delta: method(self: borrow<site.tickets>, from: option<site.cursor>, bound: site.bound) -> result<site.ticket-delta, site.outcome>
+  site.tickets.new-ticket-link: method(self: borrow<site.tickets>, title: string, text: string) -> site.web-link
+  site.ticket-writes.open: static(by: site.actor, caller: site.caller) -> result<own<site.ticket-writes>, site.outcome>
+  site.ticket-writes.take-reports: method(self: borrow<site.ticket-writes>) -> list<site.report>
+  site.ticket-writes.apply: method(self: borrow<site.ticket-writes>, key: site.ticket-key, step: site.step) -> tuple<site.applied-step-part, option<site.posted-comment-id>>
+  site.ticket-writes.prepare: method(self: borrow<site.ticket-writes>) -> result<_, site.unprepared>
+  site.ticket-writes.prepare-one: method(self: borrow<site.ticket-writes>, mark: site.mark) -> result<_, site.outcome>
+  site.ticket-writes.ensure-mark: method(self: borrow<site.ticket-writes>, spec: site.mark-spec) -> result<_, site.outcome>
+  site.ticket-writes.mark: method(self: borrow<site.ticket-writes>, key: site.ticket-key, mark: site.mark) -> result<_, site.outcome>
+  site.ticket-writes.unmark: method(self: borrow<site.ticket-writes>, key: site.ticket-key, mark: site.mark) -> result<_, site.outcome>
+  site.ticket-writes.close: method(self: borrow<site.ticket-writes>, key: site.ticket-key, reason: site.close-reason) -> result<_, site.outcome>
+  site.ticket-writes.close-at: method(self: borrow<site.ticket-writes>, key: site.ticket-key, reason: site.close-reason) -> result<option<site.at>, site.outcome>
+  site.ticket-writes.note: method(self: borrow<site.ticket-writes>, key: site.ticket-key, body: string, markers: list<site.marker>) -> result<site.posted-comment-id, site.outcome>
+  site.ticket-writes.file: method(self: borrow<site.ticket-writes>, new: site.new-ticket) -> result<site.posted-ticket-key, site.outcome>
+  site.ticket-writes.edit: method(self: borrow<site.ticket-writes>, key: site.ticket-key, title: option<string>, text: option<string>, markers: site.marker-edit, since: site.revision) -> result<site.web-link, site.outcome>
+  site.ticket-writes.reopen: method(self: borrow<site.ticket-writes>, key: site.ticket-key) -> result<_, site.outcome>
+  site.ticket-writes.set-kind: method(self: borrow<site.ticket-writes>, key: site.ticket-key, kind: option<site.kind>) -> result<_, site.outcome>
+  site.ticket-writes.set-priority: method(self: borrow<site.ticket-writes>, key: site.ticket-key, p: site.priority) -> result<_, site.outcome>
+  site.ticket-writes.wait-on: method(self: borrow<site.ticket-writes>, key: site.ticket-key, on: site.item) -> result<_, site.outcome>
+  site.ticket-writes.stop-waiting: method(self: borrow<site.ticket-writes>, key: site.ticket-key, on: site.item) -> result<_, site.outcome>
+  site.ticket-writes.assign: method(self: borrow<site.ticket-writes>, key: site.ticket-key, who: site.account-id) -> result<_, site.outcome>
+  site.ticket-writes.add-part: method(self: borrow<site.ticket-writes>, parent: site.ticket-key, child: site.ticket-key) -> result<_, site.outcome>
+  site.ticket-writes.remove-part: method(self: borrow<site.ticket-writes>, parent: site.ticket-key, child: site.ticket-key) -> result<_, site.outcome>
+  site.ticket-writes.new-target: method(self: borrow<site.ticket-writes>, title: string, due: option<site.at>) -> result<site.target-id, site.outcome>
+  site.ticket-writes.edit-target: method(self: borrow<site.ticket-writes>, id: site.target-id, edit: site.target-edit) -> result<_, site.outcome>
+  site.ticket-writes.set-target: method(self: borrow<site.ticket-writes>, key: site.ticket-key, target: option<site.target-id>) -> result<_, site.outcome>
+  site.blueprints.open: static(by: site.actor, caller: site.caller) -> result<own<site.blueprints>, site.outcome>
+  site.blueprints.take-reports: method(self: borrow<site.blueprints>) -> list<site.report>
+  site.blueprints.cite: method(self: borrow<site.blueprints>, what: site.cite) -> string
+  site.blueprints.link: method(self: borrow<site.blueprints>, what: site.cite) -> option<site.web-link>
+  site.blueprints.blueprint: method(self: borrow<site.blueprints>, no: site.blueprint-no, depth: site.depth) -> result<site.blueprint, site.outcome>
+  site.blueprints.several: method(self: borrow<site.blueprints>, nos: list<site.blueprint-no>, depth: site.depth) -> list<tuple<site.blueprint-no, result<site.blueprint, site.outcome>>>
+  site.blueprints.comments: method(self: borrow<site.blueprints>, no: site.blueprint-no, bound: site.bound) -> result<site.whole-comment, site.outcome>
+  site.blueprints.comments-by-id: method(self: borrow<site.blueprints>, ids: list<site.comment-id>) -> list<tuple<site.comment-id, result<site.comment, site.outcome>>>
+  site.blueprints.body-edits: method(self: borrow<site.blueprints>, no: site.blueprint-no, bound: site.bound) -> result<site.whole-edit, site.outcome>
+  site.blueprints.comment-edits: method(self: borrow<site.blueprints>, id: site.comment-id, bound: site.bound) -> result<site.whole-edit, site.outcome>
+  site.blueprints.body-edits-of: method(self: borrow<site.blueprints>, nos: list<site.blueprint-no>, bound: site.bound) -> list<tuple<site.blueprint-no, result<site.whole-edit, site.outcome>>>
+  site.blueprints.body-edits-together: method(self: borrow<site.blueprints>, nos: list<site.blueprint-no>, bound: site.bound) -> result<list<tuple<site.blueprint-no, result<site.whole-edit, site.outcome>>>, site.outcome>
+  site.blueprints.comment-edits-of: method(self: borrow<site.blueprints>, ids: list<site.comment-id>, bound: site.bound) -> list<tuple<site.comment-id, result<site.whole-edit, site.outcome>>>
+  site.blueprints.search: method(self: borrow<site.blueprints>, words: string, within: site.within, open: option<bool>, first: u32) -> result<site.took-blueprint-hit, site.outcome>
+  site.blueprints.attachments: method(self: borrow<site.blueprints>, no: site.blueprint-no) -> result<site.whole-attachment, site.outcome>
+  site.blueprints.attachments-in: method(self: borrow<site.blueprints>, text: string) -> list<site.attachment>
+  site.blueprints.fetch: method(self: borrow<site.blueprints>, a: site.attachment-id, limit: string) -> result<site.outbound, site.outcome>
+  site.blueprints.changed: method(self: borrow<site.blueprints>, since: option<site.change-token>) -> result<tuple<bool, site.change-token>, site.outcome>
+  site.blueprints.delta: method(self: borrow<site.blueprints>, from: option<site.cursor>, bound: site.bound) -> result<site.blueprint-delta, site.outcome>
+  site.blueprint-writes.open: static(by: site.actor, caller: site.caller) -> result<own<site.blueprint-writes>, site.outcome>
+  site.blueprint-writes.take-reports: method(self: borrow<site.blueprint-writes>) -> list<site.report>
+  site.blueprint-writes.open-blueprint: method(self: borrow<site.blueprint-writes>, new: site.new-blueprint) -> result<site.posted-blueprint-no, site.outcome>
+  site.blueprint-writes.edit: method(self: borrow<site.blueprint-writes>, no: site.blueprint-no, title: option<string>, body: option<string>, markers: site.marker-edit, since: site.revision) -> result<site.web-link, site.outcome>
+  site.blueprint-writes.comment: method(self: borrow<site.blueprint-writes>, no: site.blueprint-no, body: string, markers: list<site.marker>) -> result<site.posted-comment-id, site.outcome>
+  site.blueprint-writes.edit-comment: method(self: borrow<site.blueprint-writes>, id: site.comment-id, body: string, markers: site.marker-edit, since: site.revision) -> result<site.web-link, site.outcome>
+  site.blueprint-writes.close: method(self: borrow<site.blueprint-writes>, no: site.blueprint-no, done: bool) -> result<_, site.outcome>
+  site.code-host.open: static(by: site.actor, caller: site.caller) -> result<own<site.code-host>, site.outcome>
+  site.code-host.take-reports: method(self: borrow<site.code-host>) -> list<site.report>
+  site.code-host.cite: method(self: borrow<site.code-host>, what: site.cite) -> string
+  site.code-host.link: method(self: borrow<site.code-host>, what: site.cite) -> option<site.web-link>
+  site.code-host.facts: method(self: borrow<site.code-host>) -> result<site.facts, site.outcome>
+  site.code-host.branch: method(self: borrow<site.code-host>, name: site.branch) -> result<option<site.commit-id>, site.outcome>
+  site.code-host.compare: method(self: borrow<site.code-host>, base: site.commit-id, head: site.commit-id) -> result<site.compared, site.outcome>
+  site.code-host.file: method(self: borrow<site.code-host>, path: site.repo-path, at: site.rev, limit: string) -> result<list<u8>, site.outcome>
+  site.code-host.changes: method(self: borrow<site.code-host>, filter: site.change-filter, bound: site.bound) -> result<site.whole-change-digest, site.outcome>
+  site.code-host.change: method(self: borrow<site.code-host>, no: site.change-no, bound: site.bound) -> result<site.change, site.outcome>
+  site.code-host.changed-files: method(self: borrow<site.code-host>, no: site.change-no, bound: site.bound) -> result<site.whole-changed-file, site.outcome>
+  site.code-host.activity: method(self: borrow<site.code-host>, no: site.change-no, window: site.window) -> result<site.took-change-event, site.outcome>
+  site.code-host.reviews: method(self: borrow<site.code-host>, no: site.change-no, bound: site.bound) -> result<site.whole-change-review, site.outcome>
+  site.code-host.review-comments: method(self: borrow<site.code-host>, no: site.change-no, bound: site.bound) -> result<site.whole-review-comment, site.outcome>
+  site.code-host.conversation: method(self: borrow<site.code-host>, no: site.change-no, bound: site.bound) -> result<site.whole-comment, site.outcome>
+  site.code-host.may-write: method(self: borrow<site.code-host>, who: site.login) -> result<bool, site.outcome>
+  site.code-host.checks: method(self: borrow<site.code-host>, at: site.commit-id, name: option<string>) -> result<site.checks, site.outcome>
+  site.code-host.branch-checks: method(self: borrow<site.code-host>, branch: site.branch, name: option<string>) -> result<option<tuple<site.commit-id, site.checks>>, site.outcome>
+  site.code-host.tags: method(self: borrow<site.code-host>, bound: site.bound) -> result<site.whole-tag, site.outcome>
+  site.code-host.recent-tags: method(self: borrow<site.code-host>, first: u32) -> result<site.took-tag, site.outcome>
+  site.code-host.resolve-tag: method(self: borrow<site.code-host>, name: site.tag-name) -> result<site.commit-id, site.outcome>
+  site.code-host.releases: method(self: borrow<site.code-host>, bound: site.bound) -> result<site.whole-release, site.outcome>
+  site.code-host.recent-releases: method(self: borrow<site.code-host>, first: u32) -> result<site.took-release, site.outcome>
+  site.code-host.latest-release: method(self: borrow<site.code-host>) -> result<option<site.release>, site.outcome>
+  site.code-host.release: method(self: borrow<site.code-host>, tag: site.tag-name) -> result<site.release, site.outcome>
+  site.code-host.download: method(self: borrow<site.code-host>, tag: site.tag-name, file: site.file-name, limit: string) -> result<site.outbound, site.outcome>
+  site.code-host.archive: method(self: borrow<site.code-host>, at: site.commit-id, limit: string) -> result<site.outbound, site.outcome>
+  site.code-host.changed: method(self: borrow<site.code-host>, since: option<site.change-token>) -> result<tuple<bool, site.change-token>, site.outcome>
+  site.code-host.delta: method(self: borrow<site.code-host>, from: option<site.cursor>, bound: site.bound) -> result<site.change-delta, site.outcome>
+  site.code-host.remote: method(self: borrow<site.code-host>, access: site.access) -> result<site.git-remote, site.outcome>
+  site.code-host-writes.open: static(by: site.actor, caller: site.caller) -> result<own<site.code-host-writes>, site.outcome>
+  site.code-host-writes.take-reports: method(self: borrow<site.code-host-writes>) -> list<site.report>
+  site.code-host-writes.open-change: method(self: borrow<site.code-host-writes>, new: site.new-change) -> result<site.posted-change-no, site.outcome>
+  site.code-host-writes.edit-change: method(self: borrow<site.code-host-writes>, no: site.change-no, title: option<string>, body: option<string>, markers: site.marker-edit) -> result<site.web-link, site.outcome>
+  site.code-host-writes.mark-change: method(self: borrow<site.code-host-writes>, no: site.change-no, mark: site.mark) -> result<_, site.outcome>
+  site.code-host-writes.unmark-change: method(self: borrow<site.code-host-writes>, no: site.change-no, mark: site.mark) -> result<_, site.outcome>
+  site.code-host-writes.comment-change: method(self: borrow<site.code-host-writes>, no: site.change-no, body: string, markers: list<site.marker>) -> result<site.posted-comment-id, site.outcome>
+  site.code-host-writes.close-change: method(self: borrow<site.code-host-writes>, no: site.change-no) -> result<_, site.outcome>
+  site.code-host-writes.merge: method(self: borrow<site.code-host-writes>, no: site.change-no, head: site.commit-id, how: site.merge-how) -> result<_, site.outcome>
+  site.code-host-writes.propose: method(self: borrow<site.code-host-writes>, p: site.proposal) -> result<site.proposed, site.applied-proposal-part>
+  site.code-host-writes.tag: method(self: borrow<site.code-host-writes>, name: site.tag-name, at: site.commit-id) -> result<_, site.outcome>
+  site.code-host-writes.set-status: method(self: borrow<site.code-host-writes>, at: site.commit-id, status: site.status) -> result<_, site.outcome>
+  site.code-host-writes.new-release: method(self: borrow<site.code-host-writes>, new: site.new-release) -> result<site.posted-release-id, site.outcome>
+  site.code-host-writes.upload: method(self: borrow<site.code-host-writes>, release: site.release-id, name: site.file-name, file: site.sum) -> result<_, site.outcome>
+  site.code-host-writes.publish-release: method(self: borrow<site.code-host-writes>, release: site.release-id) -> result<_, site.outcome>
+  site.board.open: static(by: site.actor, caller: site.caller) -> result<own<site.board>, site.outcome>
+  site.board.take-reports: method(self: borrow<site.board>) -> list<site.report>
+  site.board.open-work: method(self: borrow<site.board>, ask: site.board-ask, bound: site.bound) -> result<site.open-work, site.outcome>
+  site.board.work-item: method(self: borrow<site.board>, key: site.ticket-key, ask: site.board-ask) -> result<site.work-item, site.outcome>
+  site.board.closed-work: method(self: borrow<site.board>, ask: site.board-ask, since: site.at, bound: site.bound) -> result<site.whole-tuple-ticket-key-result-work-item-outcome, site.outcome>
+  site.board.target-work: method(self: borrow<site.board>, ask: site.board-ask, target: site.target-id, bound: site.bound) -> result<site.whole-tuple-ticket-key-result-work-item-outcome, site.outcome>
+  site.board.open-changes: method(self: borrow<site.board>, ask: site.change-ask, bound: site.bound) -> result<site.whole-change-item, site.outcome>
+  site.board.as-blockers: method(self: borrow<site.board>, numbers: list<string>) -> list<tuple<string, result<site.blocker, site.outcome>>>
+interface log, grows
+  log.log: func(line: string)
+world adapter imports, grows
+  outcome
+  http
+  log
+  blobs
+world adapter exports, closed
+  site

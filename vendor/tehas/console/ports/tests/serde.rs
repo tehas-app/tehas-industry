@@ -79,6 +79,8 @@ fn ids_read_back() {
     round(WebLink::new("https://example.test/run/1").unwrap());
     round(GitRemote::new("git@example.test:o/p.git").unwrap());
     round(At::new(1_700_000_000));
+    round(WorkOrderId::new("018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b").unwrap());
+    round(StableId::new("I_kwDOV9wUYc8AAAABi_XKUg").unwrap());
 }
 
 #[test]
@@ -105,6 +107,16 @@ fn a_checked_type_refuses_a_bad_text_when_read() {
     assert!(from_node::<Sha256>(text("ABC")).is_err());
     assert!(from_node::<BlueprintNo>(Node::Uint(0)).is_err());
     assert!(from_node::<Bound>(Node::Uint(0)).is_err());
+    // A work order id of another version, or in caps, reads refused.
+    assert!(
+        from_node::<WorkOrderId>(text("018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b")).is_err(),
+        "a version but 7"
+    );
+    assert!(
+        from_node::<WorkOrderId>(text("018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B")).is_err(),
+        "not the canonical lowercase text"
+    );
+    assert!(from_node::<StableId>(text("")).is_err());
 }
 
 #[test]
@@ -800,6 +812,9 @@ fn digest() -> TicketDigest {
         ticket_digest.target = Some(TargetName::new(TargetId::new("t1"), "2.0".into()));
         ticket_digest.author = Some(account());
         ticket_digest.parent = Some(Ref::Here(tkey(9)));
+        ticket_digest.stable_id = Some(StableId::new("I_kwDOV9wUYc8AAAABi_XKUg").unwrap());
+        ticket_digest.url = Some(link());
+        ticket_digest.parent_stable_id = Some(StableId::new("I_kwDOV9wUYc8AAAABi_XK7Q").unwrap());
         ticket_digest
     }
 }
@@ -893,6 +908,22 @@ fn a_digest_without_labels_reads_with_none() {
     let back: TicketDigest = from_node(before).expect("reads");
     assert!(back.labels.is_empty());
     assert_eq!(back.marks, digest().marks);
+}
+
+/// A digest stored without `stable_id`, `url` or `parent_stable_id` reads
+/// each as None: absent is allowed, and an absent one proves nothing.
+#[test]
+fn a_digest_without_the_stable_fields_reads_with_none() {
+    let node = to_node(&digest()).expect("writes");
+    let node = without(node, "stable_id");
+    let node = without(node, "url");
+    let node = without(node, "parent_stable_id");
+    let back: TicketDigest = from_node(node).expect("reads");
+    assert_eq!(back.stable_id, None);
+    assert_eq!(back.url, None);
+    assert_eq!(back.parent_stable_id, None);
+    assert_eq!(back.parent, digest().parent);
+    assert_eq!(back.link, digest().link);
 }
 
 /// A node without its field `name`, as one stored before the field was.

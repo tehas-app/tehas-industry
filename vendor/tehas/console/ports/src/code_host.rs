@@ -10,8 +10,8 @@ use crate::mark::unknown_tag;
 use crate::{
     unknown, Account, AccountId, Applied, At, Blobs, BlueprintNo, Body, Bound, Branch, ChangeNo,
     ChangeToken, Cites, Comment, CommentId, CommitId, Cursor, Did, FileName, GitRemote, Got, Login,
-    Mark, Marker, MarkerEdit, Outcome, Posted, ProjectName, Ref, Refusal, Relation, ReleaseId,
-    RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
+    Mark, Marker, MarkerEdit, Outcome, Posted, ProjectId, ProjectName, Ref, Refusal, Relation,
+    ReleaseId, RepoPath, Reports, Rev, Secret, Sum, TagName, Token, Took, WebLink, Whole, Window,
 };
 
 /// What the code host says of the project. `tracker_on`: the code host's
@@ -20,6 +20,10 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Facts {
+    /// The project's own id on the site, which a rename or a move keeps;
+    /// None from a site that gives none. A write handle pinned to an id
+    /// refuses every write where this is not it, None among them.
+    pub id: Option<ProjectId>,
     /// The project's current name, after any rename or move. Where the
     /// site holds it to be the project the handle was made for, it is the
     /// configured spelling, so a name that differs means the project
@@ -40,6 +44,7 @@ new!(
         name: ProjectName,
         default_branch: Branch
     },
+    id,
     public,
     tracker_on,
     archived

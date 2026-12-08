@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "room": {
+    "remoteRoom": 4,
+    "out": 1
+  },
+  "offers": [
+    {
+      "blueprint": 12,
+      "kind": "cycle",
+      "cpuMilli": 2000,
+      "memBytes": 4294967296,
+      "platform": "linux/amd64",
+      "image": {
+        "registry": "ghcr.io/acme/runner",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "offeredAt": "2026-12-07T09:00:00Z"
+    }
+  ]
+}

@@ -4,13 +4,15 @@
   "title": "tehas console --json",
   "description": "What tehas console --json prints, version 1. host/docs/api.md says what each field means. Every object is closed, so a field tehas adds must be added here too. console/tests/json_contract.rs checks the samples beside this file against it and against what the command prints.",
   "type": "object",
-  "required": ["api", "ended", "issue", "lines", "name"],
+  "required": ["api", "ended", "issue", "lines", "name", "next"],
   "additionalProperties": false,
   "properties": {
     "api": {"const": 1},
+    "continued": {"description": "With --after only: true when the lines follow the place the cursor named in this file, false when the cursor was no place of it and the lines start the file over: another name, another attempt than the cycle the file is of now, as when a new cycle of the issue wrote the file again, a place past the end, or a place not right after a newline.", "type": "boolean"},
     "ended": {"type": "boolean"},
     "issue": {"type": "string", "pattern": "^[1-9][0-9]*$"},
     "lines": {"type": "array", "maxItems": 200, "items": {"type": "string", "minLength": 1}},
-    "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+    "next": {"description": "Where to read on from: pass it as --after to get the whole lines that follow, each once. Opaque: a program keeps it and gives it back. It names the file, the attempt of the cycle the file is of (0 when no cycle row of the issue gives one) and the byte.", "type": "string", "pattern": "^[A-Za-z0-9._-]+:(0|[1-9][0-9]{0,8}):(0|[1-9][0-9]{0,18})$"}
   }
 }

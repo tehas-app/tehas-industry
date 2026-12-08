@@ -357,7 +357,9 @@ impl Status {
 pub struct Versions {
     #[serde(default)]
     pub platform: PlatformVersion,
-    #[serde(default)]
+    // tehas 2.1 names it `harness` (and adds fields and a `manager` that are
+    // not read); a status that gives both keys is refused as a duplicate.
+    #[serde(default, alias = "harness")]
     pub rukas: RukasVersion,
 }
 

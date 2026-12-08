@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/remote-hold.schema.json",
+  "title": "tehas remote check-in --json",
+  "description": "What tehas remote check-in --json prints, version 1: whether the caller goes on with the attempt. stop when the factory cancels it or no longer holds it. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
+  "type": "object",
+  "required": [
+    "api",
+    "hold",
+    "reason"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "hold": {
+      "description": "Go on, or stop the attempt.",
+      "enum": [
+        "continue",
+        "stop"
+      ]
+    },
+    "reason": {
+      "description": "Why it stops; null with continue.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 500
+    }
+  }
+}

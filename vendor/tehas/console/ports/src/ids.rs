@@ -1,5 +1,5 @@
 //! What names a thing: keys, numbers, references, opaque tokens, `Rev`,
-//! `Item`, `WebLink`, `GitRemote`, `At`.
+//! `Item`, `WebLink`, `GitRemote`, `RepoName`, `At`.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -197,6 +197,13 @@ opaque!(
     /// An item as its site names it, for display. A caller never parses it.
     ItemName
 );
+opaque!(
+    /// A project's own id on its site, made by the adapter: it stays when
+    /// the project is renamed or moved, and a project made again under the
+    /// same name has another. Setup records it, and a pinned write handle
+    /// compares it before it writes (`laws::pin`). Stored and compared only.
+    ProjectId
+);
 
 opaque!(
     /// A comment's id, made by the adapter and read back. Stored and
@@ -238,6 +245,47 @@ opaque!(
     /// Where a delta read stopped.
     Cursor
 );
+
+checked!(
+    /// A work order's id, given by an industry and carried by the factory:
+    /// the factory never makes one and never resolves one. Checked when
+    /// made: the canonical text of a version 7 UUID, lowercase, with the
+    /// RFC 4122 variant: digits and lowercase hex in the 8-4-4-4-12 groups,
+    /// a `7` for the version and one of `8`, `9`, `a`, `b` for the variant.
+    /// Nothing mints one: only a parse, from an industry, makes a value.
+    WorkOrderId,
+    "work order id",
+    work_order_id_ok
+);
+
+fn work_order_id_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 36 {
+        return false;
+    }
+    let dash = |i: usize| b[i] == b'-';
+    if !(dash(8) && dash(13) && dash(18) && dash(23)) {
+        return false;
+    }
+    let hex = |i: usize| matches!(b[i], b'0'..=b'9' | b'a'..=b'f');
+    (0..36).filter(|i| !matches!(i, 8 | 13 | 18 | 23)).all(hex)
+        && b[14] == b'7'
+        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+}
+
+checked!(
+    /// An item's own id on a site, made by the adapter and read back: the
+    /// adapter promises it survives a move of the item. Stored and
+    /// compared only. Checked when made: 1 to 256 characters, the text of
+    /// the longest id a site of ours gives with room.
+    StableId,
+    "stable id",
+    stable_id_ok
+);
+
+fn stable_id_ok(s: &str) -> bool {
+    (1..=256).contains(&s.chars().count())
+}
 
 checked!(
     /// A commit. Checked when made: hex, 7 to 64 characters.
@@ -421,6 +469,39 @@ fn git_remote_ok(s: &str) -> bool {
         }
         None => false,
     }
+}
+
+checked!(
+    /// A repository as its code host names it, `owner/name`. Checked when
+    /// made: two parts, each 1 or more of ASCII letters, digits, `-`, `_`
+    /// and `.`, and neither `.` nor `..`. The case is kept.
+    RepoName,
+    "repository name",
+    repo_name_ok
+);
+
+impl RepoName {
+    /// The owner, before the `/`.
+    pub fn owner(&self) -> &str {
+        self.0.split_once('/').map_or("", |(owner, _)| owner)
+    }
+
+    /// The name, after the `/`.
+    pub fn name(&self) -> &str {
+        self.0.split_once('/').map_or("", |(_, name)| name)
+    }
+}
+
+fn repo_name_ok(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    s.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
 /// Seconds since the epoch, UTC.
@@ -608,5 +689,66 @@ mod tests {
     fn opaque_ids_keep_their_text() {
         assert_eq!(Revision::new("r1").as_str(), "r1");
         assert_eq!(At::new(-5).secs(), -5);
+    }
+
+    #[test]
+    fn a_work_order_id_round_trips_as_canonical_text() {
+        for good in [
+            "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b",
+            "00000000-0000-7000-8000-000000000000",
+            "ffffffff-ffff-7fff-bfff-ffffffffffff",
+        ] {
+            let id = WorkOrderId::new(good).expect(good);
+            assert_eq!(id.as_str(), good);
+            assert_eq!(String::from(id), good);
+        }
+    }
+
+    #[test]
+    fn a_work_order_id_refuses_every_version_but_7_and_variant_but_rfc_4122() {
+        for bad in [
+            // Other versions.
+            "018f3e2c-7a41-4d2a-9b6f-3c1d2e4f5a6b",
+            "018f3e2c-7a41-6d2a-9b6f-3c1d2e4f5a6b",
+            "018f3e2c-7a41-1d2a-9b6f-3c1d2e4f5a6b",
+            "00000000-0000-0000-0000-000000000000",
+            // Other variants.
+            "018f3e2c-7a41-7d2a-0b6f-3c1d2e4f5a6b",
+            "018f3e2c-7a41-7d2a-fb6f-3c1d2e4f5a6b",
+            // Not the canonical lowercase text.
+            "018F3E2C-7A41-7D2A-9B6F-3C1D2E4F5A6B",
+            "018f3e2c7a417d2a9b6f3c1d2e4f5a6b",
+            "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6",
+            "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6bb",
+            "{018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b}",
+            "",
+            "g18f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b",
+        ] {
+            assert_eq!(
+                WorkOrderId::new(bad),
+                Err(NotValid {
+                    what: "work order id"
+                }),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stable_id_is_1_to_256_of_text() {
+        assert!(StableId::new("I_kwDOV9wUYc8AAAABi_XKUg").is_ok());
+        assert!(StableId::new("1").is_ok());
+        assert!(StableId::new("a".repeat(256)).is_ok());
+        assert_eq!(StableId::new(""), Err(NotValid { what: "stable id" }));
+        assert_eq!(
+            StableId::new("a".repeat(257)),
+            Err(NotValid { what: "stable id" })
+        );
+        // Characters, not bytes: 256 two-byte characters are 512 bytes.
+        assert!(StableId::new("é".repeat(256)).is_ok());
+        assert_eq!(
+            StableId::new("é".repeat(257)),
+            Err(NotValid { what: "stable id" })
+        );
     }
 }

@@ -8,7 +8,6 @@
   "dist_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "label": "Floorplan",
   "license": null,
-  "build": null,
   "asks": [
     {
       "ask": "view",
@@ -35,7 +34,6 @@
     "hook:after:change.offered"
   ],
   "grants_commit": "0123456789abcdef0123456789abcdef01234567",
-  "bases": [],
   "model": {
     "provider": "local",
     "host": "127.0.0.1",

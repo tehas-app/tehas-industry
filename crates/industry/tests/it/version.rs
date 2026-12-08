@@ -35,36 +35,23 @@ fn main_gives_the_installs_this_programs_version() {
     }
 }
 
-/// The pin of the pair (tehas-industry#2105) has one owner, this crate,
-/// beside the version code; main gives create both this program's version
-/// and the exact obeya release it runs, and the pin is a tag.
+/// Industry names no Obeya release (tehas-industry#2105, spec section 11.4):
+/// main gives create this program's version and the APIs it serves, the one
+/// table `api/versions.toml` builds, which a release's declaration must fit.
 #[test]
-fn main_gives_create_the_pinned_obeya() {
-    assert!(queue::milestone::is_tag(industry::COMPATIBLE_OBEYA));
+fn main_gives_create_the_served_apis() {
     let main = include_str!("../../src/main.rs");
     let at = main
         .find("service_containers::obeya::create(")
         .expect("main.rs has no service_containers::obeya::create(");
     let end = at + main[at..].find(['}', ';']).unwrap();
-    assert!(
-        main[at..end].contains("industry::COMPATIBLE_OBEYA"),
-        "obeya::create is not given the pin: {}",
-        &main[at..end]
-    );
-}
-
-/// The pair's Obeya is v2.0.0-alpha.3, a release of tehas-annex-obeya
-/// that asks at the annex door (an older Obeya than v1.1.0-beta.1 asks
-/// `/obeya/...` with 2.0's key header, which this industry answers no more)
-/// and reads a refusal's sentence from its `title` alone
-/// (tehas-annex-obeya#565), so the workshop's refusals carry no `error`
-/// (#2187). It is the first that also reads the millwright's ask beside
-/// the title of a comment's 409 (tehas-annex-obeya#578): v2.0.0-alpha.2
-/// read the ask only with an `error` beside it, so it showed a plain
-/// refusal in place of the millwright's question.
-#[test]
-fn the_pinned_obeya_reads_a_refusal_from_its_title() {
-    assert_eq!(industry::COMPATIBLE_OBEYA, "v2.0.0-alpha.3");
+    for given in ["industry::version()", "industry::SERVED_APIS"] {
+        assert!(
+            main[at..end].contains(given),
+            "obeya::create is not given {given}: {}",
+            &main[at..end]
+        );
+    }
 }
 
 /// `industry upgrade` compares a release with this program's version, the

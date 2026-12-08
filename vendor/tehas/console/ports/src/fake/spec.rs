@@ -40,6 +40,8 @@ pub struct TicketSpec {
     /// Each event, and whether the fake gives it an id as the site would.
     pub(crate) events: Vec<Seed>,
     pub(crate) attachments: Vec<(Option<String>, Vec<u8>)>,
+    /// The site gives this item no stable id: the digest holds none.
+    pub(crate) no_stable: bool,
 }
 
 impl TicketSpec {
@@ -131,6 +133,13 @@ impl TicketSpec {
     /// Who filed it.
     pub fn author(mut self, login: &str) -> Self {
         self.author = Some(login.to_string());
+        self
+    }
+
+    /// The site gives this ticket no stable id: its digest holds none, as
+    /// a site's read that cannot name the item holds none.
+    pub fn no_stable(mut self) -> Self {
+        self.no_stable = true;
         self
     }
 
@@ -312,6 +321,9 @@ impl TicketSpec {
         }
         if let Some(raw) = self.raw {
             (s.items[at].raw, s.items[at].no_body) = (Some(raw), false);
+        }
+        if self.no_stable {
+            s.items[at].stable = None;
         }
         if let Some(reason) = self.closed {
             let closer = Some(match self.closer {

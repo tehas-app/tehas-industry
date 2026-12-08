@@ -1258,6 +1258,7 @@ field status.last.progress
 field status.last.since
 field status.last.status
 field status.last.statusText
+field status.last.title
 field status.last.updatedAt
 field status.running[].attempt
 field status.running[].console
@@ -1276,3 +1277,47 @@ field status.starts[].workspace
 setting TEHAS_ISSUES
 flag dev --disposable
 flag dev --login
+setting PI_ENSEMBLE_CHILD_EXTENSION_LOAD
+field status.versions.harness
+field status.versions.harness.behind
+field status.versions.harness.commit
+field status.versions.harness.image
+field status.versions.harness.latest
+field status.versions.harness.name
+field status.versions.harness.version
+tool factory_status answer harness
+tool factory_status answer harness.behind
+tool factory_status answer harness.commit
+tool factory_status answer harness.image
+tool factory_status answer harness.latest
+tool factory_status answer harness.name
+tool factory_status answer harness.version
+field adapter-routes.mapping
+field adapter-routes.origins
+field adapter-routes.origins[].credential
+field adapter-routes.origins[].host
+field adapter-routes.origins[].id
+field adapter-routes.routes
+field adapter-routes.routes[].accept
+field adapter-routes.routes[].credential
+field adapter-routes.routes[].expect_size
+field adapter-routes.routes[].keys
+field adapter-routes.routes[].kind
+field adapter-routes.routes[].limit
+field adapter-routes.routes[].method
+field adapter-routes.routes[].operation
+field adapter-routes.routes[].origin
+field adapter-routes.routes[].path
+field adapter-routes.routes[].pools
+field adapter-routes.routes[].variables
+field adapter-routes.routes[].variables[].name
+field adapter-routes.routes[].variables[].source
+field adapter-routes.routes[].variables[].ty
+field adapter-routes.routes[].when
+field adapter-routes.routes[].when.after
+field adapter-routes.routes[].when.status
+field status.queueTime
+field status.running[].title
+field console.continued
+field console.next
+flag console --after

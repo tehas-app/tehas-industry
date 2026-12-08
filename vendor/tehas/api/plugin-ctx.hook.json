@@ -1,0 +1,7 @@
+{
+  "trigger": "hook",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "head": "89abcdef0123456789abcdef0123456789abcdef",
+  "workOrder": "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b",
+  "item": {"number": "42", "stableId": "I_kwDOV9wUYc8AAAABi_XKUg", "url": "https://example.test/o/p/issues/42", "parentStableId": "I_kwDOV9wUYc8AAAABi_XKAA"}
+}
