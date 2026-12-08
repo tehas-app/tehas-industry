@@ -150,9 +150,13 @@ impl Side {
 mod tests {
     use super::fits;
 
+    /// The `obeya` API, which carries its annex's name, as the annex module
+    /// writes it.
+    const OBEYA: &str = settings::view::annex::NAME;
+
     /// The table industry serves today, `api/versions.toml`'s.
     const SERVED: &[(&str, &str)] = &[
-        ("obeya", "2.0"),
+        (OBEYA, "2.0"),
         ("view-list", "2.0"),
         ("a2ui", "2.0"),
         ("gateway", "2.0"),
@@ -178,7 +182,7 @@ mod tests {
 
     #[test]
     fn an_older_minor_than_industry_serves_fits() {
-        let served = &[("obeya", "2.3"), ("view-list", "2.3")];
+        let served = &[(OBEYA, "2.3"), ("view-list", "2.3")];
         assert_eq!(
             fits(
                 &declaring("\"obeya\":\"2.1\"", "\"view-list\":\"2.2\""),
@@ -269,7 +273,7 @@ mod tests {
     fn a_leading_zero_is_refused_in_what_industry_serves() {
         for bad in ["02.0", "2.00"] {
             assert_eq!(
-                fits(&declaring("", ""), &[("obeya", bad)]),
+                fits(&declaring("", ""), &[(OBEYA, bad)]),
                 Err(vec![format!(
                     "this industry serves obeya at {bad:?}, which is not major.minor"
                 )]),
