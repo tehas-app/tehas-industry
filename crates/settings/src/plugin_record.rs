@@ -293,14 +293,7 @@ impl Records {
     /// written: a carry of `set` to another commit holds a newer id, so the
     /// record is one the pin left behind, stale for its return as
     /// [`Records::answer`] says of a move.
-    fn moved_after(
-        &self,
-        factory: &str,
-        plugin: &str,
-        commit: &str,
-        set: Set,
-        id: u64,
-    ) -> bool {
+    fn moved_after(&self, factory: &str, plugin: &str, commit: &str, set: Set, id: u64) -> bool {
         self.all.iter().any(|r| {
             r.new.kind == Kind::Carry
                 && r.new.factory == factory
