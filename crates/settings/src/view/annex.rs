@@ -41,13 +41,26 @@ pub const GRANTS: [&str; 9] = [
     "factory.read",
 ];
 
+/// The word reserved as an annex name and never one: an embedded plugin
+/// names its annex and the annex's release version in its manifest as
+/// `requires.annex`, so a manifest could not tell an annex of that name
+/// from the field itself (plugin standard std4, section 11).
+const RESERVED: &str = "annex";
+
 /// Why `name` may not be an annex's name, or None when it may. A name is
-/// kebab-case, is not one of industry's own names, and names an annex in
-/// [KNOWN]. Sentences for the load build on this.
+/// kebab-case, is not the reserved word, is not one of industry's own
+/// names, and names an annex in [KNOWN]. Sentences for the load build on
+/// this.
 pub fn name_refused(name: &str) -> Option<String> {
     if !crate::is_name(name) {
         return Some(format!(
             "annex {name:?} is not a name (lowercase letters, digits and -)"
+        ));
+    }
+    if name == RESERVED {
+        return Some(format!(
+            "annex {name:?} is reserved: a plugin manifest names its annex in \
+             requires.annex, so the word annex can never be an annex name"
         ));
     }
     if KNOWN.contains(&name) {
