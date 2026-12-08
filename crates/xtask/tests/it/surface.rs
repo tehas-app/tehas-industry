@@ -1606,6 +1606,33 @@ fn machine_setup_is_building_not_public() {
     }
 }
 
+/// The gateway's adapter listener is building (#1773): its settings leave
+/// the surface, and the generator reads no route of its module.
+#[test]
+fn the_adapter_listener_is_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "setting industry.toml [gateway] adapter_listen",
+        "setting industry.toml [gateway] adapter_cert",
+        "setting industry.toml [gateway] adapter_cert_key",
+        "setting factory.toml adapter_spki",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    assert!(
+        !surface.iter().any(|l| l.contains("/v1/<class>") || l.contains("tehas-upstream-error")),
+        "an adapter listener route or header is on the surface"
+    );
+    let adapter: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("adapter_"))
+        .collect();
+    assert_eq!(adapter.len(), 2, "adapter listener NOT_PUBLIC entries");
+    for (p, why) in adapter {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
+}
+
 /// The shaping read is building with the plugin skills it is shaped from
 /// (IND-B73): the struct and its three fields leave the surface. The name
 /// stays in the code, so no retired.names entry.

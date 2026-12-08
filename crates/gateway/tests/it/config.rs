@@ -235,6 +235,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             remanufacture: settings::Remanufacture::default(),
             om_outbox: None,
             sandbox: None,
+            adapter_spki: Vec::new(),
             app: None,
         }
     };
@@ -276,6 +277,9 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         )]),
         models: "{}".to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
     s.millwright = None;
     s.workshop = None;

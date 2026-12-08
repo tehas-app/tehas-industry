@@ -1317,6 +1317,7 @@ impl Dirs {
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
                 sandbox: None,
+                adapter_spki: Vec::new(),
                 app: None,
             },
         )]);
@@ -1477,6 +1478,9 @@ fn on_an_empty_pool(d: &mut Dirs) {
         servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
         models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
         catalog: None,
+        adapter_listen: None,
+        adapter_cert: None,
+        adapter_cert_key: None,
     });
 }
 
