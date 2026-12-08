@@ -1224,6 +1224,20 @@ pub(crate) const CORE_MENU: [CoreItem; 7] = [
 /// service serves it and the host bridge's "New ticket" names it.
 const P_WIZARD_PAGE: &str = "/f/{name}";
 
+/// A part's view that gives a factory its own Releases view (#2491): the
+/// part, its id, the label and address it draws, and the factory whose
+/// Releases page its link is. The claim is made by the link alone, the
+/// address of that page on the landing site, so a part's plain title
+/// cannot hide a repeated item from the bar.
+struct ReleasesClaim<'k> {
+    order: u64,
+    part: &'k str,
+    id: &'k str,
+    factory: &'k str,
+    title: &'k str,
+    at: String,
+}
+
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
 /// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
 /// while no one is signed in, Chat, each factory once someone is signed
@@ -1250,7 +1264,14 @@ const P_WIZARD_PAGE: &str = "/f/{name}";
 /// the same on every reload and every host; the title is not part of the
 /// order. A part never moves a core item (spec 7.2.1 rule 1): a view whose
 /// label and link equal a core entry's is left out wherever it would sort,
-/// and of two equal views the first in the run is drawn.
+/// and of two equal views the first in the run is drawn. The core's
+/// Releases is drawn once for each factory: a part's view whose link is a
+/// factory's Releases address is that factory's Releases view, whatever it
+/// is titled, and it replaces the core's item for that factory alone,
+/// drawn at the core's number, one per factory and of several the first in
+/// the run. The bar decides a repeated Releases by that role, never by
+/// label and link, so no factory's Releases is drawn twice or dropped
+/// (#2491).
 ///
 /// A kept view is drawn only where a person is signed in and the page is
 /// not the sign-in's: every audience a list names (`for`) is a signed-in
@@ -1267,6 +1288,53 @@ fn shell_entries<'a>(
     kept: &[(String, wire::view_list::View)],
 ) -> Vec<pages::MenuEntry> {
     let factories: Vec<&str> = factories.into_iter().collect();
+    // A kept view's address on the page it is drawn: `{factory}` reads as
+    // the first factory, as every kept list has done.
+    let kept_at = |v: &wire::view_list::View| -> Option<String> {
+        match (v.source.path.contains("{factory}"), factories.first()) {
+            (false, _) => Some(v.source.path.clone()),
+            (true, Some(f)) => Some(v.source.path.replace("{factory}", f)),
+            (true, None) => None,
+        }
+    };
+    // The parts that give a factory its own Releases view: a kept menu
+    // surface whose address is the Releases page of a factory the core
+    // draws one for. The first by number, part and id claims the factory,
+    // as the run sorts them, and its view stands in the core's place for
+    // that factory alone (#2491).
+    let mut claims: Vec<ReleasesClaim> = Vec::new();
+    if login.is_some() {
+        for (part, v) in kept {
+            if v.place.kind != wire::view_list::PlaceKind::Menu
+                || v.source.kind != wire::view_list::SourceKind::Surface
+            {
+                continue;
+            }
+            let Some(at) = kept_at(v) else {
+                continue;
+            };
+            if !same_site_path(&at) {
+                continue;
+            }
+            if let Some(f) = factories.iter().copied().find(|f| {
+                offers(f, Offer::Releases).is_some() && at == P_RELEASES.replace("{name}", f)
+            }) {
+                claims.push(ReleasesClaim {
+                    order: v.place.order,
+                    part,
+                    id: &v.id,
+                    factory: f,
+                    title: &v.title,
+                    at,
+                });
+            }
+        }
+        claims.sort_by(|a, b| {
+            (a.order, a.part.as_bytes(), a.id.as_bytes())
+                .cmp(&(b.order, b.part.as_bytes(), b.id.as_bytes()))
+        });
+        claims.dedup_by(|a, b| a.factory == b.factory);
+    }
     // Every entry the bar may draw, keyed for the one sort: order, part,
     // id, then the label, the path on the landing site or the full address
     // on another origin, and whether it is on the landing site.
@@ -1304,12 +1372,24 @@ fn shell_entries<'a>(
                     .collect();
                 let several = having.len() > 1;
                 for (f, at) in having {
-                    let label = if several {
-                        format!("{f} · {}", item.name)
-                    } else {
-                        item.name.to_owned()
+                    // A part's own Releases view stands in the core's
+                    // place for its factory alone: label and link its
+                    // own, at the core's number (#2491).
+                    let claim = match offer {
+                        Offer::Releases => claims.iter().find(|c| c.factory == f),
+                        Offer::Wizard => None,
                     };
-                    let path = item.at.replace("{name}", f);
+                    let (label, path) = match claim {
+                        Some(c) => (c.title.to_owned(), c.at.clone()),
+                        None => {
+                            let label = if several {
+                                format!("{f} · {}", item.name)
+                            } else {
+                                item.name.to_owned()
+                            };
+                            (label, item.at.replace("{name}", f))
+                        }
+                    };
                     let (at, here) = match at {
                         OfferedAt::Landing => (path, true),
                         OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
@@ -1336,12 +1416,21 @@ fn shell_entries<'a>(
             {
                 continue;
             }
-            let at = match (v.source.path.contains("{factory}"), factories.first()) {
-                (false, _) => v.source.path.clone(),
-                (true, Some(f)) => v.source.path.replace("{factory}", f),
-                (true, None) => continue,
+            let Some(at) = kept_at(v) else {
+                continue;
             };
-            if !same_site_path(&at) || run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
+            if !same_site_path(&at) {
+                continue;
+            }
+            // A view that is some factory's Releases view is drawn in the
+            // core's place for it, once: the rest of its kind are left
+            // out, whether they claimed it or not (#2491). A factory the
+            // core draws no Releases for has no place to stand in, and
+            // its view is an ordinary one.
+            if claims.iter().any(|c| c.at == at) {
+                continue;
+            }
+            if run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
                 continue;
             }
             run.push((v.place.order, part, &v.id, v.title.clone(), at, true));
