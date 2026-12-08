@@ -65,6 +65,7 @@ scenario("sign-in draws its card, and Sign in leads to it", async (p, check) => 
   check("it says what signing in is for", !!p.byText(".signin-card p", "Sign in to see the factories and their work."));
   check("it has one button, Sign in with GitHub", p.all(".signin-card a").length === 1 && !!p.byText(".signin-button", "Sign in with GitHub"));
   check("signed out, the top bar names no factory", !texts(p, ".shell-nav a").some((t) => t.startsWith("acme-")));
+  check("signed out, the top bar has no Releases and no New ticket", !texts(p, ".shell-nav a").some((t) => t === "Releases" || t === "New ticket"));
 });
 
 scenario("the chat draws its tabs, the talk and the queue, and Chat leads to it", async (p, check) => {
@@ -196,11 +197,11 @@ designed("a part's view at 350 sits between Chat and acme-web", "the fixture's p
   const bar = texts(p, ".shell-nav a");
   check("the part's view is drawn", bar.includes("Plant view"));
   check("it stands after Chat and before acme-web", bar.indexOf("Chat") < bar.indexOf("Plant view") && bar.indexOf("Plant view") < bar.indexOf("acme-web"));
-  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Releases, New ticket, Room", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Releases,New ticket,Room");
+  check("the bar reads Industry, Chat, Plant view, acme-web, Milestones, Room, Releases, New ticket", bar.join(",") === "Industry,Chat,Plant view,acme-web,Milestones,Room,Releases,New ticket");
   // Today's world, with no view at 350, keeps today's order.
   await p.goto("/");
   await p.find("main h2", "Pool main");
-  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Releases,New ticket,Room");
+  check("the default bar keeps today's order", texts(p, ".shell-nav a").join(",") === "Industry,Chat,acme-web,Milestones,Room,Releases,New ticket");
 });
 
 scenario("walk: the landing page, a factory, its milestones, and back", async (p, check) => {
