@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-ready.schema.json",
+  "title": "A view's ready",
+  "description": "The view has loaded and listens on its port: the first message a view sends on each load. The host element answers it with an output message. A message from the view: the element refuses one that does not fit, a field it does not know among them, and answers with an error message (plugin-view-error.schema.json); a type it does not know is refused with the code unknown, never a crash. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "ready"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    }
+  }
+}

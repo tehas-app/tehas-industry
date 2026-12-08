@@ -24,8 +24,9 @@ declare module 'tehas:plugin/plugin@2.0.0' {
 
 declare module 'tehas:plugin/driver@2.0.0' {
   /**
-   * ctx is the run's context as JSON, with its trigger. The answer is
-   * JSON too: a gate listener's is a gate answer.
+   * ctx is the run's context, JSON by api/plugin-ctx.schema.json: its
+   * members only ever grow, and a driver ignores a member it does not
+   * know. The answer is JSON too: a gate listener's is a gate answer.
    *
    * @throws {Error} To return the error of the result, throw it, or an `Error` that has it as its `payload`.
    */

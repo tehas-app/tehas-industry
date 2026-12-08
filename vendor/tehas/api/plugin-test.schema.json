@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-test.schema.json",
+  "title": "tehas plugin test --json",
+  "description": "What tehas plugin test <dir> [--filter <text>] --json prints, version 1: the built tests of the plugin in a folder, each component of dist/test/*.wasm in the order of their names, run once on the operator against the fakes of the host, under the manifest's grants. Plugins are a feature still being built, so this is not contract until the release that ships them. tests holds each test file with its cases by name, in the order the test gave them; a case's failure says why it failed and is left out when it passed; a test's failure says why it did not run and is left out when it ran. passed counts the cases that passed, failed those that failed and the tests that did not run. The command exits 0 when failed is 0 and 1 otherwise. console/ops/src/plugin/test.rs holds what the command prints to the samples beside this file.",
+  "type": "object",
+  "required": ["api", "tests", "passed", "failed"],
+  "additionalProperties": false,
+  "properties": {
+    "api": {"const": 1, "description": "The version of this answer."},
+    "tests": {
+      "type": "array",
+      "description": "Each test file of dist/test, in the order of their names.",
+      "items": {
+        "type": "object",
+        "required": ["file", "cases"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string", "pattern": "^dist/test/[^/]+\\.wasm$", "description": "The test's path in the folder."},
+          "cases": {
+            "type": "array",
+            "description": "The cases the test ran, by name: those whose names hold the filter, or all of them. Empty when the test did not run.",
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "description": "The case's name, as the test gave it."},
+                "failure": {"type": "string", "description": "Why the case failed. Left out when it passed."}
+              }
+            }
+          },
+          "failure": {"type": "string", "description": "Why the test did not run: not a component of the world plugin-test, a trap or a limit of the run. Left out when it ran."}
+        }
+      }
+    },
+    "passed": {"type": "integer", "minimum": 0, "description": "The cases that passed."},
+    "failed": {"type": "integer", "minimum": 0, "description": "The cases that failed, and the tests that did not run."}
+  }
+}

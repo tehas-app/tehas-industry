@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-error.schema.json",
+  "title": "The host's error",
+  "description": "A message of the view dropped, by code: malformed (it fits no message of the view, or is not plain JSON data), unknown (a type the host element does not take from a view), too-large (over 65536 bytes), too-many (over 20 a second or 2000 a load), busy (a press while one is in flight), nonce (a nonce not issued, used, or of another load). An answer's error may also say action (no such action), refused (the person did not confirm) and failed (the run failed). Codes may be added in a later release; a view reads one it does not know as a refusal. The text is the host element's own, never words of the view. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "code",
+    "text"
+  ],
+  "properties": {
+    "type": {
+      "const": "error"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z-]{0,31}$"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140
+    }
+  }
+}

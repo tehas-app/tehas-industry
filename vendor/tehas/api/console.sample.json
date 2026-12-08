@@ -7,5 +7,6 @@
     "reading the issue and its linked files",
     "build: 3 of 5 checks pass"
   ],
-  "name": "console-7.txt"
+  "name": "console-7.txt",
+  "next": "console-7.txt:2:90"
 }

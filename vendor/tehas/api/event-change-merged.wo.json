@@ -1,0 +1,13 @@
+{
+  "api": 1,
+  "event": "change.merged",
+  "data": {
+    "change": 21,
+    "blueprint": 12,
+    "at": "2026-11-22T15:10:00Z",
+    "workOrder": "018f3e2c-7a41-7d2a-9b6f-3c1d2e4f5a6b"
+  },
+  "when": "after",
+  "key": "21",
+  "at": "2026-11-22T15:10:00Z"
+}

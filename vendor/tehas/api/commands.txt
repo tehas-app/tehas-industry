@@ -17,7 +17,7 @@ blockers --json
 check-product --sandbox
 config
 config set
-console --json
+console --after --json
 dev --author --disposable --issue --login
 disk --cycles --full --json --publish internal=--publish
 dispatch --dry-run --soon
@@ -48,16 +48,21 @@ order set --for --issues --json --only --reason --until
 pause --reason
 plan --answer --brief --comment --keep --kind --out --session internal=--answer,--brief,--comment,--keep,--kind,--out,--session
 plugin --json building=plugins
-plugin call --args --json --login building=plugins
 plugin check --json building=plugins
-plugin hook building=plugins
-plugin log --hook building=plugins
 plugin review --json building=plugins
-plugin run building=plugins
 plugin skills --chat --json building=plugins
+plugin test --filter --json building=plugins
 preview --json
 question --after --json
 refresh --json --pr
+remote building=remote-runner
+remote check-in --cycle --json building=remote-runner
+remote download --cycle building=remote-runner
+remote offers --json building=remote-runner
+remote result --cycle --json building=remote-runner
+remote stopped --cycle --json --outcome --reason building=remote-runner
+remote take --blueprint --json building=remote-runner
+remote token --cycle --json building=remote-runner
 resume
 setup --app-client-id:building=plugins --app-id --app-key-file --app-name --app-owner --app-secret-file:building=plugins --control-issue --endpoint --force --labelers --model --model-key-file --new-app --no-build --provider --repo
 start --clear --json

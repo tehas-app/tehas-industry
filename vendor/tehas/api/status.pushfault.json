@@ -33,9 +33,11 @@
       "latest": null,
       "behind": null
     },
-    "rukas": {
-      "image": null,
+    "harness": {
+      "name": null,
       "version": null,
+      "commit": null,
+      "image": null,
       "latest": null,
       "behind": null
     },

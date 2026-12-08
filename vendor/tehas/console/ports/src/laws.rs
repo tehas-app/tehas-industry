@@ -421,6 +421,69 @@ pub mod tickets {
         Ok(())
     }
 
+    /// One ticket's digest from `several`: the read answering none or
+    /// several for one key breaks the law `law` names.
+    fn one(h: &mut dyn Tickets, law: &str, key: &TicketKey) -> Result<TicketDigest, Broken> {
+        let mut answers = h.several(std::slice::from_ref(key));
+        if answers.len() != 1 {
+            return Err(Broken {
+                law: law.to_string(),
+                what: format!("{key:?}: several answers {}", answers.len()),
+            });
+        }
+        let answer = answers
+            .pop()
+            .map(|(_, a)| a)
+            .unwrap_or(Err(Outcome::NotFound));
+        got(law, "several", answer)
+    }
+
+    /// The stable id a ticket answers for `key` is the same before and
+    /// after a move: `move_it` moves the ticket to a new key and answers
+    /// it, as the fake's `World::move_ticket` does what no port does. The
+    /// digest read after the move reads the moved item at its new key.
+    /// Absent is allowed: None before and None after is the same answer.
+    /// The fixture holds `key` as a ticket that can be moved.
+    pub fn a_stable_id_survives_a_move(
+        h: &mut dyn Tickets,
+        key: &TicketKey,
+        move_it: &mut dyn FnMut(&TicketKey) -> TicketKey,
+    ) -> Law {
+        const LAW: &str = "tickets::a_stable_id_survives_a_move";
+        let before = one(h, LAW, key)?;
+        let to = move_it(key);
+        let after = one(h, LAW, &to)?;
+        hold(before.stable_id == after.stable_id, LAW, || {
+            format!(
+                "{key:?} moved to {to:?} and its stable id went from {:?} to {:?}",
+                before.stable_id, after.stable_id
+            )
+        })
+    }
+
+    /// No two tickets among `keys` answer one stable id: each is held by
+    /// at most one item. None is allowed and proves nothing. The fixture
+    /// holds `keys` as tickets.
+    pub fn stable_ids_are_each_ones(h: &mut dyn Tickets, keys: &[TicketKey]) -> Law {
+        const LAW: &str = "tickets::stable_ids_are_each_ones";
+        let mut seen: Vec<(crate::StableId, TicketKey)> = Vec::new();
+        for (k, answer) in h.several(keys) {
+            let d = got(LAW, "several", answer)?;
+            if let Some(id) = d.stable_id {
+                let shared: Vec<&TicketKey> = seen
+                    .iter()
+                    .filter(|(s, _)| *s == id)
+                    .map(|(_, k)| k)
+                    .collect();
+                hold(shared.is_empty(), LAW, || {
+                    format!("{k:?} shares its stable id with {shared:?}")
+                })?;
+                seen.push((id, k));
+            }
+        }
+        Ok(())
+    }
+
     /// Every read that builds a ticket's digest names its `parent` as
     /// `parts` does, or refuses: `ticket` at every depth, `several`,
     /// `several_with_closers`, `list` with the default filter within
@@ -582,7 +645,13 @@ pub mod tickets {
 
     /// `several_with_closers` answers each ticket's digest as `several`
     /// does, with the closer its `Ticket.closer` gives, None while it is
-    /// open. The fixture holds `keys`, closed and open.
+    /// open. The fixture holds `keys`, closed and open. The fields a
+    /// read answers only when it knows them (`stable_id`, `url`,
+    /// `parent_stable_id`) are absent when unknown, so one read may
+    /// answer None where another knows the value: here each of them
+    /// passes when either read leaves it absent, and breaks the law when
+    /// both answer it and the answers differ. Every other field compares
+    /// exactly.
     pub fn several_carries_each_closer(h: &mut dyn Tickets, keys: &[TicketKey]) -> Law {
         const LAW: &str = "tickets::several_carries_each_closer";
         let plain = h.several(keys);
@@ -598,7 +667,19 @@ pub mod tickets {
             let WithCloser {
                 digest: d, closer, ..
             } = got(LAW, "several_with_closers", answer)?;
-            hold(d == digest, LAW, || {
+            fn agree<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+                a.is_none() || b.is_none() || a == b
+            }
+            let known = agree(&d.stable_id, &digest.stable_id)
+                && agree(&d.url, &digest.url)
+                && agree(&d.parent_stable_id, &digest.parent_stable_id);
+            let rest = |mut x: TicketDigest| {
+                x.stable_id = None;
+                x.url = None;
+                x.parent_stable_id = None;
+                x
+            };
+            hold(known && rest(d) == rest(digest), LAW, || {
                 format!("{k:?}'s digest is not several's")
             })?;
             let t = got(
@@ -3187,6 +3268,135 @@ pub mod anonymous {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Laws of the pin: setup records the project's id, and a write handle of a
+/// site pinned to it asks the project's id before its first write and
+/// writes only where the two are one. A project renamed keeps its id; one
+/// deleted and made again under its name, or another reached by the same
+/// name, has another, and nothing is written to it.
+pub mod pin {
+    use super::{got, hold, Law};
+    use crate::{
+        Actor, BlueprintNo, Caller, ChangeNo, CodeHost, Depth, Mark, Outcome, Pool, ProjectId,
+        Scope, Site, TicketKey, Unread, ALL_MAX,
+    };
+
+    /// What the write laws of the pin write to: an open ticket, a mark it
+    /// does not carry, an open blueprint and an open change that carries
+    /// no `mark`.
+    pub struct Aimed<'a> {
+        /// The ticket a mark is put on.
+        pub ticket: &'a TicketKey,
+        /// The mark, carried by neither the ticket nor the change.
+        pub mark: &'a Mark,
+        /// The blueprint that is closed.
+        pub blueprint: BlueprintNo,
+        /// The change the mark is put on.
+        pub change: ChangeNo,
+    }
+
+    /// The writes the site counted against its budget of writes.
+    fn writes_sent(site: &dyn Site) -> u32 {
+        site.meter()
+            .iter()
+            .filter(|r| r.pool == Pool::Writes)
+            .map(|r| r.calls)
+            .sum()
+    }
+
+    /// The code host gives the project's own id, the one setup records.
+    pub fn facts_give_the_projects_id(h: &mut dyn CodeHost, id: &ProjectId) -> Law {
+        const LAW: &str = "pin::facts_give_the_projects_id";
+        let facts = got(LAW, "facts", h.facts())?;
+        hold(facts.id.as_ref() == Some(id), LAW, || {
+            format!("facts give the id {:?}, not {id:?}", facts.id)
+        })
+    }
+
+    /// A site pinned to its project's own id writes: a mark is put on the
+    /// ticket. `site` is pinned to the id its code host gives.
+    pub fn its_own_project_is_written(site: &dyn Site, caller: Caller, aimed: &Aimed) -> Law {
+        const LAW: &str = "pin::its_own_project_is_written";
+        let by = Actor::Ours(Scope::Full);
+        let mut h = got(
+            LAW,
+            "a tickets write handle",
+            site.ticket_writes(&by, caller),
+        )?;
+        got(LAW, "a mark", h.mark(aimed.ticket, aimed.mark))?;
+        let depth = Depth::Cut { notes: 0 };
+        let after = got(LAW, "the ticket", h.ticket(aimed.ticket, depth, None))?.digest;
+        hold(after.marks.contains(aimed.mark), LAW, || {
+            format!("the ticket carries {:?} after the mark", after.marks)
+        })
+    }
+
+    /// A site pinned to an id that is not its project's writes nothing: a
+    /// mark on a ticket, a close of a blueprint and a mark on a change are
+    /// each `Unread(Inconsistent)`, no write is sent, and each item reads
+    /// as it did. `site` is pinned to an id its code host does not give.
+    pub fn another_projects_id_writes_nothing(
+        site: &dyn Site,
+        caller: Caller,
+        aimed: &Aimed,
+    ) -> Law {
+        const LAW: &str = "pin::another_projects_id_writes_nothing";
+        let by = Actor::Ours(Scope::Full);
+        let refused = Err(Outcome::Unread(Unread::Inconsistent));
+        let sent = writes_sent(site);
+        let depth = Depth::Cut { notes: 0 };
+
+        let mut t = got(
+            LAW,
+            "a tickets write handle",
+            site.ticket_writes(&by, caller),
+        )?;
+        let before = got(LAW, "the ticket", t.ticket(aimed.ticket, depth, None))?.digest;
+        let marked = t.mark(aimed.ticket, aimed.mark);
+        hold(marked == refused, LAW, || {
+            format!("a mark of the ticket answered {marked:?}")
+        })?;
+        let after = got(LAW, "the ticket again", t.ticket(aimed.ticket, depth, None))?.digest;
+        hold(after == before, LAW, || {
+            format!("the refused mark left {after:?}, not {before:?}")
+        })?;
+
+        let mut b = got(
+            LAW,
+            "a blueprints write handle",
+            site.blueprint_writes(&by, caller),
+        )?;
+        let closed = b.close(aimed.blueprint, true);
+        hold(closed == refused, LAW, || {
+            format!("a close of the blueprint answered {closed:?}")
+        })?;
+        let open = got(LAW, "the blueprint", b.blueprint(aimed.blueprint, depth))?.open;
+        hold(open, LAW, || {
+            "the refused close closed the blueprint".to_string()
+        })?;
+
+        let mut c = got(
+            LAW,
+            "a code host write handle",
+            site.code_host_writes(&by, caller),
+        )?;
+        let on_change = c.mark_change(aimed.change, aimed.mark);
+        hold(on_change == refused, LAW, || {
+            format!("a mark of the change answered {on_change:?}")
+        })?;
+        let marks = got(LAW, "the change", c.change(aimed.change, ALL_MAX))?
+            .digest
+            .marks;
+        hold(!marks.contains(aimed.mark), LAW, || {
+            format!("the refused mark left the change carrying {marks:?}")
+        })?;
+
+        let now = writes_sent(site);
+        hold(now == sent, LAW, || {
+            format!("{} writes were sent past the pin", now.saturating_sub(sent))
+        })
     }
 }
 

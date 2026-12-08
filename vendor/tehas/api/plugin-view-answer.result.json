@@ -1,0 +1,10 @@
+{
+  "type": "answer",
+  "v": 1,
+  "nonce": "5f0c2a9e4b7d13c86a2e9f01d4b3c7a8",
+  "result": {
+    "hosts": 3,
+    "slowest": "forge"
+  },
+  "next": "c4d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8"
+}

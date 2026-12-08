@@ -1,0 +1,42 @@
+{
+  "api": 1,
+  "time": "2026-10-17T13:59:40Z",
+  "age": 40,
+  "stale": false,
+  "state": "pass",
+  "reasons": [],
+  "paused": {
+    "local": false,
+    "label": false
+  },
+  "limit": {
+    "state": "none"
+  },
+  "running": [],
+  "planning": [],
+  "demand": null,
+  "hold": null,
+  "held": [],
+  "room": null,
+  "capacity": null,
+  "versions": {
+    "platform": {
+      "release": null,
+      "commit": null,
+      "latest": null,
+      "behind": null
+    },
+    "harness": {
+      "name": null,
+      "version": null,
+      "commit": null,
+      "image": null,
+      "latest": null,
+      "behind": null
+    },
+    "manager": {
+      "name": null,
+      "version": null
+    }
+  }
+}

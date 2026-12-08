@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/remote-attempt.schema.json",
+  "title": "tehas remote take --json",
+  "description": "What tehas remote take --json prints, version 1: the attempt the caller now holds, recorded requested before it is printed. Part of the feature remote-runner, still being built: no command prints or reads it yet, and a building feature's commands stop with 78. Its shape is frozen at 2.1.0 and only added to after it. The object is closed, so a field tehas adds must be added here too; a program that reads it still accepts fields it does not know. console/tests/remote_contract.rs checks the samples beside this file against it and reads each through its type in console/ports/src/remote.rs.",
+  "type": "object",
+  "required": [
+    "api",
+    "store",
+    "cycle",
+    "kind",
+    "cpuMilli",
+    "memBytes",
+    "platform",
+    "image",
+    "command",
+    "limits",
+    "egressHosts",
+    "workspace",
+    "models",
+    "placedAt"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "api": {
+      "const": 1
+    },
+    "store": {
+      "description": "The id of the factory's state store, as tehas api --json prints it.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "cycle": {
+      "description": "The attempt's cycle id, <blueprint>-<attempt>, unique within one store (store in tehas api).",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,8}-[1-9][0-9]{0,8}$"
+    },
+    "kind": {
+      "description": "A cycle of a blueprint, or a test run. An open list: a program accepts a kind it does not know.",
+      "enum": [
+        "cycle",
+        "test"
+      ]
+    },
+    "cpuMilli": {
+      "description": "The CPU it needs, in thousandths of a core.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "memBytes": {
+      "description": "The memory it needs, in bytes.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "platform": {
+      "description": "The platform its image is built for, as linux/amd64.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "image": {
+      "description": "The image it runs in.",
+      "type": "object",
+      "required": [
+        "registry",
+        "digest"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "description": "The registry and repository it is pulled from.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "digest": {
+          "description": "sha256: and 64 lower-case hex digits.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "command": {
+      "description": "The command to run in the image, one word per item.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "limits": {
+      "description": "The bounds it runs under.",
+      "type": "object",
+      "required": [
+        "workTimeoutMs",
+        "workStallMs",
+        "workGraceMs",
+        "scratchMaxBytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workTimeoutMs": {
+          "description": "The longest it may run.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "workStallMs": {
+          "description": "The longest it may go without progress.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "workGraceMs": {
+          "description": "How long it is given to end once told to stop.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "scratchMaxBytes": {
+          "description": "The most scratch space it may use.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "egressHosts": {
+      "description": "The hosts it may reach, each host or host:port.",
+      "type": "array",
+      "items": {
+        "description": "A host.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 255
+      }
+    },
+    "workspace": {
+      "description": "The git bundle tehas remote download prints.",
+      "type": "object",
+      "required": [
+        "sha256",
+        "bytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sha256": {
+          "description": "The bundle's sha256, 64 lower-case hex digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "description": "Its size.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "models": {
+      "description": "The models it may call, by name, never with a key.",
+      "type": "array",
+      "items": {
+        "description": "A model's name.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "placedAt": {
+      "description": "When the factory recorded it taken.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"
+    }
+  }
+}

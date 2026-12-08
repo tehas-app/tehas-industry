@@ -15,10 +15,10 @@ use crate::{
     Account, AccountKind, Actor, At, Blocker, Blueprint, BlueprintNo, BlueprintWrites, Blueprints,
     Board, BoardAsk, Bound, Caller, ChangeAsk, ChangeItem, Cite, Cites, CodeHost, CodeHostWrites,
     Comment, CommentId, Covers, Depth, Filter, Got, Identity, Join, Login, MarkHeld, Marker,
-    MarkerEdit, MeterRow, OpenWork, Outcome, Pool, PortName, ProjectName, Realm, Ref, Refusal,
-    Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site, SiteId, Standing,
-    TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took, Unread,
-    WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
+    MarkerEdit, MeterRow, OpenWork, Outcome, Pool, PortName, ProjectId, ProjectName, Realm, Ref,
+    Refusal, Report, Reports, Revision, Scope, Secret, SignInCode, SignInState, Site, SiteId,
+    Standing, TargetId, TicketDigest, TicketKey, TicketWrites, Tickets, Token, TokenStore, Took,
+    Unread, WebLink, Whole, Window, WorkItem, Write, ALL_MAX,
 };
 
 /// How long a token the fake mints is good for, in seconds.
@@ -39,6 +39,7 @@ pub struct FakeSite {
     tokens: Arc<dyn TokenStore>,
     keyless: bool,
     deadline: Option<At>,
+    pin: Option<ProjectId>,
 }
 
 impl FakeSite {
@@ -62,6 +63,7 @@ impl FakeSite {
             tokens: Arc::new(MemoryTokens::new(world.clock())),
             keyless: false,
             deadline: None,
+            pin: None,
         }
     }
 
@@ -75,6 +77,15 @@ impl FakeSite {
     /// answers the factory's tokens from its `TokenStore` alone.
     pub fn keyless(mut self) -> Self {
         self.keyless = true;
+        self
+    }
+
+    /// The same site pinned to `id`, the project's id setup recorded: a
+    /// write handle asks the project's id before its first write, and
+    /// refuses the write with nothing sent where it is not `id`
+    /// (`laws::pin`).
+    pub fn pinned(mut self, id: ProjectId) -> Self {
+        self.pin = Some(id);
         self
     }
 
@@ -131,6 +142,8 @@ impl FakeSite {
             scope,
             told_signed_out: false,
             deadline: self.deadline,
+            pin: self.pin.clone(),
+            confirmed: false,
         })
     }
 
@@ -484,6 +497,11 @@ pub(crate) struct Handle {
     told_signed_out: bool,
     /// At or past it, a call answers a timeout with no request.
     deadline: Option<At>,
+    /// The project's id its site is pinned to, if pinned.
+    pin: Option<ProjectId>,
+    /// A write of it found the project's id to be the pinned one, so its
+    /// later writes ask no more.
+    confirmed: bool,
 }
 
 /// What a call of a handle knows besides the world's state.
@@ -579,6 +597,7 @@ impl Handle {
     /// A write, checked as the site checks it: by the actor's scope and
     /// standing, then by an archived project's `Refused(ReadOnly)`.
     pub fn write<T>(&mut self, op: Op, f: impl FnOnce(&mut State, &Ctx) -> Got<T>) -> Got<T> {
+        self.confirm_pin()?;
         let actor = self.actor.clone();
         let scope = self.scope;
         self.run(Pool::Writes, move |s, ctx| {
@@ -591,6 +610,27 @@ impl Handle {
             }
             f(s, ctx)
         })
+    }
+
+    /// A pinned handle's first write asks the project's id, one read, and
+    /// goes on only where it is the pinned one; where it is not, the write
+    /// is `Unread(Inconsistent)` and nothing is sent, and the next write
+    /// asks again. A failed question is its own outcome.
+    fn confirm_pin(&mut self) -> Got<()> {
+        let Some(pin) = self.pin.clone() else {
+            return Ok(());
+        };
+        if self.confirmed {
+            return Ok(());
+        }
+        let id = self.run(Pool::Calls, |s, _| Ok(s.project_id.clone()))?;
+        if id != pin {
+            let refused = Outcome::Unread(Unread::Inconsistent);
+            self.report(refused.clone());
+            return Err(refused);
+        }
+        self.confirmed = true;
+        Ok(())
     }
 
     fn ctx(&self, s: &State) -> Ctx {
@@ -924,6 +964,14 @@ impl Identity for Handle {
         })
     }
 
+    /// The code host's own fact, where this identity is the code host's.
+    fn public(&mut self) -> Got<bool> {
+        if self.realm != Realm::CodeHost {
+            return Err(Outcome::Refused(Refusal::Unsupported));
+        }
+        self.run(Pool::Calls, |s, _| Ok(s.public))
+    }
+
     fn assignable(&mut self, who: &crate::AccountId) -> Got<bool> {
         self.anonymous_may(IdentityOp::Assignable)?;
         self.run(Pool::Calls, |s, ctx| {
@@ -1215,12 +1263,10 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
             due: held.and_then(|t| t.due),
         }
     });
-    let parent = s
-        .items
-        .iter()
-        .find(|i| i.parts.contains(&key))
-        .and_then(|i| i.ticket.clone())
-        .map(Ref::Here);
+    let holder = s.items.iter().find(|i| i.parts.contains(&key));
+    let parent = holder.and_then(|i| i.ticket.clone()).map(Ref::Here);
+    // The parent's own id where the holder has one: absent is allowed.
+    let parent_stable_id = holder.and_then(|i| i.stable.clone());
     let mut marks_held: Vec<MarkHeld> = Vec::new();
     for m in &item.marks {
         let name = mark_name(m);
@@ -1233,8 +1279,11 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
             None => {}
         }
     }
+    let link = s.ticket_link(&key);
     Ok(Some(TicketDigest {
-        link: s.ticket_link(&key),
+        url: Some(link.clone()),
+        stable_id: item.stable.clone(),
+        link,
         parent,
         key,
         title: item.title.clone(),
@@ -1246,6 +1295,7 @@ pub(crate) fn digest(s: &State, item: &ItemRec, need_ids: bool) -> Got<Option<Ti
         marks_held,
         target,
         author: item.author.clone(),
+        parent_stable_id,
         created: item.created,
         updated: item.updated,
         revision: revision(item.revision),
