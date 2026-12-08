@@ -444,6 +444,25 @@ fn a_link_in_place_of_industry_toml_is_refused_and_its_target_is_left() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), INDUSTRY);
 }
 
+/// `pool set` with a link at the checkout itself, the parent folder of the
+/// file it writes: the command stops with its path and nothing behind the
+/// link is changed.
+#[test]
+fn a_link_in_place_of_the_checkout_is_refused_by_pool_set() {
+    let r = Repo::new();
+    let repo = r.repo();
+    let outside = r.root.join("elsewhere");
+    std::fs::rename(&repo, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &repo).unwrap();
+    let e = pool_set(&repo, "main", Some(2), None, None).unwrap_err();
+    assert!(e.contains("symbolic link"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("industry.toml")).unwrap(),
+        INDUSTRY,
+        "nothing was written through the link"
+    );
+}
+
 #[test]
 fn a_factory_file_anyone_can_write_is_refused() {
     use std::os::unix::fs::PermissionsExt;
