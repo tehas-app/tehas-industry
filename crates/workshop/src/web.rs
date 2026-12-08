@@ -1330,8 +1330,11 @@ fn shell_entries<'a>(
             }
         }
         claims.sort_by(|a, b| {
-            (a.order, a.part.as_bytes(), a.id.as_bytes())
-                .cmp(&(b.order, b.part.as_bytes(), b.id.as_bytes()))
+            (a.order, a.part.as_bytes(), a.id.as_bytes()).cmp(&(
+                b.order,
+                b.part.as_bytes(),
+                b.id.as_bytes(),
+            ))
         });
         claims.dedup_by(|a, b| a.factory == b.factory);
     }
@@ -7470,11 +7473,7 @@ mod tests {
                 ("acme-web", "/factory/acme-web", false),
                 ("Room", "/room", false),
                 ("Releases", "/factory/acme-api/releases", false),
-                (
-                    "acme-web · Releases",
-                    "/factory/acme-web/releases",
-                    false
-                ),
+                ("acme-web · Releases", "/factory/acme-web/releases", false),
                 (
                     "acme-api · New ticket",
                     "https://wizard.example.org/f/acme-api",
