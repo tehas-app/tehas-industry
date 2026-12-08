@@ -812,12 +812,10 @@ async fn the_whole_cap_closes_at_the_door_under_load() {
     }
     assert_eq!(held.len(), CONNECTIONS_MAX - 3);
     // The last three rooms: their handshakes complete, because the whole
-    // cap is looked at at the door and still had room.
+    // cap is looked at at the door and still had room. A probe that closes
+    // its connection would race the listener freeing that room, so each
+    // room is taken once, and taking it is the proof the handshake ends.
     for letter in ["a", "b", "c"] {
-        assert!(
-            handshake_ok(run.addr, letter).await,
-            "{letter}: refused while the whole cap had room"
-        );
         held.push(connect_with(run.addr, letter).await);
     }
     assert_eq!(held.len(), CONNECTIONS_MAX);
