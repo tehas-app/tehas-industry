@@ -3306,10 +3306,16 @@ the API and both versions. A release that carries no declaration is
 refused with 78. The settings check's floor stays `v1.1.0-beta.1`, and its
 sentence is unchanged.
 
+The departure from "public from 2.0.0" for the `error` of Obeya's refusal
+samples, made for an exact pin, still holds without one: every release
+that carries a declaration is `v2.0.0-alpha.4` or later and reads a
+refusal's `title` alone.
+
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `industry::COMPATIBLE_OBEYA` and the 78 on another tag go; `annex apply` reads the release's signed declaration and refuses with 78 a release whose declaration does not fit the APIs industry serves, naming the API and both versions | pin retired, refusal | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` names a release whose declaration fits; the end-to-end repository, whose manifest records the sets tested together |
 | A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
+| `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
 
 ## Contract changes by date
 
