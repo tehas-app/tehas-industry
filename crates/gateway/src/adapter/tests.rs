@@ -888,7 +888,10 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
     // The four lines taken first wait in the queue, none lost and no
     // fifth admitted.
     for i in 0..4 {
-        let line = rx.recv().await.expect("line {i} was lost");
+        let line = rx
+            .recv()
+            .await
+            .unwrap_or_else(|| panic!("line {i} was lost"));
         assert_eq!(line.request_id.as_deref(), Some("req-7"));
     }
     assert!(rx.try_recv().is_err(), "a fifth line was taken");
