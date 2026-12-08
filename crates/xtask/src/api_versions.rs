@@ -1277,15 +1277,17 @@ mod tests {
     }
 
     /// The core's menu items as the shell numbers them (spec 7.2.1, N2).
-    const CORE: [&str; 5] = [
+    const CORE: [&str; 7] = [
         "core-menu 100 industry",
         "core-menu 200 signin",
         "core-menu 300 chat",
         "core-menu 400 factories",
         "core-menu 500 room",
+        "core-menu 600 releases",
+        "core-menu 700 new-ticket",
     ];
 
-    /// The `view-list` record holds the core's five menu numbers, read from
+    /// The `view-list` record holds the core's seven menu numbers, read from
     /// the shell's own table (spec 11.1).
     #[test]
     fn the_view_list_record_holds_the_core_menu_numbers() {
