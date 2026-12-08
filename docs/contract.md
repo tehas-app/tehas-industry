@@ -722,9 +722,10 @@ generator's `NOT_PUBLIC` as building.
   settings check reads and checks each entry, naming its place and the key,
   never a value, and nothing else reads the list yet. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGIN_GRANTS_<NAME>`
-  or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since industry writes them from the
-  list and its record. The list stays building until the release that
-  ships plugins, and may change until then (the generator's `NOT_PUBLIC`).
+  or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since industry is to write them from
+  the list and its record (#1760). The list stays building until the
+  release that ships plugins, and may change until then (the generator's
+  `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
@@ -2954,7 +2955,8 @@ The pin of the pair moves to the first Obeya release with the annex door:
 `industry::COMPATIBLE_OBEYA` is `v1.1.0-beta.1` (tehas-obeya#473; it
 moves on to `v1.1.0-beta.2` in "The pin moves to Obeya v1.1.0-beta.2",
 and to `v2.0.0-alpha.2` in "A refusal says its sentence in its title
-alone"), and
+alone", and to `v2.0.0-alpha.3` in "The pin moves to Obeya
+v2.0.0-alpha.3"), and
 `annex apply` stops any other `[annex.obeya.release] tag` with 78, naming
 both versions, as `obeya create` did (#2115). The settings check's floor
 is the same release: a tag below `v1.1.0-beta.1` is refused with 78 and
@@ -3261,6 +3263,30 @@ them. vipune waits on an Obeya that builds it
 | --- | --- | --- |
 | `[annex.obeya.plant] memory = "vipune"` is refused with 78 by `industry settings check` and `annex apply obeya`, before anything is placed, with the sentence above | refusal, message | Operators and settings repository authors who set it: set `memory = "local"` or leave it out. `industry upgrade` asks the new release's check, so it stops on such a tree with nothing changed |
 | `annex apply obeya` downloads and installs nothing of vipune or its model; the package step installs `ca-certificates` alone and says `install the trusted roots` | behaviour, message | Operators of each host that runs Obeya. With `memory = "local"` the digest is as before, so no host applies Obeya again for this |
+
+### The pin moves to Obeya v2.0.0-alpha.3
+
+`industry::COMPATIBLE_OBEYA` is `v2.0.0-alpha.3`, where it was
+`v2.0.0-alpha.2`: the first release of tehas-annex-obeya that reads the
+millwright's ask beside the `title` of a comment's 409. When a comment
+meets the millwright's open ask, industry answers 409 with a problem whose
+`title` is the sentence and the ask beside it; `v2.0.0-alpha.2` read that
+ask only when an `error` came with it, and since "A refusal says its
+sentence in its title alone" none does, so a person saw a plain refusal in
+place of the millwright's question. `v2.0.0-alpha.3` reads the ask beside
+the title, and the question shows again (tehas-annex-obeya#578). The
+departure in "A refusal says its sentence in its title alone" holds for
+this exact pin: `v2.0.0-alpha.3` reads a refusal's `title` alone, as
+`v2.0.0-alpha.2` did, so no Obeya that reads `error` runs with this
+industry. `annex apply` stops any other `[annex.obeya.release] tag` with
+78, naming both versions, as before, so a host sets `v2.0.0-alpha.3` in
+the same change as the upgrade. The settings check's floor stays
+`v1.1.0-beta.1`, and its sentence is unchanged.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry::COMPATIBLE_OBEYA` is `v2.0.0-alpha.3`, where it was `v2.0.0-alpha.2` | pin | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` moves in the same change as the upgrade; the end-to-end repository, whose manifest records the pair |
+| The departure from "public from 2.0.0" for the `error` of Obeya's refusal samples is made for the exact pin `industry::COMPATIBLE_OBEYA` = `v2.0.0-alpha.3`, which reads a refusal's `title` alone and reads the comment's 409 ask beside it; `v2.0.0-alpha.2` did not read that ask without an `error` | answer shape, departure | Obeya at `v2.0.0-alpha.3`, which reads `title` and the ask beside it; the other readers of "A refusal says its sentence in its title alone" are as there |
 
 ## Contract changes by date
 

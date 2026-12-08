@@ -7125,7 +7125,7 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
     for (key, value, says) in [
         ("name", "Review", "name is not a plugin name"),
         ("name", "r", ""),
-        ("name", "reviewer12345", "name is not a plugin name"),
+        ("name", "pluginname123", "name is not a plugin name"),
         ("name", "9review", "name is not a plugin name"),
         (
             "repo",
