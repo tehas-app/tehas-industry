@@ -351,76 +351,185 @@ pub fn reconcile(
     held: &[Gap],
     untrusted: Option<&str>,
 ) -> Result<Gap, Refusal> {
-    let path = path(records);
-    let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
-    let opened = std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .open(&path);
-    // Locked from the read to the append: of two at once, the second finds
-    // the gap reconciled.
-    let (mut file, mut book, _lock) = match opened {
-        Ok(mut file) => {
-            let held = lock(&path, false, LOCK_WAIT).map_err(Refusal::Failed)?;
-            let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
-            (Some(file), book, held)
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default(), None),
-        Err(e) => return Err(failed(e)),
-    };
-    let from = stamp(from);
-    let reconciled = |from: &str| Event::Reconciled {
-        from: from.to_owned(),
-        tokens,
-        by: by.to_owned(),
-        at: stamp(at),
-    };
-    if let (Some((gap, _)), Some(file)) = (book.due(&from, true), file.as_mut()) {
-        let gap = gap.clone();
-        put(file, &[reconciled(&from)]).map_err(failed)?;
-        return Ok(gap);
+    let opened = Opened::within(records, LOCK_WAIT)?;
+    opened.reconcile(from, tokens, by, at, held, untrusted)
+}
+
+/// The gaps file beside the records, opened for a reconcile, read, and
+/// locked until this is dropped. No file when there is none.
+struct Opened {
+    path: PathBuf,
+    file: Option<File>,
+    book: Book,
+    _lock: Option<File>,
+}
+
+impl Opened {
+    /// The gaps file beside `records`, its lock won within `wait`: the
+    /// gateway's own is [`LOCK_WAIT`]; the tests that load the host widen
+    /// it, so a holder slowed by the load is not taken for one that hangs.
+    fn within(records: &Path, wait: Duration) -> Result<Opened, Refusal> {
+        let path = path(records);
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&path);
+        // Locked from the read to the append: of two at once, the second
+        // finds the gap reconciled.
+        let (file, book, lock) = match opened {
+            Ok(mut file) => {
+                let held = lock(&path, false, wait).map_err(Refusal::Failed)?;
+                let book = parse(&path, &mut file).map_err(Refusal::Failed)?;
+                (Some(file), book, held)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => (None, Book::default(), None),
+            Err(e) => return Err(Refusal::Failed(format!("{}: {e}", path.display()))),
+        };
+        Ok(Opened {
+            path,
+            file,
+            book,
+            _lock: lock,
+        })
     }
-    let known = held.iter().find(|g| g.from == from);
-    if let Some(known) = known.filter(|_| !book.0.iter().any(|(g, _)| g.from == from)) {
-        if let (None, Some(why)) = (&known.to, untrusted) {
+
+    /// [`reconcile`] on the file as opened.
+    fn reconcile(
+        self,
+        from: DateTime<Utc>,
+        tokens: u64,
+        by: &str,
+        at: DateTime<Utc>,
+        held: &[Gap],
+        untrusted: Option<&str>,
+    ) -> Result<Gap, Refusal> {
+        let Opened {
+            path,
+            mut file,
+            mut book,
+            _lock,
+        } = self;
+        let failed = |e: std::io::Error| Refusal::Failed(format!("{}: {e}", path.display()));
+        let from = stamp(from);
+        let reconciled = |from: &str| Event::Reconciled {
+            from: from.to_owned(),
+            tokens,
+            by: by.to_owned(),
+            at: stamp(at),
+        };
+        if let (Some((gap, _)), Some(file)) = (book.due(&from, true), file.as_mut()) {
+            let gap = gap.clone();
+            put(file, &[reconciled(&from)]).map_err(failed)?;
+            return Ok(gap);
+        }
+        let known = held.iter().find(|g| g.from == from);
+        if let Some(known) = known.filter(|_| !book.0.iter().any(|(g, _)| g.from == from)) {
+            if let (None, Some(why)) = (&known.to, untrusted) {
+                return Err(Refusal::Open(format!(
+                    "{why}: the gap from {from} is not reconciled while the gateway may still \
+                     write it; reconcile it once the gateway writes its records again"
+                )));
+            }
+            let Some(file) = file.as_mut() else {
+                return Err(Refusal::Failed(format!(
+                    "{} is missing: the gateway makes it when it starts; start it, then reconcile again",
+                    path.display()
+                )));
+            };
+            let gap = Gap {
+                from: from.clone(),
+                to: Some(known.to.clone().unwrap_or_else(|| stamp(at))),
+                lost: known.lost,
+                stopped: known.stopped || known.lost == 0 || known.to.is_none(),
+            };
+            let closed = Event::Closed {
+                from: from.clone(),
+                to: gap.to.clone().unwrap_or_default(),
+                lost: gap.lost,
+                stopped: gap.stopped,
+            };
+            put(file, &[closed, reconciled(&from)]).map_err(failed)?;
+            return Ok(gap);
+        }
+        if book.due(&from, false).is_some() {
             return Err(Refusal::Open(format!(
-                "{why}: the gap from {from} is not reconciled while the gateway may still \
-                 write it; reconcile it once the gateway writes its records again"
+                "the gap from {from} is still open: reconcile it once the gateway writes its records again"
             )));
         }
-        let Some(file) = file.as_mut() else {
-            return Err(Refusal::Failed(format!(
-                "{} is missing: the gateway makes it when it starts; start it, then reconcile again",
-                path.display()
-            )));
-        };
-        let gap = Gap {
-            from: from.clone(),
-            to: Some(known.to.clone().unwrap_or_else(|| stamp(at))),
-            lost: known.lost,
-            stopped: known.stopped || known.lost == 0 || known.to.is_none(),
-        };
-        let closed = Event::Closed {
-            from: from.clone(),
-            to: gap.to.clone().unwrap_or_default(),
-            lost: gap.lost,
-            stopped: gap.stopped,
-        };
-        put(file, &[closed, reconciled(&from)]).map_err(failed)?;
-        return Ok(gap);
+        let waiting: Vec<String> = book.unreconciled().into_iter().map(|g| g.from).collect();
+        Err(Refusal::NoGap(if waiting.is_empty() {
+            format!("no gap in the records begins at {from}: none is waiting")
+        } else {
+            format!(
+                "no gap in the records begins at {from}: those waiting begin at {}",
+                waiting.join(", ")
+            )
+        }))
     }
-    if book.due(&from, false).is_some() {
-        return Err(Refusal::Open(format!(
-            "the gap from {from} is still open: reconcile it once the gateway writes its records again"
-        )));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utc(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
     }
-    let waiting: Vec<String> = book.unreconciled().into_iter().map(|g| g.from).collect();
-    Err(Refusal::NoGap(if waiting.is_empty() {
-        format!("no gap in the records begins at {from}: none is waiting")
-    } else {
-        format!(
-            "no gap in the records begins at {from}: those waiting begin at {}",
-            waiting.join(", ")
-        )
-    }))
+
+    /// How long a reconcile here waits for the lock: the winner's write and
+    /// sync can take longer than [`LOCK_WAIT`] on a loaded host, and a loser
+    /// timed out then would not show which of them found the gap.
+    const LOADED_WAIT: Duration = Duration::from_secs(30);
+
+    /// Two people reconciling the same gap at once: one does, the other is
+    /// told it is no gap to reconcile, and only one account counts (#2170).
+    #[test]
+    fn two_reconciles_of_one_gap_at_once_count_one() {
+        for round in 0..20 {
+            let dir = testing::TestDir::new(&format!("gateway-gaps-race-{round}"));
+            let path = dir.join("records.jsonl");
+            let from = "2026-11-03T10:00:00Z";
+            std::fs::write(
+                path.with_file_name("gaps.jsonl"),
+                format!(
+                    "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
+                     {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n"
+                ),
+            )
+            .unwrap();
+            prepare_gaps(&path).unwrap();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let runs: Vec<_> = (0..4u64)
+                .map(|k| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Opened::within(&path, LOADED_WAIT)?.reconcile(
+                            utc(from),
+                            100 + k,
+                            "ann",
+                            utc("2026-11-04T09:00:00Z"),
+                            &[],
+                            None,
+                        )
+                    })
+                })
+                .collect();
+            let outcomes: Vec<_> = runs.into_iter().map(|r| r.join().unwrap()).collect();
+            let ok = outcomes.iter().filter(|o| o.is_ok()).count();
+            assert_eq!(ok, 1, "round {round}: {outcomes:?}");
+            assert!(
+                outcomes
+                    .iter()
+                    .all(|o| o.is_ok() || matches!(o, Err(Refusal::NoGap(_)))),
+                "round {round}: {outcomes:?}"
+            );
+            let text = std::fs::read_to_string(path.with_file_name("gaps.jsonl")).unwrap();
+            assert_eq!(
+                text.lines().filter(|l| l.contains("reconciled")).count(),
+                1,
+                "round {round}: {text}"
+            );
+        }
+    }
 }
