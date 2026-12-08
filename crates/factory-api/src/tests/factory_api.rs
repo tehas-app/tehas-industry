@@ -310,6 +310,51 @@ fn versions_left_out_or_null_are_unknown_never_a_guess() {
     assert_eq!(v.rukas.behind, None);
 }
 
+/// tehas 2.1 names the cycles' harness `harness` where 2.0 said `rukas`,
+/// adds its name, commit and image, and a `manager` beside it. Both read
+/// into the same `rukas`; what 2.1 adds is not read.
+#[test]
+fn the_harness_of_a_2_1_factory_reads_as_the_rukas_of_a_2_0_one() {
+    let old = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {"release": "v0.25.1"},
+            "rukas": {"version": "v0.14.53", "latest": "v0.14.54", "behind": true}
+        });
+    })
+    .unwrap();
+    let new = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {"release": "v0.25.1"},
+            "harness": {
+                "name": "pi-rukas", "version": "v0.14.53", "commit": "9b3e7d1",
+                "image": "tehas/pi-rukas:uid1000", "latest": "v0.14.54", "behind": true
+            },
+            "manager": {"name": null, "version": null}
+        });
+    })
+    .unwrap();
+    let (old, new) = (old.versions.unwrap(), new.versions.unwrap());
+    assert_eq!(new.rukas.version.as_deref(), Some("v0.14.53"));
+    assert_eq!(new.rukas.latest.as_deref(), Some("v0.14.54"));
+    assert_eq!(new.rukas.behind, Some(true));
+    assert_eq!(old, new);
+}
+
+/// A status that names the harness twice, once each way, is not guessed
+/// at: it is refused, as any other field given twice.
+#[test]
+fn a_status_with_both_rukas_and_harness_is_refused() {
+    let e = status_with(|v| {
+        v["versions"] = json!({
+            "platform": {},
+            "rukas": {"version": "v0.14.52"},
+            "harness": {"version": "v0.14.53"}
+        });
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("duplicate field `rukas`"), "{e}");
+}
+
 #[test]
 fn a_malformed_behind_is_refused() {
     let r = status_with(|v| {

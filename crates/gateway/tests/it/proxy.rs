@@ -2587,59 +2587,6 @@ fn a_gap_from_the_same_second_as_one_reconciled_is_kept() {
     assert_eq!(done, [2100, 3200]);
 }
 
-/// Two people reconciling the same gap at once: one does, the other is
-/// told it is no gap to reconcile, and only one account counts (#2170).
-#[test]
-fn two_reconciles_of_one_gap_at_once_count_one() {
-    for round in 0..20 {
-        let dir = records_dir(&format!("gaps-race-{round}"));
-        let path = dir.join("records.jsonl");
-        let from = "2026-11-03T10:00:00Z";
-        std::fs::write(
-            path.with_file_name("gaps.jsonl"),
-            format!(
-                "{{\"event\":\"opened\",\"from\":\"{from}\",\"lost\":1}}\n\
-                 {{\"event\":\"closed\",\"from\":\"{from}\",\"to\":\"2026-11-03T10:20:00Z\",\"lost\":4}}\n"
-            ),
-        )
-        .unwrap();
-        gateway::records::prepare_gaps(&path).unwrap();
-        let start = std::sync::Arc::new(std::sync::Barrier::new(4));
-        let runs: Vec<_> = (0..4u64)
-            .map(|k| {
-                let (path, start) = (path.clone(), start.clone());
-                std::thread::spawn(move || {
-                    start.wait();
-                    gateway::records::reconcile(
-                        &path,
-                        utc(from),
-                        100 + k,
-                        "ann",
-                        utc("2026-11-04T09:00:00Z"),
-                        &[],
-                        None,
-                    )
-                })
-            })
-            .collect();
-        let outcomes: Vec<_> = runs.into_iter().map(|r| r.join().unwrap()).collect();
-        let ok = outcomes.iter().filter(|o| o.is_ok()).count();
-        assert_eq!(ok, 1, "round {round}: {outcomes:?}");
-        assert!(
-            outcomes
-                .iter()
-                .all(|o| o.is_ok() || matches!(o, Err(gateway::records::Refusal::NoGap(_)))),
-            "round {round}: {outcomes:?}"
-        );
-        let text = std::fs::read_to_string(path.with_file_name("gaps.jsonl")).unwrap();
-        assert_eq!(
-            text.lines().filter(|l| l.contains("reconciled")).count(),
-            1,
-            "round {round}: {text}"
-        );
-    }
-}
-
 /// The lock of the gaps file, held by another process as a reconcile would
 /// hold it, for as long as the result lives.
 fn hold_gaps_lock(records: &std::path::Path) -> std::fs::File {

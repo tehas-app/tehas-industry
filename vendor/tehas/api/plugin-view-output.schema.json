@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-output.schema.json",
+  "title": "The host's output",
+  "description": "The last run's output, sent by the host element on each ready and after each run, with the nonce the next press uses. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it, and test/kit_view_channel_test.mjs holds the element of host/fun/kit/plugin-view.js to them.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "run",
+    "files",
+    "next"
+  ],
+  "properties": {
+    "type": {
+      "const": "output"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "run": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "id",
+        "at"
+      ],
+      "description": "The run whose output this is, its id and when it ended; null when the plugin has no output yet.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "The output's files, a path under the run's out folder to its text."
+    },
+    "next": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "The nonce of the next press. It revokes every nonce issued before it on this load."
+    }
+  }
+}

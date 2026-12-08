@@ -179,8 +179,9 @@ interface log {
 interface driver {
   use types.{error};
 
-  /// ctx is the run's context as JSON, with its trigger. The answer is
-  /// JSON too: a gate listener's is a gate answer.
+  /// ctx is the run's context, JSON by api/plugin-ctx.schema.json: its
+  /// members only ever grow, and a driver ignores a member it does not
+  /// know. The answer is JSON too: a gate listener's is a gate answer.
   run: func(ctx: string) -> result<string, error>;
 }
 

@@ -174,6 +174,7 @@ impl CodeHost for Handle {
     fn facts(&mut self) -> Got<Facts> {
         self.run(Pool::Calls, |s, _| {
             Ok(Facts {
+                id: Some(s.project_id.clone()),
                 name: s.project.clone(),
                 public: s.public,
                 tracker_on: s.tracker_on,

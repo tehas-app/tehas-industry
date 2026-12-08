@@ -42,12 +42,14 @@ for them.
   writers" below has the rest, as tehas's contract has them.
 - **Events from industry's polls.** Industry raises a factory's events from
   what it reads of the factory by its polls, so which events a reader sees
-  depends on industry's release as well as the factory's. The events tehas
-  adds in 2.1 that industry raises from its polls, `phase.*`,
-  `question.answered` and `plugin.verdict`, reach Obeya only with industry
-  2.1. Under industry 2.0 a tehas 2.1 factory's events of those names do
-  not arrive, and a reader does not take their absence as a sign that
-  nothing happened.
+  depends on industry's release as well as the factory's. Industry 2.1
+  raises from its polls the names industry 2.0 raises, `cycle.started`,
+  `cycle.parked`, `cycle.ended` and `factory.limit-changed`, and none of
+  the events tehas adds in 2.1 (`phase.*`, `question.answered` and
+  `plugin.verdict`): a tehas 2.1 factory's events of those names do not
+  arrive, and a reader does not take their absence as a sign that nothing
+  happened. A later 2.x release may raise them, as an addition ("What 2.x
+  may add").
 - **Plugins are not promised yet** (the owner's word). Industry 2.x
   promises nothing of tehas's plugins: no plugin's setting, command, grant,
   label, event, skill or page is on the list, and what industry already
@@ -317,7 +319,8 @@ the ticket page's `a_chat_item_of_an_unknown_kind_is_drawn_by_its_text`
 and the wizard's model test of a line of an unknown kind hold it.
 
 **The four sentences**, `workshop_sync::obeya::says`, each listed as
-`obeya-sentence` in `api/surface-2.0.txt`. Obeya compares them as they are,
+`obeya-sentence` in `api/surface-2.0.txt`, and from 2.1 a fifth, the annex
+grant's, listed so in `api/surface-2.1.txt` (#2471). Obeya compares them as they are,
 so a change of a character is a change of the contract. From 2.1 each is
 the `title` of its refusal, an `application/problem+json` problem (RFC
 9457) whose `type` ends, after its last colon, in the kind below and
@@ -331,6 +334,7 @@ words:
 | `Your account cannot read this factory's repository.` | 403 | `not-a-reader` | every route under `/annex/obeya/f/<f>/`, the stream included, when the person's account cannot read the factory's repository |
 | `This factory plans no releases.` | 404 | `no-releases` | `GET /annex/obeya/f/<f>/releases`, when industry does not keep the factory's milestones |
 | `Obeya is not on for that factory` | 404 | `not-on` | every route under `/annex/obeya/f/<f>/`, and `GET /annex/obeya/who?factory=<f>`, for a factory Obeya is not on for |
+| `The annex holds no grant for this route.` | 403 | `grant-refused` | every route under an annex's door, `/annex/<name>/...`, that the grants the admin wrote for that annex do not hold, the same sentence for every annex ("An annex's routes ask its grants") |
 
 `crates/workshop/tests/it/obeya_routes.rs`
 (`obeya_s_sentences_are_sent_where_it_matches_them`) holds each: the key
@@ -343,7 +347,7 @@ and `skills`); "not on" and "cannot read" on the 24 factory routes, and
 "not on" on `who?factory=`; "plans no releases" on `GET releases` for
 milestones `none` and `hand`.
 
-**Every other refusal's words.** Only these four are compared as they
+**Every other refusal's words.** Only these five are compared as they
 are. Every other refusal, on any `/annex/obeya/*` route and on the
 workshop's other call paths, is the same problem: its `title` is a
 sentence for a person, not a key, and its text may change in any 2.x
@@ -352,8 +356,7 @@ a refusal is its status, and the kind its `type` names, one per status
 class: `bad-request` (400, 422 and another 4xx), `sign-in` (401),
 `forbidden` (403), `not-found` (404), `conflict` (409), `too-large`
 (413), `too-many` (429), `bad-gateway` (502), `unavailable` (503) and
-`internal` (500 and another 5xx); the annex grant's refusal is
-`grant-refused`. For example 401 sign
+`internal` (500 and another 5xx). For example 401 sign
 in, 403 not allowed, 404 not there, 409 not now, 422 the code host would
 not, 502 the code host failed, 503 the factory cannot be reached. Within
 one kind the refusals are not told apart for programs: a 409 is a running
@@ -431,7 +434,7 @@ keeps its `error`.
 | `change.json` | 200 | `number`, `changed` | public, in the MANIFEST |
 | `comment.ask.json` | 409 | `type`, `title`, `status`, `ask` | public, in the MANIFEST |
 | `comment.json` | 200 | `url` | public, in the MANIFEST |
-| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `factories` | public, in the MANIFEST |
+| `config.json` | file | `obeya`, `gateway_url`, `workshop`, `industry_version`, `industry_apis`, `factories` | public, in the MANIFEST |
 | `debug.json` | 200 | `api`, `issue`, `events`, `capped`, `unread` | recorded only: the debug output, which Obeya shows only with `[obeya] experimental` |
 | `error.key.json` | 401 | `type`, `title`, `status` | public, in the MANIFEST |
 | `error.not-on.json` | 404 | `type`, `title`, `status` | public, in the MANIFEST |
@@ -726,6 +729,19 @@ generator's `NOT_PUBLIC` as building.
   industry is to write them from the list and its record (#1760). The list stays building until the
   release that ships plugins, and may change until then (the generator's
   `NOT_PUBLIC`).
+- The gateway's adapter listener (#1773), the factories' route to their
+  suppliers under version 1 of the upstream protocol (tehas-factory's
+  operator spec, part 10.4): `[gateway]` `adapter_listen`, `adapter_cert`
+  and `adapter_cert_key` in industry.toml and `adapter_spki` in
+  factory.toml, its `/v1/<class>/<host><path>` routes and the core-only
+  routes, its headers and statuses, and its `adapter.jsonl` records. It
+  takes mutual TLS alone, on a socket of its own apart from the pool
+  listener, and gates every request; no class forwards yet, so a request
+  that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
+  It serves one request per connection (keep alive is off) and refuses a
+  request line with a raw `#`, or one too long or too slow, with `400`.
+  It stays building, and may change, until the release that forwards (the
+  generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
@@ -2495,7 +2511,10 @@ date, refuses a `[obeya.release] tag` other than that release with 78,
 naming the tag that is set and the one to set, before any machine and any
 download. The pin and the tag move together at each Obeya release: the
 const changes with the program, and the settings repository pins the same
-tag in the same change (deploy/README.md, "Obeya").
+tag in the same change (deploy/README.md, "Obeya"). For 2.1 this is
+superseded by "Industry names no Obeya release" under "Changed in 2.1":
+the program names no Obeya release, and the release's signed declaration
+decides (#2105).
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
@@ -2988,7 +3007,8 @@ item 5), once the key is taken and before anything else of the request is
 read. A route the grants do not hold is refused with 403 and `The annex
 holds no grant for this route.`, the same sentence for every annex. It is
 listed as `obeya-sentence` in `api/surface-2.1.txt` and is compared as it
-is, as the four sentences above are. An entry that writes no `grants`
+is, as the four sentences above are: it is the fifth row of their table,
+kind `grant-refused`. An entry that writes no `grants`
 holds none: its key reaches `GET /annex/<name>/serves` alone.
 
 The grants, and the routes of Obeya's door each asks: `person` (`take`,
@@ -3238,15 +3258,16 @@ unchanged.
 
 ### `memory = "vipune"` is refused until an Obeya builds it
 
-The Obeya this industry runs, `industry::COMPATIBLE_OBEYA`, stops at
-start with `memory = "vipune"`: its configuration check says the vipune
-memory is not built yet. So `industry settings check` and `annex apply
-obeya` refuse `[annex.obeya.plant] memory = "vipune"` with 78, before
-anything is placed, with one sentence that names the pin as
-`industry::COMPATIBLE_OBEYA` holds it: `industry.toml: [annex.obeya.plant]
-memory "vipune" is refused: Obeya <pin>, the release this industry runs,
-does not start with it, and vipune waits on an Obeya that builds it
-(tehas-app/tehas-annex-obeya#571); set memory = "local" or leave it out`.
+No Obeya release starts with `memory = "vipune"` yet: its configuration
+check says the vipune memory is not built yet. Industry names no Obeya
+release; what decides which one runs is the release's signed declaration
+("Industry names no Obeya release" below). So `industry settings check`
+and `annex apply obeya` refuse `[annex.obeya.plant] memory = "vipune"`
+with 78, before anything is placed, with one sentence that names no
+release: `industry.toml: [annex.obeya.plant] memory "vipune" is refused:
+no Obeya release starts with it yet, and vipune waits on an Obeya that
+builds it (tehas-app/tehas-annex-obeya#571); set memory = "local" or leave
+it out`.
 `memory = "local"`, and no `memory`, are as before; the value `vipune`
 stays on the surface, since the settings still read it. With it refused,
 what "Obeya's container gets vipune and its model" added goes: `annex
@@ -3287,6 +3308,31 @@ the same change as the upgrade. The settings check's floor stays
 | --- | --- | --- |
 | `industry::COMPATIBLE_OBEYA` is `v2.0.0-alpha.3`, where it was `v2.0.0-alpha.2` | pin | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` moves in the same change as the upgrade; the end-to-end repository, whose manifest records the pair |
 | The departure from "public from 2.0.0" for the `error` of Obeya's refusal samples is made for the exact pin `industry::COMPATIBLE_OBEYA` = `v2.0.0-alpha.3`, which reads a refusal's `title` alone and reads the comment's 409 ask beside it; `v2.0.0-alpha.2` did not read that ask without an `error` | answer shape, departure | Obeya at `v2.0.0-alpha.3`, which reads `title` and the ask beside it; the other readers of "A refusal says its sentence in its title alone" are as there |
+
+### Industry names no Obeya release
+
+The pin is retired: `industry::COMPATIBLE_OBEYA` goes, with the 78 on a
+`[annex.obeya.release] tag` other than it, and its name joins
+`retired.names` (#2105, docs/specs/2026-12-01-ui-layer.md, section 11.4).
+Each Obeya release carries a declaration of the industry APIs and versions
+it needs, `tehas-obeya-<tag>-requires.json`, signed with Obeya's key beside
+its tarball. `annex apply` downloads it with the tarball, checks its
+signature with the same key, and refuses with 78, before any machine, a
+release whose declaration does not fit the APIs industry serves, naming
+the API and both versions. A release that carries no declaration is
+refused with 78. The settings check's floor stays `v1.1.0-beta.1`, and its
+sentence is unchanged.
+
+The departure from "public from 2.0.0" for the `error` of Obeya's refusal
+samples, made for an exact pin, still holds without one: every release
+that carries a declaration is `v2.0.0-alpha.4` or later and reads a
+refusal's `title` alone.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry::COMPATIBLE_OBEYA` and the 78 on another tag go; `annex apply` reads the release's signed declaration and refuses with 78 a release whose declaration does not fit the APIs industry serves, naming the API and both versions | pin retired, refusal | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` names a release whose declaration fits; the end-to-end repository, whose manifest records the sets tested together |
+| A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
+| `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
 
 ## Contract changes by date
 
@@ -3363,7 +3409,7 @@ means and who reads it, and win where the two differ.
 | 2026-11-30 | #2021 (f421ec83, in #2022) | The warning that `GH_CYCLE_TOKEN` is set is gone. `industry upgrade` unsets it and `factory create` leaves it out, as before. `settings::obsolete` (internal) joins `retired.names` | yes |
 | 2026-11-30 | #2041 (ffea9645) | The rc.1 fix-before-tag batch. adopt checks the stores with `tehas state check --json` and refuses a machine without `state-check`; `factory clean` passes the cleaner's standard error on whole; the wizard refuses a use it cannot count with 503; the relay's 502 after 120 s; remanufacture's git reads bounded; the settings clone refuses a token that is not one word; archive takes an export answer only with `api` 1 and a `next`; the App key's errors say `the app's private key`; factory-api adds `STORE_CHECK`, `store`, `factory::clean_args` and `Export` | yes |
 | 2026-12-01 | #2061 (9b7189be) | A tehas that holds no label pause may leave `label` out of the status answer, and an absent field reads as not paused (`Paused`). The pause alert names each switch and its own way out: `paused by the tehas:pause label` and `take tehas:pause off on GitHub`, where they said `paused by tehas:pause on the control issue` and `take tehas:pause off the control issue` | no; an alert's words and an absent field, not named above |
-| 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes |
+| 2026-12-02 | #2115 | An Obeya release other than the one industry names is refused: `industry obeya create` stops a `[obeya.release] tag` other than `industry::COMPATIBLE_OBEYA` with 78, naming both versions, before any machine and any download | yes; the pin went with #2105 |
 | 2026-12-02 | #2202 | `industry usage reconcile --from <time> --tokens <n>` is added to the surface; it exits 64, 75, 78 or 1 as the manual says. `live.json` and the health name the gateway's gaps not yet reconciled (`gaps`, `stopped` for one a stop left open), and the loop holds the month's budgets while one is open or unreconciled, or while `gaps.jsonl` does not read (#2170) | no |
 | 2026-12-02 | #2233 | `industry usage reconcile --from <time>` also reconciles a gap the loop holds in its own state that `gaps.jsonl` lacks: it writes that gap, closed and stopped, with its reconcile; with `gaps.jsonl` missing it exits 1, and while `live.json` says the records fail or is stale it exits 75 for the loop's latch. `live.json`'s `records` gains `started` and `unsaved`, and the loop holds the budgets from a failure or a stale `live.json` it saw until `gaps.jsonl` holds a gap for that time, the same gateway has written every gap line, or a person reconciles it. A `gaps.jsonl` missing after a gateway that names its start holds the budgets | no |
 | 2026-12-02 | #2161 | The pause is the host flag alone (the re-vendor to the signed v2.0.0-rc.1, #2149): `Status::is_paused` and the pause alert read the host flag alone, the retired control issue and `TEHAS_CONTROL_ISSUE` hold no switch, the managed floor and new factories move to rc.1, and the adopter steps name the carry once | yes |

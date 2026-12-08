@@ -204,22 +204,6 @@
       "building": true
     },
     {
-      "name": "TEHAS_PLUGIN_LIMITS",
-      "rule": "plugin-limits",
-      "when": "always",
-      "default": "memory=2 cpus=2 disk=4",
-      "reason": "expected memory=<GiB> cpus=<n> disk=<GiB>, each a whole number from 1 to 999",
-      "building": true
-    },
-    {
-      "name": "TEHAS_PLUGIN_MODEL_DAY",
-      "rule": "count",
-      "when": "always",
-      "default": "5000000",
-      "reason": "expected a positive whole number",
-      "building": true
-    },
-    {
       "name": "TEHAS_PLUGIN_GATE_ADDR",
       "rule": "gate-address",
       "when": "always",
@@ -437,6 +421,71 @@
       "when": "given",
       "default": null,
       "reason": "expected one word",
+      "building": true
+    },
+    {
+      "name": "TEHAS_WORK_ORDERS",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_RUNNER",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
+      "building": true
+    },
+    {
+      "name": "TEHAS_PLACEMENT",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "local",
+        "remote",
+        "local-then-remote"
+      ],
+      "reason": "expected local, remote or local-then-remote",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_ROOM",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
+      "building": true
+    },
+    {
+      "name": "TEHAS_LOCAL_SLOTS",
+      "rule": "slots",
+      "when": "given",
+      "default": null,
+      "reason": "expected a whole number of 0 or more",
+      "building": true
+    },
+    {
+      "name": "TEHAS_REMOTE_CHECKIN_S",
+      "rule": "count",
+      "when": "given",
+      "default": null,
+      "reason": "expected a positive whole number",
       "building": true
     },
     {
@@ -700,6 +749,18 @@
       "when": "given",
       "default": "",
       "reason": "expected name:address pairs separated by commas, such as models.example:192.0.2.10"
+    },
+    {
+      "name": "PI_ENSEMBLE_CHILD_EXTENSION_LOAD",
+      "rule": "one-of",
+      "when": "given",
+      "default": null,
+      "words": [
+        "aot",
+        "warm",
+        "source"
+      ],
+      "reason": "expected aot, warm or source"
     },
     {
       "name": "TEHAS_REPO",

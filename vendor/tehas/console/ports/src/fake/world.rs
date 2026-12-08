@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Account, AccountId, AccountKind, Actor, At, BlueprintNo, Branch, ChangeEvent, ChangeNo,
     ChangeState, Check, CommentId, CommitId, DeployCredential, Edit, Got, Keyring, Kind, Links,
-    Mark, MarkId, Mergeable, PersonKey, ProjectName, Realm, Release, RepoPath, Scope, Secret,
-    SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
+    Mark, MarkId, Mergeable, PersonKey, ProjectId, ProjectName, Realm, Release, RepoPath, Scope,
+    Secret, SignInCode, Standing, Status, Tag, TagName, Target, TargetId, TicketKey, Token, Write,
 };
 
 /// The login of the factory's own account in a `World`.
@@ -158,6 +158,19 @@ impl World {
     /// The project's name, as the world's sites name it.
     pub fn project(&self) -> ProjectName {
         self.lock().project.clone()
+    }
+
+    /// The project's own id, as `CodeHost::facts` gives it.
+    pub fn project_id(&self) -> ProjectId {
+        self.lock().project_id.clone()
+    }
+
+    /// The project deleted and made again under its name: the name stays
+    /// and its id is new, so a site pinned to the old id writes nothing.
+    pub fn made_again(&self) {
+        let mut s = self.lock();
+        let next = format!("{}+", s.project_id.as_str());
+        s.project_id = ProjectId::new(next);
     }
 
     /// The key of ticket `n`: its number where ticket and blueprint are one
@@ -752,6 +765,17 @@ impl World {
         if let Some(at) = s.ticket_at(key) {
             s.items[at].label(name);
         }
+    }
+
+    /// Move the ticket `from` to the key `to`, as a move moves an item on
+    /// the site: the key changes, what named it names the new key, and the
+    /// item's own stable id keeps. Where ticket and blueprint are one
+    /// item the blueprint moves with it. False where there is no ticket at
+    /// `from`, an item already holds `to` or its blueprint number, or
+    /// ticket and blueprint are one item and `to` is a key, not a number.
+    /// A ticket filed after the move never gets the moved one's key.
+    pub fn move_ticket(&self, from: &TicketKey, to: TicketKey) -> bool {
+        self.lock().move_ticket(from, to)
     }
 
     /// Edit an item's text as another account does, between a caller's

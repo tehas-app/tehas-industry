@@ -814,6 +814,8 @@ dependencies = [
  "hyper-util",
  "net",
  "redact",
+ "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "settings",
@@ -821,6 +823,7 @@ dependencies = [
  "site",
  "testing",
  "tokio",
+ "tokio-rustls",
  "toml",
 ]
 
@@ -1994,6 +1997,7 @@ dependencies = [
  "github-client",
  "provision",
  "queue",
+ "serde",
  "serde_json",
  "settings",
  "sha2",

@@ -1,8 +1,8 @@
 //! `SERVED_APIS` from `api/versions.toml`, the one table of the versions
 //! industry serves (docs/specs/2026-12-01-ui-layer.md, section 11.3). The
 //! file is read here, at build time, so the table is never written twice.
-//! A line is a comment, empty, or `<api> = "<major>.<minor>"`; anything
-//! else stops the build.
+//! A line is a comment, empty, or `<api> = "<major>.<minor>"`, each number
+//! plain digits with no leading zero; anything else stops the build.
 
 use std::fmt::Write as _;
 
@@ -25,7 +25,13 @@ fn main() {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
             let (major, minor) = v.split_once('.')?;
-            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            // Digits only, and no leading zero (`02.0`, `2.00`), as Obeya
+            // reads a version: the value written back is the one read.
+            let digits = |s: &str| {
+                !s.is_empty()
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && (s == "0" || !s.starts_with('0'))
+            };
             (name && digits(major) && digits(minor)).then_some((api, v))
         });
         let Some((api, v)) = parsed else {

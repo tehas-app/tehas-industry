@@ -8,11 +8,9 @@
   "dist_sha256": null,
   "label": null,
   "license": null,
-  "build": null,
   "asks": [],
   "unasked": [],
   "grants_commit": "0123456789abcdef0123456789abcdef01234567",
-  "bases": [],
   "model": null,
   "warnings": [],
   "changes": [

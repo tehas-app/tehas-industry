@@ -5,7 +5,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::opaque;
-use crate::{Account, AccountId, Got, Login, ProjectName, Reports, Scope, Secret, Token, WebLink};
+use crate::{
+    Account, AccountId, Got, Login, Outcome, ProjectName, Refusal, Reports, Scope, Secret, Token,
+    WebLink,
+};
 
 /// What an account may do on a project, least first, so a caller compares
 /// levels: `None < Read < Triage < Write < Maintain < Admin`. A site
@@ -74,6 +77,13 @@ pub trait Identity: Reports {
     /// The person behind a finished sign-in, and their credential, for the
     /// caller's keyring.
     fn signed_in(&mut self, code: &SignInCode) -> Got<(Account, Secret)>;
+    /// Whether anyone may read the project: the code host's own fact
+    /// (`Facts::public`), asked of identity so a caller that holds identity
+    /// alone, such as the plugin gate, reads it. An identity that does not
+    /// see the code host answers `Refused(Unsupported)`.
+    fn public(&mut self) -> Got<bool> {
+        Err(Outcome::Refused(Refusal::Unsupported))
+    }
 }
 
 #[cfg(test)]

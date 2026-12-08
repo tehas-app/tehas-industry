@@ -1637,3 +1637,8 @@ x-industry-obeya	#2263
 \belevate_obeya\b	#2263
 \bobeya_create\b	#2263
 \bObeyaCreate\b	#2263
+
+# #2105 step 3: industry names no Obeya release. The pin of the pair went
+# with the 78 on another tag, and an annex release's signed declaration of
+# the APIs it needs decides (spec section 11.4, R2).
+\bCOMPATIBLE_OBEYA\b	#2105

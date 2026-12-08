@@ -1128,11 +1128,34 @@ pub(crate) enum CoreShown {
     /// Once someone is signed in, one entry per factory, all at the
     /// item's number in the order given.
     EachFactory,
+    /// Once someone is signed in, one entry per factory that offers the
+    /// page, in the order given: where [`shell_entries`]'s `offers` names
+    /// a site for that factory and offer.
+    EachFactoryOffering(Offer),
+}
+
+/// A page a factory may offer, which a core menu item leads to only for
+/// the factories that have it (#2104).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Offer {
+    /// The read-only Releases view: a factory with milestones.
+    Releases,
+    /// The ticket wizard's page: a factory the wizard serves.
+    Wizard,
+}
+
+/// The site an offered page is on: the landing site, under the bar's own
+/// prefix, or another origin, such as the wizard's.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum OfferedAt {
+    Landing,
+    Origin(String),
 }
 
 /// One of the core's menu items: its id (the tie's second key), the name
-/// spec 7.2.1 lists it by, its number, its path on the landing site
-/// (`{name}` a factory's) and when it is drawn.
+/// spec 7.2.1 lists it by, its number, its path on its site (`{name}` a
+/// factory's; the landing site's but for an offered page on another
+/// origin) and when it is drawn.
 pub(crate) struct CoreItem {
     pub(crate) id: &'static str,
     pub(crate) name: &'static str,
@@ -1145,7 +1168,7 @@ pub(crate) struct CoreItem {
 /// hundreds, so a part slots between them. Spec 7.2.1 lists the same
 /// numbers, a test holds the two equal, and they change only in the
 /// `view-list` API's major.
-pub(crate) const CORE_MENU: [CoreItem; 5] = [
+pub(crate) const CORE_MENU: [CoreItem; 7] = [
     CoreItem {
         id: "industry",
         name: "Industry",
@@ -1181,17 +1204,44 @@ pub(crate) const CORE_MENU: [CoreItem; 5] = [
         at: P_ROOM,
         shown: CoreShown::Always,
     },
+    CoreItem {
+        id: "releases",
+        name: RELEASES_LABEL,
+        order: 600,
+        at: P_RELEASES,
+        shown: CoreShown::EachFactoryOffering(Offer::Releases),
+    },
+    CoreItem {
+        id: "new-ticket",
+        name: WIZARD_LABEL,
+        order: 700,
+        at: P_WIZARD_PAGE,
+        shown: CoreShown::EachFactoryOffering(Offer::Wizard),
+    },
 ];
+
+/// The wizard's page of a factory on the wizard's own origin, as its
+/// service serves it and the host bridge's "New ticket" names it.
+const P_WIZARD_PAGE: &str = "/f/{name}";
 
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
 /// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
 /// while no one is signed in, Chat, each factory once someone is signed
-/// in, and the room's entry, plain and not available until #2103) and the
+/// in, the room's entry, plain and not available until #2103, and, once
+/// someone is signed in, Releases and New ticket for each factory that
+/// offers them, #2104) and the
 /// kept lists' menu views, as one run by number. `path` is the page's own path on its site, and
 /// an entry is marked current where its path is that one (Chat for every
 /// tab under it). `prefix` is empty on the landing site and the landing's
 /// origin on the chat's and a factory's host, where the menu's pages live
 /// on the landing site; every entry carries it.
+///
+/// `offers` says where factory `f` offers a page ([`Offer`]), or None
+/// where it has none: an item shown [`CoreShown::EachFactoryOffering`] is
+/// drawn for each factory that has its page, labelled by the item's name
+/// where one factory has it and by the factory and the name where more
+/// do. A page on another origin carries that origin and not `prefix`, and
+/// is never the page drawn.
 ///
 /// `kept` is every part's kept views, each with the part whose list names
 /// it. The core's items and the views of all the parts are sorted once,
@@ -1213,12 +1263,14 @@ fn shell_entries<'a>(
     login: Option<&str>,
     prefix: &str,
     factories: impl IntoIterator<Item = &'a str>,
+    offers: &dyn Fn(&str, Offer) -> Option<OfferedAt>,
     kept: &[(String, wire::view_list::View)],
 ) -> Vec<pages::MenuEntry> {
     let factories: Vec<&str> = factories.into_iter().collect();
     // Every entry the bar may draw, keyed for the one sort: order, part,
-    // id, then the label and the path on the landing site.
-    let mut run: Vec<(u64, &str, &str, String, String)> = Vec::new();
+    // id, then the label, the path on the landing site or the full address
+    // on another origin, and whether it is on the landing site.
+    let mut run: Vec<(u64, &str, &str, String, String, bool)> = Vec::new();
     for item in &CORE_MENU {
         let key = (item.order, CORE_PART, item.id);
         match item.shown {
@@ -1236,8 +1288,33 @@ fn shell_entries<'a>(
                             key.2,
                             (*f).to_owned(),
                             item.at.replace("{name}", f),
+                            true,
                         ));
                     }
+                }
+                continue;
+            }
+            CoreShown::EachFactoryOffering(offer) => {
+                if login.is_none() {
+                    continue;
+                }
+                let having: Vec<(&str, OfferedAt)> = factories
+                    .iter()
+                    .filter_map(|f| offers(f, offer).map(|at| (*f, at)))
+                    .collect();
+                let several = having.len() > 1;
+                for (f, at) in having {
+                    let label = if several {
+                        format!("{f} · {}", item.name)
+                    } else {
+                        item.name.to_owned()
+                    };
+                    let path = item.at.replace("{name}", f);
+                    let (at, here) = match at {
+                        OfferedAt::Landing => (path, true),
+                        OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
+                    };
+                    run.push((key.0, key.1, key.2, label, at, here));
                 }
                 continue;
             }
@@ -1248,6 +1325,7 @@ fn shell_entries<'a>(
             key.2,
             item.name.to_owned(),
             item.at.to_owned(),
+            true,
         ));
     }
     let core = run.len();
@@ -1266,7 +1344,7 @@ fn shell_entries<'a>(
             if !same_site_path(&at) || run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
                 continue;
             }
-            run.push((v.place.order, part, &v.id, v.title.clone(), at));
+            run.push((v.place.order, part, &v.id, v.title.clone(), at, true));
         }
     }
     // Stable, so the factories keep the order given within their run.
@@ -1274,12 +1352,16 @@ fn shell_entries<'a>(
         (a.0, a.1.as_bytes(), a.2.as_bytes()).cmp(&(b.0, b.1.as_bytes(), b.2.as_bytes()))
     });
     let mut entries: Vec<pages::MenuEntry> = Vec::new();
-    for (_, _, _, label, at) in run {
-        let href = format!("{prefix}{at}");
+    for (_, _, _, label, at, here) in run {
+        let href = if here {
+            format!("{prefix}{at}")
+        } else {
+            at.clone()
+        };
         if entries.iter().any(|e| e.label == label && e.href == href) {
             continue;
         }
-        let current = path == at || (at == P_CHAT && path.starts_with("/chat/"));
+        let current = here && (path == at || (at == P_CHAT && path.starts_with("/chat/")));
         entries.push(pages::MenuEntry {
             label,
             href,
@@ -2406,7 +2488,26 @@ impl App {
             .flat_map(|(part, read)| read.list.views.into_iter().map(move |v| (part.clone(), v)))
             .collect();
         let factories = self.board.tabs.keys().map(String::as_str);
-        pages::Shell::bar(login, shell_entries(path, login, prefix, factories, &kept))
+        let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
+        pages::Shell::bar(
+            login,
+            shell_entries(path, login, prefix, factories, &offers, &kept),
+        )
+    }
+
+    /// Where factory `f` offers `offer`'s page, as the host bridge offers
+    /// the same two (#2104): the Releases view on the landing site for a
+    /// factory with milestones, and the wizard's page on its origin for a
+    /// factory the wizard serves.
+    fn offered_at(&self, f: &str, offer: Offer) -> Option<OfferedAt> {
+        match offer {
+            Offer::Releases => self.releases_url(f).map(|_| OfferedAt::Landing),
+            Offer::Wizard => self
+                .wizard
+                .get()
+                .filter(|w| w.serves(f))
+                .map(|w| OfferedAt::Origin(w.origin.clone())),
+        }
     }
 
     /// The annexes the list poll asks, as the registry named them at
@@ -3395,7 +3496,12 @@ impl App {
         // one: a path that climbs, or hides a slash, a dot or a percent, could
         // pass the door as one route and reach another here.
         if !plain_path(&path) {
-            return error(StatusCode::BAD_REQUEST, "the path is not a plain one");
+            let refused = error(StatusCode::BAD_REQUEST, "the path is not a plain one");
+            // Under the annex door it is the door's answer too (#2457).
+            if site == Site::Industry && obeya_door(&path) {
+                return says_served_apis(refused);
+            }
+            return refused;
         }
         let query = req.uri().query().unwrap_or("").to_owned();
         let method = req.method().clone();
@@ -3427,13 +3533,8 @@ impl App {
         }
         // Obeya's routes hold their own gate too, at its annex door alone.
         if site == Site::Industry && obeya_door(&path) {
-            let mut answer = self.obeya_route(&method, &path, req).await;
-            if let Ok(v) = HeaderValue::from_str(&served_apis()) {
-                answer
-                    .headers_mut()
-                    .insert(settings::view::annex::APIS_HEADER, v);
-            }
-            return answer;
+            let answer = self.obeya_route(&method, &path, req).await;
+            return says_served_apis(answer);
         }
         if site == Site::Industry {
             // The landing table's arms answer the page and the factory's
@@ -3595,7 +3696,7 @@ impl App {
             .wizard
             .get()
             .filter(|w| w.serves(f))
-            .map(|w| format!("{}/f/{f}", w.origin));
+            .map(|w| format!("{}{}", w.origin, P_WIZARD_PAGE.replace("{name}", f)));
         let at = now();
         let answer = bridge_answer(
             tickets,
@@ -6644,6 +6745,17 @@ impl Stream {
     }
 }
 
+/// `answer` with the annex door's [`settings::view::annex::APIS_HEADER`],
+/// which each answer under `/annex/obeya/` carries (#2226).
+fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
+    if let Ok(v) = HeaderValue::from_str(&served_apis()) {
+        answer
+            .headers_mut()
+            .insert(settings::view::annex::APIS_HEADER, v);
+    }
+    answer
+}
+
 /// Whether `path` is under the door of the annex the module names,
 /// `/annex/<name>/` (#2263): Obeya's routes are served there and nowhere
 /// else, with no alias for 2.0's `/obeya/`.
@@ -6807,6 +6919,25 @@ mod tests {
             .collect()
     }
 
+    /// No factory offers a page: the bar draws neither Releases nor New
+    /// ticket.
+    fn none(_: &str, _: Offer) -> Option<OfferedAt> {
+        None
+    }
+
+    /// The wizard's origin in the tests of the bar.
+    const WIZARD_AT: &str = "https://wizard.example.org";
+
+    /// `acme-web` has milestones and the wizard; `acme-api` only the
+    /// wizard.
+    fn offers(f: &str, offer: Offer) -> Option<OfferedAt> {
+        match (f, offer) {
+            ("acme-web", Offer::Releases) => Some(OfferedAt::Landing),
+            (_, Offer::Wizard) => Some(OfferedAt::Origin(WIZARD_AT.to_owned())),
+            _ => None,
+        }
+    }
+
     /// The bar's entries as `(label, href, current)`, for one comparison.
     fn drawn(entries: &[pages::MenuEntry]) -> Vec<(&str, &str, bool)> {
         entries
@@ -6825,6 +6956,7 @@ mod tests {
             Some("jules"),
             "",
             ["acme-api", "acme-web"],
+            &none,
             &[],
         );
         assert_eq!(
@@ -6839,7 +6971,7 @@ mod tests {
         );
         // Signed out, Sign in stands after Industry, on its page it is
         // the one marked, and no factory is named.
-        let got = shell_entries("/signin", None, "", ["acme-web"], &[]);
+        let got = shell_entries("/signin", None, "", ["acme-web"], &none, &[]);
         assert_eq!(
             drawn(&got),
             [
@@ -6857,7 +6989,7 @@ mod tests {
     fn the_shell_bar_off_the_landing_site_leads_back_to_it() {
         const AT: &str = "http://industry.example.org";
         for path in ["/chat", "/chat/acme-web"] {
-            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &[]);
+            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &none, &[]);
             assert_eq!(
                 drawn(&got),
                 [
@@ -6873,7 +7005,14 @@ mod tests {
                 "{path}"
             );
         }
-        let got = shell_entries("/acme-web/ticket/1", Some("jules"), AT, ["acme-web"], &[]);
+        let got = shell_entries(
+            "/acme-web/ticket/1",
+            Some("jules"),
+            AT,
+            ["acme-web"],
+            &none,
+            &[],
+        );
         assert!(got.iter().all(|e| !e.current), "{got:?}");
     }
 
@@ -6914,6 +7053,7 @@ mod tests {
             Some("jules"),
             "",
             ["acme-web"],
+            &none,
             &one_part(&kept),
         );
         assert_eq!(
@@ -6929,7 +7069,7 @@ mod tests {
             ]
         );
         // With no factory, a view that names one has nothing to name.
-        let got = shell_entries("/", Some("jules"), "", [], &one_part(&kept[..1]));
+        let got = shell_entries("/", Some("jules"), "", [], &none, &one_part(&kept[..1]));
         assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
     }
 
@@ -6954,7 +7094,14 @@ mod tests {
             "Zed".to_owned(),
             menu_view("x", "Upper part", 420, "surface", "/zed/x"),
         ));
-        let got = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
+        let got = shell_entries(
+            "/plant-b/mid",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &none,
+            &kept,
+        );
         assert_eq!(
             drawn(&got),
             [
@@ -6973,7 +7120,14 @@ mod tests {
         );
         // The same views given in another order draw the same run.
         kept.reverse();
-        let again = shell_entries("/plant-b/mid", Some("jules"), "", ["acme-web"], &kept);
+        let again = shell_entries(
+            "/plant-b/mid",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &none,
+            &kept,
+        );
         assert_eq!(drawn(&again), drawn(&got));
     }
 
@@ -6988,7 +7142,14 @@ mod tests {
             menu_view("first", "Plant first", 50, "surface", "/plant-a/first"),
             menu_view("last", "Plant last", 1000, "surface", "/plant-a/last"),
         ]);
-        let got = shell_entries("/", Some("jules"), "", ["acme-api", "acme-web"], &kept);
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &none,
+            &kept,
+        );
         assert_eq!(
             drawn(&got),
             [
@@ -7018,7 +7179,14 @@ mod tests {
             "acme".to_owned(),
             menu_view("z", "Acme z", 400, "surface", "/acme/z"),
         ));
-        let got = shell_entries("/", Some("jules"), "", ["acme-api", "acme-web"], &kept);
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &none,
+            &kept,
+        );
         assert_eq!(
             drawn(&got),
             [
@@ -7043,7 +7211,7 @@ mod tests {
             menu_view("chat", "Chat", 50, "surface", "/chat"),
             menu_view("web", "acme-web", 10, "surface", "/factory/acme-web"),
         ]);
-        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &kept);
+        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &none, &kept);
         assert_eq!(
             drawn(&got),
             [
@@ -7076,7 +7244,119 @@ mod tests {
         );
         // The hundreds, in the order drawn, so a part has a gap at each.
         let orders: Vec<u64> = CORE_MENU.iter().map(|i| i.order).collect();
-        assert_eq!(orders, [100, 200, 300, 400, 500]);
+        assert_eq!(orders, [100, 200, 300, 400, 500, 600, 700]);
+    }
+
+    /// Releases (600) and New ticket (700) are core items after Room
+    /// (#2104): signed in, one entry per factory that offers the page,
+    /// Releases on the landing site to today's Releases view and New
+    /// ticket to the wizard's page on its own origin. One factory's entry
+    /// is labelled by the item's name, several by the factory too.
+    #[test]
+    fn the_shell_bar_draws_releases_and_new_ticket_for_the_factories_that_offer_them() {
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &offers, &[]);
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", true),
+                ("Chat", "/chat", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Room", "/room", false),
+                ("Releases", "/factory/acme-web/releases", false),
+                ("New ticket", "https://wizard.example.org/f/acme-web", false),
+            ]
+        );
+        // Two factories: Releases for the one with milestones, New ticket
+        // for both, each named; off the landing site Releases carries the
+        // landing's origin and New ticket keeps the wizard's.
+        const AT: &str = "http://industry.example.org";
+        let got = shell_entries(
+            "/chat",
+            Some("jules"),
+            AT,
+            ["acme-api", "acme-web"],
+            &offers,
+            &[],
+        );
+        assert_eq!(
+            drawn(&got)[5..],
+            [
+                (
+                    "Releases",
+                    "http://industry.example.org/factory/acme-web/releases",
+                    false
+                ),
+                (
+                    "acme-api · New ticket",
+                    "https://wizard.example.org/f/acme-api",
+                    false
+                ),
+                (
+                    "acme-web · New ticket",
+                    "https://wizard.example.org/f/acme-web",
+                    false
+                ),
+            ]
+        );
+        // Signed out, neither is drawn; the wizard's page is never marked,
+        // even where its path is the page's.
+        let got = shell_entries("/signin", None, "", ["acme-web"], &offers, &[]);
+        assert!(
+            !got.iter()
+                .any(|e| e.label == "Releases" || e.label == "New ticket"),
+            "{got:?}"
+        );
+        let got = shell_entries("/f/acme-web", Some("jules"), "", ["acme-web"], &offers, &[]);
+        assert!(got.iter().all(|e| !e.current), "{got:?}");
+        // A part's copy of the core's Releases, label and link, is drawn
+        // once, where the core's number puts it.
+        let kept = [menu_view(
+            "releases",
+            "Releases",
+            460,
+            "surface",
+            "/factory/{factory}/releases",
+        )];
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &offers,
+            &one_part(&kept),
+        );
+        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Industry",
+                "Chat",
+                "acme-web",
+                "Room",
+                "Releases",
+                "New ticket"
+            ]
+        );
+    }
+
+    /// The core's Releases and New ticket keep the host bridge's names, and
+    /// the bridge still offers both while the factory's dashboard is
+    /// legacy (#2104).
+    #[test]
+    fn the_core_items_and_the_host_bridge_offer_releases_and_new_ticket_alike() {
+        let names: Vec<&str> = CORE_MENU[5..].iter().map(|i| i.name).collect();
+        assert_eq!(names, [RELEASES_LABEL, WIZARD_LABEL]);
+        let answer = bridge_answer(
+            false,
+            Some("https://wizard.example.org/f/acme-web"),
+            Some("http://industry.example.org/factory/acme-web/releases"),
+            0,
+        );
+        let ids: Vec<&str> = answer["menu"]
+            .as_array()
+            .map(|m| m.iter().filter_map(|i| i["id"].as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(ids, [WIZARD_ITEM, RELEASES_ITEM]);
     }
 
     /// The kept list's views are signed-in views: a signed-out page, and
@@ -7095,13 +7375,20 @@ mod tests {
             ("/factory/acme-web", None),
             ("/signin", Some("jules")),
         ] {
-            let got = shell_entries(path, login, "", ["acme-web"], &one_part(&kept));
+            let got = shell_entries(path, login, "", ["acme-web"], &none, &one_part(&kept));
             assert!(
                 !got.iter().any(|e| e.label == "Milestones"),
                 "{path} {got:?}"
             );
         }
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &one_part(&kept));
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &none,
+            &one_part(&kept),
+        );
         assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
     }
 
@@ -7128,12 +7415,26 @@ mod tests {
             assert!(!same_site_path(path), "{path}");
             let kept = [menu_view("v", "Away", 1, "surface", path)];
             for prefix in ["", "http://industry.example.org"] {
-                let got = shell_entries("/", Some("jules"), prefix, ["acme-web"], &one_part(&kept));
+                let got = shell_entries(
+                    "/",
+                    Some("jules"),
+                    prefix,
+                    ["acme-web"],
+                    &none,
+                    &one_part(&kept),
+                );
                 assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
             }
         }
         let plugin = [menu_view("p", "Plugin", 1, "plugin", "/plugin/files")];
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &one_part(&plugin));
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &none,
+            &one_part(&plugin),
+        );
         assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
         assert!(same_site_path("/factory/acme-web/milestones"));
         let kept = [menu_view("v", "Here", 1, "surface", "/here")];
@@ -7142,6 +7443,7 @@ mod tests {
             Some("jules"),
             "http://industry.example.org",
             [],
+            &none,
             &one_part(&kept),
         );
         assert!(

@@ -1396,6 +1396,16 @@ pub struct Gateway {
     /// read or is not that shape. Its own problem then says why, so the
     /// checks of a model in it add nothing.
     pub catalog: Option<Models>,
+    /// `adapter_listen`: where the adapter listener takes the factories'
+    /// mutual TLS (issue #1773, building). None: no adapter listener. Set,
+    /// [`Gateway::adapter_cert`] and [`Gateway::adapter_cert_key`] are too.
+    pub adapter_listen: Option<std::net::SocketAddr>,
+    /// `adapter_cert`: the absolute path of the adapter listener's
+    /// certificate chain, PEM.
+    pub adapter_cert: Option<PathBuf>,
+    /// `adapter_cert_key`: the absolute path of that certificate's private
+    /// key, PEM. A path only: the key is never in the settings.
+    pub adapter_cert_key: Option<PathBuf>,
 }
 
 /// The part of a `models.json` that names its models: providers, each with
@@ -1956,6 +1966,12 @@ pub struct Factory {
     /// [`view::Sandbox`], which reads this flag with the section, never
     /// this field alone.
     pub sandbox: Option<bool>,
+    /// Its `adapter_spki`: the sha256 of its client certificate's subject
+    /// public key, the current one and during a rotation the next, which
+    /// the gateway's adapter listener takes as this factory and its one
+    /// [`Factory::repo`] (issue #1773, building). Empty: it has none, and
+    /// the listener refuses every certificate as its.
+    pub adapter_spki: Vec<[u8; 32]>,
 }
 
 /// A factory's own `[github]`: its app's ID and slug. The slug is written
@@ -2507,6 +2523,9 @@ struct GatewayFile {
     listen: String,
     url: String,
     records: Option<PathBuf>,
+    adapter_listen: Option<String>,
+    adapter_cert: Option<PathBuf>,
+    adapter_cert_key: Option<PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -2567,6 +2586,7 @@ struct FactoryFile {
     github: Option<FactoryGithubFile>,
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
+    adapter_spki: Option<Vec<String>>,
 }
 
 /// `FactoryFile`'s ignored keys.
@@ -4267,6 +4287,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
         }
     }
 
+    adapter_pins_shared(&factories, &mut problems);
     if github.is_none()
         && (!factories.is_empty() || workshop_file.is_some() || file.millwright.is_some())
     {
@@ -5150,6 +5171,7 @@ fn factory(
             o
         ));
     }
+    let adapter_spki = adapter_pins(at, file.adapter_spki, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -5183,8 +5205,80 @@ fn factory(
         app,
         om_outbox,
         sandbox: file.sandbox.and_then(|s| s.enabled),
+        adapter_spki,
     };
     Ok((factory, ignored))
+}
+
+/// The most pins a factory's `adapter_spki` holds: the current key and,
+/// during a rotation, the next.
+const ADAPTER_PINS_MAX: usize = 2;
+
+/// A factory's `adapter_spki` as written, checked: each a sha256 in 64
+/// lower-case hex digits, at most [`ADAPTER_PINS_MAX`], none twice. Left
+/// out, none.
+fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>) -> Vec<[u8; 32]> {
+    let Some(pins) = pins else {
+        return Vec::new();
+    };
+    let file = format!("{at}/factory.toml");
+    if pins.is_empty() {
+        problems.push(format!(
+            "{file}: adapter_spki is empty; leave it out for a factory with no client certificate"
+        ));
+    }
+    if pins.len() > ADAPTER_PINS_MAX {
+        problems.push(format!(
+            "{file}: adapter_spki holds {} pins; at most {ADAPTER_PINS_MAX}, the current and the next",
+            pins.len()
+        ));
+    }
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    for pin in &pins {
+        match sha256_hex(pin) {
+            Some(d) if out.contains(&d) => {
+                problems.push(format!("{file}: adapter_spki {pin:?} twice"));
+            }
+            Some(d) => out.push(d),
+            None => problems.push(format!(
+                "{file}: adapter_spki {pin:?} is not a sha256 in 64 lower-case hex digits"
+            )),
+        }
+    }
+    out
+}
+
+/// A sha256 written as 64 lower-case hex digits.
+fn sha256_hex(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 || !b.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Each pin names one factory: a certificate maps to one factory and its
+/// one repository, so a pin two factories share is refused, said at the
+/// later of the two by name.
+fn adapter_pins_shared(factories: &BTreeMap<String, Factory>, problems: &mut Vec<String>) {
+    let mut owner: BTreeMap<[u8; 32], &str> = BTreeMap::new();
+    for (name, f) in factories {
+        for pin in &f.adapter_spki {
+            match owner.get(pin) {
+                Some(first) => problems.push(format!(
+                    "factories/{name}/factory.toml: adapter_spki {:?} is also factory {first}'s",
+                    pin.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                )),
+                None => {
+                    owner.insert(*pin, name);
+                }
+            }
+        }
+    }
 }
 
 /// The roles of factory `f` on industry's models: its own `[models]` over
@@ -5425,6 +5519,7 @@ fn gateway(
             (String::new(), None)
         }
     };
+    let adapter_listen = adapter_listener(&g, problems);
     Some(Gateway {
         listen: listen.ok()?,
         url,
@@ -5432,7 +5527,51 @@ fn gateway(
         servers,
         models,
         catalog,
+        adapter_listen,
+        adapter_cert: g.adapter_cert,
+        adapter_cert_key: g.adapter_cert_key,
     })
+}
+
+/// `[gateway]`'s adapter listener keys, checked (issue #1773, building): an
+/// address and port, with both absolute paths, its certificate and key, or
+/// none of the three.
+fn adapter_listener(g: &GatewayFile, problems: &mut Vec<String>) -> Option<std::net::SocketAddr> {
+    for (key, path) in [
+        ("adapter_cert", &g.adapter_cert),
+        ("adapter_cert_key", &g.adapter_cert_key),
+    ] {
+        if let Some(p) = path.as_ref().filter(|p| !p.is_absolute()) {
+            problems.push(format!(
+                "industry.toml: gateway {key} {p:?} is not an absolute path"
+            ));
+        }
+    }
+    let both = g.adapter_cert.is_some() && g.adapter_cert_key.is_some();
+    let Some(listen) = &g.adapter_listen else {
+        if g.adapter_cert.is_some() || g.adapter_cert_key.is_some() {
+            problems.push(
+                "industry.toml: gateway adapter_cert and adapter_cert_key are set without adapter_listen"
+                    .to_owned(),
+            );
+        }
+        return None;
+    };
+    if !both {
+        problems.push(
+            "industry.toml: gateway adapter_listen needs adapter_cert and adapter_cert_key"
+                .to_owned(),
+        );
+    }
+    match listen.parse() {
+        Ok(a) => Some(a),
+        Err(_) => {
+            problems.push(format!(
+                "industry.toml: gateway adapter_listen {listen:?} is not an address and port"
+            ));
+            None
+        }
+    }
 }
 
 /// A model id, as industry's own settings name one.
