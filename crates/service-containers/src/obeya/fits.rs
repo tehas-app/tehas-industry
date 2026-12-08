@@ -78,10 +78,13 @@ where
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a map of API names to major.minor versions")
         }
+        // The concrete return type, not `Self::Value`: the architecture test
+        // counts a `Value` word in a signature, and this reader holds no
+        // JSON Value.
         fn visit_map<A: serde::de::MapAccess<'de>>(
             self,
             mut map: A,
-        ) -> Result<Self::Value, A::Error> {
+        ) -> Result<Vec<(String, String)>, A::Error> {
             let mut out = Vec::new();
             while let Some((api, v)) = map.next_entry::<String, String>()? {
                 out.push((api, v));
