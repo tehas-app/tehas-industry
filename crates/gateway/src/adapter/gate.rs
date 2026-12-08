@@ -166,9 +166,9 @@ pub(crate) fn gate(
 
 /// What the rules of the core-only routes say, all of 10.4 (part 3 brings
 /// the credentials these routes serve): the method each takes, whether a
-/// body comes, the headers each needs, and the two exact forms `fetch`
-/// takes. Nothing here is served yet, so the rules land before the routes
-/// do, and each route already refuses what it will not take.
+/// body comes, the headers each needs, and the form prefix `fetch` takes.
+/// Nothing here is served yet, so the rules land before the routes do, and
+/// each route already refuses what it will not take.
 fn core_rules(
     word: &'static str,
     method: &Method,
@@ -203,7 +203,7 @@ fn core_rules(
             if method != Method::GET && method != Method::POST {
                 return Err(bad("fetch is taken as GET or POST"));
             }
-            if fetch_form(uri)? == Fetch::Npm && method == Method::POST {
+            if fetch_form(uri.path())? == Fetch::Npm && method == Method::POST {
                 return Err(bad("npm fetch is taken as GET alone"));
             }
         }
@@ -229,22 +229,28 @@ enum Fetch {
     Npm,
 }
 
-/// The path's fetch form, one of the two exact ones of part 3, never a
-/// host and path: `git:<host>/<owner>/<repo>@<commit>` on a host the
-/// release names, and `npm:<name>@<version>` on the public npm registry.
-/// A host is a name here and a commit its whole sha; the set a release
-/// names and the registry come with the destinations, a later part. The
-/// form is the path: a query is not part of it.
-fn fetch_form(uri: &Uri) -> Result<Fetch, Refused> {
+/// The fetch form prefix, one of the two of part 3, never a host and
+/// path: `git:<host>/<owner>/<repo>@<commit>` on a host the release names,
+/// and `npm:<name>@<version>` on the public npm registry. A host is a name
+/// here and a commit its whole sha; the set a release names and the
+/// registry come with the destinations, a later part. The route also
+/// carries the follow up requests of 10.4: the path may continue past a
+/// whole form, by a `/`, and the target may carry a query. This rule
+/// judges the form prefix alone, and what follows it is judged by the
+/// change that serves these routes. A malformed prefix is refused.
+fn fetch_form(path: &str) -> Result<Fetch, Refused> {
     let refused = || bad("the fetch form is not one of the two");
-    if uri.query().is_some() {
-        return Err(bad("fetch takes no query"));
-    }
-    let form = uri.path().strip_prefix("/v1/fetch/").ok_or_else(refused)?;
+    let form = path.strip_prefix("/v1/fetch/").ok_or_else(refused)?;
     if let Some(rest) = form.strip_prefix("git:") {
         let (host, rest) = rest.split_once('/').ok_or_else(refused)?;
         let (owner, rest) = rest.split_once('/').ok_or_else(refused)?;
-        let (repo, commit) = rest.rsplit_once('@').ok_or_else(refused)?;
+        let (repo, rest) = rest.split_once('@').ok_or_else(refused)?;
+        // The commit is the form's whole sha: a `/` ends it and opens the
+        // follow up path, which is not judged here.
+        let commit = match rest.find('/') {
+            Some(i) => &rest[..i],
+            None => rest,
+        };
         let whole_sha = commit.len() == 40
             && commit
                 .bytes()
@@ -255,16 +261,8 @@ fn fetch_form(uri: &Uri) -> Result<Fetch, Refused> {
         return Ok(Fetch::Git);
     }
     if let Some(rest) = form.strip_prefix("npm:") {
-        let (name, version) = rest.rsplit_once('@').ok_or_else(refused)?;
         // A scoped name is `@scope/pkg`, both parts a word; an unscoped
-        // name is one word.
-        let (scope, pkg) = match name.strip_prefix('@') {
-            Some(rest) => match rest.split_once('/') {
-                Some((scope, pkg)) => (scope, Some(pkg)),
-                None => return Err(refused()),
-            },
-            None => (name, None),
-        };
+        // name is one word. The version follows the name's `@`.
         let named = |word: &str| {
             !word.is_empty()
                 && word.bytes().all(|b| {
@@ -272,9 +270,32 @@ fn fetch_form(uri: &Uri) -> Result<Fetch, Refused> {
                 })
                 && word.bytes().any(|b| b.is_ascii_alphanumeric())
         };
-        if !named(scope) || !pkg.is_none_or(named) {
-            return Err(refused());
-        }
+        let after_name = match rest.strip_prefix('@') {
+            Some(scoped) => {
+                let (scope, rest) = scoped.split_once('/').ok_or_else(refused)?;
+                if !named(scope) {
+                    return Err(refused());
+                }
+                let (pkg, rest) = rest.split_once('@').ok_or_else(refused)?;
+                if !named(pkg) {
+                    return Err(refused());
+                }
+                rest
+            }
+            None => {
+                let (pkg, rest) = rest.split_once('@').ok_or_else(refused)?;
+                if !named(pkg) {
+                    return Err(refused());
+                }
+                rest
+            }
+        };
+        // The version ends where the follow up path begins: a `/`, or the
+        // end of the path. What follows is not judged here.
+        let version = match after_name.find('/') {
+            Some(i) => &after_name[..i],
+            None => after_name,
+        };
         let version_ok = !version.is_empty()
             && version
                 .bytes()
@@ -757,6 +778,14 @@ mod tests {
             "git:github.com/acme/web/x@{SHA}",
             "git:github.com//web@{SHA}",
             "git:github.com/acme/@{SHA}",
+            // A commit that is not the whole sha, with a follow up path or
+            // without one: the prefix is judged, whatever follows it.
+            "git:github.com/acme/web@{SHA}0",
+            "git:github.com/acme/web@{SHA}g",
+            "git:github.com/acme/web@{SHA}f/x",
+            "git:github.com/acme/web@0123456789ABCDEF0123456789abcdef01234567/x",
+            // A version empty before the follow up path.
+            "npm:left-pad@/-/x.tgz",
         ];
         for form in neither {
             let target = format!("/v1/fetch/{}", form.replace("{SHA}", SHA));
@@ -768,14 +797,35 @@ mod tests {
                 "the fetch form is not one of the two",
             );
         }
-        // The query is not part of a form.
-        refused(
-            Method::GET,
-            &format!("/v1/fetch/git:github.com/acme/web@{SHA}?service=x"),
-            &good("none"),
-            400,
-            "fetch takes no query",
-        );
+    }
+
+    /// 10.4's fetch route also carries the follow up requests of git smart
+    /// HTTP and the npm registry. This rule judges the form prefix alone:
+    /// a path that continues past a whole form, by a `/`, and a query both
+    /// pass it, and the change that serves these routes judges what
+    /// follows. Each request below passes as the fetch core route.
+    #[test]
+    fn fetch_takes_the_follow_up_requests_after_its_form() {
+        let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
+        let npm = "/v1/fetch/npm:left-pad@1.3.0";
+        let scoped = "/v1/fetch/npm:@babel/core@7.2.0";
+        for (method, target) in [
+            // Git smart HTTP: the capability advertisement and the pack.
+            (
+                Method::GET,
+                format!("{git}/info/refs?service=git-upload-pack"),
+            ),
+            (Method::POST, format!("{git}/git-upload-pack")),
+            // The archive, and the npm tarball, plain and scoped.
+            (Method::GET, format!("{git}/archive.tar.gz")),
+            (Method::GET, format!("{npm}/-/left-pad-1.3.0.tgz")),
+            (Method::GET, format!("{scoped}/-/core-7.2.0.tgz")),
+            // A query on a whole form passes the rule too.
+            (Method::GET, format!("{npm}?format=doc")),
+        ] {
+            let p = run(method, &target, &good("none")).unwrap();
+            assert_eq!(p.route, Route::Core("fetch"), "{target}");
+        }
     }
 
     #[test]
