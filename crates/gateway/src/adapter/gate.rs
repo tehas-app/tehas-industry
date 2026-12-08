@@ -712,12 +712,7 @@ mod tests {
         let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
         run(Method::GET, &git, &good("none")).unwrap();
         run(Method::POST, &git, &good("none")).unwrap();
-        run(
-            Method::GET,
-            "/v1/fetch/npm:left-pad@1.3.0",
-            &good("none"),
-        )
-        .unwrap();
+        run(Method::GET, "/v1/fetch/npm:left-pad@1.3.0", &good("none")).unwrap();
         run(
             Method::GET,
             "/v1/fetch/npm:@babel/core@7.2.0",
