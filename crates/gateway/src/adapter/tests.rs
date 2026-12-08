@@ -656,7 +656,7 @@ fn queue_line(i: usize) -> Line {
     Line {
         time: format!("2026-12-08T12:00:{i:02}.000Z"),
         factory: "acme-web".into(),
-        class: Some("adapter".into()),
+        class: Some("adapter"),
         host: Some("api.example.com".into()),
         path: Some("/x".into()),
         request_id: Some(format!("req-{i}")),
