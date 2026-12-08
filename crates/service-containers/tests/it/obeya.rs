@@ -680,8 +680,6 @@ fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
     }
 }
 
-/// A tarball signed as Obeya's whose `.sha256` holds, which holds a
-/// `README` beside the program: the unpack's own refusal stops the run.
 // --- The declaration ------------------------------------------------------------
 
 /// A release with no declaration, as every Obeya release before
@@ -844,6 +842,8 @@ fn a_declaration_of_another_shape_is_refused_as_a_setting_before_any_container()
     );
 }
 
+/// A tarball signed as Obeya's whose `.sha256` holds, which holds a
+/// `README` beside the program: the unpack's own refusal stops the run.
 #[test]
 fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_container() {
     let w = world();
