@@ -613,8 +613,10 @@ whatever uses it.
   contract, and the millwright's agent is their only caller.
 - The gate's own words, what `millwright-gate` runs from
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
-  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|answer|question`). The
+  `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|plugin-approve|answer|question`). The
   workshop calls them, and `industry upgrade` updates both sides together.
+  `factory plugin-approve` refuses while tehas-app/tehas-factory#3301 builds
+  the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
 - The workshop's pages, their scripts' routes (`/api/<factory>/ticket/*`,
