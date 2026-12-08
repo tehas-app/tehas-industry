@@ -148,9 +148,11 @@ pub fn page(o: &Obeya, factory: &str) -> String {
 /// on for (the spec's section 2). No secret is in it, and nothing of
 /// `[annex.obeya.release]`, which is industry's. Each factory's dashboard is the
 /// one origin that may frame its pages. The workshop is reached through Caddy
-/// on the bridge, as the landing site. `industry_version` is the release
-/// industry runs, the binary's, passed in.
-pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
+/// on the bridge, as the landing site. From `pair`: `industry_version`, the
+/// release industry runs, the binary's, and `industry_apis`, the APIs
+/// industry serves and the version of each, in the table's order, which
+/// Obeya checks at start (docs/specs/2026-12-01-ui-layer.md, section 11.3).
+pub fn config_json(o: &Obeya, pair: Pair<'_>) -> Result<String, Stop> {
     let setting = |e: &str| Stop::Settings(e.to_owned());
     let f = o.workshop.as_ref().ok_or_else(|| {
         setting(&format!(
@@ -189,7 +191,13 @@ pub fn config_json(o: &Obeya, industry_version: &str) -> Result<String, Stop> {
         "workshop".to_owned(),
         json!({"url": format!("http://{bridge}"), "landing": landing}),
     );
-    object.insert("industry_version".to_owned(), json!(industry_version));
+    object.insert("industry_version".to_owned(), json!(pair.industry_version));
+    let apis: serde_json::Map<_, _> = pair
+        .served_apis
+        .iter()
+        .map(|(api, v)| ((*api).to_owned(), json!(v)))
+        .collect();
+    object.insert("industry_apis".to_owned(), json!(apis));
     object.insert("factories".to_owned(), json!(factories));
     let v = serde_json::Value::Object(object);
     let mut text =
@@ -703,7 +711,7 @@ pub fn create<R: Runner>(
     // before any machine and any download.
     let container = match &obeya {
         Some(o) if !o.factories.is_empty() => {
-            let config = config_json(o, pair.industry_version)?;
+            let config = config_json(o, pair)?;
             let answers = provision::layout::load(l).map_err(Stop::Settings)?;
             if let Some(suffix) = answers.and_then(|a| a.names) {
                 let problems = names_problems(o, &suffix);
