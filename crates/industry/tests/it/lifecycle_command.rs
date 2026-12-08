@@ -80,9 +80,18 @@ fn factory_toml(tag: &str) -> String {
 }
 
 /// Run the command itself against the settings of `d`: its exit code and
-/// its error. A `logger` and an `incus` of the test's come first on the
-/// PATH, so the command writes nothing to the test machine's journal and
-/// touches no machine; what it gave `logger` is in `d.journal_path()`.
+/// its error. A `logger`, an `incus` and a `runuser` of the test's come
+/// first on the PATH, so the command writes nothing to the test machine's
+/// journal and touches no machine; what it gave `logger` is in
+/// `d.journal_path()`. The `runuser` is the fake machine's host: it accepts
+/// only the host's one line for a run as a user, `-u <user> -- <cmd>`, and
+/// answers it as that user would, by running the command here, in a
+/// checkout the test's own user owns. The build machine holds no industry
+/// user, and a real one answers git about its own checkout as its owner,
+/// which is what the command's check of the checkout asks (#2357). Any
+/// other line is refused with exit 1, so a command that asked the machine
+/// another way fails the test that ran it rather than passing on a fake
+/// that guessed.
 fn command(d: &Checkout, tag: &str) -> (i32, String) {
     let bin = d.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -97,6 +106,14 @@ fn command(d: &Checkout, tag: &str) -> (i32, String) {
         (
             "incus",
             "#!/bin/sh\necho 'Error: not allowed in this test' >&2\nexit 1\n".to_owned(),
+        ),
+        (
+            "runuser",
+            "#!/bin/sh\n\
+             if [ \"$1\" = -u ] && [ \"$3\" = -- ]; then shift 3; exec \"$@\"; fi\n\
+             echo 'fake runuser: not the line for a run as a user' >&2\n\
+             exit 1\n"
+                .to_owned(),
         ),
     ];
     for (name, text) in scripts {
