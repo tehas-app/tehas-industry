@@ -9,9 +9,15 @@
 //! the records file in place of `[gateway] records`. What is in flight goes
 //! to `live.json` beside the records file.
 //!
+//! With `--repo`, `[gateway] adapter_listen` also runs the adapter
+//! listener (issue #1773, building), on a socket of its own with mutual
+//! TLS, and its records go to `adapter.jsonl` beside the records file.
+//!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
 //! ever returned, without answering, with the step named.
+
+mod adapter;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -63,6 +69,7 @@ async fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let env = |var: &str| std::env::var(var).ok();
+    let mut adapter_setup = None;
     let (path, config) = match source {
         Source::Config(path) => {
             let c = std::fs::read_to_string(&path)
@@ -81,6 +88,7 @@ async fn main() -> ExitCode {
                     if let (Some(g), Some(r)) = (s.gateway.as_mut(), records) {
                         g.records = Some(r);
                     }
+                    adapter_setup = adapter::Setup::of(&s);
                     match secrets {
                         Some(dir) => {
                             let vars = gateway::config::secrets_file(&dir)?;
@@ -128,12 +136,31 @@ async fn main() -> ExitCode {
         eprintln!("records: {e}");
         return ExitCode::from(78);
     }
+    // The adapter listener's certificate, key and records, read before
+    // either socket is listened on: a setting that cannot be read stops it.
+    let adapter = match adapter_setup.map(|a| a.ready(&config.records)).transpose() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::from(78);
+        }
+    };
     let listener = match tokio::net::TcpListener::bind(config.listen).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("cannot listen on {}: {e}", config.listen);
             return ExitCode::from(1);
         }
+    };
+    let adapter = match adapter {
+        Some(a) => match tokio::net::TcpListener::bind(a.listen).await {
+            Ok(l) => Some((a, l)),
+            Err(e) => {
+                eprintln!("cannot listen on {}: {e}", a.listen);
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let records = config.records.clone();
@@ -155,7 +182,15 @@ async fn main() -> ExitCode {
         live.clone(),
         gateway::live::EVERY,
     ));
-    serve_exit(Gateway::new(config, tx, live).serve(listener).await)
+    let pool = Gateway::new(config, tx, live).serve(listener);
+    match adapter {
+        None => serve_exit(pool.await),
+        // Either serving that stops stops the gateway, said the same way.
+        Some((ready, l)) => tokio::select! {
+            answer = pool => serve_exit(answer),
+            answer = adapter::serve(ready, l) => serve_exit(answer),
+        },
+    }
 }
 
 /// The exit a finished serving maps to: a serving that could not start,
