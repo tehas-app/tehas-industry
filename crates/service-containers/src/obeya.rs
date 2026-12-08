@@ -261,18 +261,61 @@ pub fn releases(l: &Layout) -> PathBuf {
     l.obeya_releases()
 }
 
-/// The tarball of `tag` for `arch` in `dir`, once two checks hold, each on
-/// its own: its SHA-256 is the one its `.sha256` names, and it is signed with
-/// Obeya's `key`. Its bytes are what is unpacked, so what is unpacked is what
-/// was checked.
-fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
+/// A release of `tag` in `dir`, checked: the tarball for `arch` and the
+/// declaration of what the release needs of industry.
+struct Checked {
+    /// The tarball's bytes, which are what is unpacked, so what is unpacked
+    /// is what was checked.
+    tarball: Vec<u8>,
+    /// The declaration's bytes, `tehas-obeya-<tag>-requires.json`.
+    requires: Vec<u8>,
+}
+
+/// The files of `tag` for `arch` that are downloaded: the tarball, its
+/// `.sha256` and its signature, then the declaration and its signature.
+fn release_files(tag: &str, arch: &str) -> Vec<String> {
+    let mut files = provision::layout::obeya_files(tag, arch).to_vec();
+    files.extend(provision::layout::obeya_requires(tag));
+    files
+}
+
+/// The release of `tag` for `arch` in `dir`, once its checks hold, each on
+/// its own: the tarball's SHA-256 is the one its `.sha256` names, the
+/// tarball is signed with Obeya's `key`, and so is the declaration, each
+/// signature naming its own file of that tag.
+fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
     let [tarball, sum, sig] = provision::layout::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
     provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
     provision::layout::verify_obeya(key, &data, &signature, tag, &tarball)?;
-    Ok(data)
+    let [requires, requires_sig] = provision::layout::obeya_requires(tag);
+    let declared = std::fs::read(dir.join(&requires)).map_err(|e| format!("{requires}: {e}"))?;
+    let signature = std::fs::read_to_string(dir.join(&requires_sig))
+        .map_err(|e| format!("{requires_sig}: {e}"))?;
+    provision::layout::verify_obeya(key, &declared, &signature, tag, &requires)?;
+    Ok(Checked {
+        tarball: data,
+        requires: declared,
+    })
+}
+
+/// The refusal of a release of `tag` that carries no declaration, when
+/// `e` is the download's word that the release has no such file: a
+/// setting, since the tag is the settings' choice (spec section 11.4).
+fn undeclared(tag: &str, e: &str) -> Option<Stop> {
+    provision::layout::obeya_requires(tag)
+        .iter()
+        .any(|file| e == format!("the release {tag} has no {file}"))
+        .then(|| {
+            Stop::Settings(format!(
+                "industry.toml: {} tag {tag}: this release does not say which industry it \
+                 fits ({e}); set a tag of an Obeya release that declares it \
+                 (deploy/README.md, \"Obeya\")",
+                settings::view::annex::section(settings::view::annex::NAME, Some("release")),
+            ))
+        })
 }
 
 /// Who Obeya's releases are read as: a stranger when its repository is
@@ -308,8 +351,8 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
-    let data = if let Ok(data) = checked(&dir, key, &rel.tag, arch) {
-        data
+    let release = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
+        release
     } else {
         // A file left from a broken download, or one changed since, goes.
         clear(&dir).map_err(failed)?;
@@ -321,17 +364,20 @@ fn program<R: Runner>(
             r,
             provision::layout::OBEYA_REPO,
             &rel.tag,
-            &provision::layout::obeya_files(&rel.tag, arch),
+            &release_files(&rel.tag, arch),
             &dir,
             &reach,
         )
-        .map_err(failed)?;
+        .map_err(|e| undeclared(&rel.tag, &e).unwrap_or_else(|| failed(e)))?;
         checked(&dir, key, &rel.tag, arch).map_err(failed)?
     };
     let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
     say(&format!(
         "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
     ));
+    let [requires, _] = provision::layout::obeya_requires(&rel.tag);
+    say(&format!("{requires}: signed with Obeya's key"));
+    let data = release.tarball;
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;

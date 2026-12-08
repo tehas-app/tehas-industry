@@ -7,7 +7,9 @@ use std::path::Path;
 
 use industry_host::{PUBLIC_KEY, verify};
 use industry_host::{bootstrap_install_steps as install_steps, init_command};
-use provision::layout::{arch, files, is_key, obeya_files, tehas_front, tehas_tarball};
+use provision::layout::{
+    arch, files, is_key, obeya_files, obeya_requires, tehas_front, tehas_tarball,
+};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -69,6 +71,19 @@ fn obeya_files_follow_its_release_names() {
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz",
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz.sha256",
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz.minisig",
+        ]
+    );
+}
+
+/// One declaration per tag, not per architecture: the file Obeya's release
+/// workflow writes from `tehas-obeya requires --json`, and its signature.
+#[test]
+fn obeya_requires_follow_its_release_names() {
+    assert_eq!(
+        obeya_requires("v0.1.0"),
+        [
+            "tehas-obeya-v0.1.0-requires.json",
+            "tehas-obeya-v0.1.0-requires.json.minisig",
         ]
     );
 }
