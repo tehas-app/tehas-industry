@@ -1542,6 +1542,41 @@ async fn every_answer_says_the_served_apis() {
     }
 }
 
+/// The dispatcher's 400 for a path that is not plain is an answer under
+/// the annex door too when the path is under `/annex/obeya/`, so it says
+/// the served APIs like every other (#2457); the same 400 elsewhere does
+/// not.
+#[tokio::test]
+async fn a_path_that_is_not_plain_under_the_door_says_the_served_apis() {
+    let want = "obeya=2.0,view-list=2.0,a2ui=2.0,gateway=2.0";
+    let r = rig().await;
+    let key = [
+        ("x-industry-annex", "obeya"),
+        ("x-industry-annex-key", OBEYA_KEY),
+    ];
+    for path in [
+        "/annex/obeya/../who",
+        "/annex/obeya/./serves",
+        &format!("/annex/obeya/f/{FACTORY}%2ftickets"),
+        &format!("/annex/obeya/f/{FACTORY}%2Ftickets"),
+    ] {
+        for headers in [&[][..], &key[..]] {
+            let resp = r.request("GET", path, headers, None).await;
+            assert_eq!(resp.status(), 400, "{path}");
+            assert_eq!(resp.headers()["x-industry-apis"], want, "{path}");
+        }
+    }
+    for path in ["/a/../b", "/a/./b", "/a%2fb", "/annex/other/../who"] {
+        let resp = r.request("GET", path, &key, None).await;
+        assert_eq!(resp.status(), 400, "{path}");
+        assert!(
+            !resp.headers().contains_key("x-industry-apis"),
+            "{path}: {:?}",
+            resp.headers()
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_factory_obeya_is_not_on_for_is_refused() {
     let r = rig().await;
