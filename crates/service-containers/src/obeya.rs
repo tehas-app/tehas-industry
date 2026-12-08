@@ -15,7 +15,9 @@
 //!    downloaded once into a folder of root's alone and checked on every
 //!    run against its `.sha256` and Obeya's key, its signed declaration of
 //!    the APIs it needs fitting the ones industry serves (a misfit is a
-//!    setting, refused before anything is unpacked), and its program unpacked from it, the one
+//!    setting, refused before anything is unpacked, and its declaration is
+//!    downloaded and checked before its tarball is asked for at all), and its
+//!    program unpacked from it, the one
 //!    file it may hold ([`unpack`]), and seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
@@ -283,33 +285,37 @@ struct Checked {
     requires: Vec<u8>,
 }
 
-/// The files of `tag` for `arch` that are downloaded: the tarball, its
-/// `.sha256` and its signature, then the declaration and its signature.
-fn release_files(tag: &str, arch: &str) -> Vec<String> {
-    let mut files = provision::layout::obeya_files(tag, arch).to_vec();
-    files.extend(provision::layout::obeya_requires(tag));
-    files
-}
-
-/// The release of `tag` for `arch` in `dir`, once its checks hold, each on
-/// its own: the tarball's SHA-256 is the one its `.sha256` names, the
-/// tarball is signed with Obeya's `key`, and so is the declaration, each
-/// signature naming its own file of that tag.
-fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
+/// The tarball of `tag` for `arch` in `dir`, once its checks hold on their
+/// own: its SHA-256 is the one its `.sha256` names, and it is signed with
+/// Obeya's `key` as the tarball of that tag, each signature naming its own
+/// file of that tag.
+fn checked_tarball(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Vec<u8>, String> {
     let [tarball, sum, sig] = provision::layout::obeya_files(tag, arch);
     let data = std::fs::read(dir.join(&tarball)).map_err(|e| format!("{tarball}: {e}"))?;
     let line = std::fs::read(dir.join(&sum)).map_err(|e| format!("{sum}: {e}"))?;
     provision::layout::sum_matches(&line, &tarball, &data)?;
     let signature = std::fs::read_to_string(dir.join(&sig)).map_err(|e| format!("{sig}: {e}"))?;
     provision::layout::verify_obeya(key, &data, &signature, tag, &tarball)?;
+    Ok(data)
+}
+
+/// The declaration of `tag` in `dir`, once it is signed with Obeya's `key`
+/// as that tag's declaration.
+fn checked_requires(dir: &Path, key: &str, tag: &str) -> Result<Vec<u8>, String> {
     let [requires, requires_sig] = provision::layout::obeya_requires(tag);
     let declared = std::fs::read(dir.join(&requires)).map_err(|e| format!("{requires}: {e}"))?;
     let signature = std::fs::read_to_string(dir.join(&requires_sig))
         .map_err(|e| format!("{requires_sig}: {e}"))?;
     provision::layout::verify_obeya(key, &declared, &signature, tag, &requires)?;
+    Ok(declared)
+}
+
+/// The release of `tag` for `arch` in `dir`, both of its parts checked: the
+/// tarball and the declaration ([`checked_tarball`], [`checked_requires`]).
+fn checked(dir: &Path, key: &str, tag: &str, arch: &str) -> Result<Checked, String> {
     Ok(Checked {
-        tarball: data,
-        requires: declared,
+        tarball: checked_tarball(dir, key, tag, arch)?,
+        requires: checked_requires(dir, key, tag)?,
     })
 }
 
@@ -346,13 +352,38 @@ fn release_reach<R: Runner>(
     Ok(provision::github::Reach::App(app))
 }
 
+/// Every problem of the declaration `requires` against `served`, this
+/// industry's table of the APIs it serves: each a setting, since the tag is
+/// the settings' choice (spec section 11.4); nothing when the release fits.
+fn fits_or_refuse(tag: &str, requires: &[u8], served: &[(&str, &str)]) -> Result<(), Stop> {
+    fits::fits(requires, served).map_err(|problems| {
+        Stop::Settings(
+            problems
+                .iter()
+                .map(|p| {
+                    format!(
+                        "industry.toml: {} tag {tag} does not fit this industry: {p}",
+                        settings::view::annex::section(
+                            settings::view::annex::NAME,
+                            Some("release")
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+}
+
 /// The program of the release the settings name, `(rel, key)` with the key
 /// read from its file, unpacked into a directory of its own from a tarball
 /// that is signed with Obeya's key and has the hash its `.sha256` names,
 /// once the release's signed declaration fits `served`, this industry's
 /// table of the APIs it serves; a misfit is a setting, refused before
-/// anything is unpacked. The files are downloaded only when they are not
-/// there, or not as checked; they are checked on every run.
+/// anything is unpacked. The declaration and its signature are downloaded
+/// and checked first, and the tarball only for a release that fits (#2500).
+/// The files are downloaded only when they are not there, or not as
+/// checked; they are checked on every run.
 fn program<R: Runner>(
     r: &R,
     l: &Layout,
@@ -366,8 +397,16 @@ fn program<R: Runner>(
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
-    let release = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
-        release
+    let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
+    let [requires, _] = provision::layout::obeya_requires(&rel.tag);
+    let data = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
+        say(&format!(
+            "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
+        ));
+        say(&format!("{requires}: signed with Obeya's key"));
+        fits_or_refuse(&rel.tag, &release.requires, served)?;
+        say(&format!("Obeya {} fits this industry", rel.tag));
+        release.tarball
     } else {
         // A file left from a broken download, or one changed since, goes.
         clear(&dir).map_err(failed)?;
@@ -375,43 +414,38 @@ fn program<R: Runner>(
         make_private(&dir).map_err(failed)?;
         let reach = release_reach(r, o, tokens).map_err(failed)?;
         say(&format!("download Obeya {} for {arch}", rel.tag));
+        // The declaration first: a release whose declaration does not fit is
+        // a setting, refused with 78, and its tarball costs this host
+        // nothing (#2500).
         provision::github::download_release(
             r,
             provision::layout::OBEYA_REPO,
             &rel.tag,
-            &release_files(&rel.tag, arch),
+            &provision::layout::obeya_requires(&rel.tag),
             &dir,
             &reach,
         )
         .map_err(|e| undeclared(&rel.tag, &e).unwrap_or_else(|| failed(e)))?;
-        checked(&dir, key, &rel.tag, arch).map_err(failed)?
-    };
-    let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
-    say(&format!(
-        "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
-    ));
-    let [requires, _] = provision::layout::obeya_requires(&rel.tag);
-    say(&format!("{requires}: signed with Obeya's key"));
-    fits::fits(&release.requires, served).map_err(|problems| {
-        Stop::Settings(
-            problems
-                .iter()
-                .map(|p| {
-                    format!(
-                        "industry.toml: {} tag {} does not fit this industry: {p}",
-                        settings::view::annex::section(
-                            settings::view::annex::NAME,
-                            Some("release")
-                        ),
-                        rel.tag
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
+        let declared = checked_requires(&dir, key, &rel.tag).map_err(failed)?;
+        say(&format!("{requires}: signed with Obeya's key"));
+        fits_or_refuse(&rel.tag, &declared, served)?;
+        say(&format!("Obeya {} fits this industry", rel.tag));
+        // Only now the tarball, which a refused release never cost.
+        provision::github::download_release(
+            r,
+            provision::layout::OBEYA_REPO,
+            &rel.tag,
+            &provision::layout::obeya_files(&rel.tag, arch),
+            &dir,
+            &reach,
         )
-    })?;
-    say(&format!("Obeya {} fits this industry", rel.tag));
-    let data = release.tarball;
+        .map_err(failed)?;
+        let data = checked_tarball(&dir, key, &rel.tag, arch).map_err(failed)?;
+        say(&format!(
+            "{tarball}: signed with Obeya's key, and the hash its .sha256 names"
+        ));
+        data
+    };
     // Unpacked again on every run, from the bytes just checked.
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;

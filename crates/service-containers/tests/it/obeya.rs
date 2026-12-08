@@ -81,11 +81,13 @@ fn fake() -> Fake {
     )))
 }
 
-/// Each file downloaded from the release, the one read of it aside.
+/// Each file downloaded from the release, the two reads of it aside (the
+/// release is read once per download, and the tarball only for a release
+/// whose declaration fits).
 fn downloads(f: &Fake) -> u64 {
     f.code()
         .sent_by(&Actor::Ours(Scope::Files))
-        .saturating_sub(1)
+        .saturating_sub(2)
 }
 
 /// The container there from an earlier run, and running.
@@ -828,6 +830,56 @@ fn a_release_that_does_not_fit_is_refused_as_a_setting_before_any_container() {
              needs obeya 2.1, and this industry serves obeya 2.0"
         )
     );
+}
+
+/// A release that does not fit is refused before its tarball is asked for:
+/// the declaration and its signature come first, and nothing of a release
+/// that will be refused is downloaded (#2500).
+#[test]
+fn a_release_that_does_not_fit_downloads_no_tarball() {
+    let w = world();
+    let f = fake();
+    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    released_declaring(
+        &f,
+        TAG,
+        &obeya_fixture(&sig),
+        Some(good_sum().as_bytes()),
+        Some((
+            obeya_fixture("misfit.requires.json"),
+            obeya_fixture("misfit.requires.json.minisig"),
+        )),
+    );
+    fresh(&f);
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains(
+                "does not fit this industry: it needs obeya 2.1, and this industry serves \
+                 obeya 2.0"
+            ),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "{calls:#?}");
+    let kept = w.kept();
+    let [tarball, sum, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    for file in [tarball, sum, sig] {
+        assert!(!kept.join(&file).exists(), "{file} was downloaded");
+    }
+    // The declaration and its signature are there: they are what was read
+    // and refused on.
+    let [requires, requires_sig] = provision::layout::obeya_requires(TAG);
+    assert_eq!(
+        std::fs::read(kept.join(&requires)).unwrap(),
+        obeya_fixture("misfit.requires.json")
+    );
+    assert_eq!(
+        std::fs::read(kept.join(&requires_sig)).unwrap(),
+        obeya_fixture("misfit.requires.json.minisig")
+    );
+    assert!(!kept.join("bin").exists());
 }
 
 /// A declaration of a shape this industry does not read fails closed.
