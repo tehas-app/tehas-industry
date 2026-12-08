@@ -241,6 +241,47 @@ impl Records {
             .rfind(|r| r.id > after)
     }
 
+    /// Whether the factory turns `plugin` on: the newest on or off record
+    /// for the pair answers, and no record means off, as a listed plugin
+    /// reaches every factory off (spec `2026-12-07-plugin-page.md`, "The
+    /// available list").
+    pub(crate) fn is_on(&self, factory: &str, plugin: &str) -> bool {
+        self.all
+            .iter()
+            .rev()
+            .find(|r| {
+                (r.new.kind == Kind::On || r.new.kind == Kind::Off)
+                    && r.new.factory == factory
+                    && r.new.plugin == plugin
+            })
+            .is_some_and(|r| r.new.kind == Kind::On)
+    }
+
+    /// One factory's plugin state for the push: what it turns on, and the
+    /// grant words and the origins in force at each plugin's pin. `pins`
+    /// maps a listed plugin's name to the commit its entry holds; the
+    /// records are asked only at those commits, so a line traces to a
+    /// record at the commit it names (spec, "What each factory runs").
+    pub(crate) fn plugin_state(
+        &self,
+        factory: &str,
+        pins: &std::collections::BTreeMap<String, String>,
+    ) -> crate::PluginState {
+        let mut state = crate::PluginState::default();
+        for (name, commit) in pins {
+            if self.is_on(factory, name) {
+                state.on.insert(name.clone());
+            }
+            if let Some(r) = self.in_force(factory, name, commit, Set::Grant) {
+                state.grants.insert(name.clone(), r.new.words.clone());
+            }
+            if let Some(r) = self.in_force(factory, name, commit, Set::Origin) {
+                state.origins.insert(name.clone(), r.new.words.clone());
+            }
+        }
+        state
+    }
+
     /// The code approval for `factory`'s `plugin` at exactly `commit` and
     /// `dist_sha256`, the newest, if there is one: bytes that do not hash to
     /// what was approved have none.
@@ -472,6 +513,67 @@ mod tests {
         records.add(grant(C1, &["view"])).unwrap();
         let yes = records.answer("acme-web", "review", Set::Grant, C2, C1);
         assert_eq!(words(yes), Some(vec!["view"]));
+    }
+
+    /// The push asks what the factory turns on: the newest on or off
+    /// record answers, and no record means off.
+    #[test]
+    fn a_plugin_is_on_only_while_the_newest_on_or_off_record_says_so() {
+        let mut records = Records::default();
+        assert!(!records.is_on("acme-web", "review"));
+        records
+            .add(new(Kind::On, C1, &[], Who::Account(4_242)))
+            .unwrap();
+        assert!(records.is_on("acme-web", "review"));
+        records
+            .add(new(Kind::Off, C2, &[], Who::Account(4_242)))
+            .unwrap();
+        assert!(!records.is_on("acme-web", "review"));
+        // A record for another pair moves nothing.
+        records
+            .add({
+                let mut n = new(Kind::On, C1, &[], Who::Account(4_242));
+                n.plugin = "floorplan".to_owned();
+                n
+            })
+            .unwrap();
+        assert!(!records.is_on("acme-web", "review"));
+        assert!(records.is_on("acme-web", "floorplan"));
+    }
+
+    /// The state the push gets: the names it turns on, and the words and
+    /// origins in force at each plugin's pin, never at another commit.
+    #[test]
+    fn the_plugin_state_holds_the_on_names_and_the_records_in_force_at_the_pins() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view"])).unwrap();
+        let mut at_c2 = grant(C2, &["view", "menu"]);
+        at_c2.plugin = "floorplan".to_owned();
+        records.add(at_c2).unwrap();
+        records.add(origin(C1, &["https://api.example"])).unwrap();
+        records
+            .add(new(Kind::On, C1, &[], Who::Account(4_242)))
+            .unwrap();
+        let pins: std::collections::BTreeMap<String, String> = [
+            ("review".to_owned(), C1.to_owned()),
+            ("floorplan".to_owned(), C2.to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let state = records.plugin_state("acme-web", &pins);
+        let on: std::collections::BTreeSet<String> = ["review".to_owned()].into_iter().collect();
+        assert_eq!(state.on, on);
+        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
+        assert_eq!(
+            state.grants.get("floorplan"),
+            Some(&vec!["view".to_owned(), "menu".to_owned()])
+        );
+        assert_eq!(
+            state.origins.get("review"),
+            Some(&vec!["https://api.example".to_owned()])
+        );
+        // No origin record at C2: no entry, so no line (plugin spec v2, 5.1).
+        assert!(!state.origins.contains_key("floorplan"));
     }
 
     /// A word taken back while a move waits is written at both commits, the
