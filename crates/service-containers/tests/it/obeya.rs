@@ -2029,7 +2029,7 @@ fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
     let f = fake();
     let [requires, _] = requires_files(TAG);
     fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let copy = w.kept().join("view").join(SPEC.name);
     let text = std::fs::read_to_string(copy.join("vouched.json")).unwrap();
     assert!(!text.contains(TAG), "the copy carries the tag: {text}");
@@ -2065,8 +2065,18 @@ fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
         push < owned && owned < read_only && read_only < swapped,
         "{ran:#?}"
     );
-    // After the vouch: the set was written before anything was pushed.
     assert!(ran[swapped].contains("mv -T"), "{}", ran[swapped]);
+    // After the vouch: the set and the copy were written before anything
+    // was pushed.
+    let told = |part: &str| {
+        said.iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in {said:#?}"))
+    };
+    let vouched = told("write vouched.json");
+    let written = told(&format!("write {}'s view copy", SPEC.guide));
+    let pushed = told(&format!("push {}'s view copy", SPEC.name));
+    assert!(vouched < written && written < pushed, "{said:#?}");
 }
 
 /// The workshop's user, who runs the sessions, can neither change nor
@@ -2194,6 +2204,32 @@ fn a_refused_apply_leaves_no_view_copy_served() {
     let (_, got) = run_as_industry(&f, &w);
     assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
     no_view_copy_left(&f);
+}
+
+/// With the annex on and the workshop's container not running, the view
+/// copy is not pushed into it: the run asks first, as the off path does,
+/// and names what to do instead of stopping on a failed push (#2528).
+#[test]
+fn with_the_workshop_not_running_no_view_copy_is_pushed() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    f.answer(&["exec workshop: true"], 1, "");
+    let e = match run(&f, &w) {
+        Err(Stop::Failed(e)) => e,
+        other => panic!("not refused as a failure: {other:?}"),
+    };
+    assert!(
+        e.contains("the workshop is not running, so Obeya's view copy is not in it"),
+        "{e}"
+    );
+    let ran = f.ran();
+    assert!(!ran.iter().any(|l| l.starts_with("push tree")), "{ran:#?}");
+    assert!(!ran.iter().any(|l| l.contains(ANNEX_VIEWS)), "{ran:#?}");
 }
 
 /// With the workshop's container not running nothing serves a view copy:

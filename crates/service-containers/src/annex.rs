@@ -1263,9 +1263,19 @@ pub fn create<R: Runner>(
             )?;
             // The view copy into the workshop's container, after the vouch
             // and the plant: written beside, made read only, swapped in
-            // (#2528).
-            let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
-            run_steps(r, &steps, say).map_err(Stop::Failed)?;
+            // (#2528). The workshop is asked first, as the off path asks
+            // it: one not running is named, and nothing is pushed.
+            let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
+            if machine::holds(r, provision::Service::Workshop, &runs) {
+                let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
+                run_steps(r, &steps, say).map_err(Stop::Failed)?;
+            } else {
+                problems.push(format!(
+                    "the workshop is not running, so {}'s view copy is not in it: start \
+                     the workshop, then run this again",
+                    spec.guide
+                ));
+            }
             // The workshop puts the annex in the menu only of a factory it
             // serves it for, which it reads when it starts.
             match ask_served(r, spec, &plant, &key) {
