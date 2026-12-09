@@ -97,7 +97,7 @@ fn a_registered_annex_lists_its_factories_release_and_list() {
         },
         entry(Some(1_700_000_000), None),
     ];
-    let listed = annexes(Some(&s), &lists);
+    let listed = annexes(Some(&s), &lists, &[]);
     assert_eq!(
         listed,
         [wire::Annex {
@@ -107,6 +107,7 @@ fn a_registered_annex_lists_its_factories_release_and_list() {
             reachable: Some(true),
             view_list_at: Some(1_700_000_000),
             fault: None,
+            plugins: Vec::new(),
         }]
     );
 }
@@ -116,7 +117,7 @@ fn a_registered_annex_lists_its_factories_release_and_list() {
 #[test]
 fn a_factory_off_and_no_pin_are_said() {
     let (_root, s) = settings("", "\n[workshop]\nannexes = []\n");
-    let listed = annexes(Some(&s), &[entry(Some(10), Some("timeout"))]);
+    let listed = annexes(Some(&s), &[entry(Some(10), Some("timeout"))], &[]);
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].factories, ["acme-web"]);
     assert_eq!(listed[0].release, None);
@@ -131,7 +132,7 @@ fn a_factory_off_and_no_pin_are_said() {
 fn an_annex_with_no_entry_says_not_known() {
     let (_root, s) = settings(PINNED, "");
     for lists in [Vec::new(), vec![wire::view_list::unreadable()]] {
-        let listed = annexes(Some(&s), &lists);
+        let listed = annexes(Some(&s), &lists, &[]);
         assert_eq!(listed.len(), 1, "{listed:?}");
         assert_eq!(listed[0].reachable, None, "{lists:?}");
         assert_eq!(listed[0].view_list_at, None, "{lists:?}");
@@ -144,6 +145,44 @@ fn an_annex_with_no_entry_says_not_known() {
 fn no_annex_registered_lists_none() {
     let example = settings::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"))
         .expect("the example loads");
-    assert!(annexes(Some(&example), &[entry(Some(1), None)]).is_empty());
-    assert!(annexes(None, &[entry(Some(1), None)]).is_empty());
+    assert!(annexes(Some(&example), &[entry(Some(1), None)], &[]).is_empty());
+    assert!(annexes(None, &[entry(Some(1), None)], &[]).is_empty());
+}
+
+/// The plugins the command read of the annex's kept set are listed beside
+/// the release: none, one, two, in the order the read gave them. A read
+/// made under another annex's name is not this annex's plugins (#2527 A3);
+/// `delivered` is what the caller gave, false for all of them today.
+#[test]
+fn kept_plugins_are_listed_beside_the_release() {
+    let (_root, s) = settings(PINNED, "");
+    let room = wire::AnnexPlugin {
+        name: "room".to_owned(),
+        digest: "a".repeat(64),
+        delivered: false,
+    };
+    let board = wire::AnnexPlugin {
+        name: "board".to_owned(),
+        digest: "b".repeat(64),
+        delivered: true,
+    };
+    let name = settings::view::annex::NAME.to_owned();
+    let listed = annexes(Some(&s), &[], &[]);
+    assert!(
+        listed[0].plugins.is_empty(),
+        "a set stood where none was read"
+    );
+    let listed = annexes(Some(&s), &[], &[(name.clone(), vec![room.clone()])]);
+    assert_eq!(listed[0].plugins, vec![room.clone()]);
+    let listed = annexes(
+        Some(&s),
+        &[],
+        &[(name.clone(), vec![board.clone(), room.clone()])],
+    );
+    assert_eq!(listed[0].plugins, [board.clone(), room.clone()]);
+    let listed = annexes(Some(&s), &[], &[("yard".to_owned(), vec![room.clone()])]);
+    assert!(
+        listed[0].plugins.is_empty(),
+        "another annex's read answered for this one"
+    );
 }
