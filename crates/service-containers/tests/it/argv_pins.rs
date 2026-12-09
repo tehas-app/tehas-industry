@@ -30,7 +30,9 @@ use provision::{
 };
 use service_containers::toolchain;
 use service_containers::workshop::{self, Found, Put, WorkshopMachine};
-use service_containers::{annex, wizard};
+use service_containers::{
+    AnnexMachine, annex_container_steps, annex_start_steps, annex_steps, wizard,
+};
 
 use crate::common::fake::told;
 
@@ -237,8 +239,8 @@ fn wizard_machine() -> wizard::WizardMachine<'static> {
     }
 }
 
-fn obeya_machine() -> annex::Machine<'static> {
-    annex::Machine {
+fn obeya_machine() -> AnnexMachine<'static> {
+    AnnexMachine {
         image: IMAGE,
         bin: Path::new("/opt/obeya/bin"),
         puts: puts(
@@ -413,7 +415,7 @@ exec wizard: find /etc/industry-wizard/secrets -mindepth 1 -maxdepth 1 ! -name T
 fn obeya_container_is_made_by_these_steps() {
     pin(
         "obeya-container",
-        &Pins::of(&annex::container_steps(SPEC, IMAGE, address()).unwrap()),
+        &Pins::of(&annex_container_steps(SPEC, IMAGE, address()).unwrap()),
         r##"launch obeya images:ubuntu/24.04 cpus=1 memory=1024MiB isolated at 192.0.2.5 filtered apparmor "signal (send) peer=**,\nptrace (read) peer=**," Service
 say make the container obeya
 exec obeya: true [ask, within 25s]
@@ -459,7 +461,7 @@ fn obeya_files_and_program_are_put_by_these_steps() {
         "obeya-files",
         &Pins::there(
             Service::Obeya,
-            &annex::steps(SPEC, &obeya_machine()).unwrap(),
+            &annex_steps(SPEC, &obeya_machine()).unwrap(),
         ),
         r##"say forget what the last run applied
 exec obeya: rm -f /var/lib/tehas-obeya.applied [stream, within 1800s, limit 1710s]
@@ -489,7 +491,7 @@ fn obeya_is_started_by_these_steps() {
         "obeya-start",
         &Pins::there(
             Service::Obeya,
-            &annex::start_steps(SPEC, &obeya_machine(), address(), PORT).unwrap(),
+            &annex_start_steps(SPEC, &obeya_machine(), address(), PORT).unwrap(),
         ),
         r##"say start Obeya at boot
 exec obeya: systemctl enable tehas-obeya.service [stream, within 1800s, limit 1710s]
@@ -809,7 +811,7 @@ exec wizard: install -d -m 0750 -o root -g wizard /etc/industry-wizard/secrets [
 
 #[test]
 fn obeya_container_made_by_hand_is_kept_by_these_steps() {
-    let steps = annex::container_steps(SPEC, IMAGE, address()).unwrap();
+    let steps = annex_container_steps(SPEC, IMAGE, address()).unwrap();
     pin(
         "obeya-by-hand",
         &Pins::there(Service::Obeya, &steps),

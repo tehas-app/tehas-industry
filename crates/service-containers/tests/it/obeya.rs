@@ -13,9 +13,9 @@ use provision::{Op, Service, Times};
 // The trait that gives an Ed25519 key pair its public half.
 use ring::signature::KeyPair as _;
 use serde_json::json;
-use service_containers::annex::{self, Pair};
 use service_containers::obeya;
 use service_containers::workshop::Stop;
+use service_containers::{AnnexPair, annex_create, annex_names_problems, annex_releases};
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
@@ -82,7 +82,7 @@ fn tarball_of(tag: &str, arch: &str) -> String {
 /// What the recipe finds wrong with the names on a host whose sites are
 /// served under `suffix`.
 fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
-    annex::names_problems(
+    annex_names_problems(
         SPEC,
         o.workshop.as_ref().and_then(|w| w.url.as_deref()),
         &o.section.url,
@@ -159,7 +159,7 @@ impl World {
 
     /// Where the release of [`TAG`] is kept on the host.
     fn kept(&self) -> PathBuf {
-        annex::releases(&self.l, SPEC).join(TAG)
+        annex_releases(&self.l, SPEC).join(TAG)
     }
 }
 
@@ -268,12 +268,12 @@ fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
-    annex::create(
+    annex_create(
         f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
         },
@@ -380,7 +380,7 @@ fn the_release_is_kept_in_a_folder_of_roots_alone() {
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let roots = w.l.root.join("var/lib/industry-obeya");
-    assert_eq!(annex::releases(&w.l, SPEC), roots);
+    assert_eq!(annex_releases(&w.l, SPEC), roots);
     assert!(w.kept().starts_with(&roots), "{}", w.kept().display());
     assert!(!w.kept().starts_with(w.l.home()));
     assert!(!w.l.home().join("obeya").exists());
@@ -440,13 +440,13 @@ fn a_program_another_user_could_change_is_not_installed() {
     let w = world();
     let home = w.l.home().join("obeya");
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(annex::releases(&w.l, SPEC).parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&home, annex::releases(&w.l, SPEC)).unwrap();
+    std::fs::create_dir_all(annex_releases(&w.l, SPEC).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&home, annex_releases(&w.l, SPEC)).unwrap();
     let e = refused(&w);
     assert!(
         e.contains(&format!(
             "{} is a link{why}",
-            annex::releases(&w.l, SPEC).display()
+            annex_releases(&w.l, SPEC).display()
         )),
         "{e}"
     );
@@ -644,7 +644,7 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
         "{e}"
     );
     assert!(
-        !annex::releases(&w.l, SPEC)
+        !annex_releases(&w.l, SPEC)
             .join("v1.1.0-beta.2")
             .join("bin")
             .exists()
@@ -985,7 +985,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
         )),
         "{e}"
     );
-    let kept = annex::releases(&w.l, SPEC).join("v1.1.0-beta.2");
+    let kept = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
     assert!(kept.join(&tarball).is_file());
     assert!(!kept.join("bin").exists());
 }
@@ -1102,12 +1102,12 @@ fn a_bad_setting_stops_create_before_any_machine() {
     std::fs::remove_file(loaded.dir().join("obeya-minisign.pub")).unwrap();
     let f = fake();
     fresh(&f);
-    match annex::create(
+    match annex_create(
         &f,
         &w.l,
         &loaded,
         &w.secrets,
-        Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
         },
@@ -1245,7 +1245,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     // A version that is no crate's, and a table that is no build's: the
     // config has the ones it is given.
     let served: &[(&str, &str)] = &[("obeya", "2.4"), ("gateway", "2.1"), ("a2ui", "3.0")];
-    let pair = Pair {
+    let pair = AnnexPair {
         industry_version: "9.8.7",
         served_apis: served,
     };
@@ -1292,12 +1292,12 @@ fn the_config_has_the_specs_names_and_no_more() {
     // create writes the config with the version and the table it is given;
     // Obeya's declaration fits that table too.
     let served: &[(&str, &str)] = &[("obeya", "2.4"), ("gateway", "2.1"), ("a2ui", "3.0")];
-    annex::create(
+    annex_create(
         &f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        Pair {
+        AnnexPair {
             industry_version: "9.8.7",
             served_apis: served,
         },
@@ -1593,7 +1593,7 @@ fn sample(name: &str, text: &str) {
 #[test]
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
-    let pair = Pair {
+    let pair = AnnexPair {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED,
     };
@@ -1677,7 +1677,7 @@ fn a_vipune_memory_stops_the_apply_before_anything() {
     }
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
     assert_eq!(downloads(&f), 0);
-    assert!(!annex::releases(&w.l, SPEC).exists());
+    assert!(!annex_releases(&w.l, SPEC).exists());
 }
 
 /// Obeya's container gets nothing of vipune: no program, no model, and no
@@ -2136,12 +2136,12 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
     );
     // The same host, asked again for an industry the release does not fit:
     // a setting, refused on the kept release before anything is unpacked.
-    match annex::create(
+    match annex_create(
         &f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: &[],
         },
@@ -2191,7 +2191,7 @@ fn only_the_pinned_tag_keeps_a_vouched_set() {
     let w = world();
     std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
     // A set an earlier run left for a tag the settings no longer name.
-    let old = annex::releases(&w.l, SPEC).join("v1.0.0");
+    let old = annex_releases(&w.l, SPEC).join("v1.0.0");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(
         old.join("vouched.json"),
@@ -2229,7 +2229,7 @@ fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
         "the good run wrote no set"
     );
     // A set an earlier run left for a tag the settings no longer name.
-    let old = annex::releases(&w.l, SPEC).join("v1.0.0");
+    let old = annex_releases(&w.l, SPEC).join("v1.0.0");
     std::fs::create_dir_all(&old).unwrap();
     std::fs::write(
         old.join("vouched.json"),

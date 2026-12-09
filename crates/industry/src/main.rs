@@ -1787,12 +1787,12 @@ fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Pa
     let runner = provision::create::System;
     let name = spec.name;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
-    match service_containers::annex::create(
+    match service_containers::annex_create(
         &runner,
         &l,
         &loaded,
         secrets,
-        service_containers::annex::Pair {
+        service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
         },

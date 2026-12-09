@@ -68,9 +68,6 @@ mod unpack_tests;
 const PACKAGES: [&str; 1] = ["ca-certificates"];
 const HAS_ROOTS: &str = "test -s /etc/ssl/certs/ca-certificates.crt";
 
-/// The shortest key the workshop takes from an annex.
-pub const KEY_MIN: usize = service::KEY_MIN;
-
 /// What the container gets, all of it read and checked before the first
 /// step. It holds the secrets, so it has no `Debug`.
 pub struct Machine<'a> {
@@ -162,11 +159,6 @@ pub fn start_steps(
     port: u16,
 ) -> Result<Vec<Step>, String> {
     service::start_steps(&recipe(spec)?, &c.puts, address, port)
-}
-
-/// The digest of everything [`steps`] writes: the files and the program.
-pub fn digest(spec: &Spec, c: &Machine<'_>) -> Result<String, String> {
-    service::digest(&recipe(spec)?, &c.puts, c.bin)
 }
 
 /// An annex's container's units: the table its own module holds, each file

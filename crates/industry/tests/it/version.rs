@@ -21,7 +21,7 @@ fn main_gives_the_installs_this_programs_version() {
     for call in [
         "provision::create::create(",
         "lifecycle::Upgrade {",
-        "service_containers::annex::create(",
+        "service_containers::annex_create(",
     ] {
         let at = main
             .find(call)
@@ -42,13 +42,13 @@ fn main_gives_the_installs_this_programs_version() {
 fn main_gives_create_the_served_apis() {
     let main = include_str!("../../src/main.rs");
     let at = main
-        .find("service_containers::annex::create(")
-        .expect("main.rs has no service_containers::annex::create(");
+        .find("service_containers::annex_create(")
+        .expect("main.rs has no service_containers::annex_create(");
     let end = at + main[at..].find(['}', ';']).unwrap();
     for given in ["industry::version()", "industry::SERVED_APIS"] {
         assert!(
             main[at..end].contains(given),
-            "annex::create is not given {given}: {}",
+            "annex_create is not given {given}: {}",
             &main[at..end]
         );
     }
