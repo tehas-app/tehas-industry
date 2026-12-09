@@ -23,7 +23,8 @@
 //!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone, and
 //!   `Content-Length` on the answer to a `HEAD` alone, which has no body
 //!   to count. `X-GitHub-Request-Id` is kept, and recorded beside
-//!   `Tehas-Request-Id`.
+//!   `Tehas-Request-Id`. A `1xx` hyper hands on, a `101` among them, is
+//!   never passed back: it is the upstream's `502`.
 //! - Encodings: `gzip` or `identity`, both ways, and no other spelling. A
 //!   body is counted after it is inflated, against [`REQUEST_MAX`] going
 //!   and [`ANSWER_MAX`] coming, so a gzip bomb is cut at the cap; the
@@ -385,6 +386,11 @@ where
     let driver = Abort(tokio::spawn(conn));
     let answer = send.send_request(request).await.map_err(|_| ANSWER)?;
     let (head, incoming) = answer.into_parts();
+    // A `1xx` hyper hands on, a `101` above all, is no answer to a request
+    // that asked no upgrade.
+    if head.status.is_informational() {
+        return Err(ANSWER);
+    }
     if !transfer_coding_taken(&head.headers) {
         return Err(ENCODING);
     }
