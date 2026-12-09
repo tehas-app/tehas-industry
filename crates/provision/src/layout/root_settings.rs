@@ -14,10 +14,22 @@
 //! another user, the command loads the checkout itself: it can read nothing
 //! there its user could not.
 //!
+//! A command killed with SIGKILL takes nothing away. Each copy has a lock
+//! of its own beside it, a file of the copy's name and `.lock`, made and
+//! taken before the copy is and held while the copy is kept. The kernel
+//! lets go of a lock when its process dies, however it dies, so a lock
+//! that can be taken is held by no command: each load as root first clears
+//! the copies in root's folder whose lock it can take, and their locks, and
+//! leaves every copy a running command holds, whatever number its name
+//! carries. It follows no link: a lock or a copy that is not a file or a
+//! folder of the folder's owner is left as it is (#2357).
+//!
 //! Who counts as root is the seam the tests use: the process's effective
 //! user is root, or is the owner of the folder the host is put under
 //! ([`Layout::root`]), which on the host is root too.
 
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,19 +57,139 @@ impl Loaded {
     /// The tree the settings were read from, where a reader of the files
     /// of the settings reads them: root's copy, or the checkout.
     pub fn dir(&self) -> &Path {
-        self.copy.as_ref().map_or(&self.checkout, |c| &c.0)
+        self.copy.as_ref().map_or(&self.checkout, |c| &c.copy)
     }
 }
 
-/// Root's copy of the settings, taken away when it is dropped, also when
-/// it stopped half made.
+/// Root's copy of the settings and its lock, taken: the copy is taken away
+/// when this is dropped, also when it stopped half made, and then its lock,
+/// let go of last.
 #[derive(Debug)]
-struct Held(PathBuf);
+struct Held {
+    copy: PathBuf,
+    lock: PathBuf,
+    file: File,
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.copy);
+        let _ = std::fs::remove_file(&self.lock);
+        let _ = self.file.unlock();
     }
+}
+
+/// The names of the copies in root's folder: a load's, with its process's
+/// number and its own, and `industry settings check`'s, with its process's.
+const COPY_NAMES: [(&str, usize); 2] = [("settings-read-", 2), ("industry-settings-check-", 1)];
+
+/// What a copy's lock is named: the copy's name and this.
+const LOCK: &str = ".lock";
+
+/// How many names a load tries for its copy before it gives up: another
+/// load's clearing may take a lock in the moment between its file being
+/// made and taken.
+const TRIES: usize = 8;
+
+/// Whether `name` is a copy's, as [`COPY_NAMES`] says.
+fn copy_name(name: &str) -> bool {
+    COPY_NAMES.iter().any(|(prefix, numbers)| {
+        name.strip_prefix(prefix).is_some_and(|rest| {
+            let parts: Vec<&str> = rest.split('-').collect();
+            parts.len() == *numbers
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+/// Whether the open `file` is the one at `path`, which is no link.
+fn same_file(file: &File, path: &Path) -> bool {
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => a.is_file() && b.is_file() && a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Clear the copies in root's `folder` no command holds, and their locks:
+/// each whose lock this takes at once. A lock or a copy that is not a file
+/// or a folder of the folder's owner is left, and so is a copy with no lock
+/// beside it, which a release before this one may still hold.
+fn clear_stale(folder: &Path) {
+    let Ok(owner) = std::fs::symlink_metadata(folder).map(|m| m.uid()) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(copy) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(LOCK))
+            .filter(|c| copy_name(c))
+        else {
+            continue;
+        };
+        let lock = folder.join(&name);
+        match std::fs::symlink_metadata(&lock) {
+            Ok(m) if m.is_file() && m.uid() == owner => {}
+            _ => continue,
+        }
+        let Ok(file) = File::open(&lock) else {
+            continue;
+        };
+        // Taken, and still the file at its name: no command holds it.
+        if file.try_lock().is_err() || !same_file(&file, &lock) {
+            continue;
+        }
+        let at = folder.join(copy);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() && m.uid() == owner => {
+                if std::fs::remove_dir_all(&at).is_err() {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let _ = std::fs::remove_file(&lock);
+        let _ = file.unlock();
+    }
+}
+
+/// A name for a copy in root's `folder` and its lock, made and taken.
+fn held(folder: &Path) -> Result<Held, String> {
+    for _ in 0..TRIES {
+        let n = COPIES.fetch_add(1, Ordering::Relaxed);
+        let name = format!("settings-read-{}-{n}", std::process::id());
+        let lock = folder.join(format!("{name}{LOCK}"));
+        // One left by a process of the same number: no other runs.
+        let _ = std::fs::remove_file(&lock);
+        let file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&lock)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", lock.display())),
+        };
+        let held = Held {
+            copy: folder.join(&name),
+            lock,
+            file,
+        };
+        if held.file.try_lock().is_ok() && same_file(&held.file, &held.lock) {
+            return Ok(held);
+        }
+    }
+    Err(format!(
+        "{}: no copy's lock could be taken",
+        folder.display()
+    ))
 }
 
 /// The settings under `repo` on the host `l`, as [`settings::load`] reads
@@ -93,16 +225,16 @@ fn loaded(
     let copy = if as_root(l) {
         let folder = l.upgrade();
         super::root_only(&folder).map_err(|e| Problems(vec![e]))?;
-        let n = COPIES.fetch_add(1, Ordering::Relaxed);
-        let copy = Held(folder.join(format!("settings-read-{}-{n}", std::process::id())));
+        clear_stale(&folder);
+        let copy = held(&folder).map_err(|e| Problems(vec![e]))?;
         // One left by a process of the same number that did not finish.
-        let _ = std::fs::remove_dir_all(&copy.0);
-        settings::copy(repo, &copy.0, false).map_err(|e| Problems(vec![e]))?;
+        let _ = std::fs::remove_dir_all(&copy.copy);
+        settings::copy(repo, &copy.copy, false).map_err(|e| Problems(vec![e]))?;
         Some(copy)
     } else {
         None
     };
-    let settings = read(copy.as_ref().map_or(repo, |c| &c.0))?;
+    let settings = read(copy.as_ref().map_or(repo, |c| &c.copy))?;
     Ok(Loaded {
         settings,
         checkout: repo.to_owned(),
@@ -114,7 +246,6 @@ fn loaded(
 /// owner of the folder the host `l` is put under. One that cannot be told
 /// is taken as root, whose copy then needs root's folder.
 fn as_root(l: &Layout) -> bool {
-    use std::os::unix::fs::MetadataExt;
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let Some(me) = effective_uid(&status) else {
         return true;

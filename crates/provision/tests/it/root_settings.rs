@@ -131,3 +131,191 @@ fn another_user_loads_the_checkout_itself() {
     let loaded = load(&Layout::system(), &repo).unwrap_or_else(|p| panic!("{p}"));
     assert_eq!(loaded.dir(), repo);
 }
+
+/// Set to a host's folder, the holder below loads that host's settings and
+/// holds them until it is killed; unset, it does nothing.
+const HOLD: &str = "INDUSTRY_TEST_HOLD_SETTINGS";
+
+/// The command a test kills: run as a child of the test, it loads the
+/// settings of the host its parent names in [`HOLD`] as root, says the copy
+/// it holds, and holds it until it is killed.
+#[test]
+fn holder() {
+    let Some(root) = std::env::var_os(HOLD) else {
+        return;
+    };
+    let l = Layout::under(Path::new(&root));
+    let loaded = load(&l, &l.settings()).unwrap_or_else(|p| panic!("{p}"));
+    println!("holds {}", loaded.dir().display());
+    use std::io::Write;
+    std::io::stdout().flush().unwrap();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A child that holds a copy of the settings of the host under `root`, and
+/// that copy.
+fn holding(root: &Path) -> (std::process::Child, PathBuf) {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "root_settings::holder", "--nocapture"])
+        .env(HOLD, root)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    for line in out.lines() {
+        if let Some(dir) = line.unwrap().strip_prefix("holds ") {
+            return (child, PathBuf::from(dir));
+        }
+    }
+    panic!("the holder said no copy: {:?}", child.wait());
+}
+
+/// The number of a process that is gone.
+fn gone() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+/// A copy named `name` in root's folder of `l`, with its lock beside it, as
+/// a command that was killed leaves them: no process holds the lock.
+fn left_behind(l: &Layout, name: &str) -> PathBuf {
+    let copy = l.upgrade().join(name);
+    std::fs::create_dir_all(copy.join("factories")).unwrap();
+    std::fs::write(copy.join("industry.toml"), "").unwrap();
+    std::fs::write(l.upgrade().join(format!("{name}.lock")), "").unwrap();
+    copy
+}
+
+/// The lock of the copy named `name` in root's folder of `l`, made and
+/// taken by this process, as a command that runs holds it.
+fn held_by_me(l: &Layout, name: &str) -> (std::fs::File, PathBuf) {
+    let copy = left_behind(l, name);
+    let lock = std::fs::File::open(l.upgrade().join(format!("{name}.lock"))).unwrap();
+    lock.try_lock().unwrap();
+    (lock, copy)
+}
+
+/// Root's folder of `l`, as a load makes it.
+fn roots_folder(l: &Layout, repo: &Path) {
+    drop(load(l, repo).unwrap_or_else(|p| panic!("{p}")));
+    assert!(left(l).is_empty(), "{:?}", left(l));
+}
+
+/// A root command killed with SIGKILL leaves its copy, and the next load as
+/// root clears it (#2357).
+#[test]
+fn a_copy_a_killed_command_left_is_cleared_by_the_next_load() {
+    let (root, l, repo) = host();
+    let (mut child, copy) = holding(&root);
+    assert!(copy.join("industry.toml").is_file(), "{}", copy.display());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(copy.exists(), "a killed command takes nothing away");
+    assert!(!left(&l).is_empty());
+    let loaded = load(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
+    assert!(!copy.exists(), "the killed command's copy is still there");
+    drop(loaded);
+    assert!(left(&l).is_empty(), "{:?}", left(&l));
+}
+
+/// A copy a running command holds is never cleared, whatever its name says
+/// of the process that made it; a copy no command holds is, in the same
+/// load (#2357).
+#[test]
+fn a_copy_a_running_command_holds_survives_another_load() {
+    let (root, l, repo) = host();
+    roots_folder(&l, &repo);
+    let (mut child, theirs) = holding(&root);
+    // Named as made by a process that is gone, though one runs that holds it.
+    let (mine, named_dead) = held_by_me(&l, &format!("settings-read-{}-0", gone()));
+    let stale = left_behind(&l, &format!("settings-read-{}-0", gone()));
+    let loaded = load_each(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
+    assert!(
+        theirs.join("industry.toml").is_file(),
+        "a running command's copy was taken"
+    );
+    assert!(
+        named_dead.join("industry.toml").is_file(),
+        "a held copy was taken"
+    );
+    assert!(!stale.exists(), "a copy no command holds is still there");
+    drop(loaded);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop(mine);
+    drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
+    assert!(left(&l).is_empty(), "{:?}", left(&l));
+}
+
+/// `industry settings check`'s copy in root's folder is cleared as the
+/// load's own are: a killed check's at the next load, a running one's never.
+#[test]
+fn a_settings_check_copy_is_cleared_once_no_check_holds_it() {
+    let (_root, l, repo) = host();
+    roots_folder(&l, &repo);
+    let (mine, running) = held_by_me(&l, &format!("industry-settings-check-{}", gone()));
+    let stale = left_behind(&l, &format!("industry-settings-check-{}", gone()));
+    drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
+    assert!(
+        running.join("industry.toml").is_file(),
+        "a running check's copy was taken"
+    );
+    assert!(!stale.exists(), "a killed check's copy is still there");
+    drop(mine);
+    drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
+    assert!(left(&l).is_empty(), "{:?}", left(&l));
+}
+
+/// What the clearing finds in root's folder in a copy's or a lock's place
+/// that is not a folder or a file of root's is left as it is: no link is
+/// followed, and nothing is taken away through one. Only the copy no
+/// command holds goes (#2357).
+#[test]
+fn a_link_or_a_file_named_as_a_copy_is_not_followed() {
+    let (root, l, repo) = host();
+    roots_folder(&l, &repo);
+    let up = l.upgrade();
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("kept"), "root's own").unwrap();
+    std::fs::write(root.join("outside.lock"), "").unwrap();
+    // A lock that is a link, beside a copy that is a link.
+    std::os::unix::fs::symlink(root.join("outside.lock"), up.join("settings-read-1-0.lock"))
+        .unwrap();
+    std::os::unix::fs::symlink(&outside, up.join("settings-read-1-0")).unwrap();
+    // A lock no one holds, beside a copy that is a link or a file.
+    std::fs::write(up.join("settings-read-2-0.lock"), "").unwrap();
+    std::os::unix::fs::symlink(&outside, up.join("settings-read-2-0")).unwrap();
+    std::fs::write(up.join("settings-read-3-0.lock"), "").unwrap();
+    std::fs::write(up.join("settings-read-3-0"), "a file").unwrap();
+    // A lock that is a folder.
+    std::fs::create_dir(up.join("industry-settings-check-4.lock")).unwrap();
+    // Names that are no copy's.
+    std::fs::create_dir(up.join("settings")).unwrap();
+    std::fs::write(up.join("settings.lock"), "").unwrap();
+    std::fs::create_dir(up.join("settings-read-x-0")).unwrap();
+    std::fs::write(up.join("settings-read-x-0.lock"), "").unwrap();
+    let mut before = left(&l);
+    before.sort();
+    let stale = left_behind(&l, &format!("settings-read-{}-0", gone()));
+    drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
+    assert!(!stale.exists(), "a copy no command holds is still there");
+    let mut after = left(&l);
+    after.sort();
+    assert_eq!(after, before, "what is not a copy of root's is left");
+    assert_eq!(
+        std::fs::read_to_string(outside.join("kept")).unwrap(),
+        "root's own"
+    );
+    assert!(root.join("outside.lock").is_file());
+    assert!(
+        std::fs::symlink_metadata(up.join("settings-read-2-0"))
+            .unwrap()
+            .is_symlink()
+    );
+}

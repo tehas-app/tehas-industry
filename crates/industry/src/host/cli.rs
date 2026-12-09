@@ -725,10 +725,76 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
             return code(EX_FAILED);
         }
     };
+    // Root's copy has a lock of its own, taken before the copy is made and
+    // held while the check runs: a load as root leaves the copy while it is
+    // held, and clears it once a killed check has let go (#2357).
+    let _held = if is_root(&status) {
+        match check_lock(&scratch) {
+            Ok(held) => Some(held),
+            Err(e) => {
+                say(&e);
+                return code(EX_FAILED);
+            }
+        }
+    } else {
+        None
+    };
     let _ = std::fs::remove_dir_all(&scratch);
     let checked = check_rewritten(&given, &scratch, secrets.as_deref());
     let _ = std::fs::remove_dir_all(&scratch);
     checked
+}
+
+/// The lock of the settings check's copy in root's folder, taken: the
+/// file of the copy's name and `.lock`, taken away when this is dropped,
+/// and let go of last.
+struct CheckLock {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl Drop for CheckLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+/// Make and take the lock of the check's copy `scratch`. A load's clearing
+/// may take it in the moment between its file being made and taken, so it
+/// is made again a few times.
+fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut path = scratch.as_os_str().to_owned();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    for _ in 0..8 {
+        // One left by a check of the same number: no other runs.
+        let _ = std::fs::remove_file(&path);
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        // Taken, and still the file at its name.
+        if file.try_lock().is_ok()
+            && matches!(
+                (file.metadata(), std::fs::symlink_metadata(&path)),
+                (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
+            )
+        {
+            return Ok(CheckLock { path, file });
+        }
+    }
+    Err(format!(
+        "{}: the check's lock could not be taken",
+        path.display()
+    ))
 }
 
 /// Where `industry settings check` copies the settings it judges, for the
