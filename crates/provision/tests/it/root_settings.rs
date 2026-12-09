@@ -388,14 +388,16 @@ fn a_link_or_a_file_named_as_a_copy_is_not_followed() {
 fn a_clearing_in_another_load_never_takes_a_name_a_running_load_reused() {
     use std::os::unix::fs::MetadataExt;
     let (_root, l, repo) = host();
-    roots_folder(&l, &repo);
+    let from = roots_folder_at(&l, &repo) + 1;
     let up = l.upgrade();
     let owner = std::fs::symlink_metadata(&up).unwrap().uid();
     let me = std::process::id();
     // Copies a dead process left whose number this process now has, each
-    // lock taken by the clearing, which has made its checks.
+    // lock taken by the clearing, which has made its checks: at the names
+    // this process's loads take next.
+    let names = from..from + 256;
     let mut clearing = Vec::new();
-    for n in 0..256 {
+    for n in names.clone() {
         let name = format!("settings-read-{me}-{n}");
         left_behind(&l, &name);
         let lock = up.join(format!("{name}.lock"));
@@ -412,6 +414,11 @@ fn a_clearing_in_another_load_never_takes_a_name_a_running_load_reused() {
     let loaded = load(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
     let mine = loaded.dir().to_owned();
     assert!(mine.join("industry.toml").is_file());
+    assert!(
+        number(&mine) >= names.end,
+        "the load took {}, a name whose lock the clearing holds",
+        mine.display()
+    );
     // The clearing goes on, as it does after its checks.
     for (name, lock, file) in clearing {
         let at = up.join(&name);
