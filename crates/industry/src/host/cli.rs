@@ -1531,8 +1531,10 @@ mod tests {
             "{said:#?}"
         );
         assert!(
-            said.iter().any(|l| l.starts_with("obeya: the kept vouched set does not read: ")
-                && l.contains("vouched.json")),
+            said.iter().any(
+                |l| l.starts_with("obeya: the kept vouched set does not read: ")
+                    && l.contains("vouched.json")
+            ),
             "{said:#?}"
         );
     }
