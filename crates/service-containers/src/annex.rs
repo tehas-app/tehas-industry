@@ -450,20 +450,24 @@ fn clear(path: &Path) -> Result<(), String> {
 /// and for nothing else, so the set of the tag now kept is the only one this
 /// host holds, and the steps that read it (#2527 A3 and A4) read that one.
 ///
-/// [`create`] calls this at its very top, before every check that can
-/// refuse a run: the plant's own refusal, the recipe, the plant's settings
-/// and its bridge address, the names, the release key read and its check of
-/// it, the tokens, the service secrets, the key decode and the architecture
-/// of this host among them. Any refusal of a run leaves no kept set
-/// standing, pinned tag or old tag, and a tag the settings moved away from
-/// keeps none an earlier run left.
+/// It runs in two places, each before every check that can refuse what
+/// follows. Industry's `annex apply` calls it for every annex of the run,
+/// before the settings are loaded: a run the load refuses (78) keeps no
+/// set, and an annex the loop refuses earlier leaves the later ones none
+/// either. [`create`] calls it at its very top besides, so a run refused
+/// inside an apply keeps none either: the plant's own refusal, the recipe,
+/// the plant's settings and its bridge address, the names, the release key
+/// read and its check of it, the tokens, the service secrets, the key
+/// decode and the architecture of this host among them. Any refusal of a
+/// run leaves no kept set standing, pinned tag or old tag, and a tag the
+/// settings moved away from keeps none an earlier run left.
 ///
 /// The kept folders are root's alone and this runs as root, so a folder
 /// that cannot be read is a failure, not a set to ignore: only a missing
 /// releases folder is nothing kept. A link is refused at either level, so
 /// nothing outside the kept folders is deleted through a link an
 /// unprivileged hand left there (#2527 A2).
-fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
+pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     let dir = releases(l, spec);
     // The folder itself, then every per-tag entry: a link is never
     // followed, since deleting `<entry>/{VOUCHED}` would reach through one

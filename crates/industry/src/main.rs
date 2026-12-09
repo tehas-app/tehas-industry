@@ -1759,7 +1759,12 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
 /// the registry's order; the first that does not end well ends the command
 /// with its status. The recipe is generic and the registry holds every
 /// annex's own data, so no annex is named here (#2527 A2).
+///
+/// Every kept vouched set of every annex of the run goes before the
+/// settings are loaded: a run the load refuses (78) keeps no set, and
+/// neither keeps one an annex refused earlier in the loop (#2527 A2).
 fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+    let mut specs = Vec::new();
     for name in names {
         let Some(spec) = settings::view::annex::spec(name) else {
             // The load refused such a name already; a name that came here
@@ -1767,6 +1772,16 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
             log(&format!("{name}: the registry holds no annex {name}"));
             return ExitCode::from(EX_CONFIG);
         };
+        specs.push(spec);
+    }
+    let l = host();
+    for spec in &specs {
+        if let Err(e) = service_containers::annex_clear_kept(&l, spec) {
+            log(&format!("{}: stopped: {e}", spec.name));
+            return ExitCode::from(EX_FAILED);
+        }
+    }
+    for spec in specs {
         let code = annex_apply_one(spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
@@ -2870,6 +2885,36 @@ mod tests {
     #[test]
     fn obeya_create_loads_the_settings_as_root() {
         refused(|repo, other| annex_apply(&[settings::view::annex::NAME], repo, other));
+    }
+
+    /// A run the settings load refuses keeps no kept set: the clear of
+    /// the kept sets of every annex of the run comes before that load
+    /// (#2527 A2).
+    #[test]
+    fn annex_apply_load_refusal_keeps_no_kept_set() {
+        let root = testing::TestDir::new("industry-load-keeps");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let outside = root.join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("factories")).unwrap();
+        let old = l.annex_releases(settings::view::annex::NAME).join("v1.0.0");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("vouched.json"), "{}").unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        let code = annex_apply(&[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG))
+        );
+        assert!(
+            !old.join("vouched.json").exists(),
+            "the run was refused (78) and the old tag's vouched.json still stands"
+        );
     }
 
     #[test]

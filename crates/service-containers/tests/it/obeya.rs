@@ -2320,3 +2320,53 @@ fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
         "the new tag kept a set an earlier run left"
     );
 }
+
+/// A run refused by the settings load keeps no kept set either: the load
+/// `industry annex apply` runs first refuses a tag move that names a key
+/// file which is not there, and the set of the good run must be gone all
+/// the same, because the clear of the kept sets runs before that load
+/// (#2527 A2).
+#[test]
+fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The settings move the pin to another tag and name a key file that
+    // is not there; a set an earlier run left stands at the new tag too.
+    let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("vouched.json"), r#"{"tag":"v1.1.0-beta.2"}"#).unwrap();
+    w.industry_toml(
+        "tag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"",
+        "tag = \"v1.1.0-beta.2\"\nkey = \"gone.pub\"",
+    );
+    // What industry's annex_apply does before the settings load: every
+    // kept set of the annex goes first.
+    service_containers::annex_clear_kept(&w.l, SPEC).expect("the clear refused");
+    match provision::layout::load_settings(&w.l, &w.repo) {
+        Ok(_) => panic!("the load took a missing key file"),
+        Err(p) => assert!(
+            p.0.iter()
+                .any(|s| s.contains("gone.pub") && s.contains("not a file")),
+            "refused for another reason: {:?}",
+            p.0
+        ),
+    }
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the run was refused at the settings and the old tag's set still stands"
+    );
+    assert!(
+        !moved.join("vouched.json").exists(),
+        "the run was refused at the settings and the new tag's set still stands"
+    );
+}
