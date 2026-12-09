@@ -785,8 +785,9 @@ generator's `NOT_PUBLIC` as building.
   the vouched manifest names it, a plain path under `dist/view/` that the
   site serves and checks as above (an entry that is not one is never
   framed, and the workshop says so), read only (every press is refused), for a person
-  signed in, and a page names the site in its `frame-src` only while its
-  menu frames such a view. The site and the framing stay building, and
+  signed in, and a page names in its `frame-src` only the path
+  `/plugin/<name>/` on the site of each plugin its menu frames, and
+  nothing while it frames none. The site and the framing stay building, and
   may change, until the release that presses through them.
 
 ## Reserved for a later 2.x release
