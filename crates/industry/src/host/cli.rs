@@ -1490,7 +1490,7 @@ mod tests {
         );
         assert_eq!(
             format!("{code:?}"),
-            format!("{:?}", Some(ExitCode::from(0))),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
             "the good list did not pass the check: {said:#?}"
         );
         assert!(
