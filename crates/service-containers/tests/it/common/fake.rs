@@ -278,6 +278,7 @@ impl Fake {
                 Call::Push(t, from, to, tree) => adapter.push(t, from, to, *tree),
                 Call::InstallProgram(t, from, name) => adapter.install_program(t, from, name),
                 Call::Read(t, p) => adapter.read(t, p).map(|_| ()),
+                Call::Remove(t, p) => adapter.remove(t, p),
                 Call::Put(t, to, _) => {
                     let body = bodies
                         .iter()
@@ -432,6 +433,7 @@ fn on(c: &Call) -> Option<&Target> {
         | Call::Put(t, ..)
         | Call::InstallProgram(t, ..)
         | Call::Read(t, _)
+        | Call::Remove(t, _)
         | Call::Pull(t, ..)
         | Call::Ids(t, _) => Some(t),
         _ => None,
@@ -530,6 +532,7 @@ pub fn told(c: &Call) -> String {
             name.as_str()
         ),
         Call::Read(t, p) => format!("read {}:{}", t.name(), p.as_str()),
+        Call::Remove(t, p) => format!("remove {}:{}", t.name(), p.as_str()),
         other => format!("{other:?}"),
     }
 }

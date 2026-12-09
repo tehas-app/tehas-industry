@@ -70,12 +70,15 @@ pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
 /// under [`STATE`], which is the workshop's user's: that user, who runs
 /// the sessions, can neither write in it nor rename a copy or a set
 /// aside. The copy and its set are root's and read only. The workshop's
-/// own reader names the same folder (`workshop::web::annex_view::FOLDER`).
-pub(crate) const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
+/// own reader names the same folder (`workshop::web::annex_view::FOLDER`),
+/// and a test holds the two names alike. Named here alone in this crate.
+pub const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
 
 /// The name of an annex's set beside its view copy in [`ANNEX_VIEWS`],
-/// after the annex's name (`workshop::web::annex_view::SET_BESIDE`).
-const ANNEX_VIEW_SET: &str = ".set.json";
+/// after the annex's name (`workshop::web::annex_view::SET_BESIDE`, which
+/// a test holds alike). Named here alone in this crate: the swap is given
+/// the set's whole name, never a spelling of its own.
+pub const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
@@ -938,7 +941,15 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
         )?,
         exec(
             &format!("swap in {annex}'s view copy"),
-            &["sh", "-c", ANNEX_VIEW_SWAP, "sh", ANNEX_VIEWS, annex],
+            &[
+                "sh",
+                "-c",
+                ANNEX_VIEW_SWAP,
+                "sh",
+                ANNEX_VIEWS,
+                annex,
+                &format!("{annex}{ANNEX_VIEW_SET}"),
+            ],
         )?,
     ])
 }
@@ -947,32 +958,36 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
 /// nothing is served meanwhile; the old copy out of the way, the new one
 /// in its place by a rename; its set copied beside it, read only, and
 /// renamed in last of all; then the old copy gone. `$1` is
-/// [`ANNEX_VIEWS`] and `$2` the annex, never a part of the script; the
-/// set's name is [`ANNEX_VIEW_SET`] after the annex's.
-const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -f -- \"$2.set.json\" \".$2.set.new\"; \
+/// [`ANNEX_VIEWS`], `$2` the annex and `$3` its set's name, the annex's
+/// with [`ANNEX_VIEW_SET`] after it, never a part of the script.
+const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -f -- \"$3\" \".$3.new\"; \
      rm -rf -- \".$2.old\"; \
      if [ -e \"$2\" ] || [ -L \"$2\" ]; then mv -T -- \"$2\" \".$2.old\"; fi; \
-     mv -T -- \".$2.new/$2\" \"$2\"; cp -- \"$2/vouched.json\" \".$2.set.new\"; \
-     chmod 0444 -- \".$2.set.new\"; mv -T -- \".$2.set.new\" \"$2.set.json\"; \
+     mv -T -- \".$2.new/$2\" \"$2\"; cp -- \"$2/vouched.json\" \".$3.new\"; \
+     chmod 0444 -- \".$3.new\"; mv -T -- \".$3.new\" \"$3\"; \
      rm -rf -- \".$2.old\" \".$2.new\"";
 
-/// Annex `annex`'s view copy taken out of the workshop's container, its
-/// set first, so nothing of it is served from that moment, with what a
-/// broken run left beside it (#2528).
+/// Every path of annex `annex`'s view copy in the workshop's container,
+/// its set first, then the copy and what a broken run left beside them
+/// (#2528).
+pub(crate) fn annex_view_paths(annex: &str) -> [String; 5] {
+    [
+        format!("{ANNEX_VIEWS}/{annex}{ANNEX_VIEW_SET}"),
+        format!("{ANNEX_VIEWS}/.{annex}{ANNEX_VIEW_SET}.new"),
+        format!("{ANNEX_VIEWS}/{annex}"),
+        format!("{ANNEX_VIEWS}/.{annex}.new"),
+        format!("{ANNEX_VIEWS}/.{annex}.old"),
+    ]
+}
+
+/// Annex `annex`'s view copy taken out of the running workshop's
+/// container, its set first, so nothing of it is served from that moment,
+/// with what a broken run left beside it (#2528).
 pub(crate) fn annex_view_clear_steps(annex: &str) -> Built<Vec<Step>> {
-    Ok(vec![exec(
-        &format!("take {annex}'s view copy away"),
-        &[
-            "rm",
-            "-rf",
-            "--",
-            &format!("{ANNEX_VIEWS}/{annex}{ANNEX_VIEW_SET}"),
-            &format!("{ANNEX_VIEWS}/.{annex}.set.new"),
-            &format!("{ANNEX_VIEWS}/{annex}"),
-            &format!("{ANNEX_VIEWS}/.{annex}.new"),
-            &format!("{ANNEX_VIEWS}/.{annex}.old"),
-        ],
-    )?])
+    let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
+    rm.extend(annex_view_paths(annex));
+    let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
+    Ok(vec![exec(&format!("take {annex}'s view copy away"), &rm)?])
 }
 
 /// The scan user 1.x's night guard made in the workshop's container.

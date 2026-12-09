@@ -42,7 +42,8 @@
 //! run clears of the kept sets is said at [`clear_kept`], so a tag the
 //! settings no longer name keeps none (#2527 A2). The view copy in the
 //! workshop's container goes in the same clear, before the settings load
-//! ([`clear_view`]), so a refused run leaves none served (#2528).
+//! ([`clear_view`]), whether the workshop runs or is stopped, so a refused
+//! run leaves no copy of a release it did not vouch for served (#2528).
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5).
@@ -57,7 +58,9 @@ use settings::view::annex::{self, Release, Spec};
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
-use crate::workshop::{Put, Stop, annex_view_clear_steps, annex_view_steps, asked, strings};
+use crate::workshop::{
+    Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_steps, asked, strings,
+};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 
@@ -566,20 +569,51 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
 /// Annex `spec`'s view copy taken out of the workshop's container with
 /// its set (#2528), which `industry annex apply` runs beside
 /// [`clear_kept`], before the settings load: a run refused anywhere after
-/// it leaves no view copy served, and a run that ends well pushes the new
-/// copy back after the vouch. A workshop's container that is not running
-/// serves nothing, so the clear says so and is no failure, as the off
-/// path asks the workshop first.
+/// it leaves no copy of a release it did not vouch for served, and a run
+/// that ends well pushes the new copy back after the vouch. The clear
+/// goes by the container's state, never by a probe run in it: a running
+/// container's copy is removed in it, a stopped one's through the file
+/// interface, as its disk keeps the copy for when it starts again. Only a
+/// container that is not there at all has nothing to clear. A state that
+/// does not read, or a removal that fails, refuses with its reason.
 pub fn clear_view<R: Runner>(r: &R, spec: &Spec, say: &mut impl FnMut(&str)) -> Result<(), String> {
-    let runs = machine::root(&["true"])?;
-    if !machine::holds(r, provision::Service::Workshop, &runs) {
-        say(&format!(
-            "the workshop is not running, so it serves no view copy of {}",
+    use provision::{MachineState as _, Machines as _};
+    let on = provision::Target::Service(provision::Service::Workshop);
+    let refused = |e: provision::Fault| {
+        format!(
+            "{}'s view copy may still be in the workshop's container, which this run \
+             cannot take away: {e}",
             spec.guide
-        ));
-        return Ok(());
+        )
+    };
+    let presence = r.machines().state(&on).map_err(|e| {
+        format!(
+            "cannot tell whether the workshop's container is there, so {}'s view copy \
+             may still be in it: {e}",
+            spec.guide
+        )
+    })?;
+    match presence {
+        provision::Presence::Missing => {
+            say(&format!(
+                "there is no workshop container, so no view copy of {} is there to clear",
+                spec.guide
+            ));
+            Ok(())
+        }
+        provision::Presence::Running => run_steps(r, &annex_view_clear_steps(spec.name)?, say),
+        provision::Presence::Stopped => {
+            say(&format!(
+                "take {}'s view copy out of the stopped workshop's container",
+                spec.guide
+            ));
+            for path in annex_view_paths(spec.name) {
+                let at = provision::GuestPath::new(&path).map_err(|e| e.to_string())?;
+                r.machines().remove(&on, &at).map_err(refused)?;
+            }
+            Ok(())
+        }
     }
-    run_steps(r, &annex_view_clear_steps(spec.name)?, say)
 }
 
 /// The program of the release the settings name, `(rel, key)` with the key
@@ -724,15 +758,17 @@ fn program<R: Runner>(
 pub(crate) const VIEW: &str = "view";
 pub(crate) const VIEW_NEW: &str = ".view.new";
 
-/// The vouched set of a view copy: the annex, the release it passes on
-/// and each plugin with its package digest. The swap in the workshop's
-/// container copies it beside the copy, root's and read only, and the
-/// workshop reads it there, never in the copy. The tag stays with the
-/// kept files: nothing the workshop reads, serves or logs carries it
-/// (tehas-pm7 ruling, #2528).
+/// The vouched set of a view copy: the annex, the tag it was vouched at,
+/// the release it passes on and each plugin with its package digest. The
+/// swap in the workshop's container copies it beside the copy, root's and
+/// read only, and the workshop reads it there, never in the copy. The
+/// workshop serves the copy only while the tag is the one the settings pin
+/// (#2528, fix 2): a copy of a release the pin moved away from is never
+/// served, even one a clear missed. The workshop serves and logs no tag.
 #[derive(serde::Serialize)]
 struct ViewSet<'a> {
     annex: &'a str,
+    tag: &'a str,
     annex_release: &'a str,
     plugins: Vec<ViewPlugin<'a>>,
 }
@@ -799,6 +835,7 @@ fn write_view_in(
     make(copy)?;
     let set = ViewSet {
         annex: &vouched.annex,
+        tag: &vouched.tag,
         annex_release: &vouched.annex_release,
         plugins: vouched
             .plugins

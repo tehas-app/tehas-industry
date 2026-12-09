@@ -14,7 +14,7 @@ use provision::{Op, Service, Times};
 use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
-use service_containers::workshop::Stop;
+use service_containers::workshop::{ANNEX_VIEW_SET, ANNEX_VIEWS, Stop};
 use service_containers::{
     AnnexPair, annex_clear_view, annex_create, annex_names_problems, annex_releases,
 };
@@ -2002,15 +2002,34 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
     assert!(w.kept().join(tarball_of(TAG, "x86_64")).exists());
 }
 
-/// The folder of the workshop's container the view copies are kept in,
-/// one folder per annex, as the apply writes it, and each one's set
-/// beside it (#2528): root's, and not under the workshop's own state.
-const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
+/// The workshop reads the view copies where the apply writes them
+/// (#2528): the folder and the set's name are each named once in this
+/// crate and once in the workshop's, and the two agree, so a drift fails
+/// here and not on a host, where every view site would answer 404.
+#[test]
+fn the_workshop_reads_the_view_copies_where_the_apply_writes_them() {
+    let reader = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../workshop/src/web/annex_view.rs"
+    );
+    let text = std::fs::read_to_string(reader).unwrap();
+    for (name, value) in [("FOLDER", ANNEX_VIEWS), ("SET_BESIDE", ANNEX_VIEW_SET)] {
+        let named: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains(&format!("const {name}: &str")))
+            .collect();
+        let want = format!("const {name}: &str = {value:?};");
+        assert!(
+            named.len() == 1 && named[0].ends_with(&want),
+            "{reader} names {name} {named:?}, not {want}"
+        );
+    }
+}
 
 /// After the vouch, the apply keeps the view copy of the annex beside its
-/// kept release: the pinned set without the tag (the workshop never
-/// reads, serves or logs it) and the plugin files of the checked package,
-/// byte for byte. It then pushes it into the workshop's container beside
+/// kept release: the pinned set with its tag, which the workshop holds
+/// against the pin, and the plugin files of the checked package, byte for
+/// byte. It then pushes it into the workshop's container beside
 /// the copy there, makes it root's and read only, and swaps it in, so the
 /// workshop never sees a half-written copy (#2528).
 #[test]
@@ -2032,13 +2051,9 @@ fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let copy = w.kept().join("view").join(SPEC.name);
     let text = std::fs::read_to_string(copy.join("vouched.json")).unwrap();
-    assert!(!text.contains(TAG), "the copy carries the tag: {text}");
-    assert!(
-        !text.contains("\"tag\""),
-        "the copy carries the tag: {text}"
-    );
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["annex"], ANNEX);
+    assert_eq!(v["tag"], TAG, "the set names no pinned tag: {text}");
     assert_eq!(v["annex_release"], VERSION);
     assert_eq!(v["plugins"][0]["name"], "room");
     assert_eq!(v["plugins"][0]["package_sha256"], sha256_hex(&index));
@@ -2111,9 +2126,22 @@ fn the_view_copy_and_its_set_are_roots_where_the_workshops_user_cannot_write() {
     let beside = format!("{ANNEX_VIEWS}/.{}.new", SPEC.name);
     at(&format!("install -d -m 0755 -o root -g root {beside}"));
     let swapped = at(&format!("{ANNEX_VIEWS} {}", SPEC.name));
-    // The script names the annex `$2`, from its arguments.
-    let set = "\"$2.set.json\"";
+    // The script names the set `$3`, from its arguments: the annex's name
+    // with the one set's name after it.
+    let set = "\"$3\"";
     let script = &ran[swapped];
+    assert!(
+        script.ends_with(&format!(
+            " {ANNEX_VIEWS} {} {}{ANNEX_VIEW_SET}",
+            SPEC.name, SPEC.name
+        )),
+        "{script}"
+    );
+    let body = &script[..script.rfind(&format!(" {ANNEX_VIEWS} ")).unwrap()];
+    assert!(
+        !body.contains(ANNEX_VIEW_SET),
+        "the script spells the set's name: {script}"
+    );
     assert!(script.contains(set), "no set beside the copy: {script}");
     assert!(
         script.contains("chmod 0444"),
@@ -2154,7 +2182,7 @@ fn run_as_industry(f: &Fake, w: &World) -> (Vec<String>, Result<Vec<String>, Sto
 /// swapped in after.
 fn no_view_copy_left(f: &Fake) {
     let ran = f.ran();
-    let set = format!("{ANNEX_VIEWS}/{}.set.json", SPEC.name);
+    let set = format!("{ANNEX_VIEWS}/{}{ANNEX_VIEW_SET}", SPEC.name);
     let copy = format!("{ANNEX_VIEWS}/{}", SPEC.name);
     let clear = ran
         .iter()
@@ -2232,22 +2260,135 @@ fn with_the_workshop_not_running_no_view_copy_is_pushed() {
     assert!(!ran.iter().any(|l| l.contains(ANNEX_VIEWS)), "{ran:#?}");
 }
 
-/// With the workshop's container not running nothing serves a view copy:
-/// the clear says so and is not a failure, as the off path checks the
-/// workshop runs first (#2528).
+/// A workshop whose probe fails is not taken for one with nothing to
+/// clear (#2528): its container runs, so the clear takes the copy and its
+/// set away, and the refused run after it leaves none served. The
+/// adversarial lens's test of round 2.
 #[test]
-fn with_the_workshop_not_running_the_view_clear_says_so() {
+fn a_failed_probe_of_the_workshop_still_takes_the_view_copy_away() {
+    let w = world();
+    w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v1.1.0-beta.2\"");
+    std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
     let f = fake();
+    released(
+        &f,
+        "v1.1.0-beta.2",
+        &obeya_fixture(&files(TAG, "x86_64")[2]),
+        None,
+    );
+    fresh(&f);
     f.answer(&["exec workshop: true"], 1, "");
+    let mut said = Vec::new();
+    let cleared = annex_clear_view(&f, SPEC, &mut |l: &str| said.push(l.to_owned()));
+    let got = run(&f, &w);
+    assert!(
+        cleared.is_ok() && matches!(got, Err(Stop::Failed(_))),
+        "clear: {cleared:?} said: {said:?} run: {got:?}"
+    );
+    let ran = f.ran();
+    let copy = format!("{ANNEX_VIEWS}/{}", SPEC.name);
+    assert!(
+        ran.iter()
+            .any(|l| l.contains("rm -rf --") && l.contains(&copy)),
+        "refused run, probe failed: the old view copy and its set stay: {ran:#?}"
+    );
+}
+
+/// The view copy and its set in the workshop's container, as an earlier
+/// apply left them.
+fn view_copy_in(f: &Fake) -> provision::Target {
+    let t = provision::Target::Service(Service::Workshop);
+    for path in [
+        format!("{ANNEX_VIEWS}/{}{ANNEX_VIEW_SET}", SPEC.name),
+        format!("{ANNEX_VIEWS}/{}/vouched.json", SPEC.name),
+        format!("{ANNEX_VIEWS}/{}/plugin/room/dist/main.js", SPEC.name),
+    ] {
+        f.port()
+            .file(&t, &provision::GuestPath::new(&path).unwrap(), b"{}");
+    }
+    t
+}
+
+/// What of the view copies is left in the workshop's container.
+fn views_left(f: &Fake, t: &provision::Target) -> Vec<String> {
+    f.port()
+        .files(t)
+        .keys()
+        .map(|p| p.as_str().to_owned())
+        .filter(|p| p.starts_with(ANNEX_VIEWS))
+        .collect()
+}
+
+/// A stopped workshop keeps its disk, and would serve the old copy when it
+/// starts again: the clear takes the copy and its set away all the same,
+/// so a refused apply leaves no copy of a release it did not vouch for
+/// served (#2528).
+#[test]
+fn a_stopped_workshop_loses_its_view_copy_through_a_refused_apply() {
+    let w = world();
+    w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v1.1.0-beta.2\"");
+    std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
+    let f = fake();
+    released(
+        &f,
+        "v1.1.0-beta.2",
+        &obeya_fixture(&files(TAG, "x86_64")[2]),
+        None,
+    );
+    fresh(&f);
+    f.there(Service::Workshop, provision::Presence::Stopped);
+    let t = view_copy_in(&f);
+    let (said, got) = run_as_industry(&f, &w);
+    assert!(matches!(got, Err(Stop::Failed(_))), "{got:?}");
+    assert_eq!(views_left(&f, &t), Vec::<String>::new(), "{said:#?}");
+}
+
+/// With no workshop's container at all there is nothing to clear: the
+/// clear says so and is no failure (#2528).
+#[test]
+fn with_no_workshop_container_the_view_clear_says_so() {
+    let f = fake();
     let mut said = Vec::new();
     annex_clear_view(&f, SPEC, &mut |l: &str| said.push(l.to_owned()))
         .unwrap_or_else(|e| panic!("the clear refused: {e}"));
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
     assert!(
         said.iter()
-            .any(|l| l.contains("the workshop is not running")),
+            .any(|l| l.contains("there is no workshop container")),
         "{said:#?}"
     );
+}
+
+/// A clear that cannot tell whether the workshop's container is there, or
+/// cannot take the copy out of a stopped one, refuses with its reason, so
+/// the apply stops before the settings load (#2528).
+#[test]
+fn a_view_clear_that_cannot_finish_refuses() {
+    let f = fake();
+    fresh(&f);
+    f.port().fail(
+        Op::State,
+        Times::Always,
+        provision::refuses(provision::Refusal::Invalid),
+    );
+    let e = annex_clear_view(&f, SPEC, &mut |_: &str| {}).unwrap_err();
+    assert!(
+        e.contains("whether the workshop's container is there"),
+        "{e}"
+    );
+
+    let f = fake();
+    fresh(&f);
+    f.there(Service::Workshop, provision::Presence::Stopped);
+    let t = view_copy_in(&f);
+    f.port().fail(
+        Op::Remove,
+        Times::Always,
+        provision::refuses(provision::Refusal::Invalid),
+    );
+    let e = annex_clear_view(&f, SPEC, &mut |_: &str| {}).unwrap_err();
+    assert!(e.contains("Obeya's view copy"), "{e}");
+    assert!(!views_left(&f, &t).is_empty());
 }
 
 /// The key digest the set vouches with is taken over the decoded bytes of
