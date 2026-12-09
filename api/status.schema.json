@@ -304,7 +304,7 @@
     },
     "annex": {
       "type": "object",
-      "required": ["name", "factories", "release", "reachable", "view_list_at", "fault", "plugins"],
+      "required": ["name", "factories", "release", "reachable", "view_list_at", "fault", "plugins", "plugins_fault"],
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string", "description": "The annex's name, as its [annex.<name>] entry registers it."},
@@ -313,7 +313,8 @@
         "reachable": {"type": ["boolean", "null"], "description": "Whether it answered the workshop's last ask for its view list: true when a list read or it answered one the workshop refused, false when no answer came (timeout, refused, broken body) or the door in front of it answered for it with status 502, 503 or 504, null when that cannot be told."},
         "view_list_at": {"type": ["integer", "null"], "description": "The second its view list last read; null while none has. Its age is the reader's, against its own clock."},
         "fault": {"type": ["string", "null"], "description": "The kind of the workshop's last failed ask of it, while it lasts, as its view_lists entry says; null while the asks answer."},
-        "plugins": {"type": "array", "description": "The plugins the release industry runs of it embeds, in the order its kept vouched set names them. An embedded plugin has no [[plugin]] entry of its own: the settings check refuses one, as does annex apply (#2527 A3).", "items": {"$ref": "#/$defs/annex_plugin"}}
+        "plugins": {"type": "array", "description": "The plugins the release industry runs of it embeds, in the order its kept vouched set names them. An embedded plugin has no [[plugin]] entry of its own: the settings check refuses one, as does annex apply (#2527 A3).", "items": {"$ref": "#/$defs/annex_plugin"}},
+        "plugins_fault": {"type": ["string", "null"], "description": "Why the kept vouched set of the release industry runs of it does not read, while it does not: plugins is then empty, and this tells such a set from a release that embeds nothing. Null when the set read, when there is none, and when no release is run here (#2527 A3)."}
       }
     },
     "annex_plugin": {
