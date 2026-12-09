@@ -3101,7 +3101,12 @@ folder of its own, `/var/lib/industry-upgrade/settings-read-<process>-<n>`
 (the folder root's, mode 700), loads the copy, reads from it what the
 command reads of a factory's folder (its `instance.env`, its models, the
 files the workshop starts with, Obeya's release key), and takes it away
-when the command is done. Run as another user, it loads the checkout
+when the command is done. When a command loads as root, it first clears
+the copies left by commands that were killed: only a copy with its own
+lock file beside it, a lock no running command holds. The clearing never
+takes a copy a running command holds, and leaves the copies an older
+release left without a lock file. Run
+as another user, it loads the checkout
 itself, as before. So `init`, `init --units-only` (after every pull and
 at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `github setup`, `github check`, `developer key`, every `factory` command,

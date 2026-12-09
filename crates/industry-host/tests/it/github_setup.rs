@@ -1190,6 +1190,85 @@ fn init_runs_the_wizard_when_github_is_absent() {
     );
 }
 
+/// The settings phase is a host's: the fake answers the machine port's
+/// lines too.
+impl industry_host::HostRunner for Fake {
+    fn host(&self) -> impl provision::MachineHost + provision::BridgeProbe + '_ {
+        provision::over_runner(self)
+    }
+}
+
+/// Answers the wizard as one who takes an existing app, and, when it is
+/// first asked, writes a repository into the checkout's `instance.env`, as
+/// the industry user may while root's command runs.
+struct WritesTheCheckout {
+    env: std::path::PathBuf,
+    key: std::path::PathBuf,
+    asked: usize,
+}
+
+impl industry_host::Prompt for WritesTheCheckout {
+    fn line(&mut self, _: &str, _: Option<&str>) -> Result<String, String> {
+        self.asked += 1;
+        if self.asked == 1 {
+            let mut text = std::fs::read_to_string(&self.env).unwrap();
+            text.push_str("TEHAS_RELEASE_REPO=other-org/planted\n");
+            std::fs::write(&self.env, text).unwrap();
+        }
+        Ok(match self.asked {
+            1 => "existing".to_owned(),
+            2 => "5452597".to_owned(),
+            _ => self.key.display().to_string(),
+        })
+    }
+
+    fn hidden(&mut self, question: &str) -> Result<String, String> {
+        Err(format!("needs an answer: {question}"))
+    }
+
+    fn wait(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The settings phase's wizard reads the repositories the app must reach
+/// from root's copy of the settings, never from the checkout the industry
+/// user can change while it runs (#2357).
+#[test]
+fn the_settings_phase_reads_the_secrets_wizards_repositories_from_roots_copy() {
+    let (root, l) = host();
+    without_github(&l);
+    let key = root.join("key.pem");
+    std::fs::write(&key, KEY).unwrap();
+    let r = Fake::default();
+    r.on(
+        "https://api.github.com/app\n",
+        0,
+        r#"{"slug":"example-org-industry","permissions":{}}"#,
+        "",
+    )
+    .on("/installation", 0, r#"{"id":77}"#, "")
+    // No bridge yet: the phase makes it.
+    .on("network show incusbr0", 1, "", "not found");
+    let mut p = WritesTheCheckout {
+        env: l.settings().join("factories/acme-web/instance.env"),
+        key,
+        asked: 0,
+    };
+    let mut said = Vec::new();
+    industry_host::settings_phase_run(&r, &l, &answers(), &facts(), &mut p, &mut |m| {
+        said.push(m.to_owned())
+    })
+    .unwrap();
+    assert!(p.asked >= 3, "the wizard took the app: {said:#?}");
+    let all = said.join("\n");
+    assert!(all.contains("took the app example-org-industry"), "{all}");
+    assert!(
+        !all.contains("other-org/planted"),
+        "the checkout was read after the copy: {all}"
+    );
+}
+
 /// Once the wizard has stored the app's key, init waits for the pull request
 /// that adds `[github]`, whatever a 1.0 secret beside the key says: the ID is
 /// kept nowhere else, so nothing acts as the app before it.

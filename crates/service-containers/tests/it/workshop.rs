@@ -2542,6 +2542,38 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
     assert_eq!(&again, seen.last().unwrap());
 }
 
+/// Root reads the files the workshop starts with from its own copy of the
+/// settings, never from the checkout the industry user can change: a change
+/// to the checkout after the load is not among them (#2357).
+#[test]
+fn the_files_the_workshop_starts_with_are_read_from_roots_copy() {
+    let w = full_world();
+    let applied = |f: &Fake| {
+        f.input_of("/var/lib/industry-workshop/applied")
+            .expect("the digest is written")
+    };
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let as_loaded = applied(&f);
+    let loaded = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
+    assert_ne!(loaded.dir(), w.repo, "root loads from a copy");
+    let toml = w.repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("# written in the checkout after the copy\n");
+    std::fs::write(&toml, text).unwrap();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    create(&f, &w, &loaded, &mut |_| {}).unwrap();
+    assert_eq!(
+        applied(&f),
+        as_loaded,
+        "the checkout was read after the copy"
+    );
+}
+
 #[test]
 fn a_factory_file_that_cannot_be_read_stops_the_verb() {
     let w = full_world();
