@@ -111,6 +111,12 @@ fn a_plain_file_in_the_releases_folder_holds_no_set() {
         got.is_ok(),
         "a plain file beside the kept tags refused every run: {got:?}"
     );
-    assert!(!at.join("v1.0.0").join(vouch::VOUCHED).exists(), "the kept set stood");
-    assert!(at.join("notes.txt").exists(), "the clear took the stray file too");
+    assert!(
+        !at.join("v1.0.0").join(vouch::VOUCHED).exists(),
+        "the kept set stood"
+    );
+    assert!(
+        at.join("notes.txt").exists(),
+        "the clear took the stray file too"
+    );
 }
