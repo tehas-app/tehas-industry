@@ -180,9 +180,16 @@ pub struct Annex {
     /// the order the set holds them (#2527): what `industry status`
     /// prints beside the release. The read of the set is the command's,
     /// as the view lists are: a missing set, or one that did not read,
-    /// gives the empty list, never a guess.
-    #[serde(default)]
+    /// gives the empty list, never a guess. It must be there, as every
+    /// field is.
     pub plugins: Vec<AnnexPlugin>,
+    /// Why the kept vouched set of its pinned release does not read, while
+    /// it does not (#2527 A3): a tampered or unreadable set lists no
+    /// plugins, and this tells it from a release that embeds none. None
+    /// when the set read, when there is none, and when no release is
+    /// pinned.
+    #[serde(deserialize_with = "crate::present")]
+    pub plugins_fault: Option<String>,
 }
 
 /// The events list, read and written one envelope at a time: an envelope
