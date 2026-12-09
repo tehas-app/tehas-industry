@@ -211,9 +211,10 @@ fn view_id(id: &str) -> bool {
 /// another tag than the pin gives no view. Only a folder's name is taken
 /// from the listing, and only to ask for its manifest. A plugin whose
 /// name the element would refuse, a view whose id the channel would
-/// refuse, and a view whose entry is not a plain path under `dist/view/`
-/// ([`entry_path`]) or is not served by the view site, checked the same
-/// way, are left out, each with a line that says so.
+/// refuse, a manifest that is not JSON of the shape the bar reads or that
+/// the plugin schema refuses, and a view whose entry is not a plain path
+/// under `dist/view/` ([`entry_path`]) or is not served by the view site,
+/// checked the same way, are left out, each with a line that says so.
 pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin: &str) -> Vouched {
     let mut out = Vouched::default();
     let Ok(folders) = std::fs::read_dir(views.join(annex).join("plugin")) else {
@@ -234,10 +235,15 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             continue;
         }
         let r = ask(&format!("/plugin/{plugin}/{MANIFEST}"));
+        // The view site refuses what the set does not vouch for at this
+        // read: such a folder is no vouched plugin, so nothing is refused.
         if r.status() != StatusCode::OK {
             continue;
         }
-        let Some(m) = body_now(r).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()) else {
+        let Some(Ok(m)) = body_now(r).map(|b| serde_json::from_slice::<Manifest>(&b)) else {
+            said(format!(
+                "{plugin}: the manifest is refused: it is not JSON of a manifest's shape"
+            ));
             continue;
         };
         if let Some(why) = refused_manifest(&m) {
@@ -2032,6 +2038,56 @@ mod vouched_tests {
         let got = vouched(&views, PINNED, ANNEX, ORIGIN);
         assert_eq!(got.views.len(), 1, "{:?}", got.refused);
         assert_eq!(got.views[0].label, label);
+    }
+
+    /// A manifest the bar cannot read gives no view of its plugin and is
+    /// said in one line, as one the schema refuses is: one that is not
+    /// JSON, and one whose JSON is not of the manifest's shape (#2528).
+    #[test]
+    fn a_manifest_the_bar_cannot_read_gives_no_view_and_is_said() {
+        let cases = [
+            (
+                "a view without entry",
+                r#"{"label": "Room", "views": [{"id": "room", "open": "page"}]}"#,
+            ),
+            (
+                "an entry that is an array",
+                r#"{"label": "Room", "views": [{"id": "room", "entry": ["dist/view/index.html"], "open": "page"}]}"#,
+            ),
+            (
+                "a label that is a number",
+                r#"{"label": 7, "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page"}]}"#,
+            ),
+            (
+                "views that is not an array",
+                r#"{"label": "Room", "views": {"id": "room", "entry": "dist/view/index.html"}}"#,
+            ),
+            (
+                "a negative order",
+                r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": -1}]}"#,
+            ),
+            (
+                "an order that is a fraction",
+                r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 4.5}]}"#,
+            ),
+            ("not JSON", "label: Room\n"),
+        ];
+        for (name, manifest) in cases {
+            let d = testing::TestDir::new("workshop-vouched-unread");
+            let views = views_with(d.path(), manifest, PINNED);
+            let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+            assert!(got.views.is_empty(), "{name}: {:?}", got.views);
+            assert_eq!(got.refused.len(), 1, "{name}: {:?}", got.refused);
+            assert!(
+                got.refused[0].contains("room: the manifest is refused"),
+                "{name}: {:?}",
+                got.refused
+            );
+            // Said once through the keeper.
+            let k = Kept::default();
+            assert_eq!(k.say_refused(ANNEX, &got.refused).len(), 1, "{name}");
+            assert!(k.say_refused(ANNEX, &got.refused).is_empty(), "{name}");
+        }
     }
 
     /// An annex with no UI plugin, or one whose plugin has no view, shows
