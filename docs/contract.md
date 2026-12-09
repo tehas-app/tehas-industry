@@ -3350,6 +3350,25 @@ refusal's `title` alone.
 | A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
 | `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
 
+### industry status lists each annex's embedded plugins
+
+`industry status` prints, beside each annex's release, the plugins that
+release embeds: its name and the digest of its package, in the order of
+the kept vouched set of the release the settings pin. The digest is that
+set's own, never recomputed, and `delivered` is false for all of them
+until a release says what the factories have been given (#2527 A4 will).
+An embedded plugin comes with its annex's release and has no setting of
+its own: a `[[plugin]]` entry that names one is refused with 78 by
+`industry settings check` and by `annex apply`, before any machine, with
+`<name> comes with annex <a>; it has no entry of its own`. A kept set
+that is there and does not read is said by name; the status lists no
+plugins for that annex, and `annex apply` refuses the run (#2527 A3).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::check_status_shape`, which holds the shape |
+| A `[[plugin]]` entry naming a plugin an on annex's pinned release embeds is refused with 78 by `industry settings check` and `annex apply`, before any machine, with `<name> comes with annex <a>; it has no entry of its own`; a kept set that does not read is said with its named fault | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the
