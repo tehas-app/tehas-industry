@@ -94,8 +94,19 @@ pub const SOLID: Source = Source {
     keep_path: true,
 };
 
-/// The workshop serves its files, the theme, the dashboard's stylesheet and
-/// the kit at the root of each of its sites.
+/// tehas's element that frames a plugin's view, `<tehas-plugin-view>`, as
+/// the vendored folder holds it, with its channel and its limits: the
+/// workshop's shell frames an annex's embedded plugin views with it
+/// (#2528). It imports nothing, and only the workshop serves it.
+pub const PLUGIN_VIEW: Source = Source {
+    dir: "vendor/tehas/host/fun/kit",
+    only: &["plugin-view.js"],
+    pick: &[],
+    keep_path: true,
+};
+
+/// The workshop serves its files, the theme, the dashboard's stylesheet,
+/// the kit and the plugin view element at the root of each of its sites.
 pub const WORKSHOP: Target = Target {
     generated: "crates/workshop/src/assets.rs",
     prefix: "/",
@@ -110,6 +121,7 @@ pub const WORKSHOP: Target = Target {
         PAGES,
         KIT,
         SOLID,
+        PLUGIN_VIEW,
     ],
 };
 

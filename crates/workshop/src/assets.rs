@@ -67,6 +67,8 @@ pub const MILESTONES_JS: &str = "/milestones.a060120e.js";
 pub const PAGES_CSS: &str = "/pages.f1aa6cca.css";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/parts.b3737527.js";
+/// `plugin-view.js` as the pages name it.
+pub const PLUGIN_VIEW_JS: &str = "/plugin-view.83d1cb33.js";
 /// `press.js` as the pages name it.
 pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
@@ -89,7 +91,7 @@ pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 37] = [
+pub const FILES: [Asset; 38] = [
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -224,6 +226,11 @@ pub const FILES: [Asset; 37] = [
         path: PARTS_JS,
         kind: JS,
         bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/parts.js"),
+    },
+    Asset {
+        path: PLUGIN_VIEW_JS,
+        kind: JS,
+        bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/plugin-view.js"),
     },
     Asset {
         path: PRESS_JS,

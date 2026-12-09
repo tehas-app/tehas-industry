@@ -717,6 +717,40 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
      form-action 'self'; frame-ancestors 'none'";
 
+/// The policy of a page whose bar is `shell` (#2528): [`POLICY`] with a
+/// `frame-src` naming, for each plugin whose view the bar frames, that
+/// plugin's path on its view site, `<origin>/plugin/<name>/`, each once,
+/// in one order, and nothing else. A path ending in `/` lets in that
+/// folder and what is under it, so a frame cannot load another plugin's
+/// path or the rest of the view site, though a bar that frames several
+/// plugins lets each frame reach the others' paths. The match also lets
+/// in the folder's name without its slash (`/plugin/<name>`) and a name
+/// with encoded parts (a browser may match an encoded slash by the
+/// decoded path's prefix): each of those is safe only because the view
+/// site refuses it, answering 404 for a path with nothing after the
+/// plugin and for any path that holds a `%`. The path is the one
+/// [`view_lists::PluginView::src`] frames, from the same origin and the
+/// checked plugin name. A bar that frames none leaves [`POLICY`] as it
+/// is, with no `frame-src`, so the page frames nothing from another
+/// origin. The origins are the view sites of annexes on for a factory
+/// whose copy industry vouched for, made from the landing origin by the
+/// settings' one rule and checked as origins, and the names are checked
+/// as the element takes them, so none can carry a space or a `;` into
+/// the header.
+fn shell_policy(shell: &pages::Shell) -> String {
+    let paths: BTreeSet<String> = shell
+        .entries
+        .iter()
+        .filter_map(|e| e.view.as_ref())
+        .map(|v| format!("{}/plugin/{}/", v.origin, v.name))
+        .collect();
+    if paths.is_empty() {
+        return POLICY.to_owned();
+    }
+    let paths: Vec<String> = paths.into_iter().collect();
+    format!("{POLICY}; frame-src {}", paths.join(" "))
+}
+
 /// A page with [`POLICY`].
 fn page(body: String) -> Response<Out> {
     page_under(POLICY, body)
@@ -1327,8 +1361,18 @@ struct ReleasesClaim<'k> {
 /// not the sign-in's: every audience a list names (`for`) is a signed-in
 /// one, and the source checks again (spec 7.2 rule 5). It is a link only
 /// when it is a surface of the landing site: a same-site path
-/// ([`same_site_path`]). A plugin's view, or a path that would lead off
-/// the site, is left out.
+/// ([`same_site_path`]). A plugin's view a list names, or a path that
+/// would lead off the site, is left out: a plant's list keeps its
+/// surfaces only (#2528).
+///
+/// `plugins` are the views of the annexes' embedded plugins, read from
+/// the manifests in the copies industry vouched for
+/// ([`view_lists::vouched`]), never from a plant's list. Each is drawn
+/// where a kept view would be, by its own number, as the element
+/// `<tehas-plugin-view>` that frames it on its annex's view site, read
+/// only: the page gives it no driver, so every press is refused. A
+/// plugin's label names it; where a plugin has several views, the view's
+/// id follows.
 fn shell_entries<'a>(
     path: &str,
     login: Option<&str>,
@@ -1336,6 +1380,7 @@ fn shell_entries<'a>(
     factories: impl IntoIterator<Item = &'a str>,
     offers: &dyn Fn(&str, Offer) -> Option<OfferedAt>,
     kept: &[(String, wire::view_list::View)],
+    plugins: &[view_lists::PluginView],
 ) -> Vec<pages::MenuEntry> {
     let factories: Vec<&str> = factories.into_iter().collect();
     // A kept view's address on the page it is drawn: `{factory}` reads as
@@ -1390,8 +1435,9 @@ fn shell_entries<'a>(
     }
     // Every entry the bar may draw, keyed for the one sort: order, part,
     // id, then the label, the path on the landing site or the full address
-    // on another origin, and whether it is on the landing site.
-    let mut run: Vec<(u64, &str, &str, String, String, bool)> = Vec::new();
+    // on another origin, whether it is on the landing site, and the
+    // plugin's view it frames, if it is one.
+    let mut run: Vec<Run> = Vec::new();
     for item in &CORE_MENU {
         let key = (item.order, CORE_PART, item.id);
         match item.shown {
@@ -1406,10 +1452,11 @@ fn shell_entries<'a>(
                         run.push((
                             key.0,
                             key.1,
-                            key.2,
+                            key.2.into(),
                             (*f).to_owned(),
                             item.at.replace("{name}", f),
                             true,
+                            None,
                         ));
                     }
                 }
@@ -1447,7 +1494,7 @@ fn shell_entries<'a>(
                         OfferedAt::Landing => (path, true),
                         OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
                     };
-                    run.push((key.0, key.1, key.2, label, at, here));
+                    run.push((key.0, key.1, key.2.into(), label, at, here, None));
                 }
                 continue;
             }
@@ -1455,10 +1502,11 @@ fn shell_entries<'a>(
         run.push((
             key.0,
             key.1,
-            key.2,
+            key.2.into(),
             item.name.to_owned(),
             item.at.to_owned(),
             true,
+            None,
         ));
     }
     let core = run.len();
@@ -1486,7 +1534,46 @@ fn shell_entries<'a>(
             if run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
                 continue;
             }
-            run.push((v.place.order, part, &v.id, v.title.clone(), at, true));
+            run.push((
+                v.place.order,
+                part,
+                v.id.as_str().into(),
+                v.title.clone(),
+                at,
+                true,
+                None,
+            ));
+        }
+        for p in plugins {
+            let several = plugins
+                .iter()
+                .filter(|q| q.annex == p.annex && q.plugin == p.plugin)
+                .count()
+                > 1;
+            let label = if several {
+                format!("{} · {}", p.label, p.id)
+            } else {
+                p.label.clone()
+            };
+            let src = p.src();
+            let frame = pages::PluginFrame {
+                name: p.plugin.clone(),
+                origin: p.origin.clone(),
+                src: src.clone(),
+            };
+            // The plugin's name is in the key before the view's id, so two
+            // plugins of one annex that name a view alike keep one order
+            // and are both drawn.
+            let key = format!("{}/{}", p.plugin, p.id);
+            run.push((
+                p.order,
+                &p.annex,
+                key.into(),
+                label,
+                src,
+                false,
+                Some(frame),
+            ));
         }
     }
     // Stable, so the factories keep the order given within their run.
@@ -1494,7 +1581,7 @@ fn shell_entries<'a>(
         (a.0, a.1.as_bytes(), a.2.as_bytes()).cmp(&(b.0, b.1.as_bytes(), b.2.as_bytes()))
     });
     let mut entries: Vec<pages::MenuEntry> = Vec::new();
-    for (_, _, _, label, at, here) in run {
+    for (_, _, _, label, at, here, view) in run {
         let href = if here {
             format!("{prefix}{at}")
         } else {
@@ -1508,10 +1595,24 @@ fn shell_entries<'a>(
             label,
             href,
             current,
+            view,
         });
     }
     entries
 }
+
+/// One entry of the bar's run before its sort: order, part, id (a plugin
+/// view's is its plugin's name and its id), label, address, whether it is
+/// on the landing site, and the plugin's view it frames (#2528).
+type Run<'k> = (
+    u64,
+    &'k str,
+    std::borrow::Cow<'k, str>,
+    String,
+    String,
+    bool,
+    Option<pages::PluginFrame>,
+);
 
 /// Whether `p` is an absolute path of the site it is drawn on and nothing
 /// more: it starts with one `/`, so it names no scheme and no other host
@@ -2025,14 +2126,17 @@ async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
 /// whether or not a person is signed in; the shell's menu leads to it.
 async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let shell = app.shell_bar(P_SIGNIN, app.login(&req).as_deref(), "");
-    page(pages::signin("/auth/signin", Some(&shell)))
+    page_under(
+        &shell_policy(&shell),
+        pages::signin("/auth/signin", Some(&shell)),
+    )
 }
 
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
 /// available until #2103's view replaces it.
 async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let shell = app.shell_bar(P_ROOM, app.login(&req).as_deref(), "");
-    page(pages::room(Some(&shell)))
+    page_under(&shell_policy(&shell), pages::room(Some(&shell)))
 }
 
 /// `/chat` on the landing site leads to the chat's own site (#2285's
@@ -2064,11 +2168,10 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
         Some(_) => {
             let login = app.login(&req);
             let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
-            page(pages::milestones(
-                name,
-                app.shell_ticket_base(name).as_deref(),
-                Some(&shell),
-            ))
+            page_under(
+                &shell_policy(&shell),
+                pages::milestones(name, app.shell_ticket_base(name).as_deref(), Some(&shell)),
+            )
         }
         None => not_found(),
     }
@@ -2638,11 +2741,20 @@ impl App {
             .into_iter()
             .flat_map(|(part, read)| read.list.views.into_iter().map(move |v| (part.clone(), v)))
             .collect();
+        // The vouched plugin views are read only where the bar draws them:
+        // for a person signed in, off the sign-in (#2528).
+        let plugins = if login.is_some() && path != P_SIGNIN {
+            let plugins = self.plugin_views();
+            self.view_lists.say_unvouched(&kept, &plugins);
+            plugins
+        } else {
+            Vec::new()
+        };
         let factories = self.board.tabs.keys().map(String::as_str);
         let offers = |f: &str, offer: Offer| self.offered_at(f, offer);
         pages::Shell::bar(
             login,
-            shell_entries(path, login, prefix, factories, &offers, &kept),
+            shell_entries(path, login, prefix, factories, &offers, &kept, &plugins),
         )
     }
 
@@ -3182,7 +3294,10 @@ impl App {
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
         let shell = self.shell_bar(path, None, "");
-        Some(page(pages::signin(&href, Some(&shell))))
+        Some(page_under(
+            &shell_policy(&shell),
+            pages::signin(&href, Some(&shell)),
+        ))
     }
 
     /// The site's own origin, `here`, that holds its cookie: the tail's
@@ -4435,12 +4550,11 @@ impl App {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/{}/ticket/{n}", setup.factory);
-                page(pages::ticket(
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket(&setup.factory, n, login.as_deref(), Some(&shell)),
+                )
             }
             Err(r) => *r,
         }
@@ -4457,13 +4571,17 @@ impl App {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
                 let path = shell_ticket_path(&setup.factory, &n.to_string());
-                page(pages::ticket_at(
-                    pages::TicketHome::Chat,
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), "")),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), "");
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket_at(
+                        pages::TicketHome::Chat,
+                        &setup.factory,
+                        n,
+                        login.as_deref(),
+                        Some(&shell),
+                    ),
+                )
             }
             Err(r) => *r,
         }
@@ -4475,13 +4593,17 @@ impl App {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/ticket/{n}");
-                page(pages::ticket_at(
-                    pages::TicketHome::Host,
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket_at(
+                        pages::TicketHome::Host,
+                        &setup.factory,
+                        n,
+                        login.as_deref(),
+                        Some(&shell),
+                    ),
+                )
             }
             Err(r) => *r,
         }
@@ -5991,7 +6113,14 @@ impl App {
             }),
             shell: Some(self.shell_bar("/", login.as_deref(), "")),
         };
-        page(pages::landing(status.as_ref(), &known, &chat, &opts))
+        let policy = opts
+            .shell
+            .as_ref()
+            .map_or_else(|| POLICY.to_owned(), shell_policy);
+        page_under(
+            &policy,
+            pages::landing(status.as_ref(), &known, &chat, &opts),
+        )
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
@@ -6013,13 +6142,16 @@ impl App {
             achievements_panel::section,
         );
         let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
-        page(pages::factory(
-            name,
-            &self.factory_view(name, usage::section),
-            &panel,
-            self.milestone_setup(name).is_some(),
-            Some(&shell),
-        ))
+        page_under(
+            &shell_policy(&shell),
+            pages::factory(
+                name,
+                &self.factory_view(name, usage::section),
+                &panel,
+                self.milestone_setup(name).is_some(),
+                Some(&shell),
+            ),
+        )
     }
 
     /// `name`'s Milestones view as its pass read it last.
@@ -6193,10 +6325,11 @@ impl App {
         let prefix = self.landing_site().unwrap_or_default();
         // The chat site's root is the chat, so the bar marks Chat there.
         let at = if path == "/" { P_CHAT } else { path };
-        page(pages::chat(
-            login.as_deref(),
-            Some(&self.shell_bar(at, login.as_deref(), &prefix)),
-        ))
+        let shell = self.shell_bar(at, login.as_deref(), &prefix);
+        page_under(
+            &shell_policy(&shell),
+            pages::chat(login.as_deref(), Some(&shell)),
+        )
     }
 
     fn factories(&self) -> Response<Out> {
@@ -7155,6 +7288,7 @@ mod tests {
             ["acme-api", "acme-web"],
             &none,
             &[],
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7168,7 +7302,7 @@ mod tests {
         );
         // Signed out, Sign in stands after Industry, on its page it is
         // the one marked, and no factory is named.
-        let got = shell_entries("/signin", None, "", ["acme-web"], &none, &[]);
+        let got = shell_entries("/signin", None, "", ["acme-web"], &none, &[], &[]);
         assert_eq!(
             drawn(&got),
             [
@@ -7186,7 +7320,7 @@ mod tests {
     fn the_shell_bar_off_the_landing_site_leads_back_to_it() {
         const AT: &str = "http://industry.example.org";
         for path in ["/chat", "/chat/acme-web"] {
-            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &none, &[]);
+            let got = shell_entries(path, Some("jules"), AT, ["acme-web"], &none, &[], &[]);
             assert_eq!(
                 drawn(&got),
                 [
@@ -7208,6 +7342,7 @@ mod tests {
             AT,
             ["acme-web"],
             &none,
+            &[],
             &[],
         );
         assert!(got.iter().all(|e| !e.current), "{got:?}");
@@ -7252,6 +7387,7 @@ mod tests {
             ["acme-web"],
             &none,
             &one_part(&kept),
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7266,7 +7402,15 @@ mod tests {
             ]
         );
         // With no factory, a view that names one has nothing to name.
-        let got = shell_entries("/", Some("jules"), "", [], &none, &one_part(&kept[..1]));
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            [],
+            &none,
+            &one_part(&kept[..1]),
+            &[],
+        );
         assert!(!got.iter().any(|e| e.label == "Releases"), "{got:?}");
     }
 
@@ -7298,6 +7442,7 @@ mod tests {
             ["acme-web"],
             &none,
             &kept,
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7324,6 +7469,7 @@ mod tests {
             ["acme-web"],
             &none,
             &kept,
+            &[],
         );
         assert_eq!(drawn(&again), drawn(&got));
     }
@@ -7346,6 +7492,7 @@ mod tests {
             ["acme-api", "acme-web"],
             &none,
             &kept,
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7383,6 +7530,7 @@ mod tests {
             ["acme-api", "acme-web"],
             &none,
             &kept,
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7408,7 +7556,7 @@ mod tests {
             menu_view("chat", "Chat", 50, "surface", "/chat"),
             menu_view("web", "acme-web", 10, "surface", "/factory/acme-web"),
         ]);
-        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &none, &kept);
+        let got = shell_entries("/chat", Some("jules"), "", ["acme-web"], &none, &kept, &[]);
         assert_eq!(
             drawn(&got),
             [
@@ -7451,7 +7599,7 @@ mod tests {
     /// is labelled by the item's name, several by the factory too.
     #[test]
     fn the_shell_bar_draws_releases_and_new_ticket_for_the_factories_that_offer_them() {
-        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &offers, &[]);
+        let got = shell_entries("/", Some("jules"), "", ["acme-web"], &offers, &[], &[]);
         assert_eq!(
             drawn(&got),
             [
@@ -7473,6 +7621,7 @@ mod tests {
             AT,
             ["acme-api", "acme-web"],
             &offers,
+            &[],
             &[],
         );
         assert_eq!(
@@ -7497,13 +7646,21 @@ mod tests {
         );
         // Signed out, neither is drawn; the wizard's page is never marked,
         // even where its path is the page's.
-        let got = shell_entries("/signin", None, "", ["acme-web"], &offers, &[]);
+        let got = shell_entries("/signin", None, "", ["acme-web"], &offers, &[], &[]);
         assert!(
             !got.iter()
                 .any(|e| e.label == "Releases" || e.label == "New ticket"),
             "{got:?}"
         );
-        let got = shell_entries("/f/acme-web", Some("jules"), "", ["acme-web"], &offers, &[]);
+        let got = shell_entries(
+            "/f/acme-web",
+            Some("jules"),
+            "",
+            ["acme-web"],
+            &offers,
+            &[],
+            &[],
+        );
         assert!(got.iter().all(|e| !e.current), "{got:?}");
         // A part's copy of the core's Releases, label and link, is drawn
         // once, where the core's number puts it.
@@ -7521,6 +7678,7 @@ mod tests {
             ["acme-web"],
             &offers,
             &one_part(&kept),
+            &[],
         );
         let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
         assert_eq!(
@@ -7568,6 +7726,7 @@ mod tests {
             ["acme-api", "acme-web"],
             &both_offers,
             &kept,
+            &[],
         );
         assert_eq!(
             drawn(&got),
@@ -7637,6 +7796,7 @@ mod tests {
             ["acme-api", "acme-web"],
             &both_offers,
             &kept,
+            &[],
         );
         let releases: Vec<(&str, &str)> = got
             .iter()
@@ -7705,7 +7865,7 @@ mod tests {
             ("/factory/acme-web", None),
             ("/signin", Some("jules")),
         ] {
-            let got = shell_entries(path, login, "", ["acme-web"], &none, &one_part(&kept));
+            let got = shell_entries(path, login, "", ["acme-web"], &none, &one_part(&kept), &[]);
             assert!(
                 !got.iter().any(|e| e.label == "Milestones"),
                 "{path} {got:?}"
@@ -7718,6 +7878,7 @@ mod tests {
             ["acme-web"],
             &none,
             &one_part(&kept),
+            &[],
         );
         assert!(got.iter().any(|e| e.label == "Milestones"), "{got:?}");
     }
@@ -7752,6 +7913,7 @@ mod tests {
                     ["acme-web"],
                     &none,
                     &one_part(&kept),
+                    &[],
                 );
                 assert!(!got.iter().any(|e| e.label == "Away"), "{path:?} {got:?}");
             }
@@ -7764,6 +7926,7 @@ mod tests {
             ["acme-web"],
             &none,
             &one_part(&plugin),
+            &[],
         );
         assert!(!got.iter().any(|e| e.label == "Plugin"), "{got:?}");
         assert!(same_site_path("/factory/acme-web/milestones"));
@@ -7775,6 +7938,7 @@ mod tests {
             [],
             &none,
             &one_part(&kept),
+            &[],
         );
         assert!(
             got.iter()
@@ -7889,5 +8053,448 @@ mod tests {
             mover_of(Some(&empty), HERE),
             Err("X-Viewer is not a viewer id")
         );
+    }
+
+    /// The vendored element that frames a plugin's view, as the pinned
+    /// tehas release ships it (#2528).
+    const PLUGIN_VIEW: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/kit/plugin-view.js");
+
+    /// The element that frames a plugin's view is served as the pinned
+    /// tehas release vendors it, byte for byte and under the name of its
+    /// hash, so the shell frames an annex's view with the very channel,
+    /// limits and confirms a factory plugin's view has (#2528).
+    #[test]
+    fn the_plugin_view_element_is_served_as_vendored() {
+        use sha2::Digest;
+        let served = crate::assets::FILES
+            .iter()
+            .find(|a| a.bytes == PLUGIN_VIEW)
+            .expect("plugin-view.js is served");
+        assert_eq!(served.kind, "text/javascript; charset=utf-8");
+        let hash: String = sha2::Sha256::digest(PLUGIN_VIEW)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(served.path, format!("/plugin-view.{}.js", &hash[..8]));
+        assert!(pages::hashed(served.path), "{}", served.path);
+        let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
+        let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
+        assert!(manifest.lines().any(|l| l == line), "{line}");
+        assert_eq!(
+            include_str!("../../../vendor/tehas/PIN").trim(),
+            "v2.1.0-alpha.3"
+        );
+        let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
+        for limit in [
+            "export const SANDBOX = \"allow-scripts\";",
+            "export const MESSAGE_MAX = 65536;",
+            "export const RATE = 20;",
+            "export const LOAD_MAX = 2000;",
+        ] {
+            assert!(text.contains(limit), "{limit}");
+        }
+    }
+
+    /// The vendored channel in Node, with no document: a view's message
+    /// over the limit, one that transfers a port, and one of a type a view
+    /// does not send are refused by the code a factory plugin's view gets,
+    /// and the frame's sandbox allows scripts alone (#2528).
+    #[test]
+    fn the_vendored_channel_refuses_as_for_a_factory_plugin() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/tehas/host/fun/kit/plugin-view.js")
+            .canonicalize()
+            .unwrap();
+        let url = serde_json::to_string(&format!("file://{}", file.display())).unwrap();
+        let script = format!(
+            "globalThis.HTMLElement = class {{}};\n\
+             const m = await import({url});\n\
+             const want = (got, code, why) => {{ if (got.type !== \"refused\" || got.code !== code) \
+               throw new Error(why + \": \" + JSON.stringify(got)); }};\n\
+             if (m.SANDBOX !== \"allow-scripts\") throw new Error(\"sandbox \" + m.SANDBOX);\n\
+             if (m.MESSAGE_MAX !== 65536 || m.RATE !== 20 || m.LOAD_MAX !== 2000) throw new Error(\"limits\");\n\
+             if (m.decode({{ type: \"ready\", v: 1 }}).type !== \"ready\") throw new Error(\"ready\");\n\
+             want(m.decode({{ type: \"ready\", v: 1, pad: \"x\".repeat(65536) }}), \"too-large\", \"over the limit\");\n\
+             want(m.decode({{ type: \"ready\", v: 1 }}, [{{}}]), \"malformed\", \"a port transferred\");\n\
+             want(m.decode({{ type: \"output\", v: 1 }}), \"unknown\", \"a type a view does not send\");\n\
+             want(m.decode({{ type: \"press\", v: 1, action: \"go\", nonce: \"x\", args: {{}} }}), \"malformed\", \"a bad nonce\");\n"
+        );
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let args = [
+            std::ffi::OsStr::new("--input-type=module"),
+            std::ffi::OsStr::new("-e"),
+            std::ffi::OsStr::new(&script),
+        ];
+        let Some(out) = testing::node::run(dir, &args, "the vendored plugin view channel") else {
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A bar for `jules` that frames one plugin view from each of
+    /// `origins`, in that order (#2528).
+    fn framing(origins: &[&str]) -> pages::Shell {
+        let entries = origins
+            .iter()
+            .map(|o| {
+                let src = format!("{o}/plugin/room/dist/view/index.html");
+                pages::MenuEntry {
+                    label: "Room".to_owned(),
+                    href: src.clone(),
+                    current: false,
+                    view: Some(pages::PluginFrame {
+                        name: "room".to_owned(),
+                        origin: (*o).to_owned(),
+                        src,
+                    }),
+                }
+            })
+            .collect();
+        pages::Shell::bar(Some("jules"), entries)
+    }
+
+    /// A bar for `jules` that frames, for each `(origin, name)` of
+    /// `views`, the plugin `name`'s view from its view site `origin`.
+    fn framing_plugins(views: &[(&str, &str)]) -> pages::Shell {
+        let entries = views
+            .iter()
+            .map(|(o, n)| {
+                let src = format!("{o}/plugin/{n}/dist/view/index.html");
+                pages::MenuEntry {
+                    label: (*n).to_owned(),
+                    href: src.clone(),
+                    current: false,
+                    view: Some(pages::PluginFrame {
+                        name: (*n).to_owned(),
+                        origin: (*o).to_owned(),
+                        src,
+                    }),
+                }
+            })
+            .collect();
+        pages::Shell::bar(Some("jules"), entries)
+    }
+
+    /// The page's policy names in `frame-src` exactly the path of each
+    /// plugin its bar frames, `<origin>/plugin/<name>/`, each once and in
+    /// one order, and never a bare origin; a bar that frames none leaves
+    /// the policy as it was, with no `frame-src` at all (#2528).
+    #[test]
+    fn the_shell_policy_frames_only_the_plugin_paths_its_bar_frames() {
+        const BASE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
+             img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; \
+             base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        let plain = pages::Shell::bar(Some("jules"), Vec::new());
+        assert!(!plain.framed);
+        assert_eq!(shell_policy(&plain), BASE);
+        assert_eq!(shell_policy(&plain), POLICY);
+        let one = framing(&["http://obeya-view.tehas"]);
+        assert!(one.framed);
+        assert_eq!(
+            shell_policy(&one),
+            format!("{BASE}; frame-src http://obeya-view.tehas/plugin/room/")
+        );
+        let two = framing_plugins(&[
+            ("https://shop-view.example.org", "till"),
+            ("https://obeya-view.example.org", "room"),
+            ("https://shop-view.example.org", "till"),
+        ]);
+        assert_eq!(
+            shell_policy(&two),
+            format!(
+                "{BASE}; frame-src https://obeya-view.example.org/plugin/room/ \
+                 https://shop-view.example.org/plugin/till/"
+            )
+        );
+        // Two plugins of one view site are two paths, never its origin.
+        let site = framing_plugins(&[
+            ("http://plant-a-view.tehas", "wall"),
+            ("http://plant-a-view.tehas", "room"),
+        ]);
+        let policy = shell_policy(&site);
+        assert_eq!(
+            policy,
+            format!(
+                "{BASE}; frame-src http://plant-a-view.tehas/plugin/room/ \
+                 http://plant-a-view.tehas/plugin/wall/"
+            )
+        );
+        for p in [shell_policy(&one), shell_policy(&two), policy] {
+            let frame = p.split("; ").find_map(|d| d.strip_prefix("frame-src "));
+            for source in frame.unwrap_or_default().split(' ') {
+                assert!(source.ends_with('/') && source.contains("/plugin/"), "{p}");
+            }
+        }
+        assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
+        // The frame form's and the Releases view's policies keep their shape.
+        let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
+        assert!(!p.contains("frame-src"), "{p}");
+    }
+
+    /// Whether the url `url` matches the CSP source expression `source`
+    /// of a host and a path, as CSP3 matches a request before any
+    /// redirect (section 6.7.2.12): the same scheme and host, and the
+    /// path's parts equal once percent decoded, the expression's last
+    /// part a prefix when it ends in `/` and the whole path otherwise.
+    fn csp_matches(source: &str, url: &str) -> bool {
+        fn split(u: &str) -> Option<(&str, &str)> {
+            let (scheme, rest) = u.split_once("://")?;
+            let at = rest.find('/').unwrap_or(rest.len());
+            let (host, path) = rest.split_at(at);
+            Some((&u[..scheme.len() + 3 + host.len()], path))
+        }
+        fn decode(part: &str) -> Vec<u8> {
+            let b = part.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                let hex = b
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok());
+                match hex
+                    .filter(|_| b[i] == b'%')
+                    .map(|h| u8::from_str_radix(h, 16))
+                {
+                    Some(Ok(v)) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(b[i]);
+                        i += 1;
+                    }
+                }
+            }
+            out
+        }
+        let (Some((s_origin, s_path)), Some((u_origin, u_path))) = (split(source), split(url))
+        else {
+            return false;
+        };
+        if !s_origin.eq_ignore_ascii_case(u_origin) {
+            return false;
+        }
+        if s_path.is_empty() {
+            return true;
+        }
+        let exact = !s_path.ends_with('/');
+        let mut s_parts: Vec<&str> = s_path.split('/').collect();
+        if !exact {
+            s_parts.pop();
+        }
+        let u_parts: Vec<&str> = u_path.split('/').collect();
+        if s_parts.len() > u_parts.len() || (exact && s_parts.len() != u_parts.len()) {
+            return false;
+        }
+        s_parts
+            .iter()
+            .zip(&u_parts)
+            .all(|(s, u)| decode(s) == decode(u))
+    }
+
+    /// The `frame-src` sources of the page whose bar is `shell`.
+    fn frame_sources(shell: &pages::Shell) -> Vec<String> {
+        let p = shell_policy(shell);
+        p.split("; ")
+            .find_map(|d| d.strip_prefix("frame-src "))
+            .map(|f| f.split(' ').map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    /// Each view the bar frames is at an address its page's `frame-src`
+    /// lets in, byte for byte from the vouched view's `src`, while another
+    /// plugin's path on the same view site, a path climbing out of the
+    /// plugin's, and one that differs only in case or by an encoded slash
+    /// are not (#2528).
+    #[test]
+    fn a_framed_view_is_let_in_at_its_plugins_path_alone() {
+        let plugins = [vouched_view("room", 450)];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let shell = pages::Shell::bar(Some("jules"), got);
+        let sources = frame_sources(&shell);
+        assert_eq!(sources, ["http://plant-a-view.tehas/plugin/room/"]);
+        let src = plugins[0].src();
+        assert!(src.starts_with(&sources[0]), "{src} {sources:?}");
+        let lets_in = |url: &str| sources.iter().any(|s| csp_matches(s, url));
+        assert!(lets_in(&src));
+        assert!(lets_in(
+            "http://plant-a-view.tehas/plugin/room/dist/view/wall.html"
+        ));
+        for url in [
+            "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/roomy/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/Room/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/ROOM/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/",
+            "http://plant-a-view.tehas/",
+            "http://plant-b-view.tehas/plugin/room/dist/view/index.html",
+            "https://plant-a-view.tehas/plugin/room/dist/view/index.html",
+        ] {
+            assert!(!lets_in(url), "{url} {sources:?}");
+        }
+        // CSP3 drops the expression's empty last part, so the folder's own
+        // name without its slash is let in too; the view site serves
+        // nothing there.
+        assert!(lets_in("http://plant-a-view.tehas/plugin/room"));
+        // Percent decoded parts are compared, so an encoded letter of the
+        // plugin's own name names its own path; the view site serves no
+        // path holding a percent at all.
+        assert!(lets_in(
+            "http://plant-a-view.tehas/plugin/%72oom/dist/view/index.html"
+        ));
+        // CSP3 compares the decoded parts, so an encoded slash that climbs
+        // out is not let in by the spec; Chrome matches the decoded path by
+        // its prefix and lets it in. The view site refuses every path that
+        // holds a percent (`annex_view`'s plain parts), so it serves
+        // nothing there either way.
+        assert!(!lets_in(
+            "http://plant-a-view.tehas/plugin/room%2F..%2Fwall/dist/view/index.html"
+        ));
+        // Two plugins framed on one page let in both paths and no third.
+        let two = [
+            vouched_view("room", 450),
+            view_lists::PluginView {
+                plugin: "wall".to_owned(),
+                ..vouched_view("main", 460)
+            },
+        ];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &two);
+        let sources = frame_sources(&pages::Shell::bar(Some("jules"), got));
+        assert_eq!(
+            sources,
+            [
+                "http://plant-a-view.tehas/plugin/room/",
+                "http://plant-a-view.tehas/plugin/wall/",
+            ]
+        );
+        for v in &two {
+            assert!(sources.iter().any(|s| v.src().starts_with(s.as_str())));
+        }
+        let third = "http://plant-a-view.tehas/plugin/till/dist/view/index.html";
+        assert!(!sources.iter().any(|s| csp_matches(s, third)));
+    }
+
+    /// A vouched view of an annex's embedded plugin, as the bar takes it.
+    fn vouched_view(id: &str, order: u64) -> view_lists::PluginView {
+        view_lists::PluginView {
+            annex: "plant-a".to_owned(),
+            plugin: "room".to_owned(),
+            id: id.to_owned(),
+            entry: format!("dist/view/{id}.html"),
+            label: "Room".to_owned(),
+            order,
+            origin: "http://plant-a-view.tehas".to_owned(),
+        }
+    }
+
+    /// The plugin arm (#2528): a vouched view is framed in its place in
+    /// the run, read only, by its plugin's name from its view site; a
+    /// plant's own plugin view is never drawn, whether the set holds it
+    /// or not; signed out or on the sign-in no plugin view is drawn; with
+    /// no plugin view the bar is the surfaces and the core's, as before.
+    #[test]
+    fn the_shell_bar_frames_a_vouched_plugin_view_and_never_a_plants() {
+        let kept = one_part(&[
+            menu_view("ms", "Milestones", 10, "surface", "/m"),
+            menu_view("room", "Plant room", 20, "plugin", "/plugin/room"),
+            menu_view("ghost", "Ghost", 30, "plugin", "/plugin/ghost"),
+        ]);
+        let plugins = [vouched_view("room", 450)];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &kept, &plugins);
+        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["Milestones", "Industry", "Chat", "Room", "Room"]);
+        let framed: Vec<&pages::MenuEntry> = got.iter().filter(|e| e.view.is_some()).collect();
+        assert_eq!(framed.len(), 1, "{got:?}");
+        assert_eq!(
+            framed[0].href,
+            "http://plant-a-view.tehas/plugin/room/dist/view/room.html"
+        );
+        assert!(!framed[0].current);
+        assert_eq!(
+            framed[0].view,
+            Some(pages::PluginFrame {
+                name: "room".to_owned(),
+                origin: "http://plant-a-view.tehas".to_owned(),
+                src: "http://plant-a-view.tehas/plugin/room/dist/view/room.html".to_owned(),
+            })
+        );
+        // The vouched view sits between the factories' 400 and the room's 500.
+        let at = got.iter().position(|e| e.view.is_some()).unwrap();
+        assert_eq!(got[at + 1].href, P_ROOM);
+        for (path, login) in [("/", None), (P_SIGNIN, Some("jules"))] {
+            let got = shell_entries(path, login, "", [], &none, &kept, &plugins);
+            assert!(got.iter().all(|e| e.view.is_none()), "{path} {got:?}");
+        }
+        let surfaces = shell_entries("/", Some("jules"), "", [], &none, &kept, &[]);
+        assert!(surfaces.iter().all(|e| e.view.is_none()), "{surfaces:?}");
+        assert_eq!(
+            surfaces
+                .iter()
+                .map(|e| e.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Milestones", "Industry", "Chat", "Room"]
+        );
+        // Two views of one plugin are told apart by their ids.
+        let two = [vouched_view("room", 450), vouched_view("wall", 460)];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &two);
+        let framed: Vec<&str> = got
+            .iter()
+            .filter(|e| e.view.is_some())
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(framed, ["Room · room", "Room · wall"]);
+    }
+
+    /// Two plugins of one annex that name a view by one id, at one
+    /// number and with one label, give two frames and two entries, ordered
+    /// by the plugin's name whatever order they came in (#2528).
+    #[test]
+    fn the_shell_bar_keeps_two_plugins_views_of_one_id() {
+        let view = |plugin: &str| view_lists::PluginView {
+            plugin: plugin.to_owned(),
+            entry: "dist/view/index.html".to_owned(),
+            ..vouched_view("main", 450)
+        };
+        let plugins = [view("wall"), view("room")];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let framed: Vec<&str> = got
+            .iter()
+            .filter(|e| e.view.is_some())
+            .map(|e| e.href.as_str())
+            .collect();
+        assert_eq!(
+            framed,
+            [
+                "http://plant-a-view.tehas/plugin/room/dist/view/index.html",
+                "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
+            ]
+        );
+    }
+
+    /// The bar draws a framed view as the element, with the element's
+    /// script and no driver, and a bar that frames none loads no script.
+    #[test]
+    fn the_shell_bar_draws_the_element_with_its_script_and_no_driver() {
+        let page = pages::room(Some(&framing(&["http://obeya-view.tehas"])));
+        assert!(
+            page.contains(
+                "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
+                 src=\"http://obeya-view.tehas/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
+            ),
+            "{page}"
+        );
+        let script = format!(
+            "<script type=\"module\" src=\"{}\"></script>",
+            crate::assets::PLUGIN_VIEW_JS
+        );
+        assert_eq!(page.matches(&script).count(), 1, "{page}");
+        assert!(!page.contains("driver"), "{page}");
+        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
+        assert!(!plain.contains("plugin-view"), "{plain}");
     }
 }
