@@ -62,10 +62,37 @@ pub(crate) struct VouchedPlugin {
 pub(crate) struct Vouched {
     pub(crate) annex: String,
     pub(crate) tag: String,
+    /// The `<major>.<minor>` of [`tag`], from [`annex_release`]. This is
+    /// the value passed on to the factory: the factory's embedded read
+    /// compares it with what a plugin claims in `requires.annex`, and it
+    /// never sees the tag, which stays with the kept files here.
+    pub(crate) annex_release: String,
     /// The sha256 of the 42 decoded bytes of the release public key the
     /// package was verified with, the digest of [`key_sha256`].
     pub(crate) key_sha256: String,
     pub(crate) plugins: Vec<VouchedPlugin>,
+}
+
+/// The annex release the pinned tag `tag` stands for: its `<major>.<minor>`,
+/// which is what an embedded plugin claims in `requires.annex` and what the
+/// vouched set passes on to the factory, never the tag and never three
+/// parts (tehas-pm7 rulings of 2026-12-09). A tag that is not `vX.Y.Z`
+/// with an optional prerelease (`-alpha.N`, `-beta.N` or `-rc.N`) is
+/// refused with its shape named: the settings' load refuses such a tag
+/// already, as the release check of the tag does with exit 78, and this is
+/// the last look before a release is read.
+pub(crate) fn annex_release(tag: &str) -> Result<String, String> {
+    let malformed = || {
+        format!(
+            "{tag:?} is no release tag: vX.Y.Z, with an optional -alpha.N, \
+             -beta.N or -rc.N"
+        )
+    };
+    if !queue::milestone::is_tag(tag) {
+        return Err(malformed());
+    }
+    let t = queue::milestone::Tag::parse(tag).ok_or_else(malformed)?;
+    Ok(format!("{}.{}", t.version.major, t.version.minor))
 }
 
 /// What a plugin manifest says of its name, its annex, its repository and
@@ -125,10 +152,11 @@ pub(crate) fn key_sha256(key: &str) -> Result<String, String> {
 /// Every plugin folder of the package's `plugin/` folder checked, and its
 /// vouched entry: each folder holds what a release package holds at its
 /// root (section 3a), its index names every other file with the digest of
-/// its bytes, and its manifest claims this annex at this release version
-/// and carries a repository id and a commit that every plugin of one
-/// package shares. `name` is the tarball's, for the refusals; `files` and
-/// `dirs` are what [`super::contents_in`] let through, every path beneath
+/// its bytes, and its manifest claims this annex at this release (the
+/// `<major>.<minor>` of the pinned tag, as [`annex_release`] gives it) and
+/// carries a repository id and a commit that every plugin of one package
+/// shares. `name` is the tarball's, for the refusals; `files` and `dirs`
+/// are what [`super::contents_in`] let through, every path beneath
 /// [`FOLDER`]. Nothing is taken from a claim: the package digest is the
 /// sha256 of the index bytes, recomputed from what the package holds.
 pub(crate) fn checked(
@@ -136,7 +164,7 @@ pub(crate) fn checked(
     files: &[EntryFile],
     dirs: &[String],
     annex: &str,
-    version: &str,
+    release: &str,
 ) -> Result<Vec<VouchedPlugin>, String> {
     let folders = folders(name, files, dirs)?;
     let mut first: Option<(&str, String, String)> = None;
@@ -144,7 +172,7 @@ pub(crate) fn checked(
     for (folder, held) in &folders {
         let manifest = read_manifest(name, folder, held)?;
         let names_skills = !manifest.skills.clone().unwrap_or_default().is_empty();
-        let claims = claims(name, folder, &manifest, annex, version)?;
+        let claims = claims(name, folder, &manifest, annex, release)?;
         root_of(name, folder, held, names_skills)?;
         let digest = index(name, folder, held)?;
         if let Some((other, repo_id, commit)) = &first {
@@ -372,15 +400,18 @@ fn read_manifest(name: &str, folder: &str, held: &Held<'_>) -> Result<Manifest, 
 }
 
 /// What a manifest claims of the annex and of its build. The key of
-/// `requires.annex` is this package's annex and its version this release,
-/// or the package is refused; the repository id and the commit must be
-/// there to vouch for.
+/// `requires.annex` is this package's annex and its value is this
+/// release: the `<major>.<minor>` of the pinned tag, as [`annex_release`]
+/// gives it, compared with exactly and nothing else accepted (a
+/// three-part claim, one written as the tag, a bare major and a wildcard
+/// are each refused, tehas-pm7 rulings of 2026-12-09). The repository id
+/// and the commit must be there to vouch for.
 fn claims(
     name: &str,
     folder: &str,
     manifest: &Manifest,
     annex: &str,
-    version: &str,
+    release: &str,
 ) -> Result<Claims, String> {
     let said = |e: String| format!("{name}: plugin/{folder}/{MANIFEST}: {e}");
     let named = manifest.name.as_deref().ok_or_else(|| {
@@ -404,7 +435,7 @@ fn claims(
         .ok_or_else(|| {
             said(
                 "requires.annex is needed: an embedded plugin names its annex and the \
-                 release version as the one key of this map"
+                 release it is built for as the one key of this map"
                     .to_owned(),
             )
         })?;
@@ -421,9 +452,9 @@ fn claims(
             "requires.annex names {key}: the package is the annex {annex}"
         )));
     }
-    if at != version {
+    if at != release {
         return Err(said(format!(
-            "requires.annex names {annex} at {at}: the release is {version}"
+            "requires.annex names {annex} at {at}: the release is {release}"
         )));
     }
     let repo_id = manifest
@@ -637,7 +668,48 @@ pub(crate) fn write(dir: &Path, vouched: &Vouched) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Vouched, VouchedPlugin, hex, key_sha256, write};
+    use super::{Vouched, VouchedPlugin, annex_release, hex, key_sha256, write};
+
+    /// The pinned tag gives its `<major>.<minor>`: a final tag and each
+    /// prerelease stage of one do, and what the claim and the vouched set
+    /// carry is that, never the tag (tehas-pm7 rulings of 2026-12-09).
+    #[test]
+    fn the_release_of_a_tag_is_its_major_and_minor() {
+        assert_eq!(annex_release("v2.0.0-rc.2").unwrap(), "2.0");
+        assert_eq!(annex_release("v1.1.0-beta.1").unwrap(), "1.1");
+        assert_eq!(annex_release("v2.0.0-alpha.3").unwrap(), "2.0");
+        assert_eq!(annex_release("v1.2.3").unwrap(), "1.2");
+        assert_eq!(annex_release("v0.9.0").unwrap(), "0.9");
+    }
+
+    /// Any other tag shape is refused with a named reason: no `v`, fewer
+    /// or more than three parts, a prerelease word that is none of alpha,
+    /// beta and rc, a prerelease without its number or with a number
+    /// written with a leading zero, a build suffix, and a leading zero
+    /// anywhere.
+    #[test]
+    fn a_tag_of_another_shape_is_refused() {
+        for tag in [
+            "2.0.0",
+            "v2.0",
+            "v2",
+            "v2.0.0.0",
+            "v2.0.0-rc",
+            "v2.0.0-rc.",
+            "v2.0.0-rc.02",
+            "v2.0.0-dev.1",
+            "v2.0.0+build",
+            "v02.0.0",
+            "v2.00.0",
+            "vv2.0.0",
+            "",
+            "v",
+            "latest",
+        ] {
+            let e = annex_release(tag).expect_err(&format!("{tag:?} passed"));
+            assert!(e.contains("release tag"), "{tag:?}: {e}");
+        }
+    }
 
     /// Two key files of one key that differ only in their comment line and
     /// in their line endings, with and without a final one, give one and
@@ -688,14 +760,16 @@ mod tests {
     }
 
     /// The set goes beside the kept files by a rename to a name of its
-    /// own, holds the agreed fields in the agreed order, and is there once
-    /// with nothing else in the folder, once and again over an old copy.
+    /// own, holds the agreed fields in the agreed order (the release of
+    /// the tag beside the tag it came from), and is there once with
+    /// nothing else in the folder, once and again over an old copy.
     #[test]
     fn the_set_is_written_by_a_rename_and_leaves_no_temporary() {
         let dir = testing::TestDir::new("industry-obeya-vouched-write");
         let vouched = Vouched {
             annex: settings::view::annex::NAME.to_owned(),
             tag: "v1.1.0-beta.1".to_owned(),
+            annex_release: annex_release("v1.1.0-beta.1").unwrap(),
             key_sha256: hex(b"the key"),
             plugins: vec![VouchedPlugin {
                 name: "room".to_owned(),
@@ -710,6 +784,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["annex"], settings::view::annex::NAME);
         assert_eq!(value["tag"], "v1.1.0-beta.1");
+        assert_eq!(value["annex_release"], "1.1");
         assert_eq!(value["key_sha256"], hex(b"the key"));
         assert_eq!(value["plugins"][0]["name"], "room");
         assert_eq!(value["plugins"][0]["repo_id"], "MDEwOlJlcG9zaXRvcnk0MjA3");
@@ -719,6 +794,7 @@ mod tests {
         let order = [
             "\"annex\"",
             "\"tag\"",
+            "\"annex_release\"",
             "\"key_sha256\"",
             "\"plugins\"",
             "\"name\"",

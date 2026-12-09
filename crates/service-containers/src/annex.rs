@@ -576,6 +576,21 @@ fn program<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("{} {}: {e}", spec.guide, rel.tag));
+    // The claim of an embedded plugin and the release the vouched set
+    // passes on are the tag's `<major>.<minor>`, never the tag and never
+    // three parts (tehas-pm7 rulings of 2026-12-09). A tag of another
+    // shape is the settings' choice gone wrong, refused as one with 78
+    // before anything of the release is read; the settings' load refuses
+    // it too, and this is the last look (#2527).
+    let release = vouch::annex_release(&rel.tag).map_err(|why| {
+        Stop::Settings(format!(
+            "industry.toml: {} tag {why}: set a tag of {} that is a release \
+             tag (deploy/README.md, {:?})",
+            annex::section(spec.name, Some("release")),
+            spec.release_words,
+            spec.guide,
+        ))
+    })?;
     // The kept vouched sets went at the top of [`create`], before any
     // check that can refuse the run (#2527 A2).
     // The digest of the key is taken over its decoded bytes, asked before
@@ -655,14 +670,15 @@ fn program<R: Runner>(
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
     say(&format!("unpack {}'s program", spec.guide));
-    let version = rel.tag.strip_prefix('v').unwrap_or(&rel.tag);
-    let plugins = unpack(spec, &data, &tarball, version, &bin).map_err(failed)?;
+    let plugins = unpack(spec, &data, &tarball, &release, &bin).map_err(failed)?;
     as_checked(l, spec, &bin, &data, &tarball).map_err(failed)?;
     // Every check has passed: what the signed package states is vouched
-    // for, written beside the kept files of the release (#2527).
+    // for, written beside the kept files of the release (#2527). The set
+    // keeps the tag and passes the tag's release on to the factory.
     let vouched = vouch::Vouched {
         annex: spec.name.to_owned(),
         tag: rel.tag.to_owned(),
+        annex_release: release,
         key_sha256,
         plugins,
     };
@@ -713,21 +729,22 @@ pub(crate) fn as_checked(
 /// `plugin/`, no more than [`PLUGIN_ENTRIES_MAX`] entries or
 /// [`PLUGIN_BYTES_MAX`] bytes under it, and every folder there a plugin
 /// folder with its manifest, its index and that index agreeing with its
-/// files. The manifest of each plugin claims the annex at this release
-/// `version` and carries one repository id and one commit for the whole
-/// package. Nothing may follow the tar's end but zeros, in any gzip
-/// member, and the program is at most [`PROGRAM_MAX`]. A refusal leaves
-/// no `bin` and writes no `vouched.json`.
+/// files. The manifest of each plugin claims the annex at this `release`,
+/// the `<major>.<minor>` of the pinned tag ([`vouch::annex_release`]), and
+/// carries one repository id and one commit for the whole package. Nothing
+/// may follow the tar's end but zeros, in any gzip member, and the program
+/// is at most [`PROGRAM_MAX`]. A refusal leaves no `bin` and writes no
+/// `vouched.json`.
 pub(crate) fn unpack(
     spec: &Spec,
     data: &[u8],
     name: &str,
-    version: &str,
+    release: &str,
     bin: &Path,
 ) -> Result<Vec<vouch::VouchedPlugin>, String> {
     use std::os::unix::fs::DirBuilderExt;
     let contents = contents_in(data, name, spec.program, &CAPS)?;
-    let plugins = vouch::checked(name, &contents.files, &contents.dirs, spec.name, version)?;
+    let plugins = vouch::checked(name, &contents.files, &contents.dirs, spec.name, release)?;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(bin)

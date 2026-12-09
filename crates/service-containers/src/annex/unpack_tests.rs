@@ -32,7 +32,8 @@ const PROGRAM: &[u8] = b"the program";
 /// program these tarballs hold (#2527 A2).
 const ANNEX: &str = settings::view::annex::NAME;
 const SPEC: &settings::view::annex::Spec = &settings::view::annex::OBEYA;
-const VERSION: &str = "1.1.0-beta.1";
+/// The claim the manifests of these tests make: the release, not the tag.
+const VERSION: &str = "1.1";
 const REPO_ID: &str = "MDEwOlJlcG9zaXRvcnk0MjA3";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -134,9 +135,10 @@ fn left_in(dir: &Path) -> Vec<String> {
 /// root: `(path, bytes)`.
 type FolderFile = (String, Vec<u8>);
 
-/// The manifest an embedded plugin carries: this `annex` at this `version`
-/// in `requires.annex`, its repository and commit, and the skill files it
-/// names. Unknown fields of the factory's manifest pass over unread.
+/// The manifest an embedded plugin carries: this `annex` at each release
+/// of `annexes` in `requires.annex`, its repository and commit, and the
+/// skill files it names. Unknown fields of the factory's manifest pass
+/// over unread.
 fn manifest_named(
     name: &str,
     annexes: &[(&str, &str)],
@@ -178,8 +180,19 @@ fn manifest_with(
     manifest_named("room", annexes, repo_id, commit, skills)
 }
 
-fn manifest(annex: &str, version: &str, skills: &[&str]) -> Vec<u8> {
-    manifest_with(&[(annex, version)], Some(REPO_ID), Some(COMMIT), skills)
+fn manifest(annex: &str, release: &str, skills: &[&str]) -> Vec<u8> {
+    manifest_with(&[(annex, release)], Some(REPO_ID), Some(COMMIT), skills)
+}
+
+/// The files of the `room` folder claiming `release` in `requires.annex`.
+fn room_files_claiming(release: &str) -> Vec<FolderFile> {
+    let mut files: Vec<FolderFile> = vec![
+        (vouch::MANIFEST.to_owned(), manifest(ANNEX, release, &[])),
+        ("dist/driver/main.js".to_owned(), b"driver".to_vec()),
+    ];
+    let index = index_of(&files);
+    files.push((vouch::INDEX.to_owned(), index));
+    files
 }
 
 /// The index of a plugin folder: one `sha256sum` line for every file but
@@ -1189,11 +1202,7 @@ fn a_manifest_naming_another_version_is_refused() {
         .unwrap();
     *bytes = manifest(ANNEX, "9.9.9", &["skills/read"]);
     let files = reindexed(&files);
-    refused_folder(
-        "other-version",
-        &files,
-        "at 9.9.9: the release is 1.1.0-beta.1",
-    );
+    refused_folder("other-version", &files, "at 9.9.9: the release is 1.1");
 }
 
 #[test]
@@ -1598,6 +1607,28 @@ fn an_index_naming_itself_or_an_escaped_path_is_refused() {
         assert!(
             e.contains("an index path is plain") || e.contains("which the package does not hold"),
             "{e}"
+        );
+    }
+}
+
+/// The claim check compares `requires.annex.<annex>` with the pinned tag's
+/// `<major>.<minor>` exactly (tehas-pm7 rulings of 2026-12-09): a "2.0"
+/// claim is accepted against the tag v2.0.0-rc.2, and a "2.0.0" claim, one
+/// written as the tag ("v2.0.0-rc.2" or "2.0.0-rc.2"), a bare major "2",
+/// "2.0.x" and another minor "2.1" are each refused.
+#[test]
+fn the_claim_must_be_the_tags_major_and_minor_exactly() {
+    let release = vouch::annex_release("v2.0.0-rc.2").unwrap();
+    assert_eq!(release, "2.0");
+    let (entries, dirs) = folder_entries("room", &room_files_claiming("2.0"));
+    vouch::checked(NAME, &entries, &dirs, ANNEX, &release).unwrap();
+    for claim in ["2.0.0", "2.0.0-rc.2", "v2.0.0-rc.2", "2", "2.0.x", "2.1"] {
+        let (entries, dirs) = folder_entries("room", &room_files_claiming(claim));
+        let e = vouch::checked(NAME, &entries, &dirs, ANNEX, &release)
+            .expect_err(&format!("{claim} accepted against v2.0.0-rc.2"));
+        assert!(
+            e.contains(&format!("at {claim}: the release is 2.0")),
+            "{claim}: {e}"
         );
     }
 }

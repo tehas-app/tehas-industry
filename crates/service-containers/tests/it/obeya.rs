@@ -1804,10 +1804,11 @@ impl TestKey {
     }
 }
 
-/// The annex and release the made package's plugin claims, and what its
-/// manifest carries of its build.
+/// The annex and release the made package's plugin claims (the release,
+/// the tag's `<major>.<minor>`, never the tag), and what its manifest
+/// carries of its build.
 const ANNEX: &str = "obeya";
-const VERSION: &str = "1.1.0-beta.1";
+const VERSION: &str = "1.1";
 const REPO_ID: &str = "MDEwOlJlcG9zaXRvcnk0MjA3";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -1931,8 +1932,10 @@ fn refused_made(files: Vec<(String, Vec<u8>)>, want: &str) {
 }
 
 /// The made package's plugin passes every check, and its vouched set goes
-/// beside the kept release: the annex, the tag, the digest of the key the
-/// package was verified with, and one entry per plugin of the package.
+/// beside the kept release: the annex, the tag, the tag's release
+/// (`<major>.<minor>`, the value passed on to the factory), the digest of
+/// the key the package was verified with, and one entry per plugin of the
+/// package.
 #[test]
 fn the_vouched_set_is_written_beside_the_kept_release() {
     let key = TestKey::new();
@@ -1955,6 +1958,7 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["annex"], ANNEX);
     assert_eq!(v["tag"], TAG);
+    assert_eq!(v["annex_release"], VERSION);
     assert_eq!(v["key_sha256"], sha256_hex(&key.public_bytes()));
     let plugins = v["plugins"].as_array().unwrap();
     assert_eq!(plugins.len(), 1, "{text}");
@@ -2057,6 +2061,7 @@ fn a_release_with_no_plugin_folder_vouches_for_the_empty_set() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["annex"], "obeya");
     assert_eq!(v["tag"], TAG);
+    assert_eq!(v["annex_release"], "1.1");
     // The digest is taken over the 42 decoded bytes of the key's base64
     // line, read here the same way, from the fixture's bytes.
     let line = String::from_utf8(obeya_fixture("key.pub"))
@@ -2103,6 +2108,76 @@ fn a_plugin_naming_another_annex_refuses_the_package() {
 #[test]
 fn a_plugin_naming_another_release_version_refuses_the_package() {
     refused_made(room_files(ANNEX, "9.9.9"), "at 9.9.9: the release is");
+}
+
+/// A declaration that fits this industry's served table, made here for a
+/// release signed with a test key: what the settings' check and the
+/// fixtures hold for [`TAG`], said again for any tag.
+const MADE_REQUIRES: &[u8] =
+    br#"{"requires":1,"apis":{"gateway":"2.0","obeya":"2.0"},"serves":{}}"#;
+
+/// `fresh_made` for any tag: the made release stands at `tag` on the fake
+/// GitHub, signed by `tar_key` as its tarball and its declaration.
+fn fresh_made_at(f: &Fake, tag: &str, tar_key: &TestKey, data: &[u8]) {
+    let [tarball, sum_name, sig_name] = files(tag, "x86_64");
+    let [requires_name, requires_sig] = requires_files(tag);
+    let sum = sum_line(&tarball, data);
+    let sig = tar_key.sign(data, &format!("tehas-obeya {tag} {tarball}"));
+    let requires_sig_text =
+        tar_key.sign(MADE_REQUIRES, &format!("tehas-obeya {tag} {requires_name}"));
+    let files: Vec<(&str, &[u8])> = vec![
+        (tarball.as_str(), data),
+        (sum_name.as_str(), sum.as_bytes()),
+        (sig_name.as_str(), sig.as_bytes()),
+        (requires_name.as_str(), MADE_REQUIRES),
+        (requires_sig.as_str(), requires_sig_text.as_bytes()),
+    ];
+    let _ = f.code().clone().release(tag, &files);
+    f.answer(&["uname -m"], 0, "x86_64\n");
+    common::well_host(f, &SUITE, ADDRESS);
+}
+
+/// The claim in an embedded plugin's manifest is the pinned tag's
+/// `<major>.<minor>` and nothing else (tehas-pm7 rulings of 2026-12-09):
+/// a "2.0" claim is accepted against the tag `v2.0.0-rc.2`, and a "2.0.0"
+/// claim, one written as the tag ("v2.0.0-rc.2" or "2.0.0-rc.2"), a bare
+/// major "2", "2.0.x" and another minor "2.1" are each refused, with no
+/// vouched set kept. The set carries the release beside the tag.
+#[test]
+fn the_claim_is_the_pinned_tags_major_and_minor() {
+    // Accepted: "2.0" against v2.0.0-rc.2, and the set keeps both.
+    let key = TestKey::from_seed(71);
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v2.0.0-rc.2\"");
+    let data = plugin_tarball(&room_files(ANNEX, "2.0"));
+    let f = fake();
+    fresh_made_at(&f, "v2.0.0-rc.2", &key, &data);
+    run(&f, &w).unwrap_or_else(|e| panic!("a 2.0 claim against v2.0.0-rc.2 was refused: {e:?}"));
+    let kept = annex_releases(&w.l, SPEC).join("v2.0.0-rc.2");
+    let text = std::fs::read_to_string(kept.join("vouched.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["tag"], "v2.0.0-rc.2");
+    assert_eq!(v["annex_release"], "2.0");
+    // Refused: everything else, each without a kept set.
+    for claim in ["2.0.0", "2.0.0-rc.2", "v2.0.0-rc.2", "2", "2.0.x", "2.1"] {
+        let key = TestKey::from_seed(72);
+        let w = world();
+        std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+        w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v2.0.0-rc.2\"");
+        let data = plugin_tarball(&room_files(ANNEX, claim));
+        let f = fake();
+        fresh_made_at(&f, "v2.0.0-rc.2", &key, &data);
+        match run(&f, &w) {
+            Err(Stop::Failed(e)) => assert!(
+                e.contains(&format!("at {claim}: the release is 2.0")),
+                "{claim}: {e}"
+            ),
+            other => panic!("{claim}: not refused as a failure: {other:?}"),
+        }
+        let kept = annex_releases(&w.l, SPEC).join("v2.0.0-rc.2");
+        assert!(!kept.join("vouched.json").exists(), "{claim}: kept a set");
+    }
 }
 
 #[test]
