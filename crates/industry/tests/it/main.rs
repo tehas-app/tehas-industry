@@ -15,6 +15,7 @@ mod om;
 mod refused_command;
 mod remanufacture;
 mod root_loads;
+mod root_reads;
 mod secrets_dir;
 mod status;
 mod status_view_command;
