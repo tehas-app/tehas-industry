@@ -3366,12 +3366,16 @@ fresh host, for a new pin and when run again alike; `industry settings
 check`, which holds no release package, refuses it against the kept set.
 A kept set that is there and does not read is said by name; the status
 lists no plugins for that annex and gives the fault beside it,
-`plugins_fault` in `--json`, and `annex apply` refuses the run (#2527 A3).
+`plugins_fault` in `--json`. `industry settings check` (and so `industry
+upgrade`'s check) and `annex apply` refuse such a set with 78, naming
+the annex and the fault, only when the `[[plugin]]` list has an entry,
+which a set that does not read cannot rule out; with no entry the check
+passes and the fault stays in the status (#2527 A3).
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; and `plugins_fault`, why the kept set does not read, null while it reads or there is none; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::schema::check`, which holds the shape against `api/status.schema.json` |
-| A `[[plugin]]` entry naming a plugin a registered annex's pinned release embeds is refused with 78 with `<name> comes with annex <a>; it has no entry of its own`: by `annex apply` against the set it vouches for, before that set is written and before any machine, and by `industry settings check` against the kept set; a kept set that does not read is said with its named fault | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
+| A `[[plugin]]` entry naming a plugin a registered annex's pinned release embeds is refused with 78 with `<name> comes with annex <a>; it has no entry of its own`: by `annex apply` against the set it vouches for, before that set is written and before any machine, and by `industry settings check` against the kept set; a kept set that does not read is said with its named fault, and refuses with 78 only when the list has an entry it cannot rule out, so a list with no entry passes the check | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
 
 ## Contract changes by date
 
