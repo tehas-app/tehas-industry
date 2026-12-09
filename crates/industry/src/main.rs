@@ -637,8 +637,8 @@ fn args() -> Option<Args> {
                 }
             }
             let (repo, secrets) = (repo?, credentials(secrets)?);
-            // With a name, that annex; with none, every annex industry
-            // knows, each by its own recipe: Obeya's today.
+            // With a name, that annex; with none, every annex of the
+            // registry, all of them applied by its one recipe.
             let names = match name {
                 None => settings::view::annex::KNOWN.to_vec(),
                 Some(n) => match settings::view::annex::name_refused(&n) {

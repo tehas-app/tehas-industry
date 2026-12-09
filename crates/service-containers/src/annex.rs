@@ -996,8 +996,9 @@ fn ask_served<R: Runner>(
 /// dashboard reaches it through the host bridge, which the workshop answers.
 /// `pair` carries industry's version and the table of the APIs it serves
 /// ([`Pair`]), and `spec` is the annex's entry of the registry: every name,
-/// path and word the recipe says comes from it, so the apply of a second
-/// annex of the same dress is an entry and no code (#2527 A2).
+/// path and word the recipe says comes from it, so a second annex needs
+/// its registry entry and its plant's settings arm and port service name,
+/// not a new recipe (#2527 A2).
 pub fn create<R: Runner>(
     r: &R,
     l: &Layout,
