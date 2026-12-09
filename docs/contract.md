@@ -761,7 +761,12 @@ generator's `NOT_PUBLIC` as building.
   industry vouched for, a copy of root's the workshop's user cannot
   change, each file checked against its plugin's index and the package
   digest in the set industry wrote beside the copy, on every serve, and
-  served only while that set names the tag the settings pin, with
+  served only while that set names the tag the workshop's settings clone
+  pins now, read from the clone's `industry.toml` at serve time (once the
+  pin moves the old copy is not served; `annex apply` pulls that clone
+  after it swaps the new copy in, so a successful run has the new copy
+  served at once with no workshop restart; a clone that cannot be read
+  serves nothing), with
   `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
   and factory sites; no session is read there and no cookie set, and
   anything else is a `404`. `annex apply` takes the copy away before the
