@@ -261,8 +261,11 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
 }
 
 /// One annex in the text status, read at `now` (#2272): the factories it
-/// is on for, its release, whether it answered and the age of its view
-/// list, in that order.
+/// is on for, its release, its embedded plugins beside that release
+/// (#2527), whether it answered and the age of its view list, in that
+/// order. A plugin that has been delivered is marked as such; the rest
+/// carry no mark, as none is delivered today. An annex with no plugins
+/// says no plugins words: nothing to say.
 fn annex_line(a: &wire::Annex, now: Seconds) -> String {
     let on = if a.factories.is_empty() {
         "on for no factory".to_owned()
@@ -272,6 +275,22 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
     let release = match &a.release {
         Some(tag) => format!("release {tag}"),
         None => "no release run here".to_owned(),
+    };
+    let plugins = if a.plugins.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = a
+            .plugins
+            .iter()
+            .map(|p| {
+                if p.delivered {
+                    format!("{} (delivered)", p.name)
+                } else {
+                    p.name.clone()
+                }
+            })
+            .collect();
+        format!("; plugins {}", names.join(", "))
     };
     let fault = a.fault.as_deref();
     let reached = match (a.reachable, fault) {
@@ -285,7 +304,7 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
         Some(at) => format!("view list {} old", ago(now - at)),
         None => "no view list read".to_owned(),
     };
-    format!("{}: {on}; {release}; {reached}; {list}", a.name)
+    format!("{}: {on}; {release}{plugins}; {reached}; {list}", a.name)
 }
 
 /// The view for a person, read at `now`: the same view `--json` prints.
