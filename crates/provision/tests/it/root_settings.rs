@@ -319,3 +319,63 @@ fn a_link_or_a_file_named_as_a_copy_is_not_followed() {
             .is_symlink()
     );
 }
+
+/// A load whose process has the number of a dead one never takes away a
+/// lock already at the name it would use: another load's clearing may hold
+/// that lock, past its checks, and would then clear the new load's copy
+/// and its lock. The load moves on to a name of its own (#2357).
+#[test]
+fn a_clearing_in_another_load_never_takes_a_name_a_running_load_reused() {
+    use std::os::unix::fs::MetadataExt;
+    let (_root, l, repo) = host();
+    roots_folder(&l, &repo);
+    let up = l.upgrade();
+    let owner = std::fs::symlink_metadata(&up).unwrap().uid();
+    let me = std::process::id();
+    // Copies a dead process left whose number this process now has, each
+    // lock taken by the clearing, which has made its checks.
+    let mut clearing = Vec::new();
+    for n in 0..256 {
+        let name = format!("settings-read-{me}-{n}");
+        left_behind(&l, &name);
+        let lock = up.join(format!("{name}.lock"));
+        let file = std::fs::File::open(&lock).unwrap();
+        file.try_lock().unwrap();
+        let (a, b) = (
+            file.metadata().unwrap(),
+            std::fs::symlink_metadata(&lock).unwrap(),
+        );
+        assert!(a.is_file() && b.is_file() && a.ino() == b.ino());
+        clearing.push((name, lock, file));
+    }
+    // This process's load runs in that moment.
+    let loaded = load(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
+    let mine = loaded.dir().to_owned();
+    assert!(mine.join("industry.toml").is_file());
+    // The clearing goes on, as it does after its checks.
+    for (name, lock, file) in clearing {
+        let at = up.join(&name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() && m.uid() == owner => {
+                if std::fs::remove_dir_all(&at).is_err() {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => continue,
+        }
+        let _ = std::fs::remove_file(&lock);
+        let _ = file.unlock();
+    }
+    let mut lock = mine.as_os_str().to_owned();
+    lock.push(".lock");
+    let lock = PathBuf::from(lock);
+    assert!(
+        mine.join("industry.toml").is_file() && lock.is_file(),
+        "the held copy {} was removed by a clearing; its lock is there: {}",
+        mine.display(),
+        lock.exists()
+    );
+    drop(loaded);
+    assert!(left(&l).is_empty(), "{:?}", left(&l));
+}

@@ -21,8 +21,12 @@
 //! that can be taken is held by no command: each load as root first clears
 //! the copies in root's folder whose lock it can take, and their locks, and
 //! leaves every copy a running command holds, whatever number its name
-//! carries. It follows no link: a lock or a copy that is not a file or a
-//! folder of the folder's owner is left as it is (#2357).
+//! carries. A load never takes away a lock already at the name it would
+//! use, though a dead process of its own number left it: another load's
+//! clearing may hold that lock and go on to clear what is under the name,
+//! so the load moves on to the next name. It follows no link: a lock or a
+//! copy that is not a file or a folder of the folder's owner is left as it
+//! is (#2357).
 //!
 //! Who counts as root is the seam the tests use: the process's effective
 //! user is root, or is the owner of the folder the host is put under
@@ -86,9 +90,10 @@ const COPY_NAMES: [(&str, usize); 2] = [("settings-read-", 2), ("industry-settin
 /// What a copy's lock is named: the copy's name and this.
 const LOCK: &str = ".lock";
 
-/// How many names a load tries for its copy before it gives up: another
+/// How many locks a load makes for its copy before it gives up: another
 /// load's clearing may take a lock in the moment between its file being
-/// made and taken.
+/// made and taken. A name whose lock is already there is passed over and
+/// not counted.
 const TRIES: usize = 8;
 
 /// Whether `name` is a copy's, as [`COPY_NAMES`] says.
@@ -159,14 +164,16 @@ fn clear_stale(folder: &Path) {
     }
 }
 
-/// A name for a copy in root's `folder` and its lock, made and taken.
+/// A name for a copy in root's `folder` and its lock, made and taken. A
+/// lock already at a name is never taken away, though a process of this
+/// one's number left it: another load's clearing may hold it, past its
+/// checks, and would clear the copy made under it. The next name is tried.
 fn held(folder: &Path) -> Result<Held, String> {
-    for _ in 0..TRIES {
+    let mut tries = 0;
+    while tries < TRIES {
         let n = COPIES.fetch_add(1, Ordering::Relaxed);
         let name = format!("settings-read-{}-{n}", std::process::id());
         let lock = folder.join(format!("{name}{LOCK}"));
-        // One left by a process of the same number: no other runs.
-        let _ = std::fs::remove_file(&lock);
         let file = match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -177,6 +184,7 @@ fn held(folder: &Path) -> Result<Held, String> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("{}: {e}", lock.display())),
         };
+        tries += 1;
         let held = Held {
             copy: folder.join(&name),
             lock,
@@ -227,7 +235,8 @@ fn loaded(
         super::root_only(&folder).map_err(|e| Problems(vec![e]))?;
         clear_stale(&folder);
         let copy = held(&folder).map_err(|e| Problems(vec![e]))?;
-        // One left by a process of the same number that did not finish.
+        // One a process of the same number left with no lock beside it,
+        // which no command runs: a lock of this name was made just now.
         let _ = std::fs::remove_dir_all(&copy.copy);
         settings::copy(repo, &copy.copy, false).map_err(|e| Problems(vec![e]))?;
         Some(copy)
