@@ -954,12 +954,56 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
     ])
 }
 
+/// The directory with `industry.toml` in the workshop's settings clone
+/// for the settings checkout `repo`: the clone itself, or the directory
+/// in it at the checkout's own place in its repository. Git is asked as
+/// the industry user, whose checkout it is (#2357).
+pub(crate) fn settings_in_clone<R: Runner>(r: &R, repo: &Path) -> Result<String, Stop> {
+    let repo_s = repo.display().to_string();
+    let words = provision::host_as_user(
+        HOST_USER,
+        &strings(&git_argv(&["-C", &repo_s, "rev-parse", "--show-prefix"])),
+    );
+    let prefix = asked(r, words.program, &words.args)
+        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
+        return Err(Stop::Settings(format!(
+            "{repo_s}: the settings directory {prefix:?} cannot be named in the container"
+        )));
+    }
+    Ok(if prefix.is_empty() {
+        CLONE.to_owned()
+    } else {
+        format!("{CLONE}/{prefix}")
+    })
+}
+
+/// The tag the workshop's settings clone pins annex `annex` at now, read
+/// from the clone's `industry.toml` in the workshop's container, the file
+/// the workshop's view site reads at serve time (#2528); None when it pins
+/// none. `dir` is [`settings_in_clone`]'s. Err when the file cannot be
+/// read or its pins parsed.
+pub(crate) fn clone_pin<R: Runner>(
+    r: &R,
+    dir: &str,
+    annex: &str,
+) -> Result<Option<String>, String> {
+    let file = format!("{dir}/industry.toml");
+    let run = root(&["cat", "--", &file])?;
+    let text = machine::asked(r, ON, &run).ok_or_else(|| format!("{file} cannot be read"))?;
+    let pins = settings::view::annex::pins(&text)?;
+    Ok(pins.get(annex).cloned())
+}
+
 /// The workshop's settings clone brought up to date after a view copy is
 /// swapped in (#2528): the workshop serves a copy only while its set names
-/// the tag the clone's `industry.toml` pins now, so the pull makes the
-/// clone pin the tag the run vouched for, and the copy is served at once,
-/// with no restart. The pull timer's own unit, so the clone is pulled as
-/// it always is.
+/// the tag the clone's `industry.toml` pins now. The pull brings the clone
+/// to its merged default branch, which need not pin the tag the run
+/// vouched for, so the apply reads the clone's pin after it
+/// ([`clone_pin`]): the copy is served at once, with no restart, only when
+/// the clone pins that tag. The pull timer's own unit, so the clone is
+/// pulled as it always is.
 pub(crate) fn annex_view_pull_steps() -> Built<Vec<Step>> {
     Ok(vec![exec(
         "bring the workshop's settings clone up to date",
@@ -1532,23 +1576,7 @@ pub fn create<R: Runner>(
             "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
         ))
     })?;
-    let words = provision::host_as_user(
-        HOST_USER,
-        &strings(&git_argv(&["-C", &repo_s, "rev-parse", "--show-prefix"])),
-    );
-    let prefix = asked(r, words.program, &words.args)
-        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
-    let prefix = prefix.trim_end_matches('/');
-    if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
-        return Err(Stop::Settings(format!(
-            "{repo_s}: the settings directory {prefix:?} cannot be named in the container"
-        )));
-    }
-    let settings_dir = if prefix.is_empty() {
-        CLONE.to_owned()
-    } else {
-        format!("{CLONE}/{prefix}")
-    };
+    let settings_dir = settings_in_clone(r, repo)?;
     let gate_keys_at = l.gate_home().join(".ssh/authorized_keys");
     let industry_keys_at = l.home().join(".ssh/authorized_keys");
     let sudoers_at = l.sudoers_gate();

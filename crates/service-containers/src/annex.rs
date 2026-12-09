@@ -33,9 +33,13 @@
 //!    the container says it has applied exactly them (a digest); Caddy's
 //!    names; then the view copy pushed into the workshop's container, read
 //!    only, beside the one there and swapped in, and the workshop's
-//!    settings clone pulled, so the workshop, which reads the pin from the
-//!    clone at serve time, serves the new copy at once with no restart (a
-//!    pull that fails is named). With the annex on for no
+//!    settings clone pulled, then the tag it pins read in the container:
+//!    the workshop reads the pin from the clone at serve time, so a clone
+//!    that pins this run's tag has the new copy served at once with no
+//!    restart, and a clone that pins another is named ("the workshop's
+//!    settings clone pins <x>, not <tag>: its view site serves nothing
+//!    until it pins <tag>") and the run ends 1, as a pull that fails is
+//!    named. With the annex on for no
 //!    factory, the view copy is taken out of the workshop's container and
 //!    a container that is there is turned off.
 //! 2. The workshop is asked which factories it serves the annex for. One it
@@ -65,7 +69,7 @@ use crate::obeya;
 use crate::service::{self, Recipe};
 use crate::workshop::{
     Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_pull_steps, annex_view_steps,
-    asked, strings,
+    asked, clone_pin, settings_in_clone, strings,
 };
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
@@ -774,8 +778,10 @@ pub(crate) const VIEW_NEW: &str = ".view.new";
 /// clone pins now, read from the clone's `industry.toml` at serve time
 /// (#2528): a copy of a release the pin moved away from is never served,
 /// even one a clear missed, and the apply pulls the clone once it has
-/// swapped a copy in, so that copy is served at once with no restart. The
-/// workshop serves and logs no tag.
+/// swapped a copy in and reads the tag the clone pins then: that copy is
+/// served at once with no restart when the clone pins this run's tag, and
+/// the run names a clone that pins another and ends 1. The workshop
+/// serves and logs no tag.
 #[derive(serde::Serialize)]
 struct ViewSet<'a> {
     annex: &'a str,
@@ -1269,6 +1275,7 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(s, spec, loaded.dir())?;
+            let tag = rel.tag.clone();
             let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
                 .map_err(Stop::Settings)?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
@@ -1289,14 +1296,14 @@ pub fn create<R: Runner>(
                 &key,
                 plant.units.clone(),
             );
-            Some((plant, files, bin, view, key))
+            Some((plant, files, bin, view, key, tag))
         }
         None => None,
     };
 
     let mut problems = Vec::new();
     match container {
-        Some((plant, files, bin, view, key)) => {
+        Some((plant, files, bin, view, key, tag)) => {
             service::bring_up(
                 &rec,
                 r,
@@ -1318,8 +1325,11 @@ pub fn create<R: Runner>(
                 let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
                 run_steps(r, &steps, say).map_err(Stop::Failed)?;
                 // The workshop serves the copy while its set names the tag
-                // its settings clone pins now: the clone pulled, it pins
-                // this run's tag and the copy is served at once.
+                // its settings clone pins now. The pull brings the clone to
+                // its merged default branch, which need not be the tree
+                // this run read, so the clone's pin is read after it: the
+                // copy is served at once only when it is this run's tag,
+                // and the run says so when it is not.
                 let pull = annex_view_pull_steps().map_err(Stop::Failed)?;
                 if let Err(e) = run_steps(r, &pull, say) {
                     problems.push(format!(
@@ -1328,6 +1338,24 @@ pub fn create<R: Runner>(
                          is pulled at this tag: run this again",
                         spec.guide
                     ));
+                } else {
+                    let pinned = settings_in_clone(r, repo)
+                        .map_err(|e| match e {
+                            Stop::Settings(e) | Stop::Failed(e) => e,
+                        })
+                        .and_then(|dir| clone_pin(r, &dir, spec.name));
+                    match pinned {
+                        Ok(Some(now)) if now == tag => {}
+                        Ok(now) => problems.push(format!(
+                            "the workshop's settings clone pins {}, not {tag}: its view \
+                             site serves nothing until it pins {tag}",
+                            now.as_deref().unwrap_or("no tag")
+                        )),
+                        Err(e) => problems.push(format!(
+                            "the workshop's settings clone pins nothing that can be read \
+                             ({e}), not {tag}: its view site serves nothing until it pins {tag}"
+                        )),
+                    }
                 }
             } else {
                 problems.push(format!(

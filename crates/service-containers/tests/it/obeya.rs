@@ -268,7 +268,36 @@ fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
     common::well_host(f, &SUITE, ADDRESS);
 }
 
+/// The read of the workshop's settings clone's `industry.toml` in its
+/// container, which the apply makes after the pull (#2528).
+fn clone_read() -> String {
+    format!(
+        "cat -- {}/industry.toml",
+        service_containers::workshop::CLONE
+    )
+}
+
+/// The workshop's settings clone as the pull leaves it, pinning `tag`
+/// (#2528): the host's settings with that tag. It wins over the clone
+/// [`run`] gives.
+fn clone_pins(f: &Fake, w: &World, tag: &str) {
+    let text = std::fs::read_to_string(w.repo.join("industry.toml")).unwrap();
+    let text = text.replace(&format!("tag = \"{TAG}\""), &format!("tag = \"{tag}\""));
+    assert!(text.contains(&format!("tag = \"{tag}\"")), "{text}");
+    f.answer(&[clone_read().as_str(), "cat"], 0, &text);
+}
+
+/// The workshop's settings clone as the pull leaves it on a host whose
+/// checkout is the merged settings: pinning what the host's settings pin,
+/// unless a test gave it another ([`clone_pins`]).
+fn clone_pulled(f: &Fake, w: &World) {
+    let text = std::fs::read_to_string(w.repo.join("industry.toml")).unwrap();
+    f.answer(&[clone_read().as_str()], 0, &text);
+}
+
+/// Run the apply, the workshop's settings clone [`clone_pulled`].
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    clone_pulled(f, w);
     let mut said = Vec::new();
     annex_create(
         f,
@@ -1316,6 +1345,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     // create writes the config with the version and the table it is given;
     // Obeya's declaration fits that table too.
     let served: &[(&str, &str)] = &[("obeya", "2.4"), ("gateway", "2.1"), ("a2ui", "3.0")];
+    clone_pulled(&f, &w);
     annex_create(
         &f,
         &w.l,
@@ -2145,6 +2175,58 @@ fn a_pull_of_the_workshops_settings_clone_that_fails_is_named() {
         e.contains("the workshop's settings clone could not be brought up to date"),
         "{e}"
     );
+}
+
+/// After the pull the apply reads the tag the workshop's settings clone
+/// pins: a clone that pins another tag than this run's is named, the
+/// sentence saying the view site serves nothing until it does, and the
+/// run is refused, never a success (#2528).
+#[test]
+fn a_clone_that_pins_another_tag_after_the_pull_is_named() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    clone_pins(&f, &w, "v1.0.0");
+    let e = match run(&f, &w) {
+        Err(Stop::Failed(e)) => e,
+        other => panic!("a clone at another tag was not named: {other:?}"),
+    };
+    assert!(
+        e.contains(&format!(
+            "the workshop's settings clone pins v1.0.0, not {TAG}: its view site serves \
+             nothing until it pins {TAG}"
+        )),
+        "{e}"
+    );
+    let lines = f.every_line();
+    let at = |part: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in {lines:#?}"))
+    };
+    assert!(
+        at("systemctl start industry-workshop-pull.service") < at(&clone_read()),
+        "the clone's pin is read after the pull: {lines:#?}"
+    );
+}
+
+/// A clone that pins this run's tag after the pull is the success it was.
+#[test]
+fn a_clone_that_pins_this_tag_after_the_pull_is_a_success() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    clone_pins(&f, &w, TAG);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 /// The workshop's user, who runs the sessions, can neither change nor

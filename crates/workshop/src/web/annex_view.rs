@@ -18,8 +18,10 @@
 //! plugin's index against its package digest there and the file against
 //! its line in the index, and refuses a link anywhere on the way. So once
 //! the pin moves, the old copy is not served; once the apply has swapped
-//! in the copy of the new tag and pulled the clone, that copy is served at
-//! once, with no restart. A clone that cannot be read serves nothing.
+//! in the copy of the new tag and the clone pins that tag, that copy is
+//! served at once, with no restart (the apply pulls the clone, reads its
+//! pin and names one that is not its tag). A clone whose `industry.toml`
+//! cannot be read or parsed serves nothing.
 //!
 //! The site reads no session and sets no cookie: it never reaches the
 //! gate, the sign-in or a table. It answers `GET` alone, with
