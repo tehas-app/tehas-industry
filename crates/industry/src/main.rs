@@ -1764,9 +1764,11 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
 /// settings are loaded: a run the load refuses (78) keeps no set, and
 /// neither keeps one an annex refused earlier in the loop (#2527 A2).
 /// Each annex's view copy in the workshop's container goes with them,
-/// whether the workshop runs or is stopped, and a clear that cannot finish
-/// stops the run here, so such a run leaves no copy of a release it did
-/// not vouch for served either (#2528). Every machine is reached through
+/// whether the workshop runs or is stopped, so a run refused after that
+/// clear leaves no copy of a release it did not vouch for served either;
+/// when that clear itself fails the run stops here and says so, and the
+/// workshop serves the old copy only while its set names the tag the
+/// settings pin (#2528). Every machine is reached through
 /// `runner`, the host's own outside the tests, which give a fake.
 fn annex_apply<R: provision::create::Runner>(
     runner: &R,

@@ -72,10 +72,13 @@ fn the_2_0_obeya_verb_is_an_unknown_command_and_runs_nothing() {
 
 /// `industry annex apply obeya` and `industry annex apply` take the
 /// annex's view copy out of the workshop's container first, before the
-/// settings load, so a refused run leaves no copy of a release it did not
-/// vouch for served (#2528). With no `incus` to ask here, the clear cannot
-/// tell whether the container is there, so the run stops with 1 and its
-/// reason, failing closed, and the settings are not read. That the
+/// settings load, so a run refused after that clear leaves no copy of a
+/// release it did not vouch for served; when that clear itself fails the
+/// run stops and says so, and the workshop serves the old copy only while
+/// its set names the tag the settings pin (#2528). With no `incus` to ask
+/// here, the clear cannot tell whether the container is there, so the run
+/// stops with 1 and its reason, failing closed, and the settings are not
+/// read. That the
 /// settings are read next, with 78, the program's own tests show on a host
 /// with no machine. Neither is a usage.
 #[test]

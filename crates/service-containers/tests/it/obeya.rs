@@ -2457,7 +2457,9 @@ fn views_left(f: &Fake, t: &provision::Target) -> Vec<String> {
 /// A stopped workshop keeps its disk, and would serve the old copy when it
 /// starts again: the clear takes the copy and its set away all the same,
 /// so a refused apply leaves no copy of a release it did not vouch for
-/// served (#2528).
+/// served. When that clear itself fails the run stops and says so, and
+/// the workshop serves the old copy only while its set names the tag the
+/// settings pin (#2528).
 #[test]
 fn a_stopped_workshop_loses_its_view_copy_through_a_refused_apply() {
     let w = world();
