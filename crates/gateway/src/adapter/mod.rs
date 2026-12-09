@@ -11,15 +11,25 @@
 //! in the target that hyper's parser drops; a line too long or too slow is
 //! refused with `400` and recorded.
 //!
-//! Each request goes through the whole version 1 gate ([`gate`]). In this
-//! part no class forwards: a request that passes is answered with the
-//! gateway's own `503` and `Tehas-Upstream-Error: not-served`, and one that
-//! fails with the status the gate gives. Nothing reaches a supplier.
+//! Each request goes through the whole version 1 gate ([`gate`]), and one
+//! that fails is answered with the status the gate gives. A `none` or
+//! `person` request that passes goes to its destination check
+//! ([`destination`]): the factory's own list, `adapter_origins`, interim
+//! until the signed list takes over. `person` reaches only an origin whose
+//! `credential` is true, `none` only one whose `credential` is false, and
+//! any other host, in either class, is refused with `403` and
+//! `Tehas-Upstream-Error: destination`; an empty list refuses everything.
+//! What passes is forwarded ([`forward`]), and the supplier's answer, or
+//! the upstream's own failure, goes back. `adapter` and the core-only
+//! routes still forward nothing: a request of theirs that passes is
+//! answered with the gateway's own `503` and `Tehas-Upstream-Error:
+//! not-served`.
 //!
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
-//! `Tehas-Request-Id` and the status. Never another header's value, a
-//! credential or a body. The records file and its lines are not touched.
+//! `Tehas-Request-Id`, the supplier's request id when it answered with
+//! one, and the status. Never another header's value, a credential or a
+//! body. The records file and its lines are not touched.
 //!
 //! The listener caps its connections (#2487): [`CONNECTIONS_MAX`] open at
 //! once, of which one factory holds [`CONNECTIONS_PER_FACTORY_MAX`] at
@@ -29,17 +39,20 @@
 //! [`RECORDS_QUEUE`] lines: a request whose line finds no room is refused
 //! with a `503` and `Tehas-Upstream-Error: busy` rather than answered with
 //! its line lost, so a refused request of that kind leaves no line of its
-//! own.
+//! own. A request's room in the queue is taken before it is forwarded, and
+//! its line fills it once the answer is known.
 //!
 //! The module is the binary's, not the library's: the library's public
 //! modules, and so its surface, stay as they are while the feature is
 //! building.
 
+mod addr;
 mod first_line;
+mod forward;
 mod gate;
 mod tls;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -60,7 +73,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 
-use gate::Route;
+use forward::{Outgoing, Supplier};
+use gate::{Class, Route};
 use tls::{Bound, Pins};
 
 /// The answer header naming an error of the gateway's own.
@@ -110,6 +124,7 @@ impl Setup {
                     Bound {
                         factory: f.name.clone(),
                         repo: f.repo.clone(),
+                        origins: f.adapter_origins.clone(),
                     },
                 );
             }
@@ -141,11 +156,13 @@ impl Setup {
             .append(true)
             .open(&records)
             .map_err(|e| format!("records: cannot open {}: {e}", records.display()))?;
+        let supplier = Supplier::new()?;
         Ok(Ready {
             listen: self.listen,
             tls: Arc::new(config),
             pins,
             records,
+            supplier: Arc::new(supplier),
         })
     }
 }
@@ -156,6 +173,7 @@ pub(crate) struct Ready {
     tls: Arc<rustls::ServerConfig>,
     pins: Arc<Pins>,
     records: PathBuf,
+    supplier: Arc<Supplier>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -195,13 +213,16 @@ async fn serve_with(
             drop(tcp);
             continue;
         };
-        let (acceptor, pins, limits, queue) = (
+        let (acceptor, pins, limits, queue, supplier) = (
             acceptor.clone(),
             Arc::clone(&ready.pins),
             Arc::clone(&limits),
             queue.clone(),
+            Arc::clone(&ready.supplier),
         );
-        tokio::spawn(async move { connection(acceptor, &pins, &limits, all, queue, tcp).await });
+        tokio::spawn(async move {
+            connection(acceptor, &pins, &limits, all, queue, supplier, tcp).await
+        });
     }
 }
 
@@ -260,6 +281,12 @@ impl Queue {
     fn admit(&self, line: Line) -> bool {
         self.tx.try_send(line).is_ok()
     }
+
+    /// Room for one line, held until the line is known, or None when the
+    /// queue is full.
+    fn reserve(&self) -> Option<mpsc::OwnedPermit<Line>> {
+        self.tx.clone().try_reserve_owned().ok()
+    }
 }
 
 /// One connection: the handshake, the binding to its factory, its first
@@ -273,6 +300,7 @@ async fn connection(
     limits: &Limits,
     all: OwnedSemaphorePermit,
     records: Queue,
+    supplier: Arc<Supplier>,
     tcp: tokio::net::TcpStream,
 ) {
     // The whole permit is held until this function ends: the caps count
@@ -318,6 +346,7 @@ async fn connection(
                 host: None,
                 path: None,
                 request_id: None,
+                supplier_request_id: None,
                 status: StatusCode::BAD_REQUEST.as_u16(),
             });
             return;
@@ -326,16 +355,9 @@ async fn connection(
     let raw_hash = first.raw_hash;
     let bound = Arc::new(bound);
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-        let (reply, line) = answer(&bound, &req, raw_hash, Utc::now());
-        // A line the queue cannot take means the request is refused, not
-        // answered with its line lost; a line the writer cannot keep is
-        // lost with the writer, which the accept loop sees.
-        let reply = if records.admit(line) {
-            reply
-        } else {
-            queue_full()
-        };
-        async move { Ok::<_, Infallible>(reply) }
+        let (bound, supplier, records) =
+            (Arc::clone(&bound), Arc::clone(&supplier), records.clone());
+        async move { Ok::<_, Infallible>(handle(&bound, &supplier, &records, req, raw_hash).await) }
     });
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -363,26 +385,128 @@ struct Line {
     path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+    /// The supplier's request id, `X-GitHub-Request-Id`, when it answered
+    /// with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supplier_request_id: Option<String>,
     status: u16,
 }
 
-/// The answer to `req` from the factory `bound`, at `now`, and its record.
-/// `raw_hash`: the request line as sent held a `#`.
-fn answer<B>(
+/// One request: its room in the record queue first, then its answer, its
+/// own or the supplier's, then its line in that room. A request that finds
+/// no room is refused, not answered with its line lost; a line the writer
+/// cannot keep is lost with the writer, which the accept loop sees.
+async fn handle(
     bound: &Bound,
-    req: &Request<B>,
+    supplier: &Supplier,
+    records: &Queue,
+    req: Request<hyper::body::Incoming>,
     raw_hash: bool,
-    now: DateTime<Utc>,
-) -> (Response<Full<Bytes>>, Line) {
+) -> Response<Full<Bytes>> {
+    let Some(room) = records.reserve() else {
+        return queue_full();
+    };
+    let now = Utc::now();
+    let (reply, line) = match answer(bound, &req, raw_hash, now) {
+        Answer::Done(reply, line) => (reply, line),
+        Answer::Forward(out, mut line) => {
+            let reply = match forward::forward(supplier, out, req.into_body(), now).await {
+                Ok(answered) => {
+                    line.supplier_request_id = answered.supplier_request_id;
+                    answered.response
+                }
+                Err(failure) => failure.response(),
+            };
+            line.status = reply.status().as_u16();
+            (reply, line)
+        }
+    };
+    room.send(line);
+    reply
+}
+
+/// What a request comes to before any supplier is reached: answered here,
+/// with its line, or to forward, with its line still to take the status.
+enum Answer {
+    Done(Response<Full<Bytes>>, Line),
+    Forward(Outgoing, Line),
+}
+
+impl Answer {
+    /// The answer here, for the tests: None when it forwards.
+    #[cfg(test)]
+    fn done(self) -> Option<(Response<Full<Bytes>>, Line)> {
+        match self {
+            Answer::Done(reply, line) => Some((reply, line)),
+            Answer::Forward(..) => None,
+        }
+    }
+}
+
+/// The word of the `403` a host outside the factory's list gets.
+const DESTINATION: &str = "destination";
+
+/// 10.4's destinations, by the factory's list: `person` reaches a host
+/// whose `credential` is true, `none` one whose `credential` is false;
+/// any other host, and every host of an empty list, is refused.
+fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bool {
+    matches!(
+        (class, origins.get(host)),
+        (Class::Person, Some(true)) | (Class::None, Some(false))
+    )
+}
+
+/// The answer to `req` from the factory `bound`, at `now`, and its record:
+/// its own, or the request to forward. `raw_hash`: the request line as sent
+/// held a `#`.
+fn answer<B>(bound: &Bound, req: &Request<B>, raw_hash: bool, now: DateTime<Utc>) -> Answer {
     let (status, upstream_error, why, route, request_id) =
         match gate::gate(req.method(), req.uri(), raw_hash, req.headers(), now) {
-            Ok(p) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Some(gate::NOT_SERVED),
-                "not served: no class forwards yet",
-                Some(p.route),
-                Some(p.request_id),
-            ),
+            Ok(p) => match &p.route {
+                Route::Origin {
+                    class: class @ (Class::None | Class::Person),
+                    host,
+                    path,
+                    query,
+                } => {
+                    if destination(&bound.origins, *class, host) {
+                        let line = Line {
+                            time: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+                            factory: bound.factory.clone(),
+                            class: Some(class.word()),
+                            host: Some(host.clone()),
+                            path: Some(path.clone()),
+                            request_id: Some(p.request_id.clone()),
+                            supplier_request_id: None,
+                            status: 0,
+                        };
+                        let out = Outgoing {
+                            class: *class,
+                            host: host.clone(),
+                            path: path.clone(),
+                            query: query.clone(),
+                            method: req.method().clone(),
+                            headers: req.headers().clone(),
+                            deadline: p.deadline,
+                        };
+                        return Answer::Forward(out, line);
+                    }
+                    (
+                        StatusCode::FORBIDDEN,
+                        Some(DESTINATION),
+                        "the host is not one of the factory's origins for this class",
+                        Some(p.route),
+                        Some(p.request_id),
+                    )
+                }
+                _ => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some(gate::NOT_SERVED),
+                    "not served: this route forwards nothing yet",
+                    Some(p.route),
+                    Some(p.request_id),
+                ),
+            },
             Err(r) => (
                 r.status,
                 r.upstream_error,
@@ -414,9 +538,10 @@ fn answer<B>(
         host,
         path,
         request_id,
+        supplier_request_id: None,
         status: status.as_u16(),
     };
-    (response, line)
+    Answer::Done(response, line)
 }
 
 /// The answer when the record queue is full: a `503` of the upstream's

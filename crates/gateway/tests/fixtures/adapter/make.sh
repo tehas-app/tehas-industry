@@ -3,6 +3,11 @@
 # tests: a server certificate for localhost and 127.0.0.1, and three client
 # certificates, a and b (one factory's current and next) and c (no
 # factory's). Each is self-signed with a P-256 key and valid for 100 years.
+# For the fake supplier the listener forwards to: a test CA
+# (supplier-ca.pem, whose key is not kept), the supplier's certificate for
+# supplier.test and its subdomains signed by it (supplier.pem and .key),
+# and a self-signed certificate for the same names that chains to no root
+# the listener takes (supplier-rogue.pem and .key).
 # Test only: nothing here is used outside crates/gateway's tests. Each
 # client's .spki is the sha256 of its subject public key in lower-case hex,
 # as openssl computes it, so the tests check the gateway's own reading
@@ -25,3 +30,18 @@ for c in a b c; do
 		openssl pkey -pubin -outform DER |
 		openssl dgst -sha256 -r | cut -d' ' -f1 >"client-$c.spki"
 done
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-keyout supplier-ca.key -out supplier-ca.pem -days "$days" \
+	-subj "/CN=adapter test supplier CA" \
+	-addext "basicConstraints=critical,CA:TRUE" \
+	-addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-keyout supplier.key -out supplier.csr -subj "/CN=supplier.test" 2>/dev/null
+printf '%s\n' "subjectAltName=DNS:supplier.test,DNS:*.supplier.test" \
+	"basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+	"extendedKeyUsage=serverAuth" >supplier.ext
+openssl x509 -req -in supplier.csr -CA supplier-ca.pem -CAkey supplier-ca.key \
+	-set_serial 2 -days "$days" -extfile supplier.ext -out supplier.pem 2>/dev/null
+rm supplier-ca.key supplier.csr supplier.ext
+cert supplier-rogue "/CN=supplier.test" \
+	-addext "subjectAltName=DNS:supplier.test,DNS:*.supplier.test"

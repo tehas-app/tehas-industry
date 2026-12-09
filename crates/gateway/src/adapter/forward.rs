@@ -1,0 +1,640 @@
+//! The forwarding of the `none` and `person` classes to a supplier (10.4,
+//! "What an upstream must do, version 1"): one request, over a connection
+//! of its own, to the origin the request names, which the factory's list
+//! has already let through ([`super::destination`]).
+//!
+//! - Where: the host is resolved, and each address is held to 10.3's
+//!   checks ([`super::addr`]) before it is connected to; a name with no
+//!   address that passes is not connected to at all. The port is 443.
+//! - TLS: 1.3, or 1.2 with the AEAD suites of the listener's own provider,
+//!   ALPN `http/1.1`, no resumption; the supplier's certificate must chain
+//!   to the webpki roots and name the host. The system's store is never
+//!   read.
+//! - What goes: the method, the path and the query, and the request's
+//!   headers by [`REQUEST_HEADERS`] alone. `Tehas-Request-Id` goes as is;
+//!   the other `Tehas-*` headers are read and never sent. In `person` the
+//!   factory's `Authorization` goes byte for byte; in `none` none goes.
+//!   The upstream attaches nothing of its own but `Host` and
+//!   `Accept-Encoding: gzip`.
+//! - What comes back: the supplier's status and body as they came, a
+//!   `3xx` among them, never followed, and its headers by
+//!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone.
+//!   `X-GitHub-Request-Id` is kept, and recorded beside `Tehas-Request-Id`.
+//! - Encodings: `gzip` or `identity`, both ways. A body is counted after
+//!   it is inflated, against [`REQUEST_MAX`] going and [`ANSWER_MAX`]
+//!   coming, so a gzip bomb is cut at the cap. A gzip answer goes back as
+//!   it came, once it is known to inflate within the cap.
+//! - Time: the call is cut when `Tehas-Deadline` passes, or after
+//!   [`CALL_MAX`], whichever comes first. A request with less than
+//!   [`LEFT_MIN`] left is not sent.
+//!
+//! Each failure of the upstream's own is a `502`, `503` or `504` with
+//! `Tehas-Upstream-Error` naming it ([`Failure`]), so nothing reads as the
+//! supplier's answer, and never as a success, when the supplier is down.
+//! Nothing here is kept: no body, no header value, no token.
+
+use std::future::Future;
+use std::io::{self, Read};
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use chrono::{DateTime, Utc};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::header::{
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+    HeaderValue, LOCATION,
+};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+#[cfg(test)]
+use rustls::RootCertStore;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, version};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+use super::gate::{Class, REQUEST_ID};
+use super::{UPSTREAM_ERROR, addr, tls};
+
+/// The most bytes of a request body, counted after it is inflated.
+pub(crate) const REQUEST_MAX: usize = 4 << 20;
+/// The most bytes of an answer body, counted after it is inflated.
+pub(crate) const ANSWER_MAX: usize = 10 << 20;
+/// The longest a supplier call runs, whatever the deadline says: a
+/// deadline far ahead holds no connection for ever.
+pub(crate) const CALL_MAX: Duration = Duration::from_secs(120);
+/// The least time left before the deadline for a request to be sent.
+pub(crate) const LEFT_MIN: Duration = Duration::from_secs(1);
+/// The port of every supplier: https.
+const PORT: u16 = 443;
+
+/// The headers of the factory's request that go to the supplier, beside
+/// `Authorization` in `person`. Every other header stays: the hop by hop
+/// ones, `Tehas-Deadline`, `Tehas-Port-Method` and `Tehas-Permissions`
+/// among them.
+pub(crate) const REQUEST_HEADERS: [&str; 8] = [
+    REQUEST_ID,
+    "accept",
+    "content-type",
+    "content-encoding",
+    "user-agent",
+    "if-none-match",
+    "if-modified-since",
+    "x-github-api-version",
+];
+
+/// The supplier request id kept in the answer and in the record.
+pub(crate) const SUPPLIER_REQUEST_ID: &str = "x-github-request-id";
+
+/// The headers of the supplier's answer that go back to the factory, beside
+/// `Location` on a `3xx`. `Set-Cookie`, `WWW-Authenticate` and every other
+/// header stay.
+pub(crate) const ANSWER_HEADERS: [&str; 16] = [
+    SUPPLIER_REQUEST_ID,
+    "content-type",
+    "content-encoding",
+    "etag",
+    "last-modified",
+    "cache-control",
+    "vary",
+    "link",
+    "retry-after",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "x-ratelimit-used",
+    "x-ratelimit-resource",
+    "x-github-media-type",
+    "x-github-api-version-selected",
+];
+
+/// A request the gate and the factory's list let through, to forward. It
+/// holds the factory's headers, `Authorization` among them, so it has no
+/// `Debug`: nothing prints it.
+pub(crate) struct Outgoing {
+    pub(crate) class: Class,
+    pub(crate) host: String,
+    pub(crate) path: String,
+    pub(crate) query: Option<String>,
+    pub(crate) method: Method,
+    pub(crate) headers: HeaderMap,
+    pub(crate) deadline: DateTime<Utc>,
+}
+
+/// The supplier's answer, ready to go back, and its request id.
+pub(crate) struct Answered {
+    pub(crate) response: Response<Full<Bytes>>,
+    pub(crate) supplier_request_id: Option<String>,
+}
+
+/// A failure of the upstream's own, or a request body the upstream does
+/// not take: the status, the `Tehas-Upstream-Error` word (none for a
+/// `400`) and a fixed reason that never holds a value of the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) status: StatusCode,
+    pub(crate) word: Option<&'static str>,
+    pub(crate) why: &'static str,
+}
+
+impl Failure {
+    const fn of(status: StatusCode, word: &'static str, why: &'static str) -> Failure {
+        Failure {
+            status,
+            word: Some(word),
+            why,
+        }
+    }
+
+    /// A request body the upstream does not take: the factory's to fix.
+    const fn body(why: &'static str) -> Failure {
+        Failure {
+            status: StatusCode::BAD_REQUEST,
+            word: None,
+            why,
+        }
+    }
+
+    pub(crate) fn response(self) -> Response<Full<Bytes>> {
+        let mut response = Response::new(Full::new(Bytes::from(format!("{}\n", self.why))));
+        *response.status_mut() = self.status;
+        let headers = response.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+        if let Some(word) = self.word {
+            headers.insert(UPSTREAM_ERROR, HeaderValue::from_static(word));
+        }
+        response
+    }
+}
+
+const NO_TIME: Failure = Failure::of(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "deadline",
+    "Tehas-Deadline leaves no time to send the request",
+);
+const DEADLINE: Failure = Failure::of(
+    StatusCode::GATEWAY_TIMEOUT,
+    "deadline",
+    "Tehas-Deadline passed before the supplier answered",
+);
+const TIMEOUT: Failure = Failure::of(
+    StatusCode::GATEWAY_TIMEOUT,
+    "timeout",
+    "the supplier did not answer within the upstream's bound",
+);
+const RESOLVE: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "resolve",
+    "the supplier's name did not resolve",
+);
+const ADDRESS: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "address",
+    "the supplier's name resolves only to refused addresses",
+);
+const CONNECT: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "connect",
+    "the supplier could not be connected to",
+);
+const TLS: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "tls",
+    "the supplier's TLS was refused",
+);
+const ANSWER: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "answer",
+    "the supplier closed or broke its answer",
+);
+const ENCODING: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "encoding",
+    "the supplier's answer is not gzip or identity, or does not inflate",
+);
+const ANSWER_CAP: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    "body-cap",
+    "the supplier's answer is over the cap",
+);
+
+type Found = Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>>;
+/// Finds a host's addresses on the supplier port.
+pub(crate) type Resolve = Arc<dyn Fn(&str) -> Found + Send + Sync>;
+
+/// How suppliers are reached: the roots their certificates must chain to,
+/// how names are resolved, and the body caps.
+pub(crate) struct Supplier {
+    tls: Arc<ClientConfig>,
+    pub(super) resolve: Resolve,
+    request_max: usize,
+    answer_max: usize,
+    /// The one address the tests' fake supplier listens on, let past the
+    /// address checks. The binary has no such field: nothing in the
+    /// settings or the binary can make an exemption.
+    #[cfg(test)]
+    pub(super) exempt: Option<SocketAddr>,
+}
+
+impl Supplier {
+    /// The suppliers as the binary reaches them: the webpki roots, the
+    /// system's resolver, port 443, the caps above, no exemption.
+    pub(crate) fn new() -> Result<Supplier, String> {
+        Ok(Supplier {
+            tls: Arc::new(client_config(Roots::Webpki)?),
+            resolve: Arc::new(|host: &str| {
+                let host = host.to_owned();
+                Box::pin(async move {
+                    Ok(tokio::net::lookup_host((host.as_str(), PORT))
+                        .await?
+                        .collect())
+                })
+            }),
+            request_max: REQUEST_MAX,
+            answer_max: ANSWER_MAX,
+            #[cfg(test)]
+            exempt: None,
+        })
+    }
+
+    /// The tests' suppliers: `roots` alone (the test CA), names resolved by
+    /// `resolve`, `exempt` the one address let past the address checks, and
+    /// the caps given. Only the tests reach it.
+    #[cfg(test)]
+    pub(crate) fn for_tests(
+        roots: Vec<rustls::pki_types::CertificateDer<'static>>,
+        resolve: Resolve,
+        exempt: Option<SocketAddr>,
+        caps: (usize, usize),
+    ) -> Supplier {
+        let mut store = RootCertStore::empty();
+        for r in roots {
+            store.add(r).unwrap();
+        }
+        Supplier {
+            tls: Arc::new(client_config(Roots::Only(store)).unwrap()),
+            resolve,
+            request_max: caps.0,
+            answer_max: caps.1,
+            exempt: exempt.filter(|a| a.ip().is_loopback()),
+        }
+    }
+
+    /// Whether `addr` may be connected to.
+    pub(super) fn allowed(&self, addr: SocketAddr) -> bool {
+        #[cfg(test)]
+        if self.exempt == Some(addr) {
+            return true;
+        }
+        !addr::refused(addr.ip())
+    }
+}
+
+/// The roots a supplier's certificate must chain to.
+enum Roots {
+    /// Mozilla's set, as webpki-roots packs it, through hyper-rustls, which
+    /// brings it for the other clients. Never the system's store.
+    Webpki,
+    /// The tests' CA alone.
+    #[cfg(test)]
+    Only(RootCertStore),
+}
+
+/// The client config every supplier connection uses.
+fn client_config(roots: Roots) -> Result<ClientConfig, String> {
+    use hyper_rustls::ConfigBuilderExt;
+    let builder = ClientConfig::builder_with_provider(Arc::new(tls::provider()))
+        .with_protocol_versions(&[&version::TLS13, &version::TLS12])
+        .map_err(|e| format!("supplier TLS: {e}"))?;
+    let mut config = match roots {
+        Roots::Webpki => builder.with_webpki_roots(),
+        #[cfg(test)]
+        Roots::Only(store) => builder.with_root_certificates(store),
+    }
+    .with_no_client_auth();
+    config.alpn_protocols = vec![tls::ALPN.to_vec()];
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(config)
+}
+
+/// Forward `out`, with the factory's `body`, at `now`.
+pub(crate) async fn forward<B>(
+    supplier: &Supplier,
+    out: Outgoing,
+    body: B,
+    now: DateTime<Utc>,
+) -> Result<Answered, Failure>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let left = (out.deadline - now).to_std().unwrap_or(Duration::ZERO);
+    if left < LEFT_MIN {
+        return Err(NO_TIME);
+    }
+    let (bound, cut) = if left <= CALL_MAX {
+        (left, DEADLINE)
+    } else {
+        (CALL_MAX, TIMEOUT)
+    };
+    match tokio::time::timeout(bound, call(supplier, out, body)).await {
+        Ok(answer) => answer,
+        Err(_) => Err(cut),
+    }
+}
+
+/// The supplier call itself, without its bound.
+async fn call<B>(supplier: &Supplier, out: Outgoing, body: B) -> Result<Answered, Failure>
+where
+    B: hyper::body::Body<Data = Bytes> + Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let body = read_request_body(body, &out.headers, supplier.request_max).await?;
+    let request = outgoing_request(&out, body)?;
+    let stream = connect(supplier, &out.host).await?;
+    let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|_| ANSWER)?;
+    // The connection is driven beside the request and dropped with it, so a
+    // cut call leaves nothing running.
+    let driver = Abort(tokio::spawn(conn));
+    let answer = send.send_request(request).await.map_err(|_| ANSWER)?;
+    let (head, incoming) = answer.into_parts();
+    let raw = Limited::new(incoming, supplier.answer_max)
+        .collect()
+        .await
+        .map_err(|e| {
+            if e.downcast_ref::<LengthLimitError>().is_some() {
+                ANSWER_CAP
+            } else {
+                ANSWER
+            }
+        })?
+        .to_bytes();
+    drop(driver);
+    match encoding(&head.headers) {
+        Some(Encoding::Identity) => {}
+        Some(Encoding::Gzip) => match inflated_within(&raw, supplier.answer_max) {
+            Inflated::Within => {}
+            Inflated::Over => return Err(ANSWER_CAP),
+            Inflated::Broken => return Err(ENCODING),
+        },
+        None => return Err(ENCODING),
+    }
+    let supplier_request_id = head
+        .headers
+        .get(SUPPLIER_REQUEST_ID)
+        .filter(|v| is_token(v.as_bytes()))
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let mut response = Response::new(Full::new(raw));
+    *response.status_mut() = head.status;
+    *response.headers_mut() = answer_headers(head.status, &head.headers);
+    Ok(Answered {
+        response,
+        supplier_request_id,
+    })
+}
+
+/// Aborts its task when dropped.
+struct Abort<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for Abort<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The factory's request body, whole, checked against `max` after it is
+/// inflated. It goes on as it came.
+async fn read_request_body<B>(body: B, headers: &HeaderMap, max: usize) -> Result<Bytes, Failure>
+where
+    B: hyper::body::Body<Data = Bytes>,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    const OVER: Failure = Failure::body("the request body is over the cap");
+    let raw = Limited::new(body, max)
+        .collect()
+        .await
+        .map_err(|e| {
+            if e.downcast_ref::<LengthLimitError>().is_some() {
+                OVER
+            } else {
+                Failure::body("the request body did not come whole")
+            }
+        })?
+        .to_bytes();
+    match encoding(headers) {
+        Some(Encoding::Identity) => Ok(raw),
+        Some(Encoding::Gzip) => match inflated_within(&raw, max) {
+            Inflated::Within => Ok(raw),
+            Inflated::Over => Err(OVER),
+            Inflated::Broken => Err(Failure::body("the request body does not inflate")),
+        },
+        None => Err(Failure::body("the request body is not gzip or identity")),
+    }
+}
+
+/// The request to the supplier: origin form, `Host` the origin's host, the
+/// factory's headers by the allow-list, `Authorization` in `person` alone.
+fn outgoing_request(out: &Outgoing, body: Bytes) -> Result<Request<Full<Bytes>>, Failure> {
+    let target = match &out.query {
+        Some(q) => format!("{}?{q}", out.path),
+        None => out.path.clone(),
+    };
+    let mut request = Request::builder()
+        .method(out.method.clone())
+        .uri(target)
+        .body(Full::new(body))
+        .map_err(|_| Failure::body("the request cannot be built again"))?;
+    let headers = request.headers_mut();
+    for name in REQUEST_HEADERS {
+        for v in out.headers.get_all(name) {
+            headers.append(HeaderName::from_static(name), v.clone());
+        }
+    }
+    if out.class == Class::Person
+        && let Some(v) = out.headers.get(AUTHORIZATION)
+    {
+        headers.insert(AUTHORIZATION, v.clone());
+    }
+    let host = HeaderValue::from_str(&out.host).map_err(|_| Failure::body("not a host name"))?;
+    headers.insert(HOST, host);
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    Ok(request)
+}
+
+/// A TLS connection to `host` on the supplier port, at the first of its
+/// addresses that passes the checks and takes the connection.
+async fn connect(
+    supplier: &Supplier,
+    host: &str,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>, Failure> {
+    let found = (supplier.resolve)(host).await.map_err(|_| RESOLVE)?;
+    if found.is_empty() {
+        return Err(RESOLVE);
+    }
+    let allowed: Vec<SocketAddr> = found.into_iter().filter(|a| supplier.allowed(*a)).collect();
+    if allowed.is_empty() {
+        return Err(ADDRESS);
+    }
+    let mut tcp = None;
+    for a in allowed {
+        if let Ok(t) = TcpStream::connect(a).await {
+            tcp = Some(t);
+            break;
+        }
+    }
+    let tcp = tcp.ok_or(CONNECT)?;
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| TLS)?;
+    TlsConnector::from(Arc::clone(&supplier.tls))
+        .connect(name, tcp)
+        .await
+        .map_err(|_| TLS)
+}
+
+/// The encodings taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Encoding {
+    Identity,
+    Gzip,
+}
+
+/// The body's `Content-Encoding`: none or `identity`, or `gzip`, one value
+/// in one header. None for anything else.
+fn encoding(headers: &HeaderMap) -> Option<Encoding> {
+    let mut all = headers.get_all(CONTENT_ENCODING).iter();
+    match (all.next(), all.next()) {
+        (None, _) => Some(Encoding::Identity),
+        (Some(v), None) => match v.to_str().ok()?.trim().to_ascii_lowercase().as_str() {
+            "identity" => Some(Encoding::Identity),
+            "gzip" | "x-gzip" => Some(Encoding::Gzip),
+            _ => None,
+        },
+        (Some(_), Some(_)) => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Inflated {
+    Within,
+    Over,
+    Broken,
+}
+
+/// Whether `gz` inflates to `max` bytes or fewer. The inflated bytes are
+/// counted and dropped, never kept, so a bomb costs at most `max` bytes of
+/// work.
+fn inflated_within(gz: &[u8], max: usize) -> Inflated {
+    let mut reader = flate2::read::MultiGzDecoder::new(gz);
+    let mut buf = vec![0u8; 64 << 10];
+    let mut total = 0usize;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Inflated::Within,
+            Ok(n) => {
+                total += n;
+                if total > max {
+                    return Inflated::Over;
+                }
+            }
+            Err(_) => return Inflated::Broken,
+        }
+    }
+}
+
+/// The answer's headers by the allow-list; `Location` on a `3xx` alone.
+fn answer_headers(status: StatusCode, from: &HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    for name in ANSWER_HEADERS {
+        for v in from.get_all(name) {
+            out.append(HeaderName::from_static(name), v.clone());
+        }
+    }
+    if status.is_redirection()
+        && let Some(v) = from.get(LOCATION)
+    {
+        out.insert(LOCATION, v.clone());
+    }
+    out
+}
+
+/// A request id worth recording: visible ASCII, 1 to 128 bytes.
+fn is_token(b: &[u8]) -> bool {
+    !b.is_empty() && b.len() <= 128 && b.iter().all(u8::is_ascii_graphic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn gz(data: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(data).unwrap();
+        e.finish().unwrap()
+    }
+
+    #[test]
+    fn a_gzip_body_is_counted_after_it_is_inflated() {
+        assert_eq!(inflated_within(&gz(&[0; 1000]), 1000), Inflated::Within);
+        assert_eq!(inflated_within(&gz(&[0; 1001]), 1000), Inflated::Over);
+        // A bomb: a few kilobytes that inflate to 64 MiB, cut at the cap.
+        let bomb = gz(&vec![0; 64 << 20]);
+        assert!(bomb.len() < 128 << 10, "{}", bomb.len());
+        assert_eq!(inflated_within(&bomb, 1 << 20), Inflated::Over);
+        assert_eq!(inflated_within(b"not gzip", 1000), Inflated::Broken);
+    }
+
+    #[test]
+    fn only_gzip_and_identity_are_taken() {
+        let with = |v: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in v {
+                h.append(CONTENT_ENCODING, HeaderValue::from_str(v).unwrap());
+            }
+            encoding(&h)
+        };
+        assert_eq!(with(&[]), Some(Encoding::Identity));
+        assert_eq!(with(&["identity"]), Some(Encoding::Identity));
+        assert_eq!(with(&["gzip"]), Some(Encoding::Gzip));
+        assert_eq!(with(&["GZIP"]), Some(Encoding::Gzip));
+        for bad in [
+            &["br"][..],
+            &["deflate"],
+            &["gzip, br"],
+            &["gzip", "gzip"],
+            &["zstd"],
+        ] {
+            assert_eq!(with(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_answer_keeps_its_allowed_headers_and_location_on_a_3xx_alone() {
+        let mut from = HeaderMap::new();
+        for (n, v) in [
+            ("content-type", "application/json"),
+            ("x-github-request-id", "ABCD:1234"),
+            ("etag", "\"e\""),
+            ("set-cookie", "s=1"),
+            ("www-authenticate", "Basic"),
+            ("location", "https://supplier.test/elsewhere"),
+            ("connection", "close"),
+            ("x-other", "1"),
+        ] {
+            from.insert(HeaderName::from_static(n), HeaderValue::from_static(v));
+        }
+        let ok = answer_headers(StatusCode::OK, &from);
+        let names: Vec<&str> = ok.keys().map(HeaderName::as_str).collect();
+        assert_eq!(names, ["x-github-request-id", "content-type", "etag"]);
+        let moved = answer_headers(StatusCode::FOUND, &from);
+        assert_eq!(moved[LOCATION], "https://supplier.test/elsewhere");
+        for gone in ["set-cookie", "www-authenticate", "connection", "x-other"] {
+            assert!(!moved.contains_key(gone), "{gone}");
+        }
+    }
+}

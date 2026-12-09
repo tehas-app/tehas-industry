@@ -26,11 +26,15 @@ use sha2::{Digest, Sha256};
 /// The one application protocol the listener speaks.
 pub(crate) const ALPN: &[u8] = b"http/1.1";
 
-/// A factory a certificate maps to: its name and its one repository.
+/// A factory a certificate maps to: its name, its one repository and the
+/// origins its requests may reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Bound {
     pub(crate) factory: String,
     pub(crate) repo: String,
+    /// The factory's `adapter_origins`: each host it may reach, with its
+    /// `credential` flag.
+    pub(crate) origins: std::collections::BTreeMap<String, bool>,
 }
 
 /// The pins: each a sha256 of a subject public key, to the factory it is.
@@ -46,7 +50,7 @@ pub(crate) fn spki_sha256(cert: &CertificateDer<'_>) -> Option<[u8; 32]> {
 /// The provider the listener runs: ring's, with its suites narrowed to
 /// the AEAD ones named here, so a later default that adds another suite
 /// does not reach the listener.
-fn provider() -> CryptoProvider {
+pub(crate) fn provider() -> CryptoProvider {
     use ring::cipher_suite as s;
     CryptoProvider {
         cipher_suites: vec![

@@ -16,11 +16,18 @@
 //!   deadline already passed (`deadline`, the upstream doesn't send what it
 //!   can't finish by then) and every request that passes, since no class
 //!   forwards yet (`not-served`).
-//! - `403` is left to the destinations of a class (a host outside the
-//!   entry), which come with the forwarding.
+//! - `403` is the destinations' (a host outside the factory's list for its
+//!   class), which the listener judges after the gate, by the factory.
+//!
+//! Two rules beside 10.4's, for the forwarding: an upgrade (`Connection:
+//! upgrade`, `Upgrade`, or h2c's `HTTP2-Settings`) is refused, since a
+//! request is answered, never tunnelled; and an origin route takes the
+//! methods of a REST call alone, [`ORIGIN_METHODS`].
 
 use chrono::{DateTime, Utc};
-use hyper::header::{AUTHORIZATION, CONTENT_LENGTH, COOKIE, HeaderMap, TRANSFER_ENCODING};
+use hyper::header::{
+    AUTHORIZATION, CONNECTION, CONTENT_LENGTH, COOKIE, HeaderMap, TRANSFER_ENCODING, UPGRADE,
+};
 use hyper::{Method, StatusCode, Uri};
 
 /// The credential class of a request, `/v1/<class>/`.
@@ -74,6 +81,8 @@ impl Route {
 pub(crate) struct Passed {
     pub(crate) route: Route,
     pub(crate) request_id: String,
+    /// `Tehas-Deadline`, still ahead when the gate read it.
+    pub(crate) deadline: DateTime<Utc>,
 }
 
 /// A request the gate refuses: the status, the `Tehas-Upstream-Error` word
@@ -97,14 +106,26 @@ pub(crate) const PERMISSIONS: &str = "tehas-permissions";
 /// The headers of the protocol's own the gate reads. Every other
 /// `Tehas-*` is refused.
 const TEHAS_READ: [&str; 4] = [REQUEST_ID, DEADLINE, PORT_METHOD, PERMISSIONS];
+/// h2c's settings header, which comes with its upgrade.
+const HTTP2_SETTINGS: &str = "http2-settings";
 /// Reserved in version 1: the upstream keeps no idempotency store.
 const IDEMPOTENCY_KEY: &str = "idempotency-key";
 /// The longest request id taken: an id longer than this is no id the
 /// factory makes, and the record would carry it.
 const REQUEST_ID_MAX: usize = 128;
 
-/// The word of the 503 every passed request is answered with in this part:
-/// nothing forwards yet.
+/// The methods an origin route takes.
+pub(crate) const ORIGIN_METHODS: [Method; 6] = [
+    Method::GET,
+    Method::HEAD,
+    Method::POST,
+    Method::PUT,
+    Method::PATCH,
+    Method::DELETE,
+];
+
+/// The word of the 503 a passed request of a route that forwards nothing
+/// yet is answered with: `adapter` and the core-only routes.
 pub(crate) const NOT_SERVED: &str = "not-served";
 
 fn bad(why: &'static str) -> Refused {
@@ -153,15 +174,22 @@ pub(crate) fn gate(
         Route::Origin { class, .. } => Some(*class),
         Route::Core(_) => None,
     };
+    if class.is_some() && !ORIGIN_METHODS.contains(method) {
+        return Err(keep(bad("the method is not taken"), Some(&route)));
+    }
     headers_allowed(headers, class).map_err(|r| keep(r, Some(&route)))?;
     let request_id = id.map_err(|why| keep(bad(why), Some(&route)))?;
-    deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
+    let deadline = deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
     // A core-only route refuses what its own rules refuse before it is
     // answered anything else (#2486).
     if let Route::Core(word) = &route {
         core_rules(word, method, uri, headers).map_err(|r| keep(r, Some(&route)))?;
     }
-    Ok(Passed { route, request_id })
+    Ok(Passed {
+        route,
+        request_id,
+        deadline,
+    })
 }
 
 /// What the rules of the core-only routes say, all of 10.4 (part 3 brings
@@ -332,7 +360,7 @@ fn request_id(headers: &HeaderMap) -> Result<String, &'static str> {
 }
 
 /// `Tehas-Deadline`: one, RFC 3339 in UTC, not yet passed.
-fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Refused> {
+fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<DateTime<Utc>, Refused> {
     let mut all = headers.get_all(DEADLINE).iter();
     let (Some(v), None) = (all.next(), all.next()) else {
         return Err(bad("one Tehas-Deadline is needed"));
@@ -344,7 +372,8 @@ fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Refused> {
         .ok()
         .filter(|t| t.offset().local_minus_utc() == 0 && text.ends_with(['Z', 'z']))
         .ok_or_else(|| bad("Tehas-Deadline is not RFC 3339 UTC"))?;
-    if at.with_timezone(&Utc) <= now {
+    let at = at.with_timezone(&Utc);
+    if at <= now {
         return Err(Refused {
             status: StatusCode::SERVICE_UNAVAILABLE,
             upstream_error: Some("deadline"),
@@ -353,7 +382,7 @@ fn deadline(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Refused> {
             request_id: None,
         });
     }
-    Ok(())
+    Ok(at)
 }
 
 /// The headers by the protocol's rules: no `Tehas-*` but the four it
@@ -372,6 +401,16 @@ fn headers_allowed(headers: &HeaderMap, class: Option<Class>) -> Result<(), Refu
     }
     if headers.contains_key(COOKIE) {
         return Err(bad("Cookie is not taken"));
+    }
+    let upgrade = headers.contains_key(UPGRADE)
+        || headers.contains_key(HTTP2_SETTINGS)
+        || headers.get_all(CONNECTION).iter().any(|v| {
+            v.as_bytes()
+                .split(|b| *b == b',')
+                .any(|t| t.trim_ascii().eq_ignore_ascii_case(b"upgrade"))
+        });
+    if upgrade {
+        return Err(bad("an upgrade is not taken"));
     }
     if headers.contains_key(IDEMPOTENCY_KEY) {
         return Err(bad("Idempotency-Key is reserved"));
@@ -1118,6 +1157,51 @@ mod tests {
                 query: Some("q=1".into()),
             })
         );
+    }
+
+    #[test]
+    fn an_upgrade_or_h2c_is_refused() {
+        for (name, value) in [
+            ("connection", "upgrade"),
+            ("connection", "keep-alive, Upgrade"),
+            ("upgrade", "h2c"),
+            ("upgrade", "websocket"),
+            ("http2-settings", "AAMAAABkAARAAAAAAAIAAAAA"),
+        ] {
+            let mut h = good("none");
+            h.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+            refused(
+                Method::GET,
+                "/v1/none/api.example.com/x",
+                &h,
+                400,
+                "an upgrade is not taken",
+            );
+        }
+    }
+
+    #[test]
+    fn an_origin_takes_the_methods_of_a_rest_call_alone() {
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
+            run(
+                method.parse().unwrap(),
+                "/v1/none/api.example.com/x",
+                &good("none"),
+            )
+            .unwrap();
+        }
+        for method in ["OPTIONS", "TRACE", "PROPFIND"] {
+            refused(
+                method.parse().unwrap(),
+                "/v1/none/api.example.com/x",
+                &good("none"),
+                400,
+                "the method is not taken",
+            );
+        }
     }
 
     #[test]
