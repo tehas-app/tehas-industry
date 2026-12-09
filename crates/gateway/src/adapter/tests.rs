@@ -1899,3 +1899,174 @@ async fn an_address_that_never_answers_leaves_time_for_the_next() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(sup.got.lock().unwrap().len(), 1);
 }
+
+/// A fake supplier on loopback with the `supplier` certificate that reads
+/// each request's head and answers `raw` as it is, then closes: an answer
+/// hyper's server would never write.
+async fn raw_fake(raw: Vec<u8>) -> SocketAddr {
+    let chain = vec![CertificateDer::from_pem_file(fixture("supplier.pem")).unwrap()];
+    let key = PrivateKeyDer::from_pem_file(fixture("supplier.key")).unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap();
+    config.alpn_protocols = vec![ALPN_H1.to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let (acceptor, raw) = (acceptor.clone(), raw.clone());
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = tls.write_all(&raw).await;
+                let _ = tls.shutdown().await;
+            });
+        }
+    });
+    addr
+}
+
+/// `body` in chunks of 4 KiB, with its last chunk.
+fn chunked(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for c in body.chunks(4096) {
+        out.extend_from_slice(format!("{:x}\r\n", c.len()).as_bytes());
+        out.extend_from_slice(c);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+#[tokio::test]
+async fn an_answer_with_a_transfer_coding_other_than_chunked_is_a_502() {
+    // Small on the wire, 8 MiB of zeros once inflated, far past the cap.
+    let bomb = gz(&vec![0; 8 << 20]);
+    let head = |te: &str| {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: {te}\r\n\r\n"
+        )
+        .into_bytes()
+    };
+    for (te, body) in [
+        ("gzip, chunked", chunked(&bomb)),
+        ("GZIP , Chunked", chunked(&bomb)),
+        ("deflate, chunked", chunked(b"x")),
+        ("chunked, chunked", chunked(b"x")),
+        ("gzip", bomb.clone()),
+    ] {
+        let mut raw = head(te);
+        raw.extend_from_slice(&body);
+        let run = start_forwarding(&origins(), supplier_at(raw_fake(raw).await)).await;
+        let got = send_a(&run, &none_get("files.supplier.test/items")).await;
+        assert_eq!(status_of(&got), 502, "{te}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("encoding"), "{te}");
+        let lines = lines(&run.records, 1).await;
+        assert_eq!(lines[0].0.status, 502, "{te}");
+    }
+    // Plain chunked is taken off whole, and the answer comes back.
+    let mut raw = head("chunked");
+    raw.extend_from_slice(&chunked(b"{\"items\":[1,2]}"));
+    let run = start_forwarding(&origins(), supplier_at(raw_fake(raw).await)).await;
+    let got = send_a(&run, &none_get("files.supplier.test/items")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(body_of(&got), "{\"items\":[1,2]}");
+}
+
+/// Send `head` then `body` as client a, and read what comes back.
+async fn send_bytes(run: &Running, head: &str, body: &[u8]) -> String {
+    let mut tls = connect(run.addr).await;
+    tls.write_all(head.as_bytes()).await.unwrap();
+    // The listener may answer and close before the body is all written.
+    let _ = tls.write_all(body).await;
+    let mut out = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut out)).await;
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tokio::test]
+async fn a_request_with_a_transfer_coding_other_than_chunked_is_a_400() {
+    let bomb = gz(&vec![0; 8 << 20]);
+    let head = |te: &str| {
+        format!(
+            "POST /v1/none/files.supplier.test/items HTTP/1.1\r\nHost: localhost\r\n\
+             Tehas-Request-Id: req-9\r\nTehas-Deadline: {FAR}\r\n\
+             Tehas-Port-Method: issues.list\r\nTransfer-Encoding: {te}\r\n\
+             Connection: close\r\n\r\n"
+        )
+    };
+    for (te, body) in [
+        ("gzip, chunked", chunked(&bomb)),
+        ("GZIP , Chunked", chunked(&bomb)),
+        ("deflate, chunked", chunked(b"x")),
+        ("identity, chunked", chunked(b"x")),
+    ] {
+        let sup = fake("supplier", ok_json()).await;
+        let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+        let got = send_bytes(&run, &head(te), &body).await;
+        assert_eq!(status_of(&got), 400, "{te}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{te}");
+        assert!(sup.got.lock().unwrap().is_empty(), "{te}: sent on");
+    }
+    // Plain chunked is taken off whole, and the body goes on.
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_bytes(&run, &head("chunked"), &chunked(b"{\"a\":1}")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let seen = sup.got.lock().unwrap();
+    assert_eq!(seen[0].body, b"{\"a\":1}");
+    assert_eq!(seen[0].header("transfer-encoding"), None);
+}
+
+#[tokio::test]
+async fn a_101_from_the_supplier_is_a_502() {
+    let raw = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                Connection: Upgrade\r\n\r\nsmuggled"
+        .to_vec();
+    let run = start_forwarding(&origins(), supplier_at(raw_fake(raw).await)).await;
+    let got = send_a(&run, &none_get("files.supplier.test/items")).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("answer"), "{got}");
+    assert!(!got.contains("smuggled"), "{got}");
+    let lines = lines(&run.records, 1).await;
+    assert_eq!(lines[0].0.status, 502);
+}
+
+#[tokio::test]
+async fn an_empty_request_body_marked_gzip_goes_on_as_it_came() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_a(
+        &run,
+        &request(
+            "POST",
+            "none",
+            "files.supplier.test/items",
+            "Content-Encoding: gzip\r\n",
+            "",
+            FAR,
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    let seen = sup.got.lock().unwrap();
+    assert_eq!(seen[0].header("content-encoding"), Some(&b"gzip"[..]));
+    assert!(seen[0].body.is_empty());
+}
