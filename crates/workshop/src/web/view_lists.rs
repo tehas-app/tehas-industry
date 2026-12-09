@@ -1745,7 +1745,7 @@ mod vouched_tests {
     /// The view site's origin beside the landing site of these tests.
     const ORIGIN: &str = "http://obeya-view.tehas";
     /// A manifest with one view in the menu's place 450.
-    const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/room.js", "open": "page", "order": 450}]}"#;
+    const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450}]}"#;
 
     fn hex(bytes: &[u8]) -> String {
         use sha2::Digest;
@@ -1804,7 +1804,7 @@ mod vouched_tests {
             annex: ANNEX.to_owned(),
             plugin: "room".to_owned(),
             id: "room".to_owned(),
-            entry: "dist/view/room.js".to_owned(),
+            entry: "dist/view/index.html".to_owned(),
             label: "Room".to_owned(),
             order,
             origin: ORIGIN.to_owned(),
@@ -1824,7 +1824,7 @@ mod vouched_tests {
         // checks it: the plugin's folder, then the entry.
         assert_eq!(
             got.views[0].src(),
-            "http://obeya-view.tehas/plugin/room/dist/view/room.js"
+            "http://obeya-view.tehas/plugin/room/dist/view/index.html"
         );
     }
 
@@ -1880,9 +1880,9 @@ mod vouched_tests {
     fn each_view_of_the_manifest_is_read_by_the_elements_rules() {
         let d = testing::TestDir::new("workshop-vouched-many");
         let manifest = r#"{"label": "Room", "views": [
-            {"id": "room", "entry": "dist/view/room.js", "open": "page", "order": 450},
-            {"id": "wall", "entry": "dist/view/room.js", "open": "dock"},
-            {"id": "Bad Id", "entry": "dist/view/room.js", "open": "dock"}]}"#;
+            {"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450},
+            {"id": "wall", "entry": "dist/view/index.html", "open": "dock"},
+            {"id": "Bad Id", "entry": "dist/view/index.html", "open": "dock"}]}"#;
         let views = views_with(d.path(), manifest, PINNED);
         let got = vouched(&views, PINNED, ANNEX, ORIGIN).views;
         let wall = PluginView {
@@ -2230,7 +2230,7 @@ mod vouched_tests {
         assert_eq!(framed.len(), 1, "{bar:?}");
         assert_eq!(
             framed[0].src,
-            format!("{ORIGIN}/plugin/room/dist/view/room.js")
+            format!("{ORIGIN}/plugin/room/dist/view/index.html")
         );
         assert_eq!(shell_policy(&bar), format!("{POLICY}; frame-src {ORIGIN}"));
         assert!(
