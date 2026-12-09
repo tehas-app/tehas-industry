@@ -129,10 +129,59 @@ const LABEL_MAX: usize = 24;
 
 /// A plugin's manifest as the bar reads it: its label and its views. The
 /// rest is the plugin standard's and the factory's, and is left aside.
+/// A field the schema types may be left out but never be null: the
+/// schema refuses a null, so the bar does too ([`not_null`]).
 #[derive(serde::Deserialize)]
 struct Manifest {
+    #[serde(default, deserialize_with = "not_null")]
     label: Option<String>,
+    #[serde(default, deserialize_with = "not_null")]
     views: Option<Vec<ManifestView>>,
+}
+
+/// A field that is there, read as `T`: serde reads a null into an
+/// `Option` as None, the same as a field left out, so a field with
+/// `#[serde(default)]` reads through this to refuse an explicit null.
+fn not_null<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
+/// A view's order that is there: a whole number of 0 or more, written
+/// as an integer or as a whole float (`450.0`), as JSON Schema reads
+/// `"type": "integer"`. A null, a fraction, a negative number and one
+/// past `u64` are refused.
+fn order<'de, D>(d: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Whole;
+    impl serde::de::Visitor<'_> for Whole {
+        type Value = u64;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a whole number of 0 or more")
+        }
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<u64, E> {
+            Ok(v)
+        }
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<u64, E> {
+            u64::try_from(v).map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(v), &self))
+        }
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<u64, E> {
+            // 2^64, the first whole float past u64.
+            const PAST: f64 = 18_446_744_073_709_551_616.0;
+            if v.fract() == 0.0 && (0.0..PAST).contains(&v) {
+                // Whole and inside u64, so the cast is exact.
+                Ok(v as u64)
+            } else {
+                Err(E::invalid_value(serde::de::Unexpected::Float(v), &self))
+            }
+        }
+    }
+    d.deserialize_any(Whole).map(Some)
 }
 
 /// Why the vendored `api/plugin-manifest.schema.json` refuses `m`, as far
@@ -166,6 +215,7 @@ fn refused_manifest(m: &Manifest) -> Option<&'static str> {
 struct ManifestView {
     id: String,
     entry: String,
+    #[serde(default, deserialize_with = "order")]
     order: Option<u64>,
 }
 
@@ -2070,6 +2120,15 @@ mod vouched_tests {
                 "an order that is a fraction",
                 r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 4.5}]}"#,
             ),
+            ("views that are null", r#"{"label": "Room", "views": null}"#),
+            (
+                "an order that is null",
+                r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": null}]}"#,
+            ),
+            (
+                "a label that is null",
+                r#"{"label": null, "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page"}]}"#,
+            ),
             ("not JSON", "label: Room\n"),
         ];
         for (name, manifest) in cases {
@@ -2088,6 +2147,19 @@ mod vouched_tests {
             assert_eq!(k.say_refused(ANNEX, &got.refused).len(), 1, "{name}");
             assert!(k.say_refused(ANNEX, &got.refused).is_empty(), "{name}");
         }
+    }
+
+    /// An order written as a whole float is that integer, as JSON Schema
+    /// reads `450.0` against `"type": "integer"` (#2528).
+    #[test]
+    fn an_order_written_as_a_whole_float_is_its_integer() {
+        let d = testing::TestDir::new("workshop-vouched-float");
+        let manifest = r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450.0}]}"#;
+        let views = views_with(d.path(), manifest, PINNED);
+        let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+        assert!(got.refused.is_empty(), "{:?}", got.refused);
+        assert_eq!(got.views.len(), 1);
+        assert_eq!(got.views[0].order, 450);
     }
 
     /// What a refusal line reads from a vouched copy is printed escaped:
