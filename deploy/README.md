@@ -147,7 +147,8 @@ goes to the workshop whole behind the same door.
 
 Each annex with a release pinned has a view site, `<annex>-view.<suffix>`
 (`obeya-view` for Obeya), that goes to the workshop whole behind the same
-door and serves the annex's plugin files read only, with no session; its
+door; for an annex on for at least one factory it serves the annex's
+plugin files read only, with no session, and otherwise answers 404. Its
 DNS and TLS are as for the other sites.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
