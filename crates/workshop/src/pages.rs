@@ -35,6 +35,20 @@ pub struct MenuEntry {
     pub label: String,
     pub href: String,
     pub current: bool,
+    /// The plugin's view the entry frames in place of a link, read only,
+    /// or None for a link (#2528).
+    pub view: Option<PluginFrame>,
+}
+
+/// A plugin's view as the bar frames it with `<tehas-plugin-view>`
+/// (#2528): the plugin's name, the view site's origin the page's
+/// `frame-src` names, and the address the frame loads there. The page
+/// gives the element no driver, so every press of the view is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginFrame {
+    pub name: String,
+    pub origin: String,
+    pub src: String,
 }
 
 /// The shell's bar as the frame draws it (#2098): the menu the core views
@@ -47,12 +61,16 @@ pub struct Shell {
     pub login: Option<String>,
     /// The name's first letter, uppercased: the round sign before it.
     pub initial: String,
+    /// Whether an entry frames a plugin's view: the page then loads the
+    /// element that frames it (#2528).
+    pub framed: bool,
 }
 
 impl Shell {
     /// The bar for `login` over the menu `entries`.
     pub fn bar(login: Option<&str>, entries: Vec<MenuEntry>) -> Shell {
         Shell {
+            framed: entries.iter().any(|e| e.view.is_some()),
             entries,
             login: login.map(str::to_owned),
             initial: login

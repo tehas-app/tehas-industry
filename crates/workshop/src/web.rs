@@ -717,6 +717,28 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
      form-action 'self'; frame-ancestors 'none'";
 
+/// The policy of a page whose bar is `shell` (#2528): [`POLICY`] with a
+/// `frame-src` naming exactly the view sites the bar frames plugin views
+/// from, each once, in one order, and nothing else. A bar that frames
+/// none leaves [`POLICY`] as it is, with no `frame-src`, so the page
+/// frames nothing from another origin. The origins are the view sites of
+/// annexes on for a factory whose copy industry vouched for, made from the
+/// landing origin by the settings' one rule and checked as origins, so
+/// none can carry a space or a `;` into the header.
+fn shell_policy(shell: &pages::Shell) -> String {
+    let origins: BTreeSet<&str> = shell
+        .entries
+        .iter()
+        .filter_map(|e| e.view.as_ref())
+        .map(|v| v.origin.as_str())
+        .collect();
+    if origins.is_empty() {
+        return POLICY.to_owned();
+    }
+    let origins: Vec<&str> = origins.into_iter().collect();
+    format!("{POLICY}; frame-src {}", origins.join(" "))
+}
+
 /// A page with [`POLICY`].
 fn page(body: String) -> Response<Out> {
     page_under(POLICY, body)
@@ -1508,6 +1530,7 @@ fn shell_entries<'a>(
             label,
             href,
             current,
+            view: None,
         });
     }
     entries
@@ -2025,14 +2048,17 @@ async fn h_factory_page(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
 /// whether or not a person is signed in; the shell's menu leads to it.
 async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let shell = app.shell_bar(P_SIGNIN, app.login(&req).as_deref(), "");
-    page(pages::signin("/auth/signin", Some(&shell)))
+    page_under(
+        &shell_policy(&shell),
+        pages::signin("/auth/signin", Some(&shell)),
+    )
 }
 
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
 /// available until #2103's view replaces it.
 async fn h_room(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
     let shell = app.shell_bar(P_ROOM, app.login(&req).as_deref(), "");
-    page(pages::room(Some(&shell)))
+    page_under(&shell_policy(&shell), pages::room(Some(&shell)))
 }
 
 /// `/chat` on the landing site leads to the chat's own site (#2285's
@@ -2064,11 +2090,10 @@ async fn h_milestones_page(State(app): State<Arc<App>>, req: AxumRequest) -> Res
         Some(_) => {
             let login = app.login(&req);
             let shell = app.shell_bar(&format!("/factory/{name}/milestones"), login.as_deref(), "");
-            page(pages::milestones(
-                name,
-                app.shell_ticket_base(name).as_deref(),
-                Some(&shell),
-            ))
+            page_under(
+                &shell_policy(&shell),
+                pages::milestones(name, app.shell_ticket_base(name).as_deref(), Some(&shell)),
+            )
         }
         None => not_found(),
     }
@@ -3182,7 +3207,10 @@ impl App {
         }
         let href = format!("/auth/signin?back={}", auth::form(path));
         let shell = self.shell_bar(path, None, "");
-        Some(page(pages::signin(&href, Some(&shell))))
+        Some(page_under(
+            &shell_policy(&shell),
+            pages::signin(&href, Some(&shell)),
+        ))
     }
 
     /// The site's own origin, `here`, that holds its cookie: the tail's
@@ -4435,12 +4463,11 @@ impl App {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/{}/ticket/{n}", setup.factory);
-                page(pages::ticket(
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket(&setup.factory, n, login.as_deref(), Some(&shell)),
+                )
             }
             Err(r) => *r,
         }
@@ -4457,13 +4484,17 @@ impl App {
         match self.ticket_of(f, n) {
             Ok((_, setup, n)) => {
                 let path = shell_ticket_path(&setup.factory, &n.to_string());
-                page(pages::ticket_at(
-                    pages::TicketHome::Chat,
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), "")),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), "");
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket_at(
+                        pages::TicketHome::Chat,
+                        &setup.factory,
+                        n,
+                        login.as_deref(),
+                        Some(&shell),
+                    ),
+                )
             }
             Err(r) => *r,
         }
@@ -4475,13 +4506,17 @@ impl App {
             Ok((_, setup, n)) => {
                 let prefix = self.landing_site().unwrap_or_default();
                 let path = format!("/ticket/{n}");
-                page(pages::ticket_at(
-                    pages::TicketHome::Host,
-                    &setup.factory,
-                    n,
-                    login.as_deref(),
-                    Some(&self.shell_bar(&path, login.as_deref(), &prefix)),
-                ))
+                let shell = self.shell_bar(&path, login.as_deref(), &prefix);
+                page_under(
+                    &shell_policy(&shell),
+                    pages::ticket_at(
+                        pages::TicketHome::Host,
+                        &setup.factory,
+                        n,
+                        login.as_deref(),
+                        Some(&shell),
+                    ),
+                )
             }
             Err(r) => *r,
         }
@@ -5991,7 +6026,14 @@ impl App {
             }),
             shell: Some(self.shell_bar("/", login.as_deref(), "")),
         };
-        page(pages::landing(status.as_ref(), &known, &chat, &opts))
+        let policy = opts
+            .shell
+            .as_ref()
+            .map_or_else(|| POLICY.to_owned(), shell_policy);
+        page_under(
+            &policy,
+            pages::landing(status.as_ref(), &known, &chat, &opts),
+        )
     }
 
     /// `name`'s page, when the settings have such a factory. A name that is
@@ -6013,13 +6055,16 @@ impl App {
             achievements_panel::section,
         );
         let shell = self.shell_bar(&format!("/factory/{name}"), login.as_deref(), "");
-        page(pages::factory(
-            name,
-            &self.factory_view(name, usage::section),
-            &panel,
-            self.milestone_setup(name).is_some(),
-            Some(&shell),
-        ))
+        page_under(
+            &shell_policy(&shell),
+            pages::factory(
+                name,
+                &self.factory_view(name, usage::section),
+                &panel,
+                self.milestone_setup(name).is_some(),
+                Some(&shell),
+            ),
+        )
     }
 
     /// `name`'s Milestones view as its pass read it last.
@@ -6193,10 +6238,11 @@ impl App {
         let prefix = self.landing_site().unwrap_or_default();
         // The chat site's root is the chat, so the bar marks Chat there.
         let at = if path == "/" { P_CHAT } else { path };
-        page(pages::chat(
-            login.as_deref(),
-            Some(&self.shell_bar(at, login.as_deref(), &prefix)),
-        ))
+        let shell = self.shell_bar(at, login.as_deref(), &prefix);
+        page_under(
+            &shell_policy(&shell),
+            pages::chat(login.as_deref(), Some(&shell)),
+        )
     }
 
     fn factories(&self) -> Response<Out> {
@@ -7970,5 +8016,62 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// A bar for `jules` that frames one plugin view from each of
+    /// `origins`, in that order (#2528).
+    fn framing(origins: &[&str]) -> pages::Shell {
+        let entries = origins
+            .iter()
+            .map(|o| {
+                let src = format!("{o}/view:room/");
+                pages::MenuEntry {
+                    label: "Room".to_owned(),
+                    href: src.clone(),
+                    current: false,
+                    view: Some(pages::PluginFrame {
+                        name: "room".to_owned(),
+                        origin: (*o).to_owned(),
+                        src,
+                    }),
+                }
+            })
+            .collect();
+        pages::Shell::bar(Some("jules"), entries)
+    }
+
+    /// The page's policy names in `frame-src` exactly the view sites its
+    /// bar frames, each once and in one order; a bar that frames none
+    /// leaves the policy as it was, with no `frame-src` at all (#2528).
+    #[test]
+    fn the_shell_policy_frames_only_the_view_sites_its_bar_frames() {
+        const BASE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
+             img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; \
+             base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        let plain = pages::Shell::bar(Some("jules"), Vec::new());
+        assert!(!plain.framed);
+        assert_eq!(shell_policy(&plain), BASE);
+        assert_eq!(shell_policy(&plain), POLICY);
+        let one = framing(&["http://obeya-view.tehas"]);
+        assert!(one.framed);
+        assert_eq!(
+            shell_policy(&one),
+            format!("{BASE}; frame-src http://obeya-view.tehas")
+        );
+        let two = framing(&[
+            "https://shop-view.example.org",
+            "https://obeya-view.example.org",
+            "https://shop-view.example.org",
+        ]);
+        assert_eq!(
+            shell_policy(&two),
+            format!(
+                "{BASE}; frame-src https://obeya-view.example.org https://shop-view.example.org"
+            )
+        );
+        assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
+        // The frame form's and the Releases view's policies keep their shape.
+        let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
+        assert!(!p.contains("frame-src"), "{p}");
     }
 }
