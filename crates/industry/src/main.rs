@@ -1775,11 +1775,18 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
         specs.push(spec);
     }
     let l = host();
+    // The walk goes over every annex of the run before the refusal: an
+    // annex whose clear refuses leaves the sets of the annexes after it
+    // gone all the same, and the run is refused after the walk.
+    let mut refused = false;
     for spec in &specs {
         if let Err(e) = service_containers::annex_clear_kept(&l, spec) {
             log(&format!("{}: stopped: {e}", spec.name));
-            return ExitCode::from(EX_FAILED);
+            refused = true;
         }
+    }
+    if refused {
+        return ExitCode::from(EX_FAILED);
     }
     for spec in specs {
         let code = annex_apply_one(spec, repo, secrets);
@@ -2914,6 +2921,45 @@ mod tests {
         assert!(
             !old.join("vouched.json").exists(),
             "the run was refused (78) and the old tag's vouched.json still stands"
+        );
+    }
+
+    /// The shape of the pre-clear loop: it goes over every annex of the
+    /// run and refuses the run only after the walk, so an annex whose
+    /// clear refuses leaves the sets of the annexes after it gone all the
+    /// same (#2527 A2). The registry holds one annex today, so a run
+    /// cannot hold two of its own: this lists the one entry twice, and
+    /// makes the releases folder a link, which refuses every clear. The
+    /// loop's shape then shows itself in the refusals it logs: one per
+    /// entry of the run, not one and an early return.
+    #[test]
+    fn a_refused_clear_still_walks_every_annex_of_the_run() {
+        let root = testing::TestDir::new("industry-clear-walk");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let at = l.annex_releases(settings::view::annex::NAME);
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &at).unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let name = settings::view::annex::NAME;
+        let code = annex_apply(&[name, name], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_FAILED)),
+            "{said:#?}"
+        );
+        let stopped = said.iter().filter(|line| line.contains("stopped:")).count();
+        assert_eq!(
+            stopped, 2,
+            "the loop refused the run on the first annex and never walked the rest: {said:#?}"
         );
     }
 
