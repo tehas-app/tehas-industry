@@ -98,7 +98,10 @@ pub struct Pair<'a> {
 /// annex's own name at the workshop's door (#2261, #2527 A2). Refused when
 /// the host's port names no service container of that name: the port's set
 /// of containers is its own, and an entry it cannot name is a fault, not a
-/// guess.
+/// guess. Refused as well when the port answers the name for a container
+/// that is no annex: an entry resolves only to an annex service, never to
+/// the wizard's or the workshop's container, whose steps a recipe must not
+/// act on (#2527 A2).
 fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
     let service = provision::Service::named(spec.name).ok_or_else(|| {
         format!(
@@ -106,6 +109,18 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
             spec.name
         )
     })?;
+    // The port answers for the workshop and the wizard too, and those are
+    // no annexes: the registry is the one owner of annex names, and an
+    // entry it holds none for names a container this recipe is never
+    // applied to (#2527 A2).
+    if annex::spec(spec.name).is_none() {
+        return Err(format!(
+            "annex {:?} names a container of the host's port that is no annex: \
+             the registry holds no entry of that name, and an entry resolves \
+             only to an annex service",
+            spec.name
+        ));
+    }
     Ok(Recipe {
         service,
         user: spec.user,
@@ -166,10 +181,7 @@ pub fn start_steps(
 /// An annex's container's units: the table its own module holds, each file
 /// filled with the paths the entry gives. The unit files are the annex's
 /// (`deploy/`), and only the paths come from the registry (#2527 A2).
-pub(crate) fn units(
-    spec: &Spec,
-    table: &[(&'static str, &'static str)],
-) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn units(spec: &Spec, table: &[(&str, &str)]) -> Result<Vec<(String, String)>, String> {
     let r = recipe(spec)?;
     Ok(table
         .iter()
@@ -214,7 +226,10 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
         Some(a) => a.url.clone(),
         None => return Ok(None),
     };
-    let (factories, image, listen, landing, port, config, units) = match spec.plant {
+    // Each plant says where it stands on the bridge: the fixed address is
+    // the plant's own fact, read in its arm, not one the recipe holds for
+    // every entry of the registry (#2527 A2, issue 2155 item 3).
+    let (factories, image, listen, landing, port, config, units, address) = match spec.plant {
         annex::Plant::Obeya => {
             let Some(o) = settings::view::Obeya::of(s) else {
                 return Ok(None);
@@ -229,6 +244,8 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
                 ))
             })?;
             let config = obeya::config_json(&o, pair)?;
+            let units = obeya::obeya_units().map_err(Stop::Failed)?;
+            let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?.0;
             (
                 o.factories,
                 o.image,
@@ -236,12 +253,11 @@ fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Sto
                 w.url.clone(),
                 w.port,
                 config,
-                obeya::obeya_units().map_err(Stop::Failed)?,
+                units,
+                settings::bridge::obeya_address(bridge),
             )
         }
     };
-    let bridge = settings::bridge::bridge(s).map_err(Stop::Settings)?.0;
-    let address = settings::bridge::obeya_address(bridge);
     Ok(Some(Plant {
         factories,
         image,

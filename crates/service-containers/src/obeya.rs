@@ -103,22 +103,20 @@ pub fn memory_refused(s: &Settings) -> Option<String> {
     })
 }
 
-/// Obeya's units inside its container, from `deploy/obeya/`, as (file name
-/// under `/etc/systemd/system`, contents). The paths they hold are the
-/// registry entry's, filled by the recipe (#2527 A2).
-const UNITS: [(&str, &str); 2] = [
-    (
-        "tehas-obeya.service",
-        include_str!("../../../deploy/obeya/tehas-obeya.service"),
-    ),
-    (
-        "tehas-obeya.service.d/zzzz-sandbox.conf",
-        include_str!("../../../deploy/obeya/zzzz-sandbox.conf"),
-    ),
-];
+/// Obeya's unit texts, from `deploy/obeya/`. Their `include_str!` paths
+/// must stay literal, so only the texts are spelled in this module: the
+/// names the units go under are built from the registry entry below
+/// (#2527 A2).
+const UNIT_TEXT: &str = include_str!("../../../deploy/obeya/tehas-obeya.service");
+const SANDBOX_TEXT: &str = include_str!("../../../deploy/obeya/zzzz-sandbox.conf");
 
-/// Obeya's container's units: its own table, each file filled with the
-/// paths its registry entry gives.
+/// Obeya's container's units: its own texts, named by its registry entry.
+/// The unit goes under the entry's own name, and the sandbox drop-in hangs
+/// under its `.d` folder with the file name `deploy/obeya/` ships: the
+/// entry's unit, and its drop-ins folder, are named once, in the registry
+/// (#2527 A2).
 pub fn obeya_units() -> Result<Vec<(String, String)>, String> {
-    annex::units(&settings::view::annex::OBEYA, &UNITS)
+    let e = &settings::view::annex::OBEYA;
+    let drop_in = format!("{}.d/zzzz-sandbox.conf", e.unit);
+    annex::units(e, &[(e.unit, UNIT_TEXT), (drop_in.as_str(), SANDBOX_TEXT)])
 }

@@ -1,23 +1,24 @@
 //! [`recipe`]: the container recipe an annex is applied by is the registry
 //! entry it holds, every name, path and word of it, and no code names an
-//! annex. An entry other than Obeya's is read by the same recipe, and an
-//! entry the host's port names no container for is refused: the port's set
-//! of containers is its own, and a name it cannot answer is a fault, not a
-//! guess (#2527 A2).
+//! annex. An entry other than Obeya's is read by the same recipe; an entry
+//! the host's port names no container for is refused, and so is one named
+//! after a container of the port that is no annex: the port's set of
+//! containers is its own, the registry owns the annex names, and a name
+//! either cannot answer for is a fault, not a guess (#2527 A2).
 
 use settings::view::annex::{OBEYA, Plant, Spec};
 
 use super::recipe;
 
 /// The other entry these tests read: everything the recipe takes from the
-/// entry is Yokoten's. Its name is the wizard's container, the one name the
-/// host's port answers for a service beside Obeya's, standing in for the
-/// container a second annex's own entry would name; the plant the entry
-/// points at is none of the recipe's business here, so it stays the only
-/// plant there is.
+/// entry is Yokoten's. Its name is Obeya's, the name of the one annex the
+/// host's port names a container for today: an entry resolves only to an
+/// annex service, so a second annex's entry would carry its own name once
+/// the port names its container too; the plant the entry points at is none
+/// of the recipe's business here, so it stays the only plant there is.
 fn yokoten() -> Spec {
     Spec {
-        name: settings::WIZARD_NAME,
+        name: settings::view::annex::NAME,
         repo: "yokoten-org/tehas-annex-yokoten",
         program: "tehas-yokoten",
         plant: Plant::Obeya,
@@ -57,7 +58,9 @@ fn yokoten() -> Spec {
 fn a_second_registry_entry_is_the_recipe_with_its_own_data() {
     let y = yokoten();
     let r = recipe(&y).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(r.service, provision::Service::Wizard, "the port's own name");
+    // The one annex container the port names today: the entry resolves to
+    // an annex service, not to a guessed machine.
+    assert_eq!(r.service, provision::Service::Obeya);
     assert_eq!(r.user, y.user);
     assert_eq!(r.state, y.state);
     assert_eq!(r.state_mode, y.state_mode);
@@ -83,9 +86,9 @@ fn a_second_registry_entry_is_the_recipe_with_its_own_data() {
     assert_eq!(r.served_route, y.served_route);
     assert_eq!(r.workshop_calls_words, y.workshop_calls_words);
     assert_eq!(r.workshop_needed_words, y.workshop_needed_words);
-    assert_eq!(r.names_itself, Some(settings::WIZARD_NAME));
-    // Nothing of Obeya leaked in with the wizard's name: the entry says
-    // every word the container says of itself.
+    assert_eq!(r.names_itself, Some(settings::view::annex::NAME));
+    // Nothing of Obeya's data leaked into the entry's own words: the entry
+    // says every word the container says of itself.
     assert_ne!(r.program, OBEYA.program);
     assert_ne!(r.state, OBEYA.state);
     assert_ne!(r.applied_words, OBEYA.applied_words);
@@ -129,4 +132,21 @@ fn an_entry_the_port_cannot_name_is_refused() {
         e.contains("yokoten") && e.contains("names no service container"),
         "{e}"
     );
+}
+
+/// An entry named after a container of the port that is no annex is
+/// refused, not applied to that container: the port answers for the
+/// workshop and the wizard besides its annexes, and the off steps and the
+/// bring up of a recipe act on the named container, so they must never
+/// reach a container that is no annex (#2527 A2).
+#[test]
+fn an_entry_naming_a_container_that_is_no_annex_is_refused() {
+    for name in [settings::WIZARD_NAME, settings::WORKSHOP_CONTAINER] {
+        let y = Spec { name, ..yokoten() };
+        let e = match recipe(&y) {
+            Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
+            Err(e) => e,
+        };
+        assert!(e.contains(name) && e.contains("no annex"), "{e}");
+    }
 }
