@@ -7890,4 +7890,85 @@ mod tests {
             Err("X-Viewer is not a viewer id")
         );
     }
+
+    /// The vendored element that frames a plugin's view, as the pinned
+    /// tehas release ships it (#2528).
+    const PLUGIN_VIEW: &[u8] = include_bytes!("../../../vendor/tehas/host/fun/kit/plugin-view.js");
+
+    /// The element that frames a plugin's view is served as the pinned
+    /// tehas release vendors it, byte for byte and under the name of its
+    /// hash, so the shell frames an annex's view with the very channel,
+    /// limits and confirms a factory plugin's view has (#2528).
+    #[test]
+    fn the_plugin_view_element_is_served_as_vendored() {
+        use sha2::Digest;
+        let served = crate::assets::FILES
+            .iter()
+            .find(|a| a.bytes == PLUGIN_VIEW)
+            .expect("plugin-view.js is served");
+        assert_eq!(served.kind, "text/javascript; charset=utf-8");
+        let hash: String = sha2::Sha256::digest(PLUGIN_VIEW)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(served.path, format!("/plugin-view.{}.js", &hash[..8]));
+        assert!(pages::hashed(served.path), "{}", served.path);
+        let manifest = include_str!("../../../vendor/tehas/host/fun/kit/MANIFEST");
+        let line = format!("file {hash} {} plugin-view.js", PLUGIN_VIEW.len());
+        assert!(manifest.lines().any(|l| l == line), "{line}");
+        assert_eq!(
+            include_str!("../../../vendor/tehas/PIN").trim(),
+            "v2.1.0-alpha.3"
+        );
+        let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
+        for limit in [
+            "export const SANDBOX = \"allow-scripts\";",
+            "export const MESSAGE_MAX = 65536;",
+            "export const RATE = 20;",
+            "export const LOAD_MAX = 2000;",
+        ] {
+            assert!(text.contains(limit), "{limit}");
+        }
+    }
+
+    /// The vendored channel in Node, with no document: a view's message
+    /// over the limit, one that transfers a port, and one of a type a view
+    /// does not send are refused by the code a factory plugin's view gets,
+    /// and the frame's sandbox allows scripts alone (#2528).
+    #[test]
+    fn the_vendored_channel_refuses_as_for_a_factory_plugin() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vendor/tehas/host/fun/kit/plugin-view.js")
+            .canonicalize()
+            .unwrap();
+        let url = serde_json::to_string(&format!("file://{}", file.display())).unwrap();
+        let script = format!(
+            "globalThis.HTMLElement = class {{}};\n\
+             const m = await import({url});\n\
+             const want = (got, code, why) => {{ if (got.type !== \"refused\" || got.code !== code) \
+               throw new Error(why + \": \" + JSON.stringify(got)); }};\n\
+             if (m.SANDBOX !== \"allow-scripts\") throw new Error(\"sandbox \" + m.SANDBOX);\n\
+             if (m.MESSAGE_MAX !== 65536 || m.RATE !== 20 || m.LOAD_MAX !== 2000) throw new Error(\"limits\");\n\
+             if (m.decode({{ type: \"ready\", v: 1 }}).type !== \"ready\") throw new Error(\"ready\");\n\
+             want(m.decode({{ type: \"ready\", v: 1, pad: \"x\".repeat(65536) }}), \"too-large\", \"over the limit\");\n\
+             want(m.decode({{ type: \"ready\", v: 1 }}, [{{}}]), \"malformed\", \"a port transferred\");\n\
+             want(m.decode({{ type: \"output\", v: 1 }}), \"unknown\", \"a type a view does not send\");\n\
+             want(m.decode({{ type: \"press\", v: 1, action: \"go\", nonce: \"x\", args: {{}} }}), \"malformed\", \"a bad nonce\");\n"
+        );
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let args = [
+            std::ffi::OsStr::new("--input-type=module"),
+            std::ffi::OsStr::new("-e"),
+            std::ffi::OsStr::new(&script),
+        ];
+        let Some(out) = testing::node::run(dir, &args, "the vendored plugin view channel") else {
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
