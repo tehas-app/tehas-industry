@@ -3094,7 +3094,7 @@ files the workshop starts with, Obeya's release key), and takes it away
 when the command is done. Only a copy with its own lock file beside it,
 a lock no running command holds, is cleared by the next command that
 loads as root; a copy a running command holds is never cleared, and the
-copies an older release left without a lock file stay as they are. Run
+clearing leaves the copies an older release left without a lock file. Run
 as another user, it loads the checkout
 itself, as before. So `init`, `init --units-only` (after every pull and
 at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
