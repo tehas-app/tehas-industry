@@ -145,6 +145,11 @@ that name stay as they were. Each such factory also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
+Each annex with a release pinned has a view site, `<annex>-view.<suffix>`
+(`obeya-view` for Obeya), that goes to the workshop whole behind the same
+door and serves the annex's plugin files read only, with no session; its
+DNS and TLS are as for the other sites.
+
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
