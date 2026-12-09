@@ -34,9 +34,6 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 mcp = { path = "../mcp" }
-# Obeya's repository, the one a debug output is filed in, from its owner
-# (`provision::layout::OBEYA_REPO`).
-provision = { path = "../provision" }
 queue = { path = "../queue" }
 serde.workspace = true
 serde_json.workspace = true

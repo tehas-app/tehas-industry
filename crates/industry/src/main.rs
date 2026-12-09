@@ -1755,15 +1755,19 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `annex apply`: each annex of `names` by its own recipe, in the
-/// registry's order; the first that does not end well ends the command
-/// with its status. Obeya's is the one recipe today.
+/// `annex apply`: each annex of `names` by the registry's one recipe, in
+/// the registry's order; the first that does not end well ends the command
+/// with its status. The recipe is generic and the registry holds every
+/// annex's own data, so no annex is named here (#2527 A2).
 fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     for name in names {
-        let code = match *name {
-            settings::view::annex::NAME => obeya_apply(repo, secrets),
-            _ => ExitCode::from(EX_FAILED),
+        let Some(spec) = settings::view::annex::spec(name) else {
+            // The load refused such a name already; a name that came here
+            // another way is refused alike, and nothing is run.
+            log(&format!("{name}: the registry holds no annex {name}"));
+            return ExitCode::from(EX_CONFIG);
         };
+        let code = annex_apply_one(spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -1771,30 +1775,32 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `annex apply obeya`: 78 for a setting, a secret, the release key or a
-/// release whose declaration does not fit the APIs this industry serves,
-/// before any machine.
-fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
+/// One annex of the registry, by the recipe it is applied by: 78 for a
+/// setting, a secret, the release key or a release whose declaration does
+/// not fit the APIs this industry serves, before any machine.
+fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Path) -> ExitCode {
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
     let l = host();
     let runner = provision::create::System;
-    let mut say = |line: &str| log(&format!("obeya: {line}"));
-    match service_containers::obeya::create(
+    let name = spec.name;
+    let mut say = |line: &str| log(&format!("{name}: {line}"));
+    match service_containers::annex::create(
         &runner,
         &l,
         &loaded,
         secrets,
-        service_containers::obeya::Pair {
+        service_containers::annex::Pair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
         },
+        spec,
         &mut say,
     ) {
         Ok(()) => {
-            say("Obeya is up to date");
+            say(&format!("{} is up to date", spec.guide));
             ExitCode::SUCCESS
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {

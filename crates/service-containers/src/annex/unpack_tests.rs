@@ -27,8 +27,11 @@ use super::{
 
 const NAME: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
 const PROGRAM: &[u8] = b"the program";
-/// The annex and release the plugin manifests of these tests claim.
+/// The annex and release the plugin manifests of these tests claim, and
+/// the registry entry the recipe of these tests reads: Obeya's, whose
+/// program these tarballs hold (#2527 A2).
 const ANNEX: &str = settings::view::annex::NAME;
+const SPEC: &settings::view::annex::Spec = &settings::view::annex::OBEYA;
 const VERSION: &str = "1.1.0-beta.1";
 const REPO_ID: &str = "MDEwOlJlcG9zaXRvcnk0MjA3";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -112,7 +115,7 @@ fn place(test: &str) -> (testing::TestDir, PathBuf) {
 /// and nothing else beside it.
 fn refused(test: &str, data: &[u8], want: &str) {
     let (root, bin) = place(test);
-    let e = unpack(data, NAME, ANNEX, VERSION, &bin).expect_err("refused");
+    let e = unpack(SPEC, data, NAME, VERSION, &bin).expect_err("refused");
     assert!(e.contains(want), "{test}: {e}");
     assert!(!bin.exists(), "{test}: {e}");
     assert_eq!(left_in(&root), Vec::<String>::new(), "{test}");
@@ -259,7 +262,7 @@ fn refused_folder(test: &str, files: &[FolderFile], want: &str) {
 fn package(files: &[FolderFile]) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
     let mut h = tar::Header::new_gnu();
-    h.set_path(super::PROGRAM).unwrap();
+    h.set_path(SPEC.program).unwrap();
     h.set_mode(0o755);
     h.set_size(PROGRAM.len() as u64);
     h.set_cksum();
@@ -284,7 +287,7 @@ fn package(files: &[FolderFile]) -> Vec<u8> {
 fn packed(files: &[FolderFile], extra: &[Entry<'_>]) -> Vec<u8> {
     let mut b = tar::Builder::new(Vec::new());
     let mut h = tar::Header::new_gnu();
-    h.set_path(super::PROGRAM).unwrap();
+    h.set_path(SPEC.program).unwrap();
     h.set_mode(0o755);
     h.set_size(PROGRAM.len() as u64);
     h.set_cksum();
@@ -329,9 +332,9 @@ fn mutate(mut files: Vec<FolderFile>, path: &str) -> Vec<FolderFile> {
 fn one_regular_file_named_tehas_obeya_is_unpacked() {
     let (_root, bin) = place("good");
     unpack(
+        SPEC,
         &tarball(&[file(b"tehas-obeya", PROGRAM)]),
         NAME,
-        ANNEX,
         VERSION,
         &bin,
     )
@@ -343,9 +346,9 @@ fn one_regular_file_named_tehas_obeya_is_unpacked() {
     assert_eq!(mode(&bin.join("tehas-obeya")) & 0o700, 0o700);
     // A bin that is there already is not written into.
     let e = unpack(
+        SPEC,
         &tarball(&[file(b"tehas-obeya", b"other")]),
         NAME,
-        ANNEX,
         VERSION,
         &bin,
     )
@@ -589,6 +592,7 @@ fn a_program_over_the_bound_is_refused_before_it_is_read() {
     let e = contents_in(
         &tarball(&[file(b"tehas-obeya", PROGRAM)]),
         NAME,
+        SPEC.program,
         &Caps { program: 8, ..CAPS },
     )
     .unwrap_err();
@@ -600,6 +604,7 @@ fn a_program_over_the_bound_is_refused_before_it_is_read() {
         contents_in(
             &tarball(&[file(b"tehas-obeya", PROGRAM)]),
             NAME,
+            SPEC.program,
             &Caps {
                 program: 11,
                 ..CAPS
@@ -668,12 +673,19 @@ fn data_after_the_tars_end_is_refused_and_zeros_are_not() {
     let mut padded = tar.clone();
     padded.resize(padded.len() + 10240, 0);
     assert_eq!(
-        contents_in(&gzip(&padded), NAME, &CAPS).unwrap().program,
+        contents_in(&gzip(&padded), NAME, SPEC.program, &CAPS)
+            .unwrap()
+            .program,
         PROGRAM
     );
     let mut member = gzip(&tar);
     member.extend(gzip(&[0; 512]));
-    assert_eq!(contents_in(&member, NAME, &CAPS).unwrap().program, PROGRAM);
+    assert_eq!(
+        contents_in(&member, NAME, SPEC.program, &CAPS)
+            .unwrap()
+            .program,
+        PROGRAM
+    );
     // But not without end.
     let mut endless = tar;
     endless.resize(endless.len() + PADDING_MAX as usize + 1024, 0);
@@ -692,7 +704,7 @@ fn a_program_whose_bytes_are_not_the_checked_tarballs_is_refused() {
     let root = testing::TestDir::new("obeya-as-checked");
     let l = provision::layout::Layout::under(&root);
     let data = gzip(&tar_of(&[file(b"tehas-obeya", PROGRAM)]));
-    let bin = l.obeya_releases().join("v1.0.0/bin");
+    let bin = l.annex_releases(ANNEX).join("v1.0.0/bin");
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     // Written by their owner alone, as on a host: the umask of the tests
     // may let the group write.
@@ -702,10 +714,10 @@ fn a_program_whose_bytes_are_not_the_checked_tarballs_is_refused() {
         at.push(c);
         std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    unpack(&data, NAME, ANNEX, VERSION, &bin).unwrap();
-    as_checked(&l, &bin, &data, NAME).unwrap();
+    unpack(SPEC, &data, NAME, VERSION, &bin).unwrap();
+    as_checked(&l, SPEC, &bin, &data, NAME).unwrap();
     std::fs::write(bin.join("tehas-obeya"), b"another program").unwrap();
-    let e = as_checked(&l, &bin, &data, NAME).unwrap_err();
+    let e = as_checked(&l, SPEC, &bin, &data, NAME).unwrap_err();
     assert_eq!(
         e,
         format!(
@@ -728,7 +740,7 @@ fn a_package_with_a_plugin_folder_is_unpacked_and_vouched() {
         .1
         .clone();
     let data = package(&files);
-    let plugins = unpack(&data, NAME, ANNEX, VERSION, &bin).unwrap();
+    let plugins = unpack(SPEC, &data, NAME, VERSION, &bin).unwrap();
     // The program is installed; the plugin bytes are read and checked from
     // the kept tarball, not installed by this step (A1 vouches, A4 delivers).
     assert_eq!(std::fs::read(bin.join("tehas-obeya")).unwrap(), PROGRAM);
@@ -744,9 +756,9 @@ fn a_package_with_a_plugin_folder_is_unpacked_and_vouched() {
 fn a_package_without_a_plugin_folder_vouches_for_nothing() {
     let (_root, bin) = place("no-plugins");
     let plugins = unpack(
+        SPEC,
         &tarball(&[file(b"tehas-obeya", PROGRAM)]),
         NAME,
-        ANNEX,
         VERSION,
         &bin,
     )
@@ -758,12 +770,12 @@ fn a_package_without_a_plugin_folder_vouches_for_nothing() {
 fn an_empty_plugin_folder_vouches_for_nothing() {
     let (_root, bin) = place("empty-plugin");
     let plugins = unpack(
+        SPEC,
         &tarball(&[
             other(b"plugin/", EntryType::Directory),
             file(b"tehas-obeya", PROGRAM),
         ]),
         NAME,
-        ANNEX,
         VERSION,
         &bin,
     )
@@ -954,11 +966,11 @@ fn more_entries_under_plugin_than_the_cap_is_refused() {
     for (at, (_, bytes)) in names.iter().zip(&files) {
         entries.push(file(at.as_bytes(), bytes));
     }
-    let e = contents_in(&tarball(&entries), NAME, &caps).unwrap_err();
+    let e = contents_in(&tarball(&entries), NAME, SPEC.program, &caps).unwrap_err();
     assert!(e.contains("holds more than 2 entries under plugin/"), "{e}");
     // The whole folder, three files, passes the same cap raised to three.
     let caps = Caps { entries: 3, ..caps };
-    contents_in(&tarball(&entries), NAME, &caps).unwrap();
+    contents_in(&tarball(&entries), NAME, SPEC.program, &caps).unwrap();
 }
 
 /// A directory entry may not carry data: the tar reader skips those bytes,
@@ -992,7 +1004,7 @@ fn more_bytes_under_plugin_than_the_cap_is_refused() {
     for (at, (_, bytes)) in names.iter().zip(&files) {
         entries.push(file(at.as_bytes(), bytes));
     }
-    let e = contents_in(&tarball(&entries), NAME, &caps).unwrap_err();
+    let e = contents_in(&tarball(&entries), NAME, SPEC.program, &caps).unwrap_err();
     assert!(e.contains("holds more than 8 bytes under plugin/"), "{e}");
     // A header whose size claims more than the cap is refused on the claim,
     // before its bytes are read.
@@ -1001,7 +1013,7 @@ fn more_bytes_under_plugin_than_the_cap_is_refused() {
         ..file(b"plugin/room/dist/main.js", b"few")
     };
     let entries = [file(b"tehas-obeya", PROGRAM), claim];
-    let e = contents_in(&tarball(&entries), NAME, &caps).unwrap_err();
+    let e = contents_in(&tarball(&entries), NAME, SPEC.program, &caps).unwrap_err();
     assert!(e.contains("holds more than 8 bytes under plugin/"), "{e}");
 }
 
