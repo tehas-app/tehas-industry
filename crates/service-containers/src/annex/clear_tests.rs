@@ -1,8 +1,9 @@
 //! [`clear_kept`]: only a missing releases folder is nothing kept. A
 //! folder that cannot be read is a failure that refuses the run, as its
 //! doc says, and so is a link at either level: the kept folders are root's
-//! alone, this runs as root, and nothing is ever deleted through a link
-//! (#2527 A2).
+//! alone, this runs as root, and nothing is ever deleted through a link.
+//! A plain file under the releases folder is no kept release: it holds no
+//! set, is skipped, and stops no run (#2527 A2).
 
 use settings::view::annex::OBEYA;
 
@@ -93,4 +94,23 @@ fn every_kept_set_of_a_real_host_goes() {
             "{tag} lost more than the set"
         );
     }
+}
+
+/// A plain file beside the per-tag folders, a stray download left by
+/// someone: it is no kept release folder and holds no set, so the clear
+/// skips it and the run goes on; only a link refuses (#2527 A2).
+#[test]
+fn a_plain_file_in_the_releases_folder_holds_no_set() {
+    let (_dir, l) = host("industry-annex-clear-plain-file");
+    let at = releases(&l, &OBEYA);
+    std::fs::create_dir_all(at.join("v1.0.0")).unwrap();
+    std::fs::write(at.join("v1.0.0").join(vouch::VOUCHED), "{}").unwrap();
+    std::fs::write(at.join("notes.txt"), "a plain file").unwrap();
+    let got = clear_kept(&l, &OBEYA);
+    assert!(
+        got.is_ok(),
+        "a plain file beside the kept tags refused every run: {got:?}"
+    );
+    assert!(!at.join("v1.0.0").join(vouch::VOUCHED).exists(), "the kept set stood");
+    assert!(at.join("notes.txt").exists(), "the clear took the stray file too");
 }

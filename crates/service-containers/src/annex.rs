@@ -466,13 +466,17 @@ fn clear(path: &Path) -> Result<(), String> {
 /// that cannot be read is a failure, not a set to ignore: only a missing
 /// releases folder is nothing kept. A link is refused at either level, so
 /// nothing outside the kept folders is deleted through a link an
-/// unprivileged hand left there (#2527 A2).
+/// unprivileged hand left there. An entry of the releases folder that is a
+/// plain file is no kept release folder: it holds no set, and it is
+/// skipped, not refused (a stray download stops no run, #2527 A2).
 pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     let dir = releases(l, spec);
     // The folder itself, then every per-tag entry: a link is never
     // followed, since deleting `<entry>/{VOUCHED}` would reach through one
-    // as root (#2527 A2).
-    let kept_folder = |at: &Path, what: &str| -> Result<Option<()>, String> {
+    // as root (#2527 A2). Some(true): a folder whose set may stand;
+    // Some(false): a plain file, which is no kept release and holds no
+    // set; None: nothing there.
+    let kept_folder = |at: &Path, what: &str| -> Result<Option<bool>, String> {
         match std::fs::symlink_metadata(at) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("{}: {e}", at.display())),
@@ -481,7 +485,7 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
                  sets are never cleared through a link",
                 at.display()
             )),
-            Ok(_) => Ok(Some(())),
+            Ok(m) => Ok(Some(m.is_dir())),
         }
     };
     if kept_folder(&dir, "the releases folder")?.is_none() {
@@ -492,7 +496,7 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let at = entry.path();
         // Gone between the listing and this look: nothing kept there.
-        if kept_folder(&at, "a kept release")?.is_some() {
+        if kept_folder(&at, "a kept release")? == Some(true) {
             clear(&at.join(vouch::VOUCHED))?;
         }
     }
