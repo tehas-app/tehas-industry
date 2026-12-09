@@ -2325,7 +2325,10 @@ fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
 /// `industry annex apply` runs first refuses a tag move that names a key
 /// file which is not there, and the set of the good run must be gone all
 /// the same, because the clear of the kept sets runs before that load
-/// (#2527 A2).
+/// (#2527 A2). This test re-enacts that order at the crate's interface,
+/// since the binary is not reachable from here: industry's unit test
+/// `annex_apply_load_refusal_keeps_no_kept_set` is what guards the order
+/// inside `annex_apply`, that the clear runs before the load.
 #[test]
 fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
     let key = TestKey::new();

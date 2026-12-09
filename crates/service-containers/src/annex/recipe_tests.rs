@@ -1,10 +1,13 @@
 //! [`recipe`]: the container recipe an annex is applied by is the registry
-//! entry it holds, every name, path and word of it, and no code names an
-//! annex. An entry other than Obeya's is read by the same recipe; an entry
-//! the host's port names no container for is refused, and so is one named
-//! after a container of the port that is no annex: the port's set of
-//! containers is its own, the registry owns the annex names, and a name
-//! either cannot answer for is a fault, not a guess (#2527 A2).
+//! entry it holds, every name, path and word of it: the recipe reads every
+//! word from the entry, and only its kind guard and the plant's arm name
+//! the service. A second annex of the same dress needs its entry, its
+//! plant's settings arm and its service name on the host's port, and is
+//! read by the same recipe besides. An entry the host's port names no
+//! container for is refused, and so is one named after a container of the
+//! port that is no annex: the port's set of containers is its own, the
+//! registry owns the annex names, and a name either cannot answer for is a
+//! fault, not a guess (#2527 A2).
 
 use settings::view::annex::{OBEYA, Plant, Spec};
 
@@ -52,8 +55,10 @@ fn yokoten() -> Spec {
 }
 
 /// The recipe of an entry that is not Obeya's is that entry: its names, its
-/// paths, its words and its route, and not one of Obeya's. The entry is
-/// recognised by the one recipe, so a second annex is data.
+/// paths, its words and its route, and not one of Obeya's. The one recipe
+/// reads the entry whole; a second annex needs its entry, its plant's
+/// settings arm and its service name on the host's port, and its data is
+/// read as this entry's is.
 #[test]
 fn a_second_registry_entry_is_the_recipe_with_its_own_data() {
     let y = yokoten();

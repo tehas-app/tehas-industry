@@ -6,9 +6,10 @@
 //! own repository, so its program comes from the release
 //! `[annex.<name>.release]` pins, checked against the public key that names,
 //! not from industry's tarball. The registry holds every annex's release
-//! words, so the recipe names no annex. A second annex of the same dress
-//! needs its entry in `settings::view::annex`, its plant's settings arm and
-//! its service name on the host port, not a second recipe.
+//! words, and the recipe reads every word of them from the entry: only its
+//! kind guard and the plant's arm name the service. A second annex of the
+//! same dress needs its entry in `settings::view::annex`, its plant's
+//! settings arm and its service name on the host port, not a second recipe.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:
