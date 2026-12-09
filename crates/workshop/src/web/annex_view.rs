@@ -581,6 +581,7 @@ mod tests {
             "/plugin/room/dist%2fmain.js",
             "/plugin/room/dist/%6dain.js",
             "/plugin/room/dist\\main.js",
+            "/plugin/room%2F..%2Fwall/dist/main.js",
             "/plugin/../vouched.json",
         ] {
             refused(get(Some(&copy), path), path).await;
