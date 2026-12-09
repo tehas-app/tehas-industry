@@ -754,6 +754,17 @@ generator's `NOT_PUBLIC` as building.
   building, and may change, until the release that forwards every class
   (the generator's `NOT_PUBLIC`).
 
+- An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
+  per annex with a release pinned, where the workshop answers `GET
+  /plugin/<name>/<path>` with the annex's embedded plugin files, read only
+  from the copy industry vouched for, each checked against its plugin's
+  index and package digest on every serve, with `default-src 'self'`,
+  `nosniff` and a `frame-ancestors` of the landing and factory sites; no
+  session is read there and no cookie set, and anything else is a `404`.
+  The settings refuse a factory of that name now, which is not building.
+  The site stays building, and may change, until the release that frames
+  its files.
+
 ## Reserved for a later 2.x release
 
 A reserved name is not sent yet, but its name and meaning are fixed: a
