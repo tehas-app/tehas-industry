@@ -7,7 +7,7 @@
 
 use settings::view::annex::OBEYA;
 
-use super::{clear_kept, releases, vouch};
+use super::{VIEW, VIEW_NEW, clear_kept, releases, vouch};
 use provision::layout::Layout;
 
 /// A host under a folder of the test's, with Obeya's releases folder under
@@ -94,6 +94,30 @@ fn every_kept_set_of_a_real_host_goes() {
             "{tag} lost more than the set"
         );
     }
+}
+
+/// The copy of the view files the apply keeps beside a kept release, the
+/// one it pushes into the workshop's container, goes in the same clear as
+/// the kept set, and its half-written neighbour too (#2528): a run that
+/// is refused later keeps no copy to push.
+#[test]
+fn the_kept_view_copy_goes_with_the_kept_set() {
+    let (_dir, l) = host("industry-annex-clear-view");
+    let kept = releases(&l, &OBEYA).join("v1.1.0-beta.1");
+    for folder in [VIEW, VIEW_NEW] {
+        std::fs::create_dir_all(kept.join(folder).join(OBEYA.name)).unwrap();
+        std::fs::write(
+            kept.join(folder).join(OBEYA.name).join(vouch::VOUCHED),
+            "{}",
+        )
+        .unwrap();
+    }
+    clear_kept(&l, &OBEYA).expect("a real host refused");
+    assert!(!kept.join(VIEW).exists(), "the view copy stayed");
+    assert!(
+        !kept.join(VIEW_NEW).exists(),
+        "the half-written copy stayed"
+    );
 }
 
 /// A link stands in the releases folder where a kept tag should be, and

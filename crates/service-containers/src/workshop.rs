@@ -61,6 +61,13 @@ pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// and the backlog, which are no slot (the workshop's
 /// `milestones::extra_path`). `industry doctor` names them.
 pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
+/// The view copies of the annexes (#2528), one folder per annex named
+/// for it: the annex's vouched set without its tag and the `plugin/`
+/// files of its checked package, root's and read only, which the workshop
+/// serves on the annex's view site and checks again on every serve. The
+/// workshop's own reader names the folder under its state the same way
+/// (`workshop::web::annex_view::FOLDER`).
+pub(crate) const ANNEX_VIEWS: &str = "/var/lib/industry-workshop/annex-views";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
@@ -869,6 +876,85 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
         })?,
     ]);
     Ok(steps)
+}
+
+/// The view copy of annex `annex`, kept on the host at `copy` (a folder
+/// named for the annex), into the workshop's container by the push the
+/// skills it keeps read only take (#2528): beside the copy there, made
+/// root's and read only to everyone, then swapped in whole, so the
+/// workshop never reads a half-written copy. The workshop checks every
+/// file against the copy's set on every serve, so the copy is never
+/// trusted on its own.
+pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
+    let beside = format!("{ANNEX_VIEWS}/.{annex}.new");
+    Ok(vec![
+        exec(
+            "make the folder of the annexes' view copies",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "0755",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                ANNEX_VIEWS,
+            ],
+        )?,
+        exec(
+            &format!("clear what is beside {annex}'s view copy"),
+            &["rm", "-rf", "--", &beside],
+        )?,
+        exec(
+            &format!("make the folder beside {annex}'s view copy"),
+            &[
+                "install", "-d", "-m", "0755", "-o", "root", "-g", "root", &beside,
+            ],
+        )?,
+        machine::push(
+            &format!("push {annex}'s view copy"),
+            ON,
+            copy,
+            &format!("{beside}/"),
+            true,
+        )?,
+        exec(
+            &format!("keep {annex}'s view copy root's"),
+            &["chown", "-R", "root:root", "--", &beside],
+        )?,
+        exec(
+            &format!("keep {annex}'s view copy read only"),
+            &["chmod", "-R", "a-w", "--", &beside],
+        )?,
+        exec(
+            &format!("swap in {annex}'s view copy"),
+            &["sh", "-c", ANNEX_VIEW_SWAP, "sh", ANNEX_VIEWS, annex],
+        )?,
+    ])
+}
+
+/// The swap of a view copy written beside: the old one out of the way,
+/// the new one in its place by a rename, then the old one gone. `$1` is
+/// [`ANNEX_VIEWS`] and `$2` the annex, never a part of the script.
+const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -rf -- \".$2.old\"; \
+     if [ -e \"$2\" ] || [ -L \"$2\" ]; then mv -T -- \"$2\" \".$2.old\"; fi; \
+     mv -T -- \".$2.new/$2\" \"$2\"; rm -rf -- \".$2.old\" \".$2.new\"";
+
+/// Annex `annex`'s view copy taken out of the workshop's container, with
+/// what a broken run left beside it (#2528).
+pub(crate) fn annex_view_clear_steps(annex: &str) -> Built<Vec<Step>> {
+    Ok(vec![exec(
+        &format!("take {annex}'s view copy away"),
+        &[
+            "rm",
+            "-rf",
+            "--",
+            &format!("{ANNEX_VIEWS}/{annex}"),
+            &format!("{ANNEX_VIEWS}/.{annex}.new"),
+            &format!("{ANNEX_VIEWS}/.{annex}.old"),
+        ],
+    )?])
 }
 
 /// The scan user 1.x's night guard made in the workshop's container.

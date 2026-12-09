@@ -2000,6 +2000,92 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
     assert!(w.kept().join(tarball_of(TAG, "x86_64")).exists());
 }
 
+/// The folder of the workshop's container the view copies are kept in,
+/// one folder per annex, as the apply writes it (#2528).
+const ANNEX_VIEWS: &str = "/var/lib/industry-workshop/annex-views";
+
+/// After the vouch, the apply keeps the view copy of the annex beside its
+/// kept release: the pinned set without the tag (the workshop never
+/// reads, serves or logs it) and the plugin files of the checked package,
+/// byte for byte. It then pushes it into the workshop's container beside
+/// the copy there, makes it root's and read only, and swaps it in, so the
+/// workshop never sees a half-written copy (#2528).
+#[test]
+fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let files = room_files(ANNEX, VERSION);
+    let index = files
+        .iter()
+        .find(|(p, _)| p == "tehas-package.sha256")
+        .unwrap()
+        .1
+        .clone();
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let copy = w.kept().join("view").join(SPEC.name);
+    let text = std::fs::read_to_string(copy.join("vouched.json")).unwrap();
+    assert!(!text.contains(TAG), "the copy carries the tag: {text}");
+    assert!(
+        !text.contains("\"tag\""),
+        "the copy carries the tag: {text}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["annex"], ANNEX);
+    assert_eq!(v["annex_release"], VERSION);
+    assert_eq!(v["plugins"][0]["name"], "room");
+    assert_eq!(v["plugins"][0]["package_sha256"], sha256_hex(&index));
+    for (path, bytes) in &files {
+        let at = copy.join("plugin/room").join(path);
+        assert_eq!(&std::fs::read(&at).unwrap(), bytes, "{}", at.display());
+    }
+    assert!(
+        !w.kept().join(".view.new").exists(),
+        "the half-written copy stayed"
+    );
+    let ran = f.ran();
+    let at = |part: &str| {
+        ran.iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in {ran:#?}"))
+    };
+    let beside = format!("{ANNEX_VIEWS}/.{}.new", SPEC.name);
+    let push = at(&format!("push tree {} workshop:{beside}/", copy.display()));
+    let owned = at(&format!("chown -R root:root -- {beside}"));
+    let read_only = at(&format!("chmod -R a-w -- {beside}"));
+    let swapped = at(&format!("{ANNEX_VIEWS} {}", SPEC.name));
+    assert!(
+        push < owned && owned < read_only && read_only < swapped,
+        "{ran:#?}"
+    );
+    // After the vouch: the set was written before anything was pushed.
+    assert!(ran[swapped].contains("mv -T"), "{}", ran[swapped]);
+}
+
+/// With the annex on for no factory the copy in the workshop's container
+/// is taken away, as the container is turned off (#2528).
+#[test]
+fn with_obeya_off_the_view_copy_is_taken_away() {
+    let w = world();
+    w.industry_toml("annexes = [\"obeya\"]\n", "annexes = []\n");
+    let f = fake();
+    fresh(&f);
+    there(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = f.ran();
+    let copy = format!("{ANNEX_VIEWS}/{}", SPEC.name);
+    assert!(
+        ran.iter()
+            .any(|l| l.contains("rm -rf --") && l.contains(&copy)),
+        "{ran:#?}"
+    );
+    assert!(!ran.iter().any(|l| l.starts_with("push tree")), "{ran:#?}");
+}
+
 /// The key digest the set vouches with is taken over the decoded bytes of
 /// the key, not over the file's bytes: two key files of one key that
 /// differ only in their comment line and in their line endings, with and
