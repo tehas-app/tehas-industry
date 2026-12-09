@@ -1642,6 +1642,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "industry-loop",
+ "libc",
  "minisign-verify",
  "net",
  "provision",

@@ -117,6 +117,17 @@ fn same_file(file: &File, path: &Path) -> bool {
     }
 }
 
+/// Open the lock at `path` to take it, as the clearing does: a link put in
+/// its place since it was looked at is not followed, and a pipe is opened
+/// at once, with nothing to wait on. [`same_file`] then sees that what was
+/// opened is the file at its name.
+fn open_lock(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// Clear the copies in root's `folder` no command holds, and their locks:
 /// each whose lock this takes at once. A lock or a copy that is not a file
 /// or a folder of the folder's owner is left, and so is a copy with no lock
@@ -142,7 +153,7 @@ fn clear_stale(folder: &Path) {
             Ok(m) if m.is_file() && m.uid() == owner => {}
             _ => continue,
         }
-        let Ok(file) = File::open(&lock) else {
+        let Ok(file) = open_lock(&lock) else {
             continue;
         };
         // Taken, and still the file at its name: no command holds it.
@@ -272,6 +283,40 @@ mod tests {
         assert_eq!(effective_uid(status), Some(0));
         assert_eq!(effective_uid("Uid:\t0\t1000\t1000\t1000\n"), Some(1000));
         assert_eq!(effective_uid("Name:\tx\n"), None);
+    }
+
+    /// A lock swapped for a link is not followed, and one swapped for a
+    /// pipe is opened at once, with nothing to wait on, and then refused.
+    #[test]
+    fn a_lock_is_opened_with_no_link_followed_and_no_wait_on_a_pipe() {
+        let root = std::env::temp_dir().join(format!("industry-open-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("settings-read-1-0.lock");
+        std::fs::write(&file, "").unwrap();
+        assert!(open_lock(&file).is_ok_and(|f| same_file(&f, &file)));
+        let link = root.join("settings-read-2-0.lock");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_lock(&link).is_err(), "a link was followed");
+        let pipe = root.join("settings-read-3-0.lock");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = pipe.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_lock(&at).map(|f| same_file(&f, &at)));
+        });
+        let opened = rx.recv_timeout(std::time::Duration::from_secs(5));
+        if opened.is_err() {
+            // Let the open waiting on the pipe go, so the test can end.
+            let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let same = opened.expect("the open waited on a pipe");
+        assert!(!same.unwrap_or(false), "a pipe was taken as the lock");
     }
 
     #[test]

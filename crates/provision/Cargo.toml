@@ -27,6 +27,9 @@ hyper-util.workspace = true
 # `limit_known` alone, the loop's reading of a limit, which the lifecycle
 # asks before a drain (plan, I7, D3).
 industry-loop = { path = "../industry-loop" }
+# The open of a copy's lock with no link followed and no wait on a pipe
+# (#2357).
+libc.workspace = true
 # The check of a release file's signature, industry's and Obeya's.
 minisign-verify.workspace = true
 net = { path = "../net" }
