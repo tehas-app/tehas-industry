@@ -1,6 +1,6 @@
 //! [`recipe`]: the container recipe an annex is applied by is the registry
 //! entry it holds, every name, path and word of it: the recipe reads every
-//! word from the entry, and only its kind guard and the plant's arm name
+//! word from the entry, and only its kind guard and the plant's arms name
 //! the service. A second annex of the same dress needs its entry, its
 //! plant's settings arm and its service name on the host's port, and is
 //! read by the same recipe besides. An entry the host's port names no

@@ -273,7 +273,7 @@ pub const OBEYA: Spec = Spec {
 };
 
 /// The registry: every annex industry knows, each with the data its recipe
-/// reads (#2527 A2). The recipe names no annex: it reads the entry. The
+/// reads (#2527 A2). The recipe reads every word from the entry. The
 /// settings' load and `annex apply` both ask this list.
 pub const REGISTRY: [&Spec; 1] = [&OBEYA];
 

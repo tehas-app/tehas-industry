@@ -7,7 +7,7 @@
 //! `[annex.<name>.release]` pins, checked against the public key that names,
 //! not from industry's tarball. The registry holds every annex's release
 //! words, and the recipe reads every word of them from the entry: only its
-//! kind guard and the plant's arm name the service. A second annex of the
+//! kind guard and the plant's arms name the service. A second annex of the
 //! same dress needs its entry in `settings::view::annex`, its plant's
 //! settings arm and its service name on the host port, not a second recipe.
 //!
@@ -236,8 +236,8 @@ struct Plant {
 /// The plant's settings and files, read by the annex's own checker, or None
 /// when the annex is registered but on for no factory: the registry entry
 /// alone says whether an annex is known, and `[workshop] annexes` who has it
-/// on. The word the entry carries says whose plant this is, so the recipe
-/// names no annex (#2527 A2).
+/// on. The word the entry carries says whose plant this is, and this arm is
+/// where the recipe names the service (#2527 A2).
 fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Stop> {
     let url = match annex::registered(s, spec.name) {
         Some(a) => a.url.clone(),
@@ -491,7 +491,7 @@ fn clear(path: &Path) -> Result<(), String> {
 /// first entry that is a link or cannot be read is remembered, the real
 /// folders reach the clear whatever side of it `read_dir` listed them on,
 /// and the remembered refusal ends the run after the walk. So a run the
-/// clear itself refuses keeps no real set either (#2527 A2).
+/// clear itself refuses keeps no real set the clear could remove (#2527 A2).
 pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     let dir = releases(l, spec);
     // The folder itself, then every per-tag entry: a link is never
