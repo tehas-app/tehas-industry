@@ -143,8 +143,8 @@ fn asker() -> ask::Asker {
 /// The annexes the view-list poll asks, read from the registry once at
 /// boot (#2262): what [`App::view_list_annexes`] takes. With them, the
 /// annexes whose view site this workshop serves (#2528): those with a
-/// release, on for a factory.
-pub struct ViewListAnnexes(Vec<view_lists::Annex>, BTreeSet<String>);
+/// release, on for a factory, each with the tag it is pinned at.
+pub struct ViewListAnnexes(Vec<view_lists::Annex>, BTreeMap<String, String>);
 
 impl ViewListAnnexes {
     /// The annexes `s` registers, each at its `[annex.<name>] url`, and
@@ -153,12 +153,16 @@ impl ViewListAnnexes {
         ViewListAnnexes(view_lists::annexes(s), annex_view::served(s))
     }
 
-    /// No annex to ask, and the view sites of `annexes` served.
+    /// No annex to ask, and the view sites of `annexes` served, each
+    /// pinned at its tag.
     #[cfg(test)]
-    fn serving(annexes: &[&str]) -> ViewListAnnexes {
+    fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
         ViewListAnnexes(
             Vec::new(),
-            annexes.iter().map(|a| (*a).to_owned()).collect(),
+            annexes
+                .iter()
+                .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
+                .collect(),
         )
     }
 
@@ -172,7 +176,7 @@ impl ViewListAnnexes {
                 name: settings::view::annex::NAME.to_owned(),
                 origin: Some(origin),
             }],
-            BTreeSet::new(),
+            BTreeMap::new(),
         )
     }
 }
@@ -407,7 +411,7 @@ pub struct App {
     /// [`annex_view::FOLDER`], and the annexes whose view site is served,
     /// set at boot (#2528). Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
-    view_annexes: OnceLock<BTreeSet<String>>,
+    view_annexes: OnceLock<BTreeMap<String, String>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -2656,11 +2660,13 @@ impl App {
         let views = self
             .view_annexes
             .get()
-            .filter(|on| on.contains(annex))
-            .map(|_| {
-                self.view_dir
+            .and_then(|on| on.get(annex))
+            .map(|pinned| {
+                let dir = self
+                    .view_dir
                     .get()
-                    .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path())
+                    .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
+                (dir, pinned.as_str())
             });
         let ancestors: Vec<String> = self
             .landing_site()

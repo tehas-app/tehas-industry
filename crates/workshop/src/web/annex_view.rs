@@ -11,20 +11,22 @@
 //! workshop's state, so the workshop's user, who runs the sessions, can
 //! neither change a copy or its set nor rename either aside. The copy is
 //! never trusted on its own: every serve reads the set beside it, never
-//! the one inside it, checks the plugin's index against its package
-//! digest there and the file against its line in the index, and refuses a
-//! link anywhere on the way.
+//! the one inside it, serves only while that set names the tag the
+//! settings pin now, checks the plugin's index against its package digest
+//! there and the file against its line in the index, and refuses a link
+//! anywhere on the way.
 //!
 //! The site reads no session and sets no cookie: it never reaches the
 //! gate, the sign-in or a table. It answers `GET` alone, with
 //! `default-src 'self'`, `nosniff`, a type from [`KINDS`] and a
 //! `frame-ancestors` of the landing and factory sites. Anything else, an
-//! annex this industry does not serve, one off or removed, a path that is
+//! annex this industry does not serve, one off or removed, a copy of a
+//! release the pin moved away from, a path that is
 //! not plain, a path not in the index, a digest that does not match, a
 //! link, a type not listed: 404, with the one body every other unknown
 //! path has.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::*;
@@ -70,21 +72,27 @@ const KINDS: [(&str, &str); 17] = [
     ("txt", "text/plain; charset=utf-8"),
 ];
 
-/// The annexes whose view files this workshop serves: those of the
-/// registry the settings register with a release and turn on for at
-/// least one factory. One off or removed is not among them.
-pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
+/// The annexes whose view files this workshop serves, each with the tag
+/// the settings pin it at: those of the registry the settings register
+/// with a release and turn on for at least one factory. One off or
+/// removed is not among them. A copy is served only while its set names
+/// that tag (#2528).
+pub(crate) fn served(s: &settings::Settings) -> BTreeMap<String, String> {
     settings::view::annex::REGISTRY
         .iter()
         .filter(|a| {
-            settings::view::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())
-                && s.factories.keys().any(|f| {
-                    settings::view::annex::listed(s, f)
-                        .iter()
-                        .any(|n| n == a.name)
-                })
+            s.factories.keys().any(|f| {
+                settings::view::annex::listed(s, f)
+                    .iter()
+                    .any(|n| n == a.name)
+            })
         })
-        .map(|a| a.name.to_owned())
+        .filter_map(|a| {
+            let release = settings::view::annex::registered(s, a.name)?
+                .release
+                .as_ref()?;
+            Some((a.name.to_owned(), release.tag.clone()))
+        })
         .collect()
 }
 
@@ -110,9 +118,9 @@ pub(crate) fn policy(ancestors: &[String]) -> String {
 
 /// The answer to `method` on `path`, the raw path as it came, of the view
 /// site of `annex`, whose copy and set are in `views` when this workshop
-/// serves it.
+/// serves it, with the tag the settings pin it at.
 pub(crate) fn answer(
-    views: Option<&Path>,
+    views: Option<(&Path, &str)>,
     annex: &str,
     method: &Method,
     path: &str,
@@ -133,7 +141,7 @@ pub(crate) fn answer(
 /// What of the copy `path` names, with its type, once every check holds;
 /// None for anything else.
 fn file(
-    views: Option<&Path>,
+    views: Option<(&Path, &str)>,
     annex: &str,
     method: &Method,
     path: &str,
@@ -141,7 +149,7 @@ fn file(
     if *method != Method::GET {
         return None;
     }
-    let views = views?;
+    let (views, pinned) = views?;
     let parts = plain_parts(path)?;
     let [first, plugin, rest @ ..] = parts.as_slice() else {
         return None;
@@ -154,7 +162,9 @@ fn file(
     // never the copy's own.
     let beside = format!("{annex}{SET_BESIDE}");
     let set: Set = serde_json::from_slice(&read_plain(views, &[&beside])?).ok()?;
-    if set.annex != annex {
+    // A copy of a release the pin moved away from is never served, even
+    // one a clear missed (#2528).
+    if set.annex != annex || set.tag != pinned {
         return None;
     }
     let copy = views.join(annex);
@@ -179,11 +189,12 @@ fn file(
     (hex(&bytes) == line.0).then_some((kind, bytes))
 }
 
-/// The set beside a copy as the apply writes it: the annex and each
-/// plugin with its package digest. No tag is in it.
+/// The set beside a copy as the apply writes it: the annex, the tag it
+/// was vouched at and each plugin with its package digest.
 #[derive(serde::Deserialize)]
 struct Set {
     annex: String,
+    tag: String,
     plugins: Vec<SetPlugin>,
 }
 
@@ -255,6 +266,8 @@ mod tests {
     use std::path::PathBuf;
 
     const ANNEX: &str = settings::view::annex::NAME;
+    /// The tag the settings pin the annex at in these tests.
+    const PINNED: &str = "v1.1.0-beta.2";
     const SCRIPT: &[u8] = b"export const room = 1;\n";
     /// The copy's own set, as the apply writes it in the copy.
     const SET: &str = "vouched.json";
@@ -301,6 +314,7 @@ mod tests {
         std::fs::write(room.join(INDEX), &index).unwrap();
         let set = json!({
             "annex": ANNEX,
+            "tag": PINNED,
             "annex_release": "1.1",
             "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
         });
@@ -317,7 +331,7 @@ mod tests {
     /// `path` asked of the view site whose copy is `copy`.
     fn get(copy: Option<&Path>, path: &str) -> Response<Out> {
         answer(
-            copy.and_then(Path::parent),
+            copy.and_then(Path::parent).map(|v| (v, PINNED)),
             ANNEX,
             &Method::GET,
             path,
@@ -387,6 +401,29 @@ mod tests {
             "forged copy",
         )
         .await;
+    }
+
+    /// A copy whose set beside it names another tag than the one the
+    /// settings pin now serves nothing, so a copy of a release the pin
+    /// moved away from is never served, even one a clear missed (#2528).
+    #[tokio::test]
+    async fn a_copy_whose_set_names_another_tag_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-moved");
+        let copy = copy_in(d.path());
+        let mut set: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(beside(&copy)).unwrap()).unwrap();
+        for other in [json!("v1.1.0-beta.1"), json!(""), serde_json::Value::Null] {
+            set["tag"] = other.clone();
+            std::fs::write(beside(&copy), set.to_string()).unwrap();
+            refused(
+                get(Some(&copy), "/plugin/room/dist/main.js"),
+                &format!("a set of {other}"),
+            )
+            .await;
+        }
+        set.as_object_mut().unwrap().remove("tag");
+        std::fs::write(beside(&copy), set.to_string()).unwrap();
+        refused(get(Some(&copy), "/plugin/room/dist/main.js"), "no tag").await;
     }
 
     /// A copy with no set beside it, or a set beside it that is a link,
@@ -527,7 +564,7 @@ mod tests {
         let copy = copy_in(d.path());
         for m in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
             let r = answer(
-                copy.parent(),
+                copy.parent().map(|v| (v, PINNED)),
                 ANNEX,
                 &m,
                 "/plugin/room/dist/main.js",
@@ -548,6 +585,7 @@ mod tests {
         std::fs::write(room.join(INDEX), &index).unwrap();
         let set = json!({
             "annex": ANNEX,
+            "tag": PINNED,
             "annex_release": "1.1",
             "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
         });
@@ -572,7 +610,8 @@ mod tests {
     /// The view site through the whole door: its exact name picks its
     /// arm, which reads no session and sets no cookie, the sign-in's
     /// routes and the landing's included, and a served file comes from
-    /// the copy under the workshop's state.
+    /// the copy in the folder of the view copies, while its set names the
+    /// pinned tag.
     #[tokio::test]
     async fn the_door_serves_the_view_site_with_no_session_and_no_cookie() {
         let d = testing::TestDir::new("workshop-annex-view-door");
@@ -582,7 +621,7 @@ mod tests {
         app.view_lists_dir(d.path().to_path_buf());
         app.annex_views_in(d.path().join("views"));
         copy_in(&d.path().join("views"));
-        app.view_list_annexes(ViewListAnnexes::serving(&[ANNEX]));
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
         app.sign_in_with(Arc::new(Auth::new(auth::Sites {
             origin: "http://industry.tehas".to_owned(),
         })));
@@ -618,8 +657,19 @@ mod tests {
         let off = App::new(store, notify, Vec::new());
         off.view_lists_dir(d.path().to_path_buf());
         off.view_list_annexes(ViewListAnnexes::serving(&[]));
-        let r = off.ask_door(ask("/plugin/room/dist/main.js", None)).await;
+        let r = Arc::clone(&off)
+            .ask_door(ask("/plugin/room/dist/main.js", None))
+            .await;
         refused(r, "annex off").await;
+        // Pinned at another tag than the copy's: the same site answers
+        // nothing (#2528).
+        let store = Arc::new(Store::open(&d.path().join("moved.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let moved = App::new(store, notify, Vec::new());
+        moved.annex_views_in(d.path().join("views"));
+        moved.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, "v1.2.0")]));
+        let r = moved.ask_door(ask("/plugin/room/dist/main.js", None)).await;
+        refused(r, "pin moved").await;
     }
 
     /// The session cookie names no domain, so it stays on the one site
