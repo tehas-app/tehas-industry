@@ -112,9 +112,14 @@ fn a_refused_link_still_clears_every_real_set() {
     std::fs::create_dir_all(&target).unwrap();
     let kept = target.join(vouch::VOUCHED);
     std::fs::write(&kept, "{}").unwrap();
-    std::os::unix::fs::symlink(&target, at.join("a-link")).unwrap();
+    // Real folders are made both before and after the link, so whatever
+    // order `read_dir` lists them in (by creation on tmpfs, by hash on
+    // ext4), some of them come after the link.
     let tags: Vec<String> = (0..20).map(|i| format!("v1.0.{i}")).collect();
-    for tag in &tags {
+    for (i, tag) in tags.iter().enumerate() {
+        if i == 10 {
+            std::os::unix::fs::symlink(&target, at.join("a-link")).unwrap();
+        }
         std::fs::create_dir_all(at.join(tag)).unwrap();
         std::fs::write(at.join(tag).join(vouch::VOUCHED), "{}").unwrap();
     }
