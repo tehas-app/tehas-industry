@@ -1,6 +1,6 @@
 [package]
 name = "industry"
-version = "2.1.0-alpha.4"
+version = "2.1.0-alpha.5"
 description = "The industry command: the loop that shares a pool's model time between factories"
 edition.workspace = true
 rust-version.workspace = true
