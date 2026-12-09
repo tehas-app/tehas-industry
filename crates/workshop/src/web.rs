@@ -8110,7 +8110,7 @@ mod tests {
         let entries = origins
             .iter()
             .map(|o| {
-                let src = format!("{o}/view:room/");
+                let src = format!("{o}/plugin/room/dist/view/index.html");
                 pages::MenuEntry {
                     label: "Room".to_owned(),
                     href: src.clone(),
@@ -8167,6 +8167,7 @@ mod tests {
             annex: "plant-a".to_owned(),
             plugin: "room".to_owned(),
             id: id.to_owned(),
+            entry: format!("dist/view/{id}.html"),
             label: "Room".to_owned(),
             order,
             origin: "http://plant-a-view.tehas".to_owned(),
@@ -8191,14 +8192,17 @@ mod tests {
         assert_eq!(labels, ["Milestones", "Industry", "Chat", "Room", "Room"]);
         let framed: Vec<&pages::MenuEntry> = got.iter().filter(|e| e.view.is_some()).collect();
         assert_eq!(framed.len(), 1, "{got:?}");
-        assert_eq!(framed[0].href, "http://plant-a-view.tehas/view:room/");
+        assert_eq!(
+            framed[0].href,
+            "http://plant-a-view.tehas/plugin/room/dist/view/room.html"
+        );
         assert!(!framed[0].current);
         assert_eq!(
             framed[0].view,
             Some(pages::PluginFrame {
                 name: "room".to_owned(),
                 origin: "http://plant-a-view.tehas".to_owned(),
-                src: "http://plant-a-view.tehas/view:room/".to_owned(),
+                src: "http://plant-a-view.tehas/plugin/room/dist/view/room.html".to_owned(),
             })
         );
         // The vouched view sits between the factories' 400 and the room's 500.
@@ -8236,7 +8240,7 @@ mod tests {
         assert!(
             page.contains(
                 "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/view:room/\" aria-label=\"Room\"></tehas-plugin-view>"
+                 src=\"http://obeya-view.tehas/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
             ),
             "{page}"
         );
