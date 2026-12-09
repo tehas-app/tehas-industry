@@ -760,11 +760,14 @@ generator's `NOT_PUBLIC` as building.
   annex is also on for at least one factory, read only from the copy
   industry vouched for, a copy of root's the workshop's user cannot
   change, each file checked against its plugin's index and the package
-  digest in the set industry wrote beside the copy, on every serve, with
+  digest in the set industry wrote beside the copy, on every serve, and
+  served only while that set names the tag the settings pin, with
   `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
   and factory sites; no session is read there and no cookie set, and
   anything else is a `404`. `annex apply` takes the copy away before the
-  settings load, so a refused run leaves none served. The settings refuse
+  settings load, from the workshop's container whether it runs or is
+  stopped, and stops when it cannot, so a refused run leaves no copy of a
+  release it did not vouch for served. The settings refuse
   a factory of that name now, which is not building ("Changed in 2.1",
   "No factory may be named `<annex>-view`"). The site stays building, and
   may change, until the release that frames its files.
