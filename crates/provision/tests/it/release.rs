@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use provision::{
-    layout::is_key, layout::sum_matches, layout::verify_industry, layout::verify_obeya,
+    layout::is_key, layout::sum_matches, layout::verify_industry, layout::verify_signed,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -65,30 +65,51 @@ fn verify_refuses_another_products_file() {
 }
 
 const OBEYA_FILE: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
+/// The word an annex's recipe gives [`verify_signed`] for Obeya: the program
+/// its release workflow signs. The registry holds it; a test may name it.
+const ANNEX_PROGRAM: &str = "tehas-obeya";
 
 #[test]
-fn verify_obeya_accepts_obeyas_signature_of_that_file_of_that_tag() {
+fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
     let key = fixture("obeya-test-key.pub");
     let data = fixture("obeya-release.txt");
     let sig = fixture("obeya-release.txt.minisig");
-    verify_obeya(&key, data.as_bytes(), &sig, "v1.0.0", OBEYA_FILE).unwrap();
-    assert!(
-        verify_obeya(&key, b"something else", &sig, "v1.0.0", OBEYA_FILE).is_err(),
-        "other data"
-    );
-    let e = verify_obeya(
+    verify_signed(
         &key,
         data.as_bytes(),
         &sig,
+        ANNEX_PROGRAM,
+        "v1.0.0",
+        OBEYA_FILE,
+    )
+    .unwrap();
+    assert!(
+        verify_signed(
+            &key,
+            b"something else",
+            &sig,
+            ANNEX_PROGRAM,
+            "v1.0.0",
+            OBEYA_FILE
+        )
+        .is_err(),
+        "other data"
+    );
+    let e = verify_signed(
+        &key,
+        data.as_bytes(),
+        &sig,
+        ANNEX_PROGRAM,
         "v2.0.0",
         "tehas-obeya-v2.0.0-linux-x86_64.tar.gz",
     )
     .unwrap_err();
     assert!(e.contains("not as \"tehas-obeya v2.0.0"), "{e}");
-    let e = verify_obeya(
+    let e = verify_signed(
         &key,
         data.as_bytes(),
         &sig,
+        ANNEX_PROGRAM,
         "v1.0.0",
         "tehas-obeya-v1.0.0-linux-aarch64.tar.gz",
     )
@@ -97,14 +118,15 @@ fn verify_obeya_accepts_obeyas_signature_of_that_file_of_that_tag() {
 }
 
 #[test]
-fn verify_obeya_refuses_industrys_files_and_industry_refuses_obeyas() {
+fn verify_signed_refuses_industrys_files_and_industry_refuses_obeyas() {
     let key = fixture("obeya-test-key.pub");
     let data = fixture("obeya-release.txt");
     // Obeya's key, the trusted comment industry's.
-    let e = verify_obeya(
+    let e = verify_signed(
         &key,
         data.as_bytes(),
         &fixture("obeya-as-industry.txt.minisig"),
+        ANNEX_PROGRAM,
         "v1.0.0",
         OBEYA_FILE,
     )
@@ -122,10 +144,11 @@ fn verify_obeya_refuses_industrys_files_and_industry_refuses_obeyas() {
     assert!(e.contains("tehas-obeya v1.0.0"), "{e}");
     // Industry's key does not hold for Obeya's signature.
     assert!(
-        verify_obeya(
+        verify_signed(
             &fixture("test-key.pub"),
             data.as_bytes(),
             &fixture("obeya-release.txt.minisig"),
+            ANNEX_PROGRAM,
             "v1.0.0",
             OBEYA_FILE,
         )
