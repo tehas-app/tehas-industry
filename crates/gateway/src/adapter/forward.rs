@@ -31,11 +31,11 @@
 //!   inflate runs on the blocking pool, never on an async worker. A gzip
 //!   answer goes back as it came, once it is known to inflate within the
 //!   cap; an empty one, of a `HEAD`, a `204` or a `304`, has nothing to
-//!   inflate and goes back as it came. `Transfer-Encoding` is none or
-//!   `chunked` alone, the one coding hyper takes off whole: a coding
-//!   before it, `gzip, chunked` among them, would leave the body unsaid
-//!   and uncounted, so a request with one is a `400` and an answer a
-//!   `502`.
+//!   inflate and goes back as it came, as an empty gzip request body goes
+//!   on. `Transfer-Encoding` is none or `chunked` alone, the one coding
+//!   hyper takes off whole: a coding before it, `gzip, chunked` among
+//!   them, would leave the body unsaid and uncounted, so a request with
+//!   one is a `400` and an answer a `502`.
 //! - Time: the call is cut when `Tehas-Deadline` passes, or after
 //!   [`CALL_MAX`], whichever comes first. A request with less than
 //!   [`LEFT_MIN`] left is not sent.
@@ -473,6 +473,9 @@ where
         .to_bytes();
     match encoding(headers) {
         Some(Encoding::Identity) => Ok(raw),
+        // An empty body has nothing to inflate: it goes on as it came, its
+        // encoding named, as an empty answer comes back.
+        Some(Encoding::Gzip) if raw.is_empty() => Ok(raw),
         Some(Encoding::Gzip) => match inflated(raw.clone(), max).await {
             Inflated::Within => Ok(raw),
             Inflated::Over => Err(OVER),
