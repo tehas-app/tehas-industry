@@ -377,8 +377,9 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
         // The view site answers 404 for any manifest it does not serve at
         // this read: a folder the set does not name, and also a plugin the
         // set names whose manifest is missing from its index, has a
-        // changed byte or cannot be read. Each gives no view and no line,
-        // as the doc above says of a changed byte.
+        // changed byte or cannot be read. Each gives no view, as the doc
+        // above says of a folder the set does not name and of a changed
+        // byte; the bar says no line of its own for it.
         if r.status() != StatusCode::OK {
             continue;
         }
