@@ -1318,6 +1318,7 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
         )]);
@@ -2217,9 +2218,10 @@ async fn no_drain_upgrade_refuses_a_checkout_source() {
 
 // --- Upgrade with --tag -----------------------------------------------------
 
-/// The command's own check of the settings checkout.
+/// The command's own check of the settings checkout: git run as the
+/// industry user, never as root in a checkout that user can change.
 fn git_status(repo: &str) -> String {
-    format!("git -C {repo} status --porcelain -- factories/a/factory.toml")
+    format!("runuser -u industry -- git -C {repo} status --porcelain -- factories/a/factory.toml")
 }
 
 #[tokio::test]
@@ -2234,7 +2236,7 @@ async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
     in_order(
         &calls,
         &[
-            "git -C ",
+            "runuser -u industry -- git -C ",
             "tehas@a api --json",
             "tehas@a drain --wait",
             up.as_str(),
@@ -2459,8 +2461,10 @@ async fn upgrade_with_a_tag_refuses_a_dirty_factory_toml() {
     );
     let lines = f.calls.lock().unwrap().clone();
     assert!(
-        lines.iter().all(|c| c.starts_with("git ")),
-        "only git ran on the host: {lines:#?}"
+        lines
+            .iter()
+            .all(|c| c.starts_with("runuser -u industry -- git ")),
+        "only git, as the industry user, ran on the host: {lines:#?}"
     );
     assert_eq!(
         d.factory(),
@@ -2484,6 +2488,28 @@ async fn upgrade_with_a_tag_refuses_a_checkout_it_cannot_read() {
     assert_eq!(d.factory(), factory_toml("v2.30.0"));
 }
 
+/// The check that the file to be bumped holds no uncommitted change runs as
+/// the industry user, on the one host line for a run as a user: root asks
+/// no git of the checkout, so git never reads that user's config as root,
+/// and no dubious ownership refusal can stop the bump (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_checks_the_checkout_as_the_industry_user() {
+    let d = Dirs::release("v2.30.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    r.unwrap();
+    let calls = f.calls();
+    let check = format!(
+        "runuser -u industry -- git -C {} status --porcelain -- factories/a/factory.toml",
+        d.repo.display()
+    );
+    assert!(calls.iter().any(|c| c == &check), "{calls:#?}");
+    assert!(
+        !calls.iter().any(|c| c.starts_with("git ")),
+        "root asks no git of the checkout: {calls:#?}"
+    );
+}
+
 #[tokio::test]
 async fn upgrade_refuses_a_tag_that_is_not_a_release_tag() {
     let d = Dirs::release("v2.30.0");
@@ -2505,7 +2531,9 @@ async fn upgrade_without_a_tag_changes_no_settings() {
     run_upgrade(&f, &d).await.0.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"));
     assert!(
-        f.calls().iter().all(|c| !c.starts_with("git -C")),
+        f.calls()
+            .iter()
+            .all(|c| !c.starts_with("runuser -u industry -- git ")),
         "no settings check, no settings change: {:#?}",
         f.calls()
     );
@@ -2527,7 +2555,7 @@ async fn upgrade_without_a_tag_moves_a_release_factory_to_the_newest_release() {
         &f.calls(),
         &[
             "tehas@a status --json",
-            "git -C ",
+            "runuser -u industry -- git -C ",
             "tehas@a drain --wait",
             up.as_str(),
         ],
@@ -2576,7 +2604,10 @@ async fn upgrade_without_a_tag_of_a_factory_that_is_not_behind_moves_nothing_in_
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     assert_eq!(d.factory(), factory_toml("v2.31.0"));
-    assert!(!f.ran("git -C "), "no bump, so no check of the checkout");
+    assert!(
+        !f.ran("runuser -u industry -- git "),
+        "no bump, so no check of the checkout"
+    );
 }
 
 #[tokio::test]
@@ -3079,6 +3110,67 @@ async fn upgrade_with_a_tag_loads_the_settings_again_as_root() {
         ),
         other => panic!("not refused as a setting: {other:?}"),
     }
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+/// The bump of `--tag` goes through the settings' own edits, which follow
+/// no link into the checkout: a link planted at the factory's
+/// `factory.toml` stops the command with its path, its target is neither
+/// read nor written, and the machine is asked nothing (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_file() {
+    let d = Dirs::release("v2.30.0");
+    let outside = d.root.join("outside.toml");
+    std::fs::write(&outside, factory_toml("v9.9.9")).unwrap();
+    let file = d.repo.join("factories/a/factory.toml");
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(
+            e.contains("factories/a/factory.toml is a symbolic link"),
+            "{e}"
+        ),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        factory_toml("v9.9.9"),
+        "the file behind the link is not read into the bump, nor written"
+    );
+    assert!(
+        !f.calls().iter().any(|c| c.contains("drain")),
+        "{:#?}",
+        f.calls()
+    );
+}
+
+/// The same with a link at the factory's folder, a parent of the file the
+/// bump writes: the command stops with its path and nothing below the
+/// folder is touched (#2357).
+#[tokio::test]
+async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_folder() {
+    let d = Dirs::release("v2.30.0");
+    let dir = d.repo.join("factories/a");
+    let outside = d.root.join("elsewhere");
+    std::fs::rename(&dir, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &dir).unwrap();
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_tag(&f, &d, "v2.31.0").await;
+    match r {
+        Err(Stop::Settings(e)) => assert!(e.contains("factories/a is a symbolic link"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(outside.join("factory.toml")).unwrap(),
+        factory_toml("v2.30.0"),
+        "nothing was written through the link"
+    );
     assert!(
         !f.calls().iter().any(|c| c.contains("drain")),
         "{:#?}",

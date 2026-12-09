@@ -1846,6 +1846,109 @@ fn a_pin_belongs_to_one_factory() {
     );
 }
 
+/// A factory's origin list for the adapter listener (#1773, building):
+/// each origin `https://<host>` alone, with its `credential` flag. The
+/// host is what a request names, so the list is read by host.
+#[test]
+fn a_factorys_adapter_origins_load_with_their_credential_flags() {
+    let repo = Repo::new();
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        "adapter_origins = [{ origin = \"https://supplier.test\", credential = true }, \
+         { origin = \"https://files.supplier.test\", credential = false }]",
+    );
+    factory_with_pins(&repo, "acme-api", "adapter_origins = []");
+    repo.factory("acme-ops");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"]
+            .adapter_origins
+            .iter()
+            .map(|(h, c)| (h.as_str(), *c))
+            .collect::<Vec<_>>(),
+        [("files.supplier.test", false), ("supplier.test", true)]
+    );
+    assert!(
+        s.factories["acme-api"].adapter_origins.is_empty(),
+        "an empty list, which refuses everything"
+    );
+    assert!(s.factories["acme-ops"].adapter_origins.is_empty(), "absent");
+}
+
+#[test]
+fn malformed_adapter_origins_are_refused() {
+    let at = "factories/acme-web/factory.toml: adapter_origins";
+    let one =
+        |origin: &str| format!("adapter_origins = [{{ origin = {origin:?}, credential = false }}]");
+    let cases = [
+        (
+            one("http://supplier.test"),
+            format!("{at} \"http://supplier.test\" is not https"),
+        ),
+        (
+            one("supplier.test"),
+            format!("{at} \"supplier.test\" is not https"),
+        ),
+        (
+            one("https://supplier.test/items"),
+            format!("{at} \"https://supplier.test/items\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test/"),
+            format!("{at} \"https://supplier.test/\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test?a=1"),
+            format!("{at} \"https://supplier.test?a=1\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://user@supplier.test"),
+            format!("{at} \"https://user@supplier.test\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test:8443"),
+            format!("{at} \"https://supplier.test:8443\" is not a host name"),
+        ),
+        (
+            one("https://192.0.2.7"),
+            format!("{at} \"https://192.0.2.7\" is not a host name"),
+        ),
+        (
+            one("https://Supplier.test"),
+            format!("{at} \"https://Supplier.test\" is not a host name"),
+        ),
+        (
+            one("https://localhost"),
+            format!("{at} \"https://localhost\" is not a host name"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false }, \
+             { origin = \"https://supplier.test\", credential = true }]"
+                .to_owned(),
+            format!("{at} \"https://supplier.test\" twice"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\" }]".to_owned(),
+            format!("{at} \"https://supplier.test\" has no credential flag"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false, path = \"/\" }]"
+                .to_owned(),
+            "unknown field `path`".to_owned(),
+        ),
+        (
+            "adapter_origins = \"https://supplier.test\"".to_owned(),
+            "factories/acme-web/factory.toml".to_owned(),
+        ),
+    ];
+    for (line, says) in cases {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &line);
+        refused(&repo, &says);
+    }
+}
+
 /// Pool main under a `[gateway]`, with both endpoints left empty.
 fn empty_main(repo: &Repo) {
     let mut text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
@@ -3829,6 +3932,32 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
     assert_eq!(said.len(), 1, "{problems:#?}");
 }
 
+/// Each annex of the registry has a view site, `<annex>-view`, where the
+/// workshop serves its embedded plugin files (#2528): no factory may take
+/// that name, said in the sentence every other site name of industry's is
+/// refused with, and the load refuses such a factory alike.
+#[test]
+fn no_factory_may_take_an_annex_view_name() {
+    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    assert_eq!(VIEW_LABEL, "-view");
+    for entry in REGISTRY {
+        let name = format!("{}{VIEW_LABEL}", entry.name);
+        assert_eq!(
+            settings::reserved_factory_name(&name),
+            Some(format!(
+                "{name}.<domain> is industry's own name; pick another project name"
+            )),
+            "{name}"
+        );
+        let repo = Repo::new();
+        repo.factory(&name);
+        refused(&repo, &format!("{name}.<domain> is industry's own name"));
+    }
+    // Only the registry's annexes: another name of the same shape is a
+    // factory's to take.
+    assert_eq!(settings::reserved_factory_name("acme-view"), None);
+}
+
 #[test]
 fn no_factory_may_be_called_obeya() {
     let repo = Repo::new();
@@ -4133,16 +4262,26 @@ const OBEYA_2_0_SAYS: &str = "industry.toml: [obeya] is not read since 2.1: writ
 [annex.obeya]; a host on 2.0 takes Obeya out before the upgrade \
 (deploy/README.md, \"Obeya from 2.0\")";
 
-/// The sentence that refuses 2.0's flag in industry.toml.
+/// The sentence that refuses 2.0's flag in industry.toml. It names its own
+/// file in the false case, so its `delete it` is never read as advice for
+/// a factory's line, which is a different thing (#2443).
 const FLAG_2_0_SAYS: &str = "industry.toml: [workshop] obeya is not read since 2.1: \
-where it was true, write annexes = [\"obeya\"]; where it was false, delete it; \
-a host on 2.0 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+where it was true, write annexes = [\"obeya\"]; where it was false, delete it from \
+industry.toml; a host on 2.0 takes it out before the upgrade \
+(deploy/README.md, \"Obeya from 2.0\")";
 
 /// The sentence that refuses 2.0's flag in acme-web's factory.toml: there
 /// a false flag is an empty list, as a factory with no list takes
 /// industry.toml's.
 const FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-web/factory.toml: [workshop] obeya is \
 not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
+write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
+takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
+
+/// The same sentence for the fixtures' acme-api, whose flag is false
+/// (`on-2.0` and `off` of "Obeya from 2.0").
+const HOP_FACTORY_FLAG_2_0_SAYS: &str = "factories/acme-api/factory.toml: [workshop] obeya \
+is not read since 2.1: where it was true, write annexes = [\"obeya\"]; where it was false, \
 write annexes = [], as without a list the factory takes industry.toml's; a host on 2.0 \
 takes it out before the upgrade (deploy/README.md, \"Obeya from 2.0\")";
 
@@ -4263,6 +4402,33 @@ fn the_2_0_workshop_obeya_flag_is_refused_in_a_factory_toml() {
         let s = settings::load_each(repo.path()).unwrap();
         assert!(s.refused.contains_key("acme-web"), "{:?}", s.refused);
     }
+}
+
+/// One run names every 2.0 Obeya line, in industry.toml and in each
+/// factory.toml (#2443): the check reads the factories even when
+/// industry.toml still holds 2.0's names, so the operator takes them all
+/// out before running the check again, as `industry help` promises that
+/// every problem is listed. The sentences come in file order: the two of
+/// industry.toml, then each factory's in name order.
+#[test]
+fn one_run_names_the_2_0_obeya_lines_of_every_file() {
+    let repo = workshop_repo();
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    repo.write("industry.toml", &format!("{text}{OBEYA_2_0}"));
+    rewrite_industry(
+        &repo,
+        "pass_minutes = 10\n",
+        "pass_minutes = 10\nobeya = true\n",
+    );
+    repo.write(
+        "factories/acme-web/factory.toml",
+        &format!("{FACTORY}\n[workshop]\nobeya = false\n"),
+    );
+    let problems = repo.load().unwrap_err();
+    assert_eq!(
+        problems,
+        [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, FACTORY_FLAG_2_0_SAYS]
+    );
 }
 
 /// The view holds what Obeya's container reads beside its section: the
@@ -4389,12 +4555,18 @@ fn hop(state: &str) -> PathBuf {
 
 /// A 2.0 host with Obeya on, and one after step 1 (Obeya off, `[obeya]`
 /// kept): 2.1 refuses both with the sentences that name the guide, so a
-/// host on 2.0 that upgrades too early is told where to read.
+/// host on 2.0 that upgrades too early is told where to read. The two
+/// files' lines are named in the one run (#2443): acme-api holds its own
+/// 2.0 flag in both states, and its sentence comes beside the others.
 #[test]
 fn obeya_from_2_0_is_refused_until_its_names_are_out() {
     for state in ["on-2.0", "off"] {
         let problems = load(&hop(state)).unwrap_err().0;
-        assert_eq!(problems, [OBEYA_2_0_SAYS, FLAG_2_0_SAYS], "{state}");
+        assert_eq!(
+            problems,
+            [OBEYA_2_0_SAYS, FLAG_2_0_SAYS, HOP_FACTORY_FLAG_2_0_SAYS],
+            "{state}"
+        );
         for p in &problems {
             assert!(p.ends_with("(deploy/README.md, \"Obeya from 2.0\")"), "{p}");
         }
@@ -6960,6 +7132,44 @@ fn the_registry_reads_a_full_annex() {
     assert_eq!(a.limits.tokens_per_person_per_day, 2_000_000);
 }
 
+/// The pins of industry.toml's text alone (#2528): the tag each annex's
+/// release names, read from the text given and no other file, so a bad
+/// factory file does not change them; a text the load refuses pins
+/// nothing.
+#[test]
+fn the_pins_are_read_from_the_industry_text_alone() {
+    let repo = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let pins = annex::pins(&text).expect("the text pins");
+    assert_eq!(
+        pins.into_iter().collect::<Vec<_>>(),
+        [("obeya".to_owned(), "v1.2.3".to_owned())]
+    );
+    // No release: no pin.
+    let bare = annex_repo("https://obeya.acme.test", "");
+    let text = std::fs::read_to_string(bare.path().join("industry.toml")).unwrap();
+    assert!(annex::pins(&text).unwrap().is_empty());
+    // Refused: not toml, an unknown key, an unknown annex, a tag that is
+    // not a release tag.
+    for bad in [
+        "[annex.obeya\n".to_owned(),
+        "nonsense = 1\n".to_owned(),
+        "[annex.yokoten]\nurl = \"https://y.test\"\n".to_owned(),
+    ] {
+        assert!(annex::pins(&bad).is_err(), "{bad}");
+    }
+    let latest = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"latest\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(latest.path().join("industry.toml")).unwrap();
+    let why = annex::pins(&text).unwrap_err();
+    assert!(why.contains("is not a release tag"), "{why}");
+}
+
 #[test]
 fn an_annex_needs_no_grants_pin_or_limits() {
     let s = annex_repo("https://obeya.acme.test", "")
@@ -7039,6 +7249,22 @@ fn an_annex_name_must_be_kebab_case() {
     refused(
         &repo,
         "annex \"Obeya\" is not a name (lowercase letters, digits and -)",
+    );
+}
+
+/// The word `annex` is reserved and can never be an annex name: a plugin
+/// manifest names its annex in `requires.annex`, so an annex of that name
+/// could not be told from the field (plugin standard std4, section 11).
+#[test]
+fn the_word_annex_is_reserved_as_an_annex_name() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.annex]\nurl = \"https://annex.acme.test\"\n"),
+    );
+    refused(
+        &repo,
+        "annex \"annex\" is reserved: a plugin manifest names its annex in requires.annex",
     );
 }
 

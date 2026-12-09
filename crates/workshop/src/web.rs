@@ -8,6 +8,8 @@
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
 //! answer and a way on to the host site, and no session. `<factory>-host` is
 //! that factory's host site, where the ticket page and its session are.
+//! `<annex>-view` is an annex's view site, its embedded plugin files read
+//! only from the vouched copy, with no session (`annex_view`, #2528).
 //! Anything else is not found. Every window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
@@ -65,6 +67,7 @@ use workshop_sync::{Floor, Reads};
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Store};
 
+mod annex_view;
 mod ask;
 mod debug_output;
 mod fragments;
@@ -138,13 +141,43 @@ fn asker() -> ask::Asker {
 }
 
 /// The annexes the view-list poll asks, read from the registry once at
-/// boot (#2262): what [`App::view_list_annexes`] takes.
-pub struct ViewListAnnexes(Vec<view_lists::Annex>);
+/// boot (#2262): what [`App::view_list_annexes`] takes. With them, the
+/// annexes whose view site this workshop serves (#2528): those with a
+/// release, on for a factory, and the settings clone whose `industry.toml`
+/// says, at serve time, the tag each is pinned at.
+pub struct ViewListAnnexes(
+    Vec<view_lists::Annex>,
+    BTreeSet<String>,
+    Option<annex_view::Pins>,
+);
 
 impl ViewListAnnexes {
-    /// The annexes `s` registers, each at its `[annex.<name>] url`.
-    pub fn of(s: &settings::Settings) -> ViewListAnnexes {
-        ViewListAnnexes(view_lists::annexes(s))
+    /// The annexes `s`, read from the settings clone at `repo`, registers,
+    /// each at its `[annex.<name>] url`, and those whose view files are
+    /// served, each while its copy's set names the tag that clone pins
+    /// when the file is asked for.
+    pub fn of(s: &settings::Settings, repo: &std::path::Path) -> ViewListAnnexes {
+        ViewListAnnexes(
+            view_lists::annexes(s),
+            annex_view::served(s),
+            Some(annex_view::Pins::of(repo.to_path_buf())),
+        )
+    }
+
+    /// No annex to ask, and the view sites of `annexes` served, each
+    /// pinned at its tag, with no settings clone.
+    #[cfg(test)]
+    fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
+        ViewListAnnexes(
+            Vec::new(),
+            annexes.iter().map(|(a, _)| (*a).to_owned()).collect(),
+            Some(annex_view::Pins::fixed(
+                annexes
+                    .iter()
+                    .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
+                    .collect(),
+            )),
+        )
     }
 
     /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
@@ -152,10 +185,14 @@ impl ViewListAnnexes {
     /// oracle's fixture, which stands the annex in with no settings
     /// repository.
     pub fn one_at(origin: String) -> ViewListAnnexes {
-        ViewListAnnexes(vec![view_lists::Annex {
-            name: settings::view::annex::NAME.to_owned(),
-            origin: Some(origin),
-        }])
+        ViewListAnnexes(
+            vec![view_lists::Annex {
+                name: settings::view::annex::NAME.to_owned(),
+                origin: Some(origin),
+            }],
+            BTreeSet::new(),
+            None,
+        )
     }
 }
 
@@ -385,6 +422,12 @@ pub struct App {
     /// Each part's last good view list, which the list poll keeps until
     /// the shell (#2098) draws views from it.
     view_lists: view_lists::Kept,
+    /// The folder of the annexes' view copies when a test names one, else
+    /// [`annex_view::FOLDER`], the annexes whose view site is served, set
+    /// at boot, and the settings clone's pins, read at serve time (#2528).
+    /// Without those, every view site answers 404.
+    view_dir: OnceLock<std::path::PathBuf>,
+    view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -453,6 +496,10 @@ enum Site {
     Factory(String),
     /// A factory's host site, by the factory's name: `<factory><label>`.
     Host(String),
+    /// An annex's view site, by the annex's name: `<annex>-view`, where its
+    /// embedded plugin files are served read only from the vouched copy,
+    /// with no session and no cookie (#2528).
+    AnnexView(String),
 }
 
 /// `host` without its port.
@@ -469,7 +516,9 @@ fn host_name(host: &str) -> &str {
 /// The site `host` names. `factory` says whether a name is a factory of
 /// `[workshop]`; the settings refuse a factory called `chat` or `industry`.
 /// `host_of` names the factory whose host site a first label is, if any; the
-/// settings refuse a host site with a factory's name.
+/// settings refuse a host site with a factory's name. An annex's view site
+/// is the exact label [`annex_view::annex_of`] reads, which the settings
+/// refuse a factory too.
 fn site(
     host: &str,
     factory: impl Fn(&str) -> bool,
@@ -483,6 +532,7 @@ fn site(
     match first.as_str() {
         settings::CHAT_NAME => Some(Site::Chat),
         settings::INDUSTRY_NAME => Some(Site::Industry),
+        v if annex_view::annex_of(v).is_some() => annex_view::annex_of(v).map(Site::AnnexView),
         f if factory(f) => Some(Site::Factory(f.to_owned())),
         other => host_of(other).map(Site::Host),
     }
@@ -1224,6 +1274,20 @@ pub(crate) const CORE_MENU: [CoreItem; 7] = [
 /// service serves it and the host bridge's "New ticket" names it.
 const P_WIZARD_PAGE: &str = "/f/{name}";
 
+/// A part's view that gives a factory its own Releases view (#2491): the
+/// part, its id, the label and address it draws, and the factory whose
+/// Releases page its link is. The claim is made by the link alone, the
+/// address of that page on the landing site, so a part's plain title
+/// cannot hide a repeated item from the bar.
+struct ReleasesClaim<'k> {
+    order: u64,
+    part: &'k str,
+    id: &'k str,
+    factory: &'k str,
+    title: &'k str,
+    at: String,
+}
+
 /// The shell bar's menu for the page at `path` (#2098, spec 7.2), in the
 /// order it is drawn: the core's items of [`CORE_MENU`] (Industry, Sign in
 /// while no one is signed in, Chat, each factory once someone is signed
@@ -1250,7 +1314,14 @@ const P_WIZARD_PAGE: &str = "/f/{name}";
 /// the same on every reload and every host; the title is not part of the
 /// order. A part never moves a core item (spec 7.2.1 rule 1): a view whose
 /// label and link equal a core entry's is left out wherever it would sort,
-/// and of two equal views the first in the run is drawn.
+/// and of two equal views the first in the run is drawn. The core's
+/// Releases is drawn once for each factory: a part's view whose link is a
+/// factory's Releases address is that factory's Releases view, whatever it
+/// is titled, and it replaces the core's item for that factory alone,
+/// drawn at the core's number, one per factory and of several the first in
+/// the run. The bar decides a repeated Releases by that role, never by
+/// label and link, so no factory's Releases is drawn twice or dropped
+/// (#2491).
 ///
 /// A kept view is drawn only where a person is signed in and the page is
 /// not the sign-in's: every audience a list names (`for`) is a signed-in
@@ -1267,6 +1338,56 @@ fn shell_entries<'a>(
     kept: &[(String, wire::view_list::View)],
 ) -> Vec<pages::MenuEntry> {
     let factories: Vec<&str> = factories.into_iter().collect();
+    // A kept view's address on the page it is drawn: `{factory}` reads as
+    // the first factory, as every kept list has done.
+    let kept_at = |v: &wire::view_list::View| -> Option<String> {
+        match (v.source.path.contains("{factory}"), factories.first()) {
+            (false, _) => Some(v.source.path.clone()),
+            (true, Some(f)) => Some(v.source.path.replace("{factory}", f)),
+            (true, None) => None,
+        }
+    };
+    // The parts that give a factory its own Releases view: a kept menu
+    // surface whose address is the Releases page of a factory the core
+    // draws one for. The first by number, part and id claims the factory,
+    // as the run sorts them, and its view stands in the core's place for
+    // that factory alone (#2491).
+    let mut claims: Vec<ReleasesClaim> = Vec::new();
+    if login.is_some() {
+        for (part, v) in kept {
+            if v.place.kind != wire::view_list::PlaceKind::Menu
+                || v.source.kind != wire::view_list::SourceKind::Surface
+            {
+                continue;
+            }
+            let Some(at) = kept_at(v) else {
+                continue;
+            };
+            if !same_site_path(&at) {
+                continue;
+            }
+            if let Some(f) = factories.iter().copied().find(|f| {
+                offers(f, Offer::Releases).is_some() && at == P_RELEASES.replace("{name}", f)
+            }) {
+                claims.push(ReleasesClaim {
+                    order: v.place.order,
+                    part,
+                    id: &v.id,
+                    factory: f,
+                    title: &v.title,
+                    at,
+                });
+            }
+        }
+        claims.sort_by(|a, b| {
+            (a.order, a.part.as_bytes(), a.id.as_bytes()).cmp(&(
+                b.order,
+                b.part.as_bytes(),
+                b.id.as_bytes(),
+            ))
+        });
+        claims.dedup_by(|a, b| a.factory == b.factory);
+    }
     // Every entry the bar may draw, keyed for the one sort: order, part,
     // id, then the label, the path on the landing site or the full address
     // on another origin, and whether it is on the landing site.
@@ -1304,12 +1425,24 @@ fn shell_entries<'a>(
                     .collect();
                 let several = having.len() > 1;
                 for (f, at) in having {
-                    let label = if several {
-                        format!("{f} · {}", item.name)
-                    } else {
-                        item.name.to_owned()
+                    // A part's own Releases view stands in the core's
+                    // place for its factory alone: label and link its
+                    // own, at the core's number (#2491).
+                    let claim = match offer {
+                        Offer::Releases => claims.iter().find(|c| c.factory == f),
+                        Offer::Wizard => None,
                     };
-                    let path = item.at.replace("{name}", f);
+                    let (label, path) = match claim {
+                        Some(c) => (c.title.to_owned(), c.at.clone()),
+                        None => {
+                            let label = if several {
+                                format!("{f} · {}", item.name)
+                            } else {
+                                item.name.to_owned()
+                            };
+                            (label, item.at.replace("{name}", f))
+                        }
+                    };
                     let (at, here) = match at {
                         OfferedAt::Landing => (path, true),
                         OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
@@ -1336,12 +1469,21 @@ fn shell_entries<'a>(
             {
                 continue;
             }
-            let at = match (v.source.path.contains("{factory}"), factories.first()) {
-                (false, _) => v.source.path.clone(),
-                (true, Some(f)) => v.source.path.replace("{factory}", f),
-                (true, None) => continue,
+            let Some(at) = kept_at(v) else {
+                continue;
             };
-            if !same_site_path(&at) || run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
+            if !same_site_path(&at) {
+                continue;
+            }
+            // A view that is some factory's Releases view is drawn in the
+            // core's place for it, once: the rest of its kind are left
+            // out, whether they claimed it or not (#2491). A factory the
+            // core draws no Releases for has no place to stand in, and
+            // its view is an ordinary one.
+            if claims.iter().any(|c| c.at == at) {
+                continue;
+            }
+            if run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
                 continue;
             }
             run.push((v.place.order, part, &v.id, v.title.clone(), at, true));
@@ -2008,6 +2150,8 @@ impl App {
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             view_lists: view_lists::Kept::default(),
+            view_dir: OnceLock::new(),
+            view_annexes: OnceLock::new(),
             tickets: OnceLock::new(),
             sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -2477,6 +2621,13 @@ impl App {
         self.view_lists.set_dir(dir);
     }
 
+    /// The annexes' view copies in `dir`, not in [`annex_view::FOLDER`]
+    /// (#2528).
+    #[cfg(test)]
+    fn annex_views_in(&self, dir: std::path::PathBuf) {
+        let _ = self.view_dir.set(dir);
+    }
+
     /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
     /// [`shell_entries`] makes of the shell's own views, the factories and
     /// every part's kept list, each view with the part that names it.
@@ -2513,7 +2664,41 @@ impl App {
     /// The annexes the list poll asks, as the registry named them at
     /// boot (#2262): each at its own `[annex.<name>] url`.
     pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        if let Some(pins) = annexes.2 {
+            let _ = self.view_annexes.set((annexes.1, pins));
+        }
         self.view_lists.set_annexes(annexes.0);
+    }
+
+    /// The answer of annex `annex`'s view site (#2528): read from its copy
+    /// in [`annex_view::FOLDER`] when this workshop serves it, at the tag
+    /// the settings clone pins now, framed only by the landing site and
+    /// the factories' sites. No session is read and no cookie set.
+    fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
+        let pinned = self
+            .view_annexes
+            .get()
+            .filter(|(on, _)| on.contains(annex))
+            .and_then(|(_, pins)| pins.now(annex));
+        let views = pinned.as_deref().map(|pinned| {
+            let dir = self
+                .view_dir
+                .get()
+                .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
+            (dir, pinned)
+        });
+        let ancestors: Vec<String> = self
+            .landing_site()
+            .map(|landing| {
+                let factories = self
+                    .board
+                    .tabs
+                    .keys()
+                    .filter_map(|f| settings::dashboard_origin(&landing, f));
+                std::iter::once(landing.clone()).chain(factories).collect()
+            })
+            .unwrap_or_default();
+        annex_view::answer(views, annex, req.method(), req.uri().path(), &ancestors)
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -3008,8 +3193,9 @@ impl App {
         // site's come from the landing site's session (auth.rs).
         match site {
             // A factory site holds no session: what of it needs none was
-            // answered before the gate.
-            Site::Factory(_) => None,
+            // answered before the gate. Nor does a view site, which never
+            // reaches the gate.
+            Site::Factory(_) | Site::AnnexView(_) => None,
             Site::Host(f) => auth.host_site(f),
             _ => Some(auth.sites.site(*site == Site::Chat)),
         }
@@ -3444,6 +3630,17 @@ impl App {
     /// sign-in's arms and the dispatcher, as the old gate did inside the
     /// dispatcher.
     async fn ask_door(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        // An annex's view site holds no session: it is answered here,
+        // before the gate, the sign-in's arms and every table, so nothing
+        // of theirs reads a cookie or sets one there (#2528).
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if let Some(Site::AnnexView(annex)) = self.site_of(host) {
+            return self.annex_view(&annex, &req);
+        }
         let app = Arc::clone(&self);
         let mut svc = self
             .door
@@ -3849,7 +4046,7 @@ impl App {
             .unwrap_or("");
         match self.site_of(host) {
             Some(Site::Host(f)) => auth.person_at(&auth.host_site(&f)?, cookie, now()),
-            Some(Site::Factory(_)) => None,
+            Some(Site::Factory(_) | Site::AnnexView(_)) => None,
             _ => auth.person(cookie, now()),
         }
     }
@@ -3873,7 +4070,7 @@ impl App {
             Site::Chat => Some(a.sites.site(true)),
             Site::Industry => Some(a.sites.site(false)),
             Site::Host(f) => a.host_site(&f),
-            Site::Factory(_) => None,
+            Site::Factory(_) | Site::AnnexView(_) => None,
         });
         if site.is_some_and(|s| auth::same_origin(from, &s)) {
             Ok(())
@@ -7335,6 +7532,139 @@ mod tests {
                 "Room",
                 "Releases",
                 "New ticket"
+            ]
+        );
+    }
+
+    /// Both factories have milestones and the wizard's page: the core
+    /// draws Releases and New ticket for each (#2491).
+    fn both_offers(_: &str, offer: Offer) -> Option<OfferedAt> {
+        match offer {
+            Offer::Releases => Some(OfferedAt::Landing),
+            Offer::Wizard => Some(OfferedAt::Origin(WIZARD_AT.to_owned())),
+        }
+    }
+
+    /// With two factories that have milestones, a part's own Releases
+    /// view replaces the core's Releases item for its factory alone, at
+    /// the core's number, and no factory's Releases is drawn twice or
+    /// dropped: the bar decides a repeated Releases by which factory's
+    /// view it is, not by label and link (#2491).
+    #[test]
+    fn the_shell_bar_draws_one_releases_per_factory_where_a_part_gives_its_own_view() {
+        // The part gives the first factory its own Releases view; the
+        // second has the core's alone.
+        let kept = one_part(&[menu_view(
+            "releases",
+            "Releases",
+            460,
+            "surface",
+            "/factory/{factory}/releases",
+        )]);
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &both_offers,
+            &kept,
+        );
+        assert_eq!(
+            drawn(&got),
+            [
+                ("Industry", "/", true),
+                ("Chat", "/chat", false),
+                ("acme-api", "/factory/acme-api", false),
+                ("acme-web", "/factory/acme-web", false),
+                ("Room", "/room", false),
+                ("Releases", "/factory/acme-api/releases", false),
+                ("acme-web · Releases", "/factory/acme-web/releases", false),
+                (
+                    "acme-api · New ticket",
+                    "https://wizard.example.org/f/acme-api",
+                    false
+                ),
+                (
+                    "acme-web · New ticket",
+                    "https://wizard.example.org/f/acme-web",
+                    false
+                ),
+            ]
+        );
+        // Each factory's Releases is drawn exactly once, and it is the
+        // right one: the part's for the first, the core's for the second.
+        let releases: Vec<(&str, &str)> = got
+            .iter()
+            .filter(|e| e.label.ends_with("Releases"))
+            .map(|e| (e.label.as_str(), e.href.as_str()))
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                ("Releases", "/factory/acme-api/releases"),
+                ("acme-web · Releases", "/factory/acme-web/releases"),
+            ]
+        );
+    }
+
+    /// Of several parts that each give the same factory their own
+    /// Releases view, one item stands in the core's place: the first in
+    /// the run by number, part and id, and no other view of that
+    /// factory's Releases is drawn (#2491).
+    #[test]
+    fn the_shell_bar_draws_one_parts_releases_per_factory() {
+        let mut kept = one_part(&[menu_view(
+            "late",
+            "A Releases",
+            470,
+            "surface",
+            "/factory/acme-api/releases",
+        )]);
+        kept.push((
+            "plant-b".to_owned(),
+            menu_view(
+                "own",
+                "B Releases",
+                460,
+                "surface",
+                "/factory/{factory}/releases",
+            ),
+        ));
+        let got = shell_entries(
+            "/",
+            Some("jules"),
+            "",
+            ["acme-api", "acme-web"],
+            &both_offers,
+            &kept,
+        );
+        let releases: Vec<(&str, &str)> = got
+            .iter()
+            .filter(|e| e.label.ends_with("Releases"))
+            .map(|e| (e.label.as_str(), e.href.as_str()))
+            .collect();
+        assert_eq!(
+            releases,
+            [
+                ("B Releases", "/factory/acme-api/releases"),
+                ("acme-web · Releases", "/factory/acme-web/releases"),
+            ]
+        );
+        // The rest of the bar is untouched: the item stands at the core's
+        // number, after the room, and nothing of its kind before it.
+        let labels: Vec<&str> = got.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Industry",
+                "Chat",
+                "acme-api",
+                "acme-web",
+                "Room",
+                "B Releases",
+                "acme-web · Releases",
+                "acme-api · New ticket",
+                "acme-web · New ticket",
             ]
         );
     }

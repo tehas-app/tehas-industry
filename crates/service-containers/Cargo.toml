@@ -10,6 +10,10 @@ publish.workspace = true
 [dependencies]
 # Systemctl's and git's words, from their owner (#1978).
 argv-owners = { path = "../argv-owners" }
+# The key digest of a vouched set is taken over the base64-decoded bytes of
+# the release key's key line, with the same base64 the tests and the other
+# crates read their pems with.
+base64.workspace = true
 # Obeya's release tarball, with tar: read in-process, so each entry is
 # checked before its one file is written.
 flate2.workspace = true
@@ -29,8 +33,11 @@ tar.workspace = true
 [dev-dependencies]
 # The machine port's fake world.
 provision = { path = "../provision", features = ["fakes"] }
-# A tokens file keeps the app's key as the base64 of its .pem.
-base64.workspace = true
+# The made releases of the vouched tests are signed in the tests with a
+# key made from a fixed seed (ed25519, as minisign signs), over the
+# blake2b-512 of the file: the prehash mode every release is signed in.
+blake2.workspace = true
+ring.workspace = true
 # The tests' fake ports.
 tehas-ports.workspace = true
 testing = { path = "../testing", features = ["fakes"] }

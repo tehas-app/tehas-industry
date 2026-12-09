@@ -750,6 +750,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
     let size = settings::Size {
@@ -872,6 +873,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
     let size = settings::Size {
@@ -1338,6 +1340,7 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
         )]);
@@ -4144,11 +4147,28 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
         int.said()
     );
     int.type_in(b"\x03");
+    // The child's own signal that it heard the Ctrl-C: its mark on disk,
+    // and, when the terminal still lives to carry it, the word it says.
+    // The word alone is not enough: the Ctrl-C ends this test binary's
+    // other half, the session leader that owns the terminal, and the
+    // terminal can go before the child's line is on its way, while the
+    // mark stays. A loaded host can also be late with the key and slow to
+    // run the trap, so the wait carries the 8 second bound the waits
+    // above use, not the five the child's old ten-second timer left room
+    // for.
     let began = Instant::now();
-    while !mark.exists() && began.elapsed() < Duration::from_secs(5) {
+    while !int.said().contains("heard")
+        && !mark.exists()
+        && began.elapsed() < Duration::from_secs(8)
+    {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(mark.exists(), "the child heard the Ctrl-C: {}", int.said());
+    assert!(
+        int.said().contains("heard") || mark.exists(),
+        "the child heard the Ctrl-C: {}",
+        int.said()
+    );
+    assert!(mark.exists(), "the child made its mark: {}", int.said());
 }
 
 /// Names what [`in_a_session_of_its_own`] does when it is run again.
@@ -4278,10 +4298,17 @@ fn in_a_session_of_its_own() {
         Ok("tty-int") => {
             // The Ctrl-C ends this process too, and the terminal hangs up
             // after it: the child keeps out of the hangup, so its mark says
-            // whether the Ctrl-C reached it, not who went first.
-            let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; exit 0' INT; \
-                          trap '' HUP; echo ready >/dev/tty; i=0; \
-                          while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done";
+            // whether the Ctrl-C reached it, not who went first. It says
+            // the word after the mark, so the test can wait on the child's
+            // own signal rather than guess when the key arrived. It keeps
+            // listening until the run's own bound ends it: a child that
+            // stopped listening on a timer of its own could miss a Ctrl-C
+            // a loaded host delivers late, and no waiting by the test could
+            // bring the mark back then.
+            let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; \
+                          echo heard >/dev/tty; exit 0' INT; \
+                          trap '' HUP; echo ready >/dev/tty; \
+                          while :; do sleep 0.1; done";
             let _ = provision::create::System.run_env_within(
                 "sh",
                 &line(&["-c", script]),

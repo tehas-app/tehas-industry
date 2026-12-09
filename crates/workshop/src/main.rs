@@ -739,7 +739,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         annex_keys,
-        view_list_annexes: web::ViewListAnnexes::of(&settings),
+        view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
         app,
         github_api: s.github_api.clone(),
         shift,
@@ -1030,11 +1030,14 @@ async fn serve(s: Serve) -> ExitCode {
     if let Some(w) = r.wizard {
         app.wizard_with(w);
     }
+    // The annexes the list poll asks, and those whose view site is
+    // served, for every annex of the registry, not only Obeya's (#2528):
+    // the poll itself runs only with Obeya's access below.
+    app.view_list_annexes(r.view_list_annexes);
     if let Some(o) = r.obeya {
         app.obeya_with(o);
         app.annex_keys_with(r.annex_keys);
         app.view_lists_dir(s.state.clone());
-        app.view_list_annexes(r.view_list_annexes);
         tokio::spawn(Arc::clone(&app).keep_fragments());
         tokio::spawn(Arc::clone(&app).keep_view_lists());
     }

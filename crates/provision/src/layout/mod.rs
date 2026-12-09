@@ -18,9 +18,9 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use release::{
-    OBEYA_PROGRAM, OBEYA_REPO, ROOT, TEHAS_FRONT, arch, download, files, is_key, latest,
-    obeya_files, obeya_requires, obeya_tarball, read_latest, sum_matches, tarball, tehas_front,
-    tehas_tarball, url, verify_industry, verify_obeya,
+    ROOT, TEHAS_FRONT, annex_files, annex_requires, annex_tarball, arch, download, files, is_key,
+    latest, named_sum, read_latest, sum_matches, tarball, tehas_front, tehas_tarball, url,
+    verify_industry, verify_signed,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{ENABLE, units};
@@ -90,12 +90,12 @@ impl Layout {
         self.at("var/lib/industry-upgrade")
     }
 
-    /// Where `industry annex apply obeya` keeps Obeya's releases, a folder
-    /// per tag: root's alone, for the reason [`Layout::upgrade`] is. Root
-    /// reads the program it unpacks there and installs it in Obeya's
-    /// container.
-    pub fn obeya_releases(&self) -> PathBuf {
-        self.at("var/lib/industry-obeya")
+    /// Where `industry annex apply` keeps the releases of the annex `annex`,
+    /// a folder per tag: root's alone, for the reason [`Layout::upgrade`]
+    /// is. Root reads the program it unpacks there and installs it in the
+    /// annex's container (#2527 A2).
+    pub fn annex_releases(&self, annex: &str) -> PathBuf {
+        self.at(&format!("var/lib/industry-{annex}"))
     }
 
     /// The gate user's home, which holds only its `authorized_keys`.

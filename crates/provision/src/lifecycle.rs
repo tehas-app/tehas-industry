@@ -419,16 +419,22 @@ pub enum Stop {
 /// is, so a dirty file blocks every later settings pull.
 fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), Stop> {
     let repo_text = repo.display().to_string();
-    let words = argv_owners::git_argv(&[
+    let words = create::strings(&argv_owners::git_argv(&[
         "-C",
         repo_text.as_str(),
         "status",
         "--porcelain",
         "--",
         file,
-    ]);
+    ]));
+    // The checkout belongs to the industry user, who can change it and the
+    // git config that reaches it: root asks no git of it. The check runs as
+    // that user, on the one host line the machine port owns for a run as a
+    // user, where git reads a checkout of its own user and does not refuse
+    // for dubious ownership (#2357).
+    let words = crate::host_as_user(crate::layout::USER, &words);
     let out = runner
-        .ask(words[0], &create::strings(&words[1..]))
+        .ask(words.program, &words.args)
         .map_err(|e| Stop::Failed(e.to_string()))?;
     if !out.ok() {
         return Err(Stop::Failed(format!(

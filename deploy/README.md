@@ -145,6 +145,21 @@ that name stay as they were. Each such factory also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
+Each annex with a release pinned has a view site, `<annex>-view.<suffix>`
+(`obeya-view` for Obeya), that goes to the workshop whole behind the same
+door; for an annex on for at least one factory it serves the annex's
+plugin files read only, with no session, and otherwise answers 404. It
+serves a copy only while the tag `annex apply` vouched it at is the one
+the workshop's settings clone pins now, read at serve time: once the pin
+moves the old copy is not served. The apply that swaps in the new copy
+pulls that clone and then reads the tag it pins: when it is the run's
+tag the new copy is served at once with no workshop restart; when the
+clone's merged settings pin another, the run says "the workshop's
+settings clone pins <x>, not <tag>: its view site serves nothing until
+it pins <tag>" and stops with 1, and the copy is served once the clone
+pins that tag. A clone whose `industry.toml` cannot be read or parsed
+serves nothing. Its DNS and TLS are as for the other sites.
+
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
@@ -1801,7 +1816,11 @@ entry's plant table. With the entry and `annexes = ["obeya"]` under
 factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
 `docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
 landing site Obeya signs people in through, and `[gateway]`: Obeya shares
-millwright's pool and gateway key, as the wizard does.
+millwright's pool and gateway key, as the wizard does. The plugins the
+pinned release embeds are listed by `industry status` beside it; an
+embedded plugin comes with the release and has no setting of its own, and
+a `[[plugin]]` entry naming one is refused with 78 by `annex apply`, before
+the release's set is kept, and by the settings check once a set is kept.
 
 ```toml
 [workshop]
@@ -1895,7 +1914,9 @@ the owner's steps, done once and again for each new Obeya release:
    that declares nothing or needs an API this industry does not serve at
    that major and at least that minor, naming the API and both versions
    (tehas-industry#2105; the end-to-end repository's manifest records the
-   sets tested together).
+   sets tested together). `annex apply` keeps a vouched set of the release
+   beside it, naming the plugins it embeds with their package digests;
+   `industry status` lists them beside the pinned tag (#2527).
 3. Run it:
 
    ```
@@ -2109,8 +2130,15 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    sudo incus exec workshop -- rm -f -- /var/lib/industry-workshop/secrets/INDUSTRY_OBEYA_KEY
    ```
 
-   Nothing restarts: the workshop read its key at step 6 and reads no
-   other.
+   `secrets unset` restarts the units that read the shared layer:
+   `industry-gateway.service` and `industry-loop.service`, so run it when
+   that suits, as for any secret change. The workshop and Obeya do not
+   restart: the workshop read its key at step 6 and reads no other.
+   `secrets unset` keeps the previous copy of the shared layer at
+   `/etc/credstore.encrypted/industry.env.previous`, which still holds
+   `INDUSTRY_OBEYA_KEY`: delete it with
+   `sudo rm /etc/credstore.encrypted/industry.env.previous` once the units
+   run.
 
 To check, as in "Obeya" above, that Obeya answers the workshop's ask:
 

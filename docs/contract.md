@@ -183,6 +183,7 @@ names and the names of building features.
 | `milestone-title`, `milestone-adjective`, `milestone-animal` | The milestone title's shape and its two name lists | `queue::milestone`: `title`, `parse_title` and `names/*.txt` |
 | `sends` | What industry posts to another service | The warehouse post of `crates/provision/src/analytics.rs` |
 | `obeya-sentence` | A sentence tehas-obeya matches in a refusal's `"title"` | The string consts of `crates/workshop-sync/src/obeya/says.rs`. See "Obeya's answers" |
+| `obeya-read` | A word tehas-obeya reads in an answer under `/annex/obeya/`: the status words of an ordinary answer, the fewer the event stream reads, the type prefix whose presence lets a title be read, and the four sentences it decides by exact text, each at its route | Obeya's industry adapter, `crates/adapters/src/industry/read.rs` of tehas-app/tehas-annex-obeya at its release v2.0.0-beta.1; the sentences from `crates/workshop-sync/src/obeya/says.rs` and, for the keyed comment's 409, the const of the workshop's web module, and the prefix from `site::problem_body`. See "Obeya's answers" |
 | `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
 | `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's five modules (lib.rs, `disk`, `factory`, `mcp`, `settings_rules`): `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
@@ -735,16 +736,54 @@ generator's `NOT_PUBLIC` as building.
 - The gateway's adapter listener (#1773), the factories' route to their
   suppliers under version 1 of the upstream protocol (tehas-factory's
   operator spec, part 10.4): `[gateway]` `adapter_listen`, `adapter_cert`
-  and `adapter_cert_key` in industry.toml and `adapter_spki` in
-  factory.toml, its `/v1/<class>/<host><path>` routes and the core-only
-  routes, its headers and statuses, and its `adapter.jsonl` records. It
-  takes mutual TLS alone, on a socket of its own apart from the pool
-  listener, and gates every request; no class forwards yet, so a request
-  that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
-  It serves one request per connection (keep alive is off) and refuses a
-  request line with a raw `#`, or one too long or too slow, with `400`.
-  It stays building, and may change, until the release that forwards (the
-  generator's `NOT_PUBLIC`).
+  and `adapter_cert_key` in industry.toml and `adapter_spki` and
+  `[[adapter_origins]]` in factory.toml, its `/v1/<class>/<host><path>`
+  routes and the core-only routes, its headers and statuses, and its
+  `adapter.jsonl` records. It takes mutual TLS alone, on a socket of its
+  own apart from the pool listener, and gates every request. The `none`
+  and `person` classes forward, to the origins of the factory's interim
+  `adapter_origins` list alone (`person` to those whose `credential` is
+  true, `none` to those whose `credential` is false; any other host is
+  `403`, and so is an `adapter` request to a host not listed with the
+  credential), after 10.3's address checks and with TLS from the webpki
+  roots;
+  the supplier's answer comes back with its headers by an allow-list, a
+  `3xx` unfollowed, and each failure of the gateway's own is a `502`,
+  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
+  core-only routes forward nothing yet: a request of theirs that passes
+  is answered `503` with `Tehas-Upstream-Error: not-served`. It serves
+  one request per connection (keep alive is off) and refuses a request
+  line with a raw `#`, or one too long or too slow, with `400`. It stays
+  building, and may change, until the release that forwards every class
+  (the generator's `NOT_PUBLIC`).
+
+- An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
+  per annex with a release pinned, where the workshop answers `GET
+  /plugin/<name>/<path>` with the annex's embedded plugin files when the
+  annex is also on for at least one factory, read only from the copy
+  industry vouched for, a copy of root's the workshop's user cannot
+  change, each file checked against its plugin's index and the package
+  digest in the set industry wrote beside the copy, on every serve, and
+  served only while that set names the tag the workshop's settings clone
+  pins now, read from the clone's `industry.toml` at serve time (once the
+  pin moves the old copy is not served; `annex apply` pulls that clone
+  after it swaps the new copy in and then reads the tag the clone pins:
+  when it is the run's tag the new copy is served at once with no
+  workshop restart, and when it is another the run says "the workshop's
+  settings clone pins <x>, not <tag>: its view site serves nothing until
+  it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
+  be read or parsed serves nothing), with
+  `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
+  and factory sites; no session is read there and no cookie set, and
+  anything else is a `404`. `annex apply` takes the copy away before the
+  settings load, from the workshop's container whether it runs or is
+  stopped, and stops with `1` when it cannot, leaving the old copy, which
+  is served only while its set names the tag the settings pin; a run
+  refused after the clear leaves no copy of a release it did not vouch
+  for served. The settings refuse
+  a factory of that name now, which is not building ("Changed in 2.1",
+  "No factory may be named `<annex>-view`"). The site stays building, and
+  may change, until the release that frames its files.
 
 ## Reserved for a later 2.x release
 
@@ -3093,7 +3132,12 @@ folder of its own, `/var/lib/industry-upgrade/settings-read-<process>-<n>`
 (the folder root's, mode 700), loads the copy, reads from it what the
 command reads of a factory's folder (its `instance.env`, its models, the
 files the workshop starts with, Obeya's release key), and takes it away
-when the command is done. Run as another user, it loads the checkout
+when the command is done. When a command loads as root, it first clears
+the copies left by commands that were killed: only a copy with its own
+lock file beside it, a lock no running command holds. The clearing never
+takes a copy a running command holds, and leaves the copies an older
+release left without a lock file. Run
+as another user, it loads the checkout
 itself, as before. So `init`, `init --units-only` (after every pull and
 at the end of every upgrade), `upgrade`, `settings check`, `doctor`,
 `github setup`, `github check`, `developer key`, every `factory` command,
@@ -3336,6 +3380,50 @@ refusal's `title` alone.
 | `industry::COMPATIBLE_OBEYA` and the 78 on another tag go; `annex apply` reads the release's signed declaration and refuses with 78 a release whose declaration does not fit the APIs industry serves, naming the API and both versions | pin retired, refusal | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` names a release whose declaration fits; the end-to-end repository, whose manifest records the sets tested together |
 | A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
 | `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
+
+### No factory may be named `<annex>-view`
+
+`<annex>-view.<suffix>` is each annex's view site, where the workshop
+serves the annex's embedded plugin files (#2528), so the factory name
+`<annex>-view` of every annex of the registry, `obeya-view` today, joins
+industry's own names, as `sandbox` did. The refusal is live in this
+release, though the view site stays building ("What is building"), with
+the sentence every other own name is refused with:
+`obeya-view.<domain> is industry's own name; pick another project name`.
+Another name of the same shape, such as `acme-view`, is a factory's to
+take.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `<annex>-view` for each annex of the registry (`obeya-view`) | behaviour, now refused | Operators. A settings repository with a factory named `obeya-view` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#2528) |
+
+### industry status lists each annex's embedded plugins
+
+`industry status` prints, beside each annex's release, the plugins that
+release embeds by name (with `--json`, each also with the digest of its
+package), in the order of the kept vouched set of the release the
+settings pin. The digest is that
+set's own, never recomputed, and `delivered` is false for all of them
+until a release says what the factories have been given (#2527 A4 will).
+An embedded plugin comes with its annex's release and has no setting of
+its own: a `[[plugin]]` entry that names one is refused with 78, with
+`<name> comes with annex <a>; it has no entry of its own`. `annex apply`
+refuses it against the set that run vouches for, before the set is
+written and before any machine, so a refused run keeps no set, on a
+fresh host, for a new pin and when run again alike; `industry settings
+check`, which holds no release package, refuses it against the kept set.
+A kept set that is there and does not read is said by name; the status
+lists no plugins for that annex and gives the fault beside it,
+`plugins_fault` in `--json`. `industry settings check` (and so `industry
+upgrade`'s check) and `annex apply` refuse such a set with 78, naming
+the annex and the fault, only when the `[[plugin]]` list has an entry,
+which a set that does not read cannot rule out; with no entry the check
+passes and the fault stays in the status (#2527 A3).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; and `plugins_fault`, why the kept set does not read, null while it reads or there is none; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::check`, which holds the shape against `api/status.schema.json` |
+| A `[[plugin]]` entry naming a plugin a registered annex's pinned release embeds is refused with 78 with `<name> comes with annex <a>; it has no entry of its own`: by `annex apply` against the set it vouches for, before that set is written and before any machine, and by `industry settings check` against the kept set; a kept set that does not read is said with its named fault, and refuses with 78 only when the list has an entry it cannot rule out, so a list with no entry passes the check | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
 
 ## Contract changes by date
 

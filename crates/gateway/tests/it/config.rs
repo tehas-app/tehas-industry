@@ -236,6 +236,7 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
             om_outbox: None,
             sandbox: None,
             adapter_spki: Vec::new(),
+            adapter_origins: std::collections::BTreeMap::new(),
             app: None,
         }
     };

@@ -1616,6 +1616,9 @@ fn the_adapter_listener_is_building_not_public() {
         "setting industry.toml [gateway] adapter_cert",
         "setting industry.toml [gateway] adapter_cert_key",
         "setting factory.toml adapter_spki",
+        "section factory.toml [[adapter_origins]]",
+        "setting factory.toml [[adapter_origins]] origin",
+        "setting factory.toml [[adapter_origins]] credential",
     ] {
         assert!(!surface.contains(line), "{line} is on the surface");
     }
@@ -1629,7 +1632,7 @@ fn the_adapter_listener_is_building_not_public() {
         .iter()
         .filter(|(p, _)| p.contains("adapter_"))
         .collect();
-    assert_eq!(adapter.len(), 2, "adapter listener NOT_PUBLIC entries");
+    assert_eq!(adapter.len(), 3, "adapter listener NOT_PUBLIC entries");
     for (p, why) in adapter {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
     }

@@ -725,10 +725,129 @@ fn check_settings(args: &[String]) -> Option<ExitCode> {
             return code(EX_FAILED);
         }
     };
+    // Root's copy has a lock of its own, taken before the copy is made and
+    // held while the check runs: a load as root leaves the copy while it is
+    // held, and clears it once a killed check has let go (#2357).
+    let _held = if is_root(&status) {
+        match check_lock(&scratch) {
+            Ok(held) => Some(held),
+            Err(e) => {
+                say(&e);
+                return code(EX_FAILED);
+            }
+        }
+    } else {
+        None
+    };
     let _ = std::fs::remove_dir_all(&scratch);
     let checked = check_rewritten(&given, &scratch, secrets.as_deref());
     let _ = std::fs::remove_dir_all(&scratch);
     checked
+}
+
+/// The lock of the settings check's copy in root's folder, taken: the
+/// file of the copy's name and `.lock`, taken away when this is dropped,
+/// and let go of last.
+struct CheckLock {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl Drop for CheckLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = self.file.unlock();
+    }
+}
+
+/// Make and take the lock of the check's copy `scratch`. A lock already
+/// at its name is never taken away: a load's clearing may hold it and go on
+/// to clear what is under the name. One no command holds, which a check of
+/// the same number left, is taken as it is; one held is waited on a while,
+/// as the clearing takes it away, and then the check stops, saying another
+/// command holds it. A load's clearing may also take the lock in the moment
+/// between its file being made and taken, so it is tried a few times. A
+/// link, a pipe, a folder or anything else that is not a file at the lock's
+/// name is no lock: nothing holds it or takes it away, so the check stops
+/// at once, saying what it found.
+fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut path = scratch.as_os_str().to_owned();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    for _ in 0..20 {
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(m) = std::fs::symlink_metadata(&path)
+                    && let Some(what) = not_a_lock(&m)
+                {
+                    return Err(no_lock(&path, what));
+                }
+                // Opened with no link followed and no wait on a pipe.
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&path)
+                    .ok()
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if let Some(what) = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .and_then(|m| not_a_lock(&m))
+        {
+            return Err(no_lock(&path, what));
+        }
+        // Taken, and still the file at its name.
+        if let Some(file) = file
+            && file.try_lock().is_ok()
+            && matches!(
+                (file.metadata(), std::fs::symlink_metadata(&path)),
+                (Ok(a), Ok(b)) if a.is_file() && b.is_file() && a.dev() == b.dev() && a.ino() == b.ino()
+            )
+        {
+            return Ok(CheckLock { path, file });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    Err(format!(
+        "{}: the check's lock is held by another command",
+        path.display()
+    ))
+}
+
+/// What is at a lock's name when it is no lock file, as `m`, a look that
+/// followed no link, says: a link, a pipe, a folder, or another thing.
+fn not_a_lock(m: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+    let t = m.file_type();
+    if t.is_file() {
+        None
+    } else if t.is_symlink() {
+        Some("a link")
+    } else if t.is_fifo() {
+        Some("a pipe")
+    } else if t.is_dir() {
+        Some("a folder")
+    } else {
+        Some("a device or a socket")
+    }
+}
+
+/// The check's refusal when `what` is at its lock's name `path`, which no
+/// command holds as a lock: there is nothing to wait on.
+fn no_lock(path: &Path, what: &str) -> String {
+    format!(
+        "{}: {what} is at the check's lock's name, not a lock file",
+        path.display()
+    )
 }
 
 /// Where `industry settings check` copies the settings it judges, for the
@@ -767,6 +886,15 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::obeya::memory_refused(s));
+            // The plugin list against the kept vouched sets: an entry
+            // naming a plugin an annex embeds has no entry of its own
+            // (#2527 A3, the trust guard). It judges the copy, as every
+            // check here does. The check holds no release package, so it
+            // reads the kept set of each pinned release, and a release
+            // not applied yet on this host names nothing here: `annex
+            // apply` holds the guard against the set it vouches for,
+            // before that set is written.
+            refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(s, dir, secrets),
                 None => host_secrets_refused(s, dir),
@@ -1246,5 +1374,269 @@ mod tests {
         let (got, _) = on_linked_host(host_settings);
         let e = got.expect_err("loaded through the link");
         assert!(e.contains(LINK), "{e}");
+    }
+
+    /// The check on a copy of Obeya's settings: Obeya registered with its
+    /// release pinned to `v1.1.0`, one `[[plugin]]` entry per name of
+    /// `plugins`, and a kept vouched set of that tag under the host's
+    /// releases, vouching for `embedded`. The check's folder holds the
+    /// copy it judges, as the command puts it there. With `tampered` the
+    /// kept set is bytes that do not read as a set. Returns what the check
+    /// stopped with and what it said (#2527 A3).
+    fn check_with(
+        plugins: &[&str],
+        embedded: &[&str],
+        tampered: bool,
+    ) -> (Option<ExitCode>, Vec<String>) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), t).unwrap();
+                }
+            }
+        }
+        let root = testing::TestDir::new("industry-check-plugin");
+        let l = Layout::under(&root);
+        let given = root.join("given");
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &given,
+        );
+        let toml = given.join(std::path::Path::new("industry").with_extension("toml"));
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
+        let mut text = format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\
+             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
+        );
+        for (i, name) in plugins.iter().enumerate() {
+            text.push_str(&format!(
+                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
+                commit = format!("{:02x}", i).repeat(20),
+            ));
+        }
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(given.join("obeya-minisign.pub"), "a key\n").unwrap();
+        std::fs::write(
+            given.join("factories/acme-web/millwright.env"),
+            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+        )
+        .unwrap();
+        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let kept: Vec<String> = embedded
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
+                    "0".repeat(40),
+                    format!("{:02x}", i + 1).repeat(32)
+                )
+            })
+            .collect();
+        std::fs::write(
+            at.join("vouched.json"),
+            format!(
+                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
+                settings::view::annex::NAME,
+                "a".repeat(64),
+                kept.join(",")
+            ),
+        )
+        .unwrap();
+        if tampered {
+            std::fs::write(at.join("vouched.json"), "{").unwrap();
+        }
+        let dir = root.join("copy");
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = check_rewritten(&given, &dir, Some(&secrets));
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// The settings check refuses a `[[plugin]]` entry naming a plugin the
+    /// kept set of a registered annex's pinned release embeds, with the
+    /// one sentence, and stops with 78 like every settings refusal; an
+    /// entry naming nothing embedded passes the guard and is never said
+    /// in that sentence (#2527 A3, the trust guard).
+    #[test]
+    fn the_check_refuses_an_entry_naming_an_embedded_plugin() {
+        let (code, said) = check_with(&["board", "roomy"], &["room", "board"], false);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l == "board comes with annex obeya; it has no entry of its own"),
+            "{said:#?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("roomy comes with")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], false);
+        assert!(
+            !said.iter().any(|l| l.contains("comes with annex")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "the good list did not pass the check: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+    }
+
+    /// A kept set that does not read refuses the check only when the list
+    /// has an entry the set cannot rule out: with no `[[plugin]]` entry
+    /// the check passes, and the fault stays in the status
+    /// (`plugins_fault`); with one, the check stops with 78 and names the
+    /// annex and why its set does not read (#2527 A3).
+    #[test]
+    fn a_kept_set_that_does_not_read_refuses_only_a_listed_entry() {
+        let (code, said) = check_with(&[], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "an empty list was refused on a set that does not read: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(
+                |l| l.starts_with("obeya: the kept vouched set does not read: ")
+                    && l.contains("vouched.json")
+            ),
+            "{said:#?}"
+        );
+    }
+
+    /// The settings check's copy and its lock in a folder of the test's,
+    /// as [`check_scratch`] names them in root's: the lock is made and taken
+    /// by [`check_lock`] directly, which needs no root (#2357).
+    fn check_copy() -> (testing::TestDir, PathBuf, PathBuf) {
+        let root = testing::TestDir::new("industry-check-lock");
+        let scratch = root.join(format!("industry-settings-check-{}", std::process::id()));
+        let lock = root.join(format!(
+            "industry-settings-check-{}.lock",
+            std::process::id()
+        ));
+        (root, scratch, lock)
+    }
+
+    fn inode(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn the_check_makes_and_takes_its_lock_and_takes_it_away_when_done() {
+        let (_root, scratch, lock) = check_copy();
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert!(lock.is_file());
+        let other = std::fs::File::open(&lock).unwrap();
+        assert!(other.try_lock().is_err(), "the check's lock is not held");
+        drop(held);
+        assert!(!lock.exists(), "the check's lock is left");
+    }
+
+    /// A lock at the check's name that a load's clearing holds is never
+    /// taken away: the clearing goes on to clear what is under the name.
+    #[test]
+    fn the_check_never_takes_away_a_lock_another_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let clearing = std::fs::File::open(&lock).unwrap();
+        clearing.try_lock().unwrap();
+        let before = inode(&lock);
+        let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+        assert!(e.contains("held by another command"), "{e}");
+        assert_eq!(inode(&lock), before, "the held lock was taken away");
+        clearing.unlock().unwrap();
+    }
+
+    /// A link, a pipe or a folder at the lock's name is no lock: the check
+    /// stops at once, says what it found there, and leaves it as it is.
+    #[test]
+    fn the_check_stops_at_once_on_a_link_a_pipe_or_a_folder_at_its_lock() {
+        let (root, scratch, lock) = check_copy();
+        let target = root.join("target.lock");
+        std::fs::write(&target, "").unwrap();
+        type Plant = fn(&Path, &Path);
+        let plants: [(&str, Plant); 3] = [
+            ("a link", |lock, target| {
+                std::os::unix::fs::symlink(target, lock).unwrap()
+            }),
+            ("a pipe", |lock, _| {
+                let made = std::process::Command::new("mkfifo")
+                    .arg(lock)
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+            }),
+            ("a folder", |lock, _| std::fs::create_dir(lock).unwrap()),
+        ];
+        for (what, plant) in plants {
+            plant(&lock, &target);
+            let before = inode(&lock);
+            let started = std::time::Instant::now();
+            let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+            let took = started.elapsed();
+            assert!(e.contains(&format!("{what} is at")), "{what}: {e}");
+            assert!(!e.contains("held by another command"), "{what}: {e}");
+            assert!(
+                took < std::time::Duration::from_millis(250),
+                "{what}: the check waited {took:?}"
+            );
+            assert_eq!(inode(&lock), before, "{what} was taken away");
+            let m = std::fs::symlink_metadata(&lock).unwrap();
+            if m.is_dir() {
+                std::fs::remove_dir(&lock).unwrap();
+            } else {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        }
+        assert!(target.is_file(), "the link was followed");
+    }
+
+    /// One a check of the same number left, which no command holds, is
+    /// taken as it is.
+    #[test]
+    fn the_check_takes_a_lock_left_at_its_name_that_no_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let before = inode(&lock);
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(inode(&lock), before, "the lock was made again");
+        drop(held);
+        assert!(!lock.exists());
     }
 }

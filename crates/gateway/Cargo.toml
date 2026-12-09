@@ -16,10 +16,15 @@ path = "src/main.rs"
 axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
+# The adapter listener's forwarding (#1773): a gzip answer is counted
+# after it is inflated.
+flate2.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+# The webpki roots a supplier's certificate must chain to (#1773).
+hyper-rustls.workspace = true
 net = { path = "../net" }
 redact = { path = "../redact" }
 # The adapter listener's mutual TLS (#1773).

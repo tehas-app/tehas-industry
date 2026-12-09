@@ -1,8 +1,9 @@
-//! The names of industry's releases and their files, and Obeya's: where
-//! Obeya's are released and where industry's are downloaded from, what a tag's files are called for an architecture,
-//! the line of a file's `.sha256`, Obeya's declaration of the APIs it
-//! needs, and the signature each file carries:
-//! industry's made with industry's own key, Obeya's with Obeya's. This
+//! The names of industry's releases and their files, and an annex's: what a
+//! tag's files are called for an architecture, the line of a file's
+//! `.sha256`, an annex's declaration of the APIs it needs, and the signature
+//! each file carries: industry's made with industry's own key, an annex's
+//! with its own. An annex's program name and repository are the registry's
+//! (`settings::view::annex`, #2527 A2), so nothing here names an annex. This
 //! program's own version and industry's key are `host::release`'s.
 
 use minisign_verify::{PublicKey, Signature};
@@ -47,29 +48,25 @@ pub fn tehas_front(tag: &str) -> String {
     format!("{TEHAS_FRONT}{tag}-linux-x86_64")
 }
 
-/// Where Obeya's releases are.
-pub const OBEYA_REPO: &str = "tehas-app/tehas-annex-obeya";
-
-/// Obeya's program, the one file its tarball must hold.
-pub const OBEYA_PROGRAM: &str = "tehas-obeya";
-
-/// Obeya's tarball of a tag for an architecture.
-pub fn obeya_tarball(tag: &str, arch: &str) -> String {
-    format!("{OBEYA_PROGRAM}-{tag}-linux-{arch}.tar.gz")
+/// An annex's tarball of `program` for a tag and an architecture: what
+/// industry downloads for `industry annex apply` (#2527 A2). The program's
+/// name is the registry's, so no annex is named here.
+pub fn annex_tarball(program: &str, tag: &str, arch: &str) -> String {
+    format!("{program}-{tag}-linux-{arch}.tar.gz")
 }
 
-/// Obeya's tarball, its hash and its signature.
-pub fn obeya_files(tag: &str, arch: &str) -> [String; 3] {
-    let t = obeya_tarball(tag, arch);
+/// An annex's tarball, its hash and its signature.
+pub fn annex_files(program: &str, tag: &str, arch: &str) -> [String; 3] {
+    let t = annex_tarball(program, tag, arch);
     [t.clone(), format!("{t}.sha256"), format!("{t}.minisig")]
 }
 
-/// Obeya's declaration of a tag and its signature: the industry APIs and
+/// An annex's declaration of a tag and its signature: the industry APIs and
 /// versions the release needs and serves, one file per tag, not per
-/// architecture, signed with Obeya's key like the tarball
+/// architecture, signed with the annex's key like the tarball
 /// (docs/specs/2026-12-01-ui-layer.md, section 11.4).
-pub fn obeya_requires(tag: &str) -> [String; 2] {
-    let r = format!("{OBEYA_PROGRAM}-{tag}-requires.json");
+pub fn annex_requires(program: &str, tag: &str) -> [String; 2] {
+    let r = format!("{program}-{tag}-requires.json");
     [r.clone(), format!("{r}.minisig")]
 }
 
@@ -97,7 +94,9 @@ pub fn sum_matches(line: &[u8], file: &str, data: &[u8]) -> Result<(), String> {
 }
 
 /// The hex `line` names for `file`, if it is `sha256sum`'s line for it.
-fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
+/// The one reader of that format: a package index line is checked with it
+/// too (tehas-industry#2527), so no second one is written.
+pub fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
     let hex = line
         .strip_suffix(b"\n")?
         .strip_suffix(file.as_bytes())?
@@ -112,8 +111,9 @@ fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
 /// `data` is `product`'s release `file` of `tag`, signed with `key`, its
 /// trusted comment `<product> <tag> <file>`: the signature is good and names
 /// that file of that tag, so a signed file of another release or another
-/// product is refused.
-fn verify_signed(
+/// product is refused. An annex's recipe gives `product` its program name,
+/// the word its release workflow signs with (tehas-app/tehas-industry#2527).
+pub fn verify_signed(
     key: &str,
     data: &[u8],
     signature: &str,
@@ -151,17 +151,4 @@ pub fn verify_industry(
     file: &str,
 ) -> Result<(), String> {
     verify_signed(key, data, signature, "industry", tag, file)
-}
-
-/// `data` is Obeya's release `file` of `tag`, signed with Obeya's `key`: its
-/// trusted comment is `tehas-obeya <tag> <file>`, so industry's own files,
-/// and Obeya's of another tag, are refused.
-pub fn verify_obeya(
-    key: &str,
-    data: &[u8],
-    signature: &str,
-    tag: &str,
-    file: &str,
-) -> Result<(), String> {
-    verify_signed(key, data, signature, OBEYA_PROGRAM, tag, file)
 }

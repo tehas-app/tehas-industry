@@ -1684,7 +1684,8 @@ fn own_gateway_keys() -> [(String, &'static str); 1] {
 /// would be one of industry's own, or a name `industry upgrade` unsets
 /// (`mcp-caller`): the upgrade would delete that factory's key. A developer
 /// `alice` beside a factory `dev-alice` is refused with the developer, in
-/// `load`.
+/// `load`. Each annex of the registry's view site, `<annex>-view`
+/// ([`view::annex::VIEW_LABEL`]), is one of industry's own names (#2528).
 pub fn reserved_factory_name(name: &str) -> Option<String> {
     if [
         CHAT_NAME,
@@ -1695,6 +1696,9 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         SANDBOX_NAME,
     ]
     .contains(&name)
+        || view::annex::REGISTRY
+            .iter()
+            .any(|a| name.strip_prefix(a.name) == Some(view::annex::VIEW_LABEL))
     {
         return Some(format!(
             "{name}.<domain> is industry's own name; pick another project name"
@@ -1984,6 +1988,12 @@ pub struct Factory {
     /// [`Factory::repo`] (issue #1773, building). Empty: it has none, and
     /// the listener refuses every certificate as its.
     pub adapter_spki: Vec<[u8; 32]>,
+    /// Its `adapter_origins`, the interim list of the origins the adapter
+    /// listener forwards its requests to (issue #1773, building), by host:
+    /// each `https://<host>` and its `credential` flag. `person` reaches
+    /// only a host whose flag is true, `none` only one whose flag is
+    /// false. Empty, or left out: every request is refused.
+    pub adapter_origins: BTreeMap<String, bool>,
 }
 
 /// A factory's own `[github]`: its app's ID and slug. The slug is written
@@ -2599,6 +2609,15 @@ struct FactoryFile {
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
     adapter_spki: Option<Vec<String>>,
+    adapter_origins: Option<Vec<AdapterOriginFile>>,
+}
+
+/// One entry of a factory's `adapter_origins` as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdapterOriginFile {
+    origin: String,
+    credential: Option<bool>,
 }
 
 /// `FactoryFile`'s ignored keys.
@@ -4054,9 +4073,23 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
     }
     // 2.0's names for Obeya's settings stop the load before anything is
     // read, each with what to write in its place (#2263): none of them is
-    // read, not even as a fallback.
-    let retired = view::annex::retired("industry.toml", &text, true);
+    // read, not even as a fallback. The factories are read for their own
+    // sentences first, so one run names every 2.0 Obeya line of the tree
+    // and an operator takes them all out before running the check again
+    // (#2443). Only their sentences are taken from a factory: the rest of
+    // its files are checked once industry.toml loads.
+    let mut retired = view::annex::retired("industry.toml", &text, true);
     if !retired.is_empty() {
+        let (dirs, _) = factory_dirs(root);
+        for (name, dir) in dirs {
+            if let Ok(raw) = std::fs::read_to_string(dir.join("factory.toml")) {
+                retired.extend(view::annex::retired(
+                    &format!("factories/{name}/factory.toml"),
+                    &raw,
+                    false,
+                ));
+            }
+        }
         return Err(Problems(retired));
     }
     let file: IndustryFile = match toml::from_str(&text) {
@@ -5336,6 +5369,7 @@ fn factory(
         ));
     }
     let adapter_spki = adapter_pins(at, file.adapter_spki, &mut problems);
+    let adapter_origins = adapter_origins(at, file.adapter_origins, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -5370,6 +5404,7 @@ fn factory(
         om_outbox,
         sandbox: file.sandbox.and_then(|s| s.enabled),
         adapter_spki,
+        adapter_origins,
     };
     Ok((factory, ignored))
 }
@@ -5410,6 +5445,69 @@ fn adapter_pins(at: &str, pins: Option<Vec<String>>, problems: &mut Vec<String>)
         }
     }
     out
+}
+
+/// A factory's `adapter_origins` as written, checked, by host: each
+/// origin `https://<host>` alone, with no path, query, user info or port,
+/// its host a lower-case DNS name, none twice, each with its `credential`
+/// flag written. Left out, or empty: none, and the listener refuses every
+/// request.
+fn adapter_origins(
+    at: &str,
+    origins: Option<Vec<AdapterOriginFile>>,
+    problems: &mut Vec<String>,
+) -> BTreeMap<String, bool> {
+    let file = format!("{at}/factory.toml");
+    let mut out = BTreeMap::new();
+    for o in origins.unwrap_or_default() {
+        let origin = &o.origin;
+        let Some(host) = origin.strip_prefix("https://") else {
+            problems.push(format!("{file}: adapter_origins {origin:?} is not https"));
+            continue;
+        };
+        if host.contains(['/', '?', '#', '@']) {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} holds a path, a query or user info; write https://<host> alone"
+            ));
+            continue;
+        }
+        if !is_origin_host(host) {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} is not a host name: a lower-case DNS name, no address and no port"
+            ));
+            continue;
+        }
+        let Some(credential) = o.credential else {
+            problems.push(format!(
+                "{file}: adapter_origins {origin:?} has no credential flag; write credential = true or false"
+            ));
+            continue;
+        };
+        if out.insert(host.to_owned(), credential).is_some() {
+            problems.push(format!("{file}: adapter_origins {origin:?} twice"));
+        }
+    }
+    out
+}
+
+/// A host the adapter listener takes in a request: a DNS name in lower
+/// case, of two labels or more of letters, digits and inner hyphens, the
+/// last not all digits. So no port, no user and no address literal.
+fn is_origin_host(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    host.len() <= 253
+        && labels.len() >= 2
+        && labels.iter().all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && labels
+            .last()
+            .is_some_and(|l| !l.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A sha256 written as 64 lower-case hex digits.
@@ -6659,18 +6757,24 @@ fn annex_registry(
             release,
             limits,
         };
-        // One checker per known annex reads its plant's table; an annex
-        // with none refuses it.
-        if name == view::annex::NAME {
-            let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
-            if problems.len() == start {
-                obeya_section = section;
+        // One checker per plant's own settings: the registry entry says
+        // whose plant this annex is, and an annex whose entry reads no
+        // plant table refuses one (#2527 A2).
+        match view::annex::spec(&name).map(|s| s.plant) {
+            Some(view::annex::Plant::Obeya) => {
+                let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
+                if problems.len() == start {
+                    obeya_section = section;
+                }
             }
-        } else if a.plant.is_some() {
-            problems.push(format!(
-                "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
-                view::annex::section(&name, Some(view::annex::PLANT))
-            ));
+            _ => {
+                if a.plant.is_some() {
+                    problems.push(format!(
+                        "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
+                        view::annex::section(&name, Some(view::annex::PLANT))
+                    ));
+                }
+            }
         }
         out.insert(name, entry);
     }

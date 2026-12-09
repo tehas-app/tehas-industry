@@ -272,14 +272,14 @@ fn fix_repo_answers(f: &Fake, w: &World) {
     let r = w.repo.display().to_string();
     f.answer(
         &[&format!(
-            "git -C {r} -c safe.directory=* remote get-url origin"
+            "runuser -u industry -- git -C {r} remote get-url origin"
         )],
         0,
         "git@github.com:example-org/industry-settings.git\n",
     );
     f.answer(
         &[&format!(
-            "git -C {r} -c safe.directory=* rev-parse --show-prefix"
+            "runuser -u industry -- git -C {r} rev-parse --show-prefix"
         )],
         0,
         "\n",
@@ -1209,7 +1209,7 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
     fix_repo_answers(&f, &w);
     f.answer(
         &[&format!(
-            "git -C {} -c safe.directory=* rev-parse --show-prefix",
+            "runuser -u industry -- git -C {} rev-parse --show-prefix",
             w.repo.display()
         )],
         0,
@@ -1240,6 +1240,42 @@ fn the_settings_clone_is_read_only_and_follows_the_prefix() {
     assert!(
         unit.contains("--repo /var/lib/industry-workshop/settings/industry "),
         "{unit}"
+    );
+}
+
+/// The two reads of the checkout run as the industry user, on the one
+/// host line the machine port owns for a run as a user
+/// (`provision::host_as_user`): root asks no git of a checkout the
+/// industry user can change, whose git config root's git would then read,
+/// and no `safe.directory` widens root's git to every checkout (#2357).
+#[test]
+fn the_checkout_reads_run_as_the_industry_user_and_root_asks_no_git() {
+    let w = full_world();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let r = w.repo.display().to_string();
+    let asked = f.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|l| l == &format!("runuser -u industry -- git -C {r} remote get-url origin")),
+        "{asked:#?}"
+    );
+    assert!(
+        asked
+            .iter()
+            .any(|l| l == &format!("runuser -u industry -- git -C {r} rev-parse --show-prefix")),
+        "{asked:#?}"
+    );
+    assert!(
+        !asked.iter().any(|l| l.starts_with("git ")),
+        "root asks no git of the industry user's checkout: {asked:#?}"
+    );
+    assert!(
+        !f.every_line().iter().any(|l| l.contains("safe.directory")),
+        "no run sets git's trust to every checkout"
     );
 }
 
@@ -1595,7 +1631,7 @@ fn settings_not_on_github_are_78() {
     fix_repo_answers(&f, &w);
     f.answer(
         &[&format!(
-            "git -C {} -c safe.directory=* remote get-url origin",
+            "runuser -u industry -- git -C {} remote get-url origin",
             w.repo.display()
         )],
         0,
@@ -1712,7 +1748,7 @@ fn the_settings_origin_on_ssh_github_com_clones_over_https() {
     fix_repo_answers(&f, &w);
     f.answer(
         &[&format!(
-            "git -C {} -c safe.directory=* remote get-url origin",
+            "runuser -u industry -- git -C {} remote get-url origin",
             w.repo.display()
         )],
         0,
@@ -1737,7 +1773,7 @@ fn a_settings_origin_that_mimics_ssh_github_com_is_78() {
     fix_repo_answers(&f, &w);
     f.answer(
         &[&format!(
-            "git -C {} -c safe.directory=* remote get-url origin",
+            "runuser -u industry -- git -C {} remote get-url origin",
             w.repo.display()
         )],
         0,
@@ -1765,7 +1801,7 @@ fn the_settings_token_is_minted_for_the_repository_of_each_origin_form() {
         fix_repo_answers(&f, &w);
         f.answer(
             &[&format!(
-                "git -C {} -c safe.directory=* remote get-url origin",
+                "runuser -u industry -- git -C {} remote get-url origin",
                 w.repo.display()
             )],
             0,
@@ -2504,6 +2540,38 @@ fn a_change_to_the_settings_the_workshop_starts_with_restarts_it() {
     // And the same settings again are applied already: no restart.
     let again = applied(&w);
     assert_eq!(&again, seen.last().unwrap());
+}
+
+/// Root reads the files the workshop starts with from its own copy of the
+/// settings, never from the checkout the industry user can change: a change
+/// to the checkout after the load is not among them (#2357).
+#[test]
+fn the_files_the_workshop_starts_with_are_read_from_roots_copy() {
+    let w = full_world();
+    let applied = |f: &Fake| {
+        f.input_of("/var/lib/industry-workshop/applied")
+            .expect("the digest is written")
+    };
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    run(&f, &w).unwrap();
+    let as_loaded = applied(&f);
+    let loaded = provision::layout::load_settings(&w.l, &w.repo).unwrap_or_else(|p| panic!("{p}"));
+    assert_ne!(loaded.dir(), w.repo, "root loads from a copy");
+    let toml = w.repo.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str("# written in the checkout after the copy\n");
+    std::fs::write(&toml, text).unwrap();
+    let f = fake();
+    fresh(&f);
+    fix_repo_answers(&f, &w);
+    create(&f, &w, &loaded, &mut |_| {}).unwrap();
+    assert_eq!(
+        applied(&f),
+        as_loaded,
+        "the checkout was read after the copy"
+    );
 }
 
 #[test]

@@ -1642,3 +1642,14 @@ x-industry-obeya	#2263
 # with the 78 on another tag, and an annex release's signed declaration of
 # the APIs it needs decides (spec section 11.4, R2).
 \bCOMPATIBLE_OBEYA\b	#2105
+
+# #2527 A2: the annex recipe reads the registry, so provision names no
+# annex: its Obeya file names and key check went to the generic annex_files,
+# annex_requires and verify_signed, and Obeya words are registry data in
+# settings view annex now.
+\bOBEYA_REPO\b	#2527
+\bOBEYA_PROGRAM\b	#2527
+\bobeya_tarball\b	#2527
+\bobeya_files\b	#2527
+\bobeya_requires\b	#2527
+\bverify_obeya\b	#2527

@@ -31,6 +31,9 @@ pub enum Op {
     Put,
     InstallProgram,
     Read,
+    /// A file or folder of a machine taken away, running or stopped
+    /// (#2528).
+    Remove,
     Pull,
     Ids,
     RootDiskUsed,
