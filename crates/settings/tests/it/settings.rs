@@ -1845,6 +1845,109 @@ fn a_pin_belongs_to_one_factory() {
     );
 }
 
+/// A factory's origin list for the adapter listener (#1773, building):
+/// each origin `https://<host>` alone, with its `credential` flag. The
+/// host is what a request names, so the list is read by host.
+#[test]
+fn a_factorys_adapter_origins_load_with_their_credential_flags() {
+    let repo = Repo::new();
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        "adapter_origins = [{ origin = \"https://supplier.test\", credential = true }, \
+         { origin = \"https://files.supplier.test\", credential = false }]",
+    );
+    factory_with_pins(&repo, "acme-api", "adapter_origins = []");
+    repo.factory("acme-ops");
+    let s = repo.load().unwrap();
+    assert_eq!(
+        s.factories["acme-web"]
+            .adapter_origins
+            .iter()
+            .map(|(h, c)| (h.as_str(), *c))
+            .collect::<Vec<_>>(),
+        [("files.supplier.test", false), ("supplier.test", true)]
+    );
+    assert!(
+        s.factories["acme-api"].adapter_origins.is_empty(),
+        "an empty list, which refuses everything"
+    );
+    assert!(s.factories["acme-ops"].adapter_origins.is_empty(), "absent");
+}
+
+#[test]
+fn malformed_adapter_origins_are_refused() {
+    let at = "factories/acme-web/factory.toml: adapter_origins";
+    let one =
+        |origin: &str| format!("adapter_origins = [{{ origin = {origin:?}, credential = false }}]");
+    let cases = [
+        (
+            one("http://supplier.test"),
+            format!("{at} \"http://supplier.test\" is not https"),
+        ),
+        (
+            one("supplier.test"),
+            format!("{at} \"supplier.test\" is not https"),
+        ),
+        (
+            one("https://supplier.test/items"),
+            format!("{at} \"https://supplier.test/items\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test/"),
+            format!("{at} \"https://supplier.test/\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test?a=1"),
+            format!("{at} \"https://supplier.test?a=1\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://user@supplier.test"),
+            format!("{at} \"https://user@supplier.test\" holds a path, a query or user info"),
+        ),
+        (
+            one("https://supplier.test:8443"),
+            format!("{at} \"https://supplier.test:8443\" is not a host name"),
+        ),
+        (
+            one("https://192.0.2.7"),
+            format!("{at} \"https://192.0.2.7\" is not a host name"),
+        ),
+        (
+            one("https://Supplier.test"),
+            format!("{at} \"https://Supplier.test\" is not a host name"),
+        ),
+        (
+            one("https://localhost"),
+            format!("{at} \"https://localhost\" is not a host name"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false }, \
+             { origin = \"https://supplier.test\", credential = true }]"
+                .to_owned(),
+            format!("{at} \"https://supplier.test\" twice"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\" }]".to_owned(),
+            format!("{at} \"https://supplier.test\" has no credential flag"),
+        ),
+        (
+            "adapter_origins = [{ origin = \"https://supplier.test\", credential = false, path = \"/\" }]"
+                .to_owned(),
+            "unknown field `path`".to_owned(),
+        ),
+        (
+            "adapter_origins = \"https://supplier.test\"".to_owned(),
+            "factories/acme-web/factory.toml".to_owned(),
+        ),
+    ];
+    for (line, says) in cases {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &line);
+        refused(&repo, &says);
+    }
+}
+
 /// Pool main under a `[gateway]`, with both endpoints left empty.
 fn empty_main(repo: &Repo) {
     let mut text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();

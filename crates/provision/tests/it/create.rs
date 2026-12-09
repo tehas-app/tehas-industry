@@ -750,6 +750,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
     let size = settings::Size {
@@ -872,6 +873,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
     let size = settings::Size {
@@ -1338,6 +1340,7 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
         )]);

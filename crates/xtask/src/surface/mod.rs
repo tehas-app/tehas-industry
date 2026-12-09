@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 51] = [
+pub const NOT_PUBLIC: [(&str, Why); 52] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -163,6 +163,9 @@ pub const NOT_PUBLIC: [(&str, Why); 51] = [
     // yet.
     ("setting industry.toml [gateway] adapter_*", Why::Building),
     ("setting factory.toml adapter_spki", Why::Building),
+    // Its interim origin list per factory, the section and its keys, which
+    // the signed list takes over when the factory's plugins ship.
+    ("* factory.toml [[adapter_origins]]*", Why::Building),
 ];
 
 /// A handler whose routes are read, the prefix its paths go under, and the
