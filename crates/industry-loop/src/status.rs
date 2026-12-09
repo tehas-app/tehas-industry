@@ -265,7 +265,9 @@ pub fn versions_line(v: &factory_api::Versions) -> String {
 /// (#2527), whether it answered and the age of its view list, in that
 /// order. A plugin that has been delivered is marked as such; the rest
 /// carry no mark, as none is delivered today. An annex with no plugins
-/// says no plugins words: nothing to say.
+/// says no plugins words: nothing to say. A kept set that does not read
+/// says so in the plugins' place, with its fault, so the line tells it
+/// from a release that embeds nothing.
 fn annex_line(a: &wire::Annex, now: Seconds) -> String {
     let on = if a.factories.is_empty() {
         "on for no factory".to_owned()
@@ -276,7 +278,9 @@ fn annex_line(a: &wire::Annex, now: Seconds) -> String {
         Some(tag) => format!("release {tag}"),
         None => "no release run here".to_owned(),
     };
-    let plugins = if a.plugins.is_empty() {
+    let plugins = if let Some(fault) = &a.plugins_fault {
+        format!("; plugins not known, the kept vouched set does not read: {fault}")
+    } else if a.plugins.is_empty() {
         String::new()
     } else {
         let names: Vec<String> = a

@@ -79,6 +79,11 @@ fn the_schema_refuses_what_is_not_the_view() {
         .remove("plugins");
     let mut plugin_extra = json(SAMPLE);
     plugin_extra["annexes"][0]["plugins"][0]["new"] = Value::Bool(true);
+    let mut annex_no_fault = json(SAMPLE);
+    annex_no_fault["annexes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("plugins_fault");
     let mut no_digest = json(SAMPLE);
     no_digest["annexes"][0]["plugins"][0]
         .as_object_mut()
@@ -93,11 +98,23 @@ fn the_schema_refuses_what_is_not_the_view() {
         ("no annexes", no_annexes),
         ("a new annex field", annex_extra),
         ("an annex without reachable", annex_lacks),
-        ("an annex without plugins", annex_no_plugins),
+        ("an annex without plugins", annex_no_plugins.clone()),
+        ("an annex without plugins_fault", annex_no_fault.clone()),
         ("a new plugin field", plugin_extra),
         ("a plugin without its digest", no_digest),
     ] {
         assert!(!check(&schema, &v).is_empty(), "{what} passed");
+    }
+    // The Rust reader insists on both as the schema does: an annex without
+    // its plugins, or without its plugins fault, is no view (#2527 A3).
+    for (what, v) in [
+        ("an annex without plugins", annex_no_plugins),
+        ("an annex without plugins_fault", annex_no_fault),
+    ] {
+        assert!(
+            serde_json::from_value::<View>(v).is_err(),
+            "the reader took {what}"
+        );
     }
 }
 
@@ -218,13 +235,17 @@ fn the_text_status_lists_each_annex() {
     let at = v["at"].as_i64().expect("the sample says its turn");
     v["annexes"] = serde_json::json!([
         {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
-         "reachable": true, "view_list_at": at - 90, "fault": null},
+         "reachable": true, "view_list_at": at - 90, "fault": null,
+         "plugins": [], "plugins_fault": null},
         {"name": "yard", "factories": [], "release": null,
-         "reachable": false, "view_list_at": null, "fault": "timeout"},
+         "reachable": false, "view_list_at": null, "fault": "timeout",
+         "plugins": [], "plugins_fault": null},
         {"name": "shop", "factories": ["acme-web"], "release": "v2.0.0",
-         "reachable": true, "view_list_at": at - 30, "fault": "status 500"},
+         "reachable": true, "view_list_at": at - 30, "fault": "status 500",
+         "plugins": [], "plugins_fault": null},
         {"name": "dock", "factories": ["acme-api"], "release": null,
-         "reachable": null, "view_list_at": null, "fault": null}
+         "reachable": null, "view_list_at": null, "fault": null,
+         "plugins": [], "plugins_fault": null}
     ]);
     let view: View = serde_json::from_value(v).expect("the view reads");
     let text = industry_loop::status::render(&view, at, None);
@@ -279,15 +300,21 @@ fn the_text_status_prints_the_embedded_plugins() {
         {"name": "obeya", "factories": ["acme-web"], "release": "v1.1.0",
          "reachable": true, "view_list_at": at - 30, "fault": null,
          "plugins": [{"name": "room", "digest": "a", "delivered": false},
-                     {"name": "board", "digest": "b", "delivered": true}]},
+                     {"name": "board", "digest": "b", "delivered": true}],
+         "plugins_fault": null},
         {"name": "yard", "factories": [], "release": null,
-         "reachable": null, "view_list_at": null, "fault": null, "plugins": []}
+         "reachable": null, "view_list_at": null, "fault": null, "plugins": [],
+         "plugins_fault": null},
+        {"name": "shed", "factories": [], "release": "v2.0.0",
+         "reachable": null, "view_list_at": null, "fault": null, "plugins": [],
+         "plugins_fault": "vouched.json: does not read as a vouched set"}
     ]);
     let view: View = serde_json::from_value(v).expect("the view reads");
     let text = industry_loop::status::render(&view, at, None);
     for line in [
         "  obeya: on for acme-web; release v1.1.0; plugins room, board (delivered); reachable; view list 30s old",
         "  yard: on for no factory; no release run here; reachable not known; no view list read",
+        "  shed: on for no factory; release v2.0.0; plugins not known, the kept vouched set does not read: vouched.json: does not read as a vouched set; reachable not known; no view list read",
     ] {
         assert!(text.lines().any(|l| l == line), "{line:?} not in:\n{text}");
     }
