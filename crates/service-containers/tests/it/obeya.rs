@@ -1547,6 +1547,26 @@ fn the_settings_name_obeyas_site() {
         port: 8493,
     };
     assert_eq!(Sites::of(&s, bridge).obeya, Some(names));
+    // Obeya's release is pinned, so its view site is named (#2528).
+    assert_eq!(Sites::of(&s, bridge).annex_views, [SPEC.name]);
+}
+
+/// An annex with no release pinned has no view files to serve, so the
+/// settings name no view site for it (#2528).
+#[test]
+fn an_annex_with_no_release_has_no_view_site() {
+    let w = world();
+    let text = std::fs::read_to_string(w.repo.join("industry.toml")).unwrap();
+    let release = format!("[annex.{}.release]", SPEC.name);
+    let start = text.find(&release).expect("a pinned release");
+    let end = text[start + 1..]
+        .find("\n[")
+        .map_or(text.len(), |i| start + 1 + i + 1);
+    let without = format!("{}{}", &text[..start], &text[end..]);
+    std::fs::write(w.repo.join("industry.toml"), without).unwrap();
+    let s = w.settings();
+    let (bridge, _) = settings::bridge::bridge(&s).unwrap();
+    assert!(Sites::of(&s, bridge).annex_views.is_empty());
 }
 
 /// The `[Service]` lines of a unit that are not about which program runs.

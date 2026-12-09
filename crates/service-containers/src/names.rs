@@ -50,6 +50,12 @@
 //! listen`'s port, the workshop's site lets Obeya's one fixed address in on
 //! `/annex/obeya/*` alone, and every other site answers that address with 403.
 //!
+//! With an annex the settings register with a release (#2528), its view
+//! site, `<annex>-view.<suffix>`, goes to the workshop whole, behind the
+//! same door as a host site: the workshop serves the annex's embedded
+//! plugin files there, read only, from the copy industry vouched for. The
+//! settings refuse a factory of that name.
+//!
 //! Every site but the gateway's sends pages, scripts, styles and JSON
 //! compressed to a client that asks for it; a stream goes out as it is.
 //! The gateway's answers are for a factory's harness, not a browser.
@@ -276,6 +282,19 @@ pub fn caddyfile_of(domain: &str, ip: Ipv4Addr, prefix: u8, sites: &Sites) -> St
         for f in &c.factories {
             out.push_str(&format!(
                 "\nhttp://{f}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
+                refuse_bridge(ip, prefix, &[], 4),
+                proxy(CONTAINER, c.port, ip, 4)
+            ));
+        }
+    }
+    // Each annex's view site is the workshop's whole, behind the same door
+    // as a host site: the workshop serves the annex's embedded plugin files
+    // there, read only, from the copy industry vouched for (#2528).
+    if let Some(c) = chat {
+        let label = settings::view::annex::VIEW_LABEL;
+        for a in &sites.annex_views {
+            out.push_str(&format!(
+                "\nhttp://{a}{label}.{domain} {{\n    import {COMPRESS}\n{}{}}}\n",
                 refuse_bridge(ip, prefix, &[], 4),
                 proxy(CONTAINER, c.port, ip, 4)
             ));
