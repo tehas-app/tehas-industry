@@ -1380,9 +1380,14 @@ mod tests {
     /// release pinned to `v1.1.0`, one `[[plugin]]` entry per name of
     /// `plugins`, and a kept vouched set of that tag under the host's
     /// releases, vouching for `embedded`. The check's folder holds the
-    /// copy it judges, as the command puts it there. Returns what the
-    /// check stopped with and what it said (#2527 A3).
-    fn check_with(plugins: &[&str], embedded: &[&str]) -> (Option<ExitCode>, Vec<String>) {
+    /// copy it judges, as the command puts it there. With `tampered` the
+    /// kept set is bytes that do not read as a set. Returns what the check
+    /// stopped with and what it said (#2527 A3).
+    fn check_with(
+        plugins: &[&str],
+        embedded: &[&str],
+        tampered: bool,
+    ) -> (Option<ExitCode>, Vec<String>) {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for e in std::fs::read_dir(from).unwrap() {
@@ -1451,6 +1456,9 @@ mod tests {
             ),
         )
         .unwrap();
+        if tampered {
+            std::fs::write(at.join("vouched.json"), "{").unwrap();
+        }
         let dir = root.join("copy");
         let secrets = root.join("secrets");
         std::fs::create_dir_all(&secrets).unwrap();
@@ -1468,7 +1476,7 @@ mod tests {
     /// in that sentence (#2527 A3, the trust guard).
     #[test]
     fn the_check_refuses_an_entry_naming_an_embedded_plugin() {
-        let (code, said) = check_with(&["board", "roomy"], &["room", "board"]);
+        let (code, said) = check_with(&["board", "roomy"], &["room", "board"], false);
         assert_eq!(
             format!("{code:?}"),
             format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
@@ -1483,7 +1491,7 @@ mod tests {
             !said.iter().any(|l| l.contains("roomy comes with")),
             "an entry naming nothing embedded was refused: {said:#?}"
         );
-        let (code, said) = check_with(&["roomy"], &["room"]);
+        let (code, said) = check_with(&["roomy"], &["room"], false);
         assert!(
             !said.iter().any(|l| l.contains("comes with annex")),
             "an entry naming nothing embedded was refused: {said:#?}"
@@ -1495,6 +1503,36 @@ mod tests {
         );
         assert!(
             said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+    }
+
+    /// A kept set that does not read refuses the check only when the list
+    /// has an entry the set cannot rule out: with no `[[plugin]]` entry
+    /// the check passes, and the fault stays in the status
+    /// (`plugins_fault`); with one, the check stops with 78 and names the
+    /// annex and why its set does not read (#2527 A3).
+    #[test]
+    fn a_kept_set_that_does_not_read_refuses_only_a_listed_entry() {
+        let (code, said) = check_with(&[], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "an empty list was refused on a set that does not read: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l.starts_with("obeya: the kept vouched set does not read: ")
+                && l.contains("vouched.json")),
             "{said:#?}"
         );
     }
