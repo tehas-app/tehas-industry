@@ -58,6 +58,8 @@ mod fits;
 mod vouch;
 
 #[cfg(test)]
+mod clear_tests;
+#[cfg(test)]
 mod recipe_tests;
 #[cfg(test)]
 mod unpack_tests;
@@ -432,19 +434,47 @@ fn clear(path: &Path) -> Result<(), String> {
 /// and for nothing else, so the set of the tag now kept is the only one this
 /// host holds, and the steps that read it (#2527 A3 and A4) read that one.
 ///
-/// A run calls this before any check that can refuse, the key decode and
-/// the architecture of this host among them: a re check this host refuses
-/// leaves no set standing, and a tag the settings moved away from keeps none
-/// an earlier run left. The kept folders are root's alone and this runs as
-/// root, so a folder that cannot be read is a failure, not a set to ignore.
+/// [`create`] calls this at its very top, before every check that can
+/// refuse a run: the plant's own refusal, the recipe, the plant's settings
+/// and its bridge address, the names, the release key read and its check of
+/// it, the tokens, the service secrets, the key decode and the architecture
+/// of this host among them. Any refusal of a run leaves no kept set
+/// standing, pinned tag or old tag, and a tag the settings moved away from
+/// keeps none an earlier run left.
+///
+/// The kept folders are root's alone and this runs as root, so a folder
+/// that cannot be read is a failure, not a set to ignore: only a missing
+/// releases folder is nothing kept. A link is refused at either level, so
+/// nothing outside the kept folders is deleted through a link an
+/// unprivileged hand left there (#2527 A2).
 fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     let dir = releases(l, spec);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(()); // nothing kept yet: nothing to clear
+    // The folder itself, then every per-tag entry: a link is never
+    // followed, since deleting `<entry>/{VOUCHED}` would reach through one
+    // as root (#2527 A2).
+    let kept_folder = |at: &Path, what: &str| -> Result<Option<()>, String> {
+        match std::fs::symlink_metadata(at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", at.display())),
+            Ok(m) if m.file_type().is_symlink() => Err(format!(
+                "{}: a link where {what} should be a folder of root's alone: the kept \
+                 sets are never cleared through a link",
+                at.display()
+            )),
+            Ok(_) => Ok(Some(())),
+        }
     };
+    if kept_folder(&dir, "the releases folder")?.is_none() {
+        return Ok(()); // nothing kept yet: nothing to clear
+    }
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-        clear(&entry.path().join(vouch::VOUCHED))?;
+        let at = entry.path();
+        // Gone between the listing and this look: nothing kept there.
+        if kept_folder(&at, "a kept release")?.is_some() {
+            clear(&at.join(vouch::VOUCHED))?;
+        }
     }
     Ok(())
 }
@@ -472,9 +502,8 @@ fn program<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("{} {}: {e}", spec.guide, rel.tag));
-    // Every kept vouched set goes before any check that can refuse, the key
-    // decode and the architecture of this host among them (#2527 A2).
-    clear_kept(l, spec).map_err(failed)?;
+    // The kept vouched sets went at the top of [`create`], before any
+    // check that can refuse the run (#2527 A2).
     // The digest of the key is taken over its decoded bytes, asked before
     // anything of the release is kept: a file whose key line does not
     // decode to the 42 bytes of a minisign public key refuses the run here,
@@ -940,6 +969,12 @@ pub fn create<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<(), Stop> {
     let (s, repo) = (&loaded.settings, loaded.checkout());
+    // Every kept vouched set goes at the very top, before any check that
+    // can refuse this run, the plant's own refusal, the recipe, the plant's
+    // settings, the names, the release key and its check of it, the tokens
+    // and the service secrets among them: a refused run keeps none (#2527
+    // A2).
+    clear_kept(l, spec).map_err(Stop::Failed)?;
     if let Some(refused) = plant_refused(s, spec) {
         return Err(Stop::Settings(refused));
     }

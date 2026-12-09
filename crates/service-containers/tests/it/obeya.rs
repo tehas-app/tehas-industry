@@ -404,9 +404,10 @@ fn the_release_is_kept_in_a_folder_of_roots_alone() {
 }
 
 /// A program at a path another user could change is not installed: a
-/// folder above it others can write, and a link in place of root's folder
-/// to a folder in the industry user's home, each stop the run with the
-/// path and the reason before any container is touched.
+/// folder above it others can write stops the run with the path and the
+/// reason before any container is touched, and a link in place of root's
+/// folder stops it earlier still, at the clear of the kept sets, which
+/// never goes through a link (#2527 A2).
 #[test]
 fn a_program_another_user_could_change_is_not_installed() {
     let refused = |w: &World| -> String {
@@ -443,9 +444,12 @@ fn a_program_another_user_could_change_is_not_installed() {
     std::fs::create_dir_all(annex_releases(&w.l, SPEC).parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&home, annex_releases(&w.l, SPEC)).unwrap();
     let e = refused(&w);
+    // The clear of the kept sets runs at the very top and speaks first:
+    // nothing is deleted through a link, so the run stops at that check
+    // and its reason (#2527 A2).
     assert!(
         e.contains(&format!(
-            "{} is a link{why}",
+            "{}: a link where the releases folder should be",
             annex_releases(&w.l, SPEC).display()
         )),
         "{e}"
@@ -534,19 +538,37 @@ fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
     }
 }
 
-/// A dangling link where the release is kept is cleared, and the release
-/// downloaded again.
+/// A link where the release is kept is refused, and followed by nothing:
+/// the kept sets are root's alone and the apply runs as root, so the clear
+/// of the kept sets never goes through a link, and the run stops before
+/// anything of the release is asked for (#2527 A2).
 #[test]
-fn a_dangling_link_for_the_kept_release_is_cleared() {
+fn a_link_for_the_kept_release_is_refused_and_not_followed() {
     let w = world();
     let kept = w.kept();
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(kept.with_file_name("nowhere"), &kept).unwrap();
+    let target = w.root.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("vouched.json"), r#"{"tag":"v1.1.0-beta.1"}"#).unwrap();
+    std::os::unix::fs::symlink(&target, &kept).unwrap();
     let f = fake();
     fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(downloads(&f), 5);
-    assert!(std::fs::symlink_metadata(&kept).unwrap().is_dir());
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("link"), "{e}"),
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+    assert_eq!(downloads(&f), 0, "the refused run downloaded past the link");
+    assert!(
+        target.join("vouched.json").exists(),
+        "something was deleted through the link"
+    );
+    assert!(
+        std::fs::symlink_metadata(&kept)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link itself was taken instead"
+    );
 }
 
 #[test]
@@ -2251,5 +2273,50 @@ fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
     assert!(
         !old.join("vouched.json").exists(),
         "the refused run kept the old tag's set"
+    );
+}
+
+/// A run refused at the settings leaves no kept set at any tag: a good run
+/// on one tag writes `vouched.json`; the settings then move the pin to
+/// another tag whose key file is not a key, and that run is refused at the
+/// release key read, before its key is even asked of the code host: the
+/// old tag's set and a set an earlier run left for the new tag both go
+/// with it, because the clear runs at the very top of the apply (#2527 A2).
+#[test]
+fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The settings move to another tag, and its key file is not a key.
+    let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("vouched.json"), r#"{"tag":"v1.1.0-beta.2"}"#).unwrap();
+    std::fs::write(w.repo.join("not-a-key.pub"), "not a minisign key\n").unwrap();
+    w.industry_toml(
+        "tag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"",
+        "tag = \"v1.1.0-beta.2\"\nkey = \"not-a-key.pub\"",
+    );
+    let again = fake();
+    match run(&again, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("not a minisign public key"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(downloads(&again), 0, "the refused run asked the code host");
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the old tag kept the set the good run wrote"
+    );
+    assert!(
+        !moved.join("vouched.json").exists(),
+        "the new tag kept a set an earlier run left"
     );
 }
