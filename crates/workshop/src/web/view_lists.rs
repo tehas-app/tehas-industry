@@ -276,6 +276,9 @@ pub(crate) struct Kept {
     dir: OnceLock<std::path::PathBuf>,
     /// The last failed write of the file, said once while it lasts.
     write_fault: Mutex<Option<String>>,
+    /// The plugin views each part's list names that no vouched manifest
+    /// of that part holds, as last said (#2528).
+    unvouched: Mutex<BTreeMap<String, Vec<String>>>,
     /// The annexes the poll asks, as `serve` read them from the registry
     /// once. None given, none asked.
     annexes: OnceLock<Vec<Annex>>,
@@ -464,6 +467,46 @@ impl Kept {
             |part, kind| format!("industry-workshop: {part}'s view list: {kind}"),
             |part| format!("industry-workshop: {part}'s view list is read again"),
         );
+    }
+
+    /// Says each plugin view a part's list names that no vouched manifest
+    /// of that part holds (#2528), when the part's set of them is not the
+    /// one said last time, and answers the lines said. A plant's list
+    /// keeps its surfaces only: the bar draws an annex's plugin views from
+    /// `vouched` alone, so every plugin view of a list is left out, and
+    /// one the set lacks is said. A part with none lacking is forgotten,
+    /// so a lack that comes back is said again.
+    pub(crate) fn say_unvouched(
+        &self,
+        kept: &[(String, wire::view_list::View)],
+        vouched: &[PluginView],
+    ) -> Vec<String> {
+        let mut lacking: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (part, v) in kept {
+            if v.source.kind == wire::view_list::SourceKind::Plugin
+                && !vouched.iter().any(|p| p.annex == *part && p.id == v.id)
+            {
+                lacking.entry(part).or_default().push(v.id.clone());
+            }
+        }
+        let mut said = lock(&self.unvouched);
+        said.retain(|part, _| lacking.contains_key(part.as_str()));
+        let mut lines = Vec::new();
+        for (part, ids) in lacking {
+            if said.get(part).is_some_and(|was| *was == ids) {
+                continue;
+            }
+            for id in &ids {
+                let line = said_line(
+                    part,
+                    &format!("{id}: a plugin view the vouched set does not hold"),
+                );
+                eprintln!("{line}");
+                lines.push(line);
+            }
+            said.insert(part.to_owned(), ids);
+        }
+        lines
     }
 
     /// Logs the views this read left out, when they are not the set left
@@ -1756,5 +1799,84 @@ mod vouched_tests {
         assert!(oracle.plugin_views().is_empty());
         let unsigned = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]), false);
         assert!(unsigned.plugin_views().is_empty());
+    }
+
+    /// A plugin view the plant's list names that no vouched manifest of
+    /// that part holds is left out and said once; one the set holds is
+    /// left out of the plant's list unsaid, as the set's own is drawn; a
+    /// change of what is lacking is said again (#2528).
+    #[test]
+    fn a_plants_plugin_view_the_set_lacks_is_said_once() {
+        let plugin = |id: &str| -> wire::view_list::View {
+            serde_json::from_value(json!({
+                "id": id,
+                "title": id,
+                "place": {"kind": "menu", "order": 1},
+                "source": {"kind": "plugin", "path": "/plugin/x"},
+                "for": "signed-in",
+            }))
+            .unwrap()
+        };
+        let surface: wire::view_list::View = serde_json::from_value(json!({
+            "id": "board",
+            "title": "Board",
+            "place": {"kind": "menu", "order": 1},
+            "source": {"kind": "surface", "path": "/board"},
+            "for": "signed-in",
+        }))
+        .unwrap();
+        let kept: Vec<(String, wire::view_list::View)> = [surface, plugin("room"), plugin("ghost")]
+            .into_iter()
+            .map(|v| (ANNEX.to_owned(), v))
+            .collect();
+        let k = Kept::default();
+        let said = k.say_unvouched(&kept, &[room(450)]);
+        assert_eq!(
+            said,
+            [format!(
+                "industry-workshop: {ANNEX}'s view list leaves out ghost: a plugin view the vouched set does not hold"
+            )]
+        );
+        assert!(k.say_unvouched(&kept, &[room(450)]).is_empty(), "said once");
+        let said = k.say_unvouched(&kept, &[]);
+        assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// Through the workshop's own bar: an annex it serves has its vouched
+    /// view framed for a person signed in, with the page's `frame-src`
+    /// naming its view site; an annex off has none, and its page's policy
+    /// has no `frame-src` (#2528).
+    #[test]
+    fn the_bar_frames_a_served_annexs_view_and_an_annex_off_has_none() {
+        let d = testing::TestDir::new("workshop-vouched-bar");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let app = |annexes: ViewListAnnexes| {
+            let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let app = App::new(store, notify, Vec::new());
+            app.annex_views_in(views.clone());
+            app.view_list_annexes(annexes);
+            app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                origin: "http://industry.tehas".to_owned(),
+            })));
+            app
+        };
+        let on = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let bar = on.shell_bar("/", Some("jules"), "");
+        let framed: Vec<&pages::PluginFrame> =
+            bar.entries.iter().filter_map(|e| e.view.as_ref()).collect();
+        assert_eq!(framed.len(), 1, "{bar:?}");
+        assert_eq!(framed[0].src, format!("{ORIGIN}/view:room/"));
+        assert!(shell_policy(&bar).ends_with(&format!("; frame-src {ORIGIN}")));
+        assert!(
+            on.shell_bar("/", None, "")
+                .entries
+                .iter()
+                .all(|e| e.view.is_none())
+        );
+        let off = app(ViewListAnnexes::serving(&[]));
+        let bar = off.shell_bar("/", Some("jules"), "");
+        assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
+        assert_eq!(shell_policy(&bar), POLICY);
     }
 }
