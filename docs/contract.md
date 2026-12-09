@@ -764,9 +764,12 @@ generator's `NOT_PUBLIC` as building.
   served only while that set names the tag the workshop's settings clone
   pins now, read from the clone's `industry.toml` at serve time (once the
   pin moves the old copy is not served; `annex apply` pulls that clone
-  after it swaps the new copy in, so a successful run has the new copy
-  served at once with no workshop restart; a clone that cannot be read
-  serves nothing), with
+  after it swaps the new copy in and then reads the tag the clone pins:
+  when it is the run's tag the new copy is served at once with no
+  workshop restart, and when it is another the run says "the workshop's
+  settings clone pins <x>, not <tag>: its view site serves nothing until
+  it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
+  be read or parsed serves nothing), with
   `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
   and factory sites; no session is read there and no cookie set, and
   anything else is a `404`. `annex apply` takes the copy away before the
