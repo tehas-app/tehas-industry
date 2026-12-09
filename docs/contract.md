@@ -733,16 +733,24 @@ generator's `NOT_PUBLIC` as building.
 - The gateway's adapter listener (#1773), the factories' route to their
   suppliers under version 1 of the upstream protocol (tehas-factory's
   operator spec, part 10.4): `[gateway]` `adapter_listen`, `adapter_cert`
-  and `adapter_cert_key` in industry.toml and `adapter_spki` in
-  factory.toml, its `/v1/<class>/<host><path>` routes and the core-only
-  routes, its headers and statuses, and its `adapter.jsonl` records. It
-  takes mutual TLS alone, on a socket of its own apart from the pool
-  listener, and gates every request; no class forwards yet, so a request
-  that passes is answered `503` with `Tehas-Upstream-Error: not-served`.
-  It serves one request per connection (keep alive is off) and refuses a
-  request line with a raw `#`, or one too long or too slow, with `400`.
-  It stays building, and may change, until the release that forwards (the
-  generator's `NOT_PUBLIC`).
+  and `adapter_cert_key` in industry.toml and `adapter_spki` and
+  `[[adapter_origins]]` in factory.toml, its `/v1/<class>/<host><path>`
+  routes and the core-only routes, its headers and statuses, and its
+  `adapter.jsonl` records. It takes mutual TLS alone, on a socket of its
+  own apart from the pool listener, and gates every request. The `none`
+  and `person` classes forward, to the origins of the factory's interim
+  `adapter_origins` list alone (`person` to those whose `credential` is
+  true, `none` to those whose `credential` is false; any other host is
+  `403`), after 10.3's address checks and with TLS from the webpki roots;
+  the supplier's answer comes back with its headers by an allow-list, a
+  `3xx` unfollowed, and each failure of the gateway's own is a `502`,
+  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
+  core-only routes forward nothing yet: a request of theirs that passes
+  is answered `503` with `Tehas-Upstream-Error: not-served`. It serves
+  one request per connection (keep alive is off) and refuses a request
+  line with a raw `#`, or one too long or too slow, with `400`. It stays
+  building, and may change, until the release that forwards every class
+  (the generator's `NOT_PUBLIC`).
 
 ## Reserved for a later 2.x release
 
