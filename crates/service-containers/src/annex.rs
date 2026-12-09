@@ -5,9 +5,10 @@
 //! words, and one difference from the wizard: an annex is released from its
 //! own repository, so its program comes from the release
 //! `[annex.<name>.release]` pins, checked against the public key that names,
-//! not from industry's tarball. The registry holds every annex's own data,
-//! so this file names no annex: an annex of the same dress is an entry in
-//! `settings::view::annex` and no code here.
+//! not from industry's tarball. The registry holds every annex's release
+//! words, so the recipe names no annex. A second annex of the same dress
+//! needs its entry in `settings::view::annex`, its plant's settings arm and
+//! its service name on the host port, not a second recipe.
 //!
 //! Everything that can be refused is refused first, with nothing run: the
 //! settings, the secrets and the release key. Then:

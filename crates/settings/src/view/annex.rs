@@ -272,8 +272,8 @@ pub const OBEYA: Spec = Spec {
 };
 
 /// The registry: every annex industry knows, each with the data its recipe
-/// reads (#2527 A2). An entry is added here, and no code names an annex;
-/// the settings' load and `annex apply` both ask this list.
+/// reads (#2527 A2). The recipe names no annex: it reads the entry. The
+/// settings' load and `annex apply` both ask this list.
 pub const REGISTRY: [&Spec; 1] = [&OBEYA];
 
 /// The annex `name`'s entry, or None when the registry holds none: fail
