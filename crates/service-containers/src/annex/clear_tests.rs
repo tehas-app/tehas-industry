@@ -100,9 +100,10 @@ fn every_kept_set_of_a_real_host_goes() {
 /// real kept folders beside it: the walk goes over the whole folder
 /// before it refuses, so every real folder loses its set and the run is
 /// refused at the link after the walk. Read_dir answers in no promised
-/// order, so the real folders sit on both sides of the link by name: a
-/// folder that the walk reaches after the link may still keep no set
-/// (#2527 A2).
+/// order: the real folders are made on both sides of the link in creation
+/// order, so where the listing follows creation (tmpfs, xfs) some are
+/// reached after the link and the test fails without the walk; where it
+/// follows a hash, it still holds that every set goes (#2527 A2).
 #[test]
 fn a_refused_link_still_clears_every_real_set() {
     let (_dir, l) = host("industry-annex-clear-link-and-real");
@@ -112,9 +113,8 @@ fn a_refused_link_still_clears_every_real_set() {
     std::fs::create_dir_all(&target).unwrap();
     let kept = target.join(vouch::VOUCHED);
     std::fs::write(&kept, "{}").unwrap();
-    // Real folders are made both before and after the link, so whatever
-    // order `read_dir` lists them in (by creation on tmpfs, by hash on
-    // ext4), some of them come after the link.
+    // Real folders are made both before and after the link, so a listing
+    // in creation order puts some of them after it.
     let tags: Vec<String> = (0..20).map(|i| format!("v1.0.{i}")).collect();
     for (i, tag) in tags.iter().enumerate() {
         if i == 10 {

@@ -236,8 +236,9 @@ struct Plant {
 /// The plant's settings and files, read by the annex's own checker, or None
 /// when the annex is registered but on for no factory: the registry entry
 /// alone says whether an annex is known, and `[workshop] annexes` who has it
-/// on. The word the entry carries says whose plant this is, and this arm is
-/// where the recipe names the service (#2527 A2).
+/// on. The word the entry carries says whose plant this is; this arm and
+/// the one of `plant_refused` are where the recipe names the service
+/// (#2527 A2).
 fn plant(s: &Settings, spec: &Spec, pair: Pair<'_>) -> Result<Option<Plant>, Stop> {
     let url = match annex::registered(s, spec.name) {
         Some(a) => a.url.clone(),
@@ -476,8 +477,9 @@ fn clear(path: &Path) -> Result<(), String> {
 /// the plant's settings and its bridge address, the names, the release key
 /// read and its check of it, the tokens, the service secrets, the key
 /// decode and the architecture of this host among them. Any refusal of a
-/// run leaves no kept set standing, pinned tag or old tag, and a tag the
-/// settings moved away from keeps none an earlier run left.
+/// run leaves no kept set the clear could remove standing, pinned tag or
+/// old tag, and a tag the settings moved away from keeps none an earlier
+/// run left.
 ///
 /// The kept folders are root's alone and this runs as root, so a folder
 /// that cannot be read is a failure, not a set to ignore: only a missing
