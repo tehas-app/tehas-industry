@@ -4,11 +4,16 @@
 //! can frame them. Nothing frames them yet.
 //!
 //! `industry annex apply` pushes the copy into this container, root's and
-//! read only, under [`FOLDER`] of the workshop's state, one folder per
-//! annex: the annex's vouched set without its tag and its `plugin/<name>/`
-//! files. The copy is never trusted on its own: every serve reads the set,
-//! checks the plugin's index against its package digest and the file
-//! against its line in the index, and refuses a link anywhere on the way.
+//! read only, under [`FOLDER`], one folder per annex: the annex's vouched
+//! set without its tag and its `plugin/<name>/` files. Beside each copy,
+//! not in it, the apply writes the copy's set in the same swap, root's and
+//! read only ([`SET_BESIDE`]). [`FOLDER`] is root's and outside the
+//! workshop's state, so the workshop's user, who runs the sessions, can
+//! neither change a copy or its set nor rename either aside. The copy is
+//! never trusted on its own: every serve reads the set beside it, never
+//! the one inside it, checks the plugin's index against its package
+//! digest there and the file against its line in the index, and refuses a
+//! link anywhere on the way.
 //!
 //! The site reads no session and sets no cookie: it never reaches the
 //! gate, the sign-in or a table. It answers `GET` alone, with
@@ -24,13 +29,16 @@ use std::path::Path;
 
 use super::*;
 
-/// The folder of the workshop's state that holds the annexes' view
-/// copies, one folder per annex named for it: what service-containers'
-/// `workshop::ANNEX_VIEWS` names in the container.
-pub(crate) const FOLDER: &str = "annex-views";
+/// The folder that holds the annexes' view copies, one folder per annex
+/// named for it, each with its set beside it: what service-containers'
+/// `workshop::ANNEX_VIEWS` names in the container. Root's, and not under
+/// the workshop's state.
+pub(crate) const FOLDER: &str = "/var/lib/industry-annex-views";
 
-/// The set file of a copy, as the apply writes it.
-const SET: &str = "vouched.json";
+/// The name of an annex's set beside its copy, after the annex's name:
+/// the digests every serve checks against, as the apply wrote them
+/// (service-containers' `workshop::ANNEX_VIEW_SET`).
+const SET_BESIDE: &str = ".set.json";
 
 /// The index of a plugin folder: every other file of it, one `sha256sum`
 /// line each (plugin standard std4, section 3a).
@@ -101,15 +109,16 @@ pub(crate) fn policy(ancestors: &[String]) -> String {
 }
 
 /// The answer to `method` on `path`, the raw path as it came, of the view
-/// site of `annex`, whose copy is `copy` when this workshop serves it.
+/// site of `annex`, whose copy and set are in `views` when this workshop
+/// serves it.
 pub(crate) fn answer(
-    copy: Option<&Path>,
+    views: Option<&Path>,
     annex: &str,
     method: &Method,
     path: &str,
     ancestors: &[String],
 ) -> Response<Out> {
-    match file(copy, annex, method, path) {
+    match file(views, annex, method, path) {
         Some((kind, bytes)) => {
             let mut r = full(StatusCode::OK, kind, bytes);
             if let Ok(p) = HeaderValue::from_str(&policy(ancestors)) {
@@ -124,7 +133,7 @@ pub(crate) fn answer(
 /// What of the copy `path` names, with its type, once every check holds;
 /// None for anything else.
 fn file(
-    copy: Option<&Path>,
+    views: Option<&Path>,
     annex: &str,
     method: &Method,
     path: &str,
@@ -132,7 +141,7 @@ fn file(
     if *method != Method::GET {
         return None;
     }
-    let copy = copy?;
+    let views = views?;
     let parts = plain_parts(path)?;
     let [first, plugin, rest @ ..] = parts.as_slice() else {
         return None;
@@ -141,10 +150,15 @@ fn file(
         return None;
     }
     let kind = kind_of(rest.last()?)?;
-    let set: Set = serde_json::from_slice(&read_plain(copy, &[SET])?).ok()?;
+    // The set beside the copy, which the workshop's user cannot write,
+    // never the copy's own.
+    let beside = format!("{annex}{SET_BESIDE}");
+    let set: Set = serde_json::from_slice(&read_plain(views, &[&beside])?).ok()?;
     if set.annex != annex {
         return None;
     }
+    let copy = views.join(annex);
+    let copy = copy.as_path();
     let digest = &set
         .plugins
         .iter()
@@ -165,8 +179,8 @@ fn file(
     (hex(&bytes) == line.0).then_some((kind, bytes))
 }
 
-/// The set of a copy as the apply writes it: the annex and each plugin
-/// with its package digest. No tag is in it.
+/// The set beside a copy as the apply writes it: the annex and each
+/// plugin with its package digest. No tag is in it.
 #[derive(serde::Deserialize)]
 struct Set {
     annex: String,
@@ -242,11 +256,26 @@ mod tests {
 
     const ANNEX: &str = settings::view::annex::NAME;
     const SCRIPT: &[u8] = b"export const room = 1;\n";
+    /// The copy's own set, as the apply writes it in the copy.
+    const SET: &str = "vouched.json";
 
-    /// A copy as the apply writes it, in `dir`: one plugin, `room`, with a
-    /// manifest, a script and an index naming both; a file `stray.js` in
-    /// the folder that the index does not name.
+    /// A copy as the apply writes it, in `dir`, with its set beside it as
+    /// the swap copies it: one plugin, `room`, with a manifest, a script
+    /// and an index naming both; a file `stray.js` in the folder that the
+    /// index does not name.
     fn copy_in(dir: &Path) -> PathBuf {
+        let copy = copy_alone(dir);
+        std::fs::copy(copy.join(SET), beside(&copy)).unwrap();
+        copy
+    }
+
+    /// The set beside `copy`.
+    fn beside(copy: &Path) -> PathBuf {
+        copy.with_file_name(format!("{ANNEX}{SET_BESIDE}"))
+    }
+
+    /// [`copy_in`]'s copy with no set beside it.
+    fn copy_alone(dir: &Path) -> PathBuf {
         let copy = dir.join(ANNEX);
         let room = copy.join("plugin/room");
         std::fs::create_dir_all(room.join("dist")).unwrap();
@@ -285,8 +314,15 @@ mod tests {
         ]
     }
 
+    /// `path` asked of the view site whose copy is `copy`.
     fn get(copy: Option<&Path>, path: &str) -> Response<Out> {
-        answer(copy, ANNEX, &Method::GET, path, &ancestors())
+        answer(
+            copy.and_then(Path::parent),
+            ANNEX,
+            &Method::GET,
+            path,
+            &ancestors(),
+        )
     }
 
     async fn body(r: Response<Out>) -> Vec<u8> {
@@ -331,6 +367,45 @@ mod tests {
         refused(
             get(Some(&copy), "/plugin/room/dist/main.js"),
             "tampered file",
+        )
+        .await;
+    }
+
+    /// A whole copy as the workshop's user could build it, its own set,
+    /// index and files agreeing, put where the copy was: the digest the
+    /// serve checks comes from the set the apply wrote beside the copy,
+    /// never from the copy, so nothing of it is served (#2528).
+    #[tokio::test]
+    async fn a_forged_copy_that_agrees_with_itself_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-forged");
+        let copy = copy_in(d.path());
+        std::fs::write(copy.join("plugin/room/dist/main.js"), b"alert(1);\n").unwrap();
+        index(&copy);
+        refused(get(Some(&copy), "/plugin/room/dist/main.js"), "forged copy").await;
+        refused(
+            get(Some(&copy), "/plugin/room/tehas-plugin.json"),
+            "forged copy",
+        )
+        .await;
+    }
+
+    /// A copy with no set beside it, or a set beside it that is a link,
+    /// serves nothing: its own set is never enough (#2528).
+    #[tokio::test]
+    async fn a_copy_with_no_set_beside_it_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-alone");
+        let copy = copy_alone(d.path());
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "no set beside",
+        )
+        .await;
+        let elsewhere = d.path().join("elsewhere.json");
+        std::fs::copy(copy.join(SET), &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, beside(&copy)).unwrap();
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "a linked set",
         )
         .await;
     }
@@ -432,10 +507,13 @@ mod tests {
             "a linked folder",
         )
         .await;
-        // The copy itself a link.
+        // The copy itself a link, its set beside it.
         let real = copy_in(&d.path().join("real"));
-        let linked = d.path().join("linked");
+        let views = d.path().join("views");
+        std::fs::create_dir_all(&views).unwrap();
+        let linked = views.join(ANNEX);
         std::os::unix::fs::symlink(&real, &linked).unwrap();
+        std::fs::copy(beside(&real), beside(&linked)).unwrap();
         refused(
             get(Some(&linked), "/plugin/room/dist/main.js"),
             "a linked copy",
@@ -449,7 +527,7 @@ mod tests {
         let copy = copy_in(d.path());
         for m in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
             let r = answer(
-                Some(&copy),
+                copy.parent(),
                 ANNEX,
                 &m,
                 "/plugin/room/dist/main.js",
@@ -473,7 +551,7 @@ mod tests {
             "annex_release": "1.1",
             "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
         });
-        std::fs::write(copy.join(SET), set.to_string()).unwrap();
+        std::fs::write(beside(&copy), set.to_string()).unwrap();
         refused(get(Some(&copy), "/plugin/room/dist/run.sh"), "no type").await;
         assert_eq!(
             get(Some(&copy), "/plugin/room/dist/main.js").status(),
@@ -502,7 +580,8 @@ mod tests {
         let (notify, _) = broadcast::channel(16);
         let app = App::new(store, notify, Vec::new());
         app.view_lists_dir(d.path().to_path_buf());
-        copy_in(&d.path().join(FOLDER));
+        app.annex_views_in(d.path().join("views"));
+        copy_in(&d.path().join("views"));
         app.view_list_annexes(ViewListAnnexes::serving(&[ANNEX]));
         app.sign_in_with(Arc::new(Auth::new(auth::Sites {
             origin: "http://industry.tehas".to_owned(),

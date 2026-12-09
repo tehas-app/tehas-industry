@@ -703,10 +703,12 @@ fn program<R: Runner>(
 pub(crate) const VIEW: &str = "view";
 pub(crate) const VIEW_NEW: &str = ".view.new";
 
-/// The vouched set as the workshop reads it from its view copy: the annex,
-/// the release it passes on and each plugin with its package digest. The
-/// tag stays with the kept files: nothing the workshop reads, serves or
-/// logs carries it (tehas-pm7 ruling, #2528).
+/// The vouched set of a view copy: the annex, the release it passes on
+/// and each plugin with its package digest. The swap in the workshop's
+/// container copies it beside the copy, root's and read only, and the
+/// workshop reads it there, never in the copy. The tag stays with the
+/// kept files: nothing the workshop reads, serves or logs carries it
+/// (tehas-pm7 ruling, #2528).
 #[derive(serde::Serialize)]
 struct ViewSet<'a> {
     annex: &'a str,

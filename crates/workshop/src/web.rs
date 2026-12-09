@@ -403,9 +403,9 @@ pub struct App {
     /// Each part's last good view list, which the list poll keeps until
     /// the shell (#2098) draws views from it.
     view_lists: view_lists::Kept,
-    /// The folder of the annexes' view copies under the workshop's state,
-    /// and the annexes whose view site is served, both set at boot
-    /// (#2528). Without both, every view site answers 404.
+    /// The folder of the annexes' view copies when a test names one, else
+    /// [`annex_view::FOLDER`], and the annexes whose view site is served,
+    /// set at boot (#2528). Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
     view_annexes: OnceLock<BTreeSet<String>>,
     /// The ticket pages, once `serve` sets them.
@@ -2596,12 +2596,16 @@ impl App {
     /// the poll's entries reach the status view through it, read on the
     /// host read-only through the machine port as the file
     /// `service_containers::workshop::STATE` and `wire::view_list::FILE`
-    /// name together. The container is given nothing new for it. The
-    /// annexes' view copies are under the same state, in
-    /// [`annex_view::FOLDER`] (#2528).
+    /// name together. The container is given nothing new for it.
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
-        let _ = self.view_dir.set(dir.join(annex_view::FOLDER));
         self.view_lists.set_dir(dir);
+    }
+
+    /// The annexes' view copies in `dir`, not in [`annex_view::FOLDER`]
+    /// (#2528).
+    #[cfg(test)]
+    fn annex_views_in(&self, dir: std::path::PathBuf) {
+        let _ = self.view_dir.set(dir);
     }
 
     /// The shell's bar for the page at `path` (#2098, spec 7.2): the menu
@@ -2645,15 +2649,19 @@ impl App {
     }
 
     /// The answer of annex `annex`'s view site (#2528): read from its copy
-    /// when this workshop serves it, framed only by the landing site and
-    /// the factories' sites. No session is read and no cookie set.
+    /// in [`annex_view::FOLDER`] when this workshop serves it, framed only
+    /// by the landing site and the factories' sites. No session is read
+    /// and no cookie set.
     fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
-        let copy = self
+        let views = self
             .view_annexes
             .get()
             .filter(|on| on.contains(annex))
-            .and(self.view_dir.get())
-            .map(|dir| dir.join(annex));
+            .map(|_| {
+                self.view_dir
+                    .get()
+                    .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path())
+            });
         let ancestors: Vec<String> = self
             .landing_site()
             .map(|landing| {
@@ -2665,13 +2673,7 @@ impl App {
                 std::iter::once(landing.clone()).chain(factories).collect()
             })
             .unwrap_or_default();
-        annex_view::answer(
-            copy.as_deref(),
-            annex,
-            req.method(),
-            req.uri().path(),
-            &ancestors,
-        )
+        annex_view::answer(views, annex, req.method(), req.uri().path(), &ancestors)
     }
 
     /// The site a person signs in through on `origin`, and the people it

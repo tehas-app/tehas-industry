@@ -63,11 +63,19 @@ pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
 /// The view copies of the annexes (#2528), one folder per annex named
 /// for it: the annex's vouched set without its tag and the `plugin/`
-/// files of its checked package, root's and read only, which the workshop
-/// serves on the annex's view site and checks again on every serve. The
-/// workshop's own reader names the folder under its state the same way
-/// (`workshop::web::annex_view::FOLDER`).
-pub(crate) const ANNEX_VIEWS: &str = "/var/lib/industry-workshop/annex-views";
+/// files of its checked package, which the workshop serves on the
+/// annex's view site. Beside each copy, not in it, is its set,
+/// `<annex>.set.json` ([`ANNEX_VIEW_SET`]): the digests every serve
+/// checks the copy against. The folder is root's, mode 0755, and not
+/// under [`STATE`], which is the workshop's user's: that user, who runs
+/// the sessions, can neither write in it nor rename a copy or a set
+/// aside. The copy and its set are root's and read only. The workshop's
+/// own reader names the same folder (`workshop::web::annex_view::FOLDER`).
+pub(crate) const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
+
+/// The name of an annex's set beside its view copy in [`ANNEX_VIEWS`],
+/// after the annex's name (`workshop::web::annex_view::SET_BESIDE`).
+const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
@@ -880,16 +888,17 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
 
 /// The view copy of annex `annex`, kept on the host at `copy` (a folder
 /// named for the annex), into the workshop's container by the push the
-/// skills it keeps read only take (#2528): beside the copy there, made
-/// root's and read only to everyone, then swapped in whole, so the
-/// workshop never reads a half-written copy. The workshop checks every
-/// file against the copy's set on every serve, so the copy is never
-/// trusted on its own.
+/// skills it keeps read only take (#2528): into [`ANNEX_VIEWS`], root's
+/// and out of the reach of the workshop's user, beside the copy there,
+/// made root's and read only to everyone, then swapped in whole with its
+/// set beside it, so the workshop never reads a half-written copy. The
+/// workshop checks every file against that set on every serve, never
+/// against the copy's own, so the copy is never trusted on its own.
 pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
     let beside = format!("{ANNEX_VIEWS}/.{annex}.new");
     Ok(vec![
         exec(
-            "make the folder of the annexes' view copies",
+            "make the folder of the annexes' view copies, root's",
             &[
                 "install",
                 "-d",
@@ -934,15 +943,22 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
     ])
 }
 
-/// The swap of a view copy written beside: the old one out of the way,
-/// the new one in its place by a rename, then the old one gone. `$1` is
-/// [`ANNEX_VIEWS`] and `$2` the annex, never a part of the script.
-const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -rf -- \".$2.old\"; \
+/// The swap of a view copy written beside: the old set gone first, so
+/// nothing is served meanwhile; the old copy out of the way, the new one
+/// in its place by a rename; its set copied beside it, read only, and
+/// renamed in last of all; then the old copy gone. `$1` is
+/// [`ANNEX_VIEWS`] and `$2` the annex, never a part of the script; the
+/// set's name is [`ANNEX_VIEW_SET`] after the annex's.
+const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -f -- \"$2.set.json\" \".$2.set.new\"; \
+     rm -rf -- \".$2.old\"; \
      if [ -e \"$2\" ] || [ -L \"$2\" ]; then mv -T -- \"$2\" \".$2.old\"; fi; \
-     mv -T -- \".$2.new/$2\" \"$2\"; rm -rf -- \".$2.old\" \".$2.new\"";
+     mv -T -- \".$2.new/$2\" \"$2\"; cp -- \"$2/vouched.json\" \".$2.set.new\"; \
+     chmod 0444 -- \".$2.set.new\"; mv -T -- \".$2.set.new\" \"$2.set.json\"; \
+     rm -rf -- \".$2.old\" \".$2.new\"";
 
-/// Annex `annex`'s view copy taken out of the workshop's container, with
-/// what a broken run left beside it (#2528).
+/// Annex `annex`'s view copy taken out of the workshop's container, its
+/// set first, so nothing of it is served from that moment, with what a
+/// broken run left beside it (#2528).
 pub(crate) fn annex_view_clear_steps(annex: &str) -> Built<Vec<Step>> {
     Ok(vec![exec(
         &format!("take {annex}'s view copy away"),
@@ -950,6 +966,8 @@ pub(crate) fn annex_view_clear_steps(annex: &str) -> Built<Vec<Step>> {
             "rm",
             "-rf",
             "--",
+            &format!("{ANNEX_VIEWS}/{annex}{ANNEX_VIEW_SET}"),
+            &format!("{ANNEX_VIEWS}/.{annex}.set.new"),
             &format!("{ANNEX_VIEWS}/{annex}"),
             &format!("{ANNEX_VIEWS}/.{annex}.new"),
             &format!("{ANNEX_VIEWS}/.{annex}.old"),

@@ -2001,8 +2001,9 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
 }
 
 /// The folder of the workshop's container the view copies are kept in,
-/// one folder per annex, as the apply writes it (#2528).
-const ANNEX_VIEWS: &str = "/var/lib/industry-workshop/annex-views";
+/// one folder per annex, as the apply writes it, and each one's set
+/// beside it (#2528): root's, and not under the workshop's own state.
+const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
 
 /// After the vouch, the apply keeps the view copy of the annex beside its
 /// kept release: the pinned set without the tag (the workshop never
@@ -2064,6 +2065,53 @@ fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
     );
     // After the vouch: the set was written before anything was pushed.
     assert!(ran[swapped].contains("mv -T"), "{}", ran[swapped]);
+}
+
+/// The workshop's user, who runs the sessions, can neither change nor
+/// rename what the view site serves (#2528): the folder of the copies is
+/// root's, mode 0755, and no folder of the workshop's own state, which is
+/// that user's; the copy is made root's and read only before it is swapped
+/// in; and the set each serve checks against, the copy's set beside it and
+/// not inside it, is written in the same swap, root's and read only.
+#[test]
+fn the_view_copy_and_its_set_are_roots_where_the_workshops_user_cannot_write() {
+    assert!(
+        !ANNEX_VIEWS.starts_with(&format!("{}/", service_containers::workshop::STATE)),
+        "{ANNEX_VIEWS} is under the workshop's state"
+    );
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = f.ran();
+    let at = |part: &str| {
+        ran.iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in {ran:#?}"))
+    };
+    let parent = at(&format!("install -d -m 0755 -o root -g root {ANNEX_VIEWS}"));
+    let push = at("push tree");
+    assert!(parent < push, "{ran:#?}");
+    let beside = format!("{ANNEX_VIEWS}/.{}.new", SPEC.name);
+    at(&format!("install -d -m 0755 -o root -g root {beside}"));
+    let swapped = at(&format!("{ANNEX_VIEWS} {}", SPEC.name));
+    // The script names the annex `$2`, from its arguments.
+    let set = "\"$2.set.json\"";
+    let script = &ran[swapped];
+    assert!(script.contains(set), "no set beside the copy: {script}");
+    assert!(
+        script.contains("chmod 0444"),
+        "the set is not read only: {script}"
+    );
+    // The old set goes first, the new one is renamed in last of all.
+    let first = script.find(set).unwrap();
+    let last = script.rfind(set).unwrap();
+    let copy_in = script.find("mv -T -- \".$2.new/$2\"").unwrap();
+    assert!(first < copy_in && copy_in < last, "{script}");
 }
 
 /// With the annex on for no factory the copy in the workshop's container
