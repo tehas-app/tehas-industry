@@ -285,12 +285,21 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             continue;
         }
         let r = ask(&format!("/plugin/{plugin}/{MANIFEST}"));
-        // The view site refuses what the set does not vouch for at this
-        // read: such a folder is no vouched plugin, so nothing is refused.
+        // The view site answers 404 for any manifest it does not serve at
+        // this read: a folder the set does not name, and also a plugin the
+        // set names whose manifest is missing from its index, has a
+        // changed byte or cannot be read. Each gives no view and no line,
+        // as the doc above says of a changed byte.
         if r.status() != StatusCode::OK {
             continue;
         }
-        let Some(Ok(m)) = body_now(r).map(|b| serde_json::from_slice::<Manifest>(&b)) else {
+        let Some(body) = body_now(r) else {
+            said(format!(
+                "{plugin}: the manifest is refused: the view site did not give it at once"
+            ));
+            continue;
+        };
+        let Ok(m) = serde_json::from_slice::<Manifest>(&body) else {
             said(format!(
                 "{plugin}: the manifest is refused: it is not JSON of a manifest's shape"
             ));

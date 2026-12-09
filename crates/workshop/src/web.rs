@@ -721,9 +721,14 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
 /// `frame-src` naming, for each plugin whose view the bar frames, that
 /// plugin's path on its view site, `<origin>/plugin/<name>/`, each once,
 /// in one order, and nothing else. A path ending in `/` lets in that
-/// folder alone, so a frame cannot load another plugin's path or the rest
-/// of the view site, though a bar that frames several plugins lets each
-/// frame reach the others' paths. The path is the one
+/// folder and what is under it, so a frame cannot load another plugin's
+/// path or the rest of the view site, though a bar that frames several
+/// plugins lets each frame reach the others' paths. The match also lets
+/// in the folder's name without its slash (`/plugin/<name>`) and a name
+/// with encoded parts (a browser may match an encoded slash by the
+/// decoded path's prefix): each of those is safe only because the view
+/// site refuses it, answering 404 for a path with nothing after the
+/// plugin and for any path that holds a `%`. The path is the one
 /// [`view_lists::PluginView::src`] frames, from the same origin and the
 /// checked plugin name. A bar that frames none leaves [`POLICY`] as it
 /// is, with no `frame-src`, so the page frames nothing from another
