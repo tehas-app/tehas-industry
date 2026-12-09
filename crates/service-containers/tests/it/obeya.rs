@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use provision::{Op, Service, Times};
+// The trait that gives an Ed25519 key pair its public half.
+use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
 use service_containers::workshop::Stop;
@@ -948,7 +950,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     let e = refused_before_any_container(&f, &w);
     assert!(
         e.contains(&format!(
-            "{tarball} holds more than tehas-obeya: \"README\" too"
+            "{tarball} holds \"README\": besides tehas-obeya it may hold only files under plugin/"
         )),
         "{e}"
     );
@@ -1662,4 +1664,489 @@ fn obeyas_container_gets_nothing_of_vipune() {
         said.iter().any(|l| l == "install the trusted roots"),
         "{said:#?}"
     );
+}
+
+// --- The vouched set of a package's plugin/ folder ------------------------------------
+
+/// The key the made releases of these tests are signed with: one made here
+/// from a fixed seed, so the signed bytes are always these. The fixtures'
+/// key is kept for the fixtures, and these tests sign nothing with it and
+/// verify nothing of it: no test reads the fixtures' files under this key,
+/// or a made file under the fixtures' key.
+struct TestKey {
+    pair: ring::signature::Ed25519KeyPair,
+    key_id: [u8; 8],
+}
+
+impl TestKey {
+    fn new() -> TestKey {
+        TestKey::from_seed(7)
+    }
+
+    /// A key made from a fixed seed, so its signatures are always these.
+    /// Every test of these makes its own seed: the fixtures' key is kept
+    /// for the fixtures alone, and no key here replaces it.
+    fn from_seed(seed: u8) -> TestKey {
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+        let mut key_id = [0u8; 8];
+        key_id.copy_from_slice(&pair.public_key().as_ref()[..8]);
+        TestKey { pair, key_id }
+    }
+
+    /// The 42 bytes the key's base64 line holds: the algorithm, the key id
+    /// and the key, as minisign writes them.
+    fn public_bytes(&self) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"Ed");
+        raw.extend_from_slice(&self.key_id);
+        raw.extend_from_slice(self.pair.public_key().as_ref());
+        raw
+    }
+
+    /// The public half as a key file with `comment` as its untrusted
+    /// comment, its lines ending in `end`, and a final line ending only
+    /// when `final_newline`: two such files of one key may differ in the
+    /// comment and the endings alone.
+    fn public_text_as(&self, comment: &str, end: &str, final_newline: bool) -> String {
+        format!(
+            "{comment}{end}{}{}",
+            base64::engine::general_purpose::STANDARD.encode(self.public_bytes()),
+            if final_newline { end } else { "" }
+        )
+    }
+
+    /// The public half as a key file: the comment, and the base64 of the
+    /// algorithm, the key id and the key, as minisign writes them.
+    fn public_text(&self) -> String {
+        let id: String = self.key_id.iter().map(|b| format!("{b:02X}")).collect();
+        self.public_text_as(
+            &format!("untrusted comment: minisign public key {id}"),
+            "\n",
+            true,
+        )
+    }
+
+    /// `data` signed as Obeya's release key signs `file` of `tag`: the raw
+    /// signature and the global one over it and the trusted comment, in
+    /// minisign's four lines.
+    fn sign(&self, data: &[u8], comment: &str) -> String {
+        // Prehash mode, as `minisign` signs a release: the raw signature is
+        // over the blake2b-512 of the file, and the algorithm says "ED".
+        use blake2::{Blake2b512, Digest};
+        let sig = self.pair.sign(&Blake2b512::digest(data));
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"ED");
+        raw.extend_from_slice(&self.key_id);
+        raw.extend_from_slice(sig.as_ref());
+        let mut global_msg = sig.as_ref().to_vec();
+        global_msg.extend_from_slice(comment.as_bytes());
+        let global = self.pair.sign(&global_msg);
+        format!(
+            "untrusted comment: signature from a test key\n{}\ntrusted comment: {comment}\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(&raw),
+            base64::engine::general_purpose::STANDARD.encode(global.as_ref())
+        )
+    }
+}
+
+/// The annex and release the made package's plugin claims, and what its
+/// manifest carries of its build.
+const ANNEX: &str = "obeya";
+const VERSION: &str = "1.1.0-beta.1";
+const REPO_ID: &str = "MDEwOlJlcG9zaXRvcnk0MjA3";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The manifest of the embedded plugin: its annex and release version in
+/// `requires.annex`, and the repository and commit it was built from.
+fn room_manifest(annex: &str, version: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "plugin": 2,
+        "name": "room",
+        "label": "Room",
+        "asks": [],
+        "requires": {"annex": {(annex): version}},
+        "repo_id": REPO_ID,
+        "commit": COMMIT,
+        "skills": ["skills/read"],
+    }))
+    .unwrap()
+}
+
+/// The index of the folder: one sha256sum line for every file but itself,
+/// sorted by path as bytes.
+fn room_index(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut lines: Vec<(&str, String)> = files
+        .iter()
+        .filter(|(p, _)| p != "tehas-package.sha256")
+        .map(|(p, b)| (p.as_str(), sha256_hex(b)))
+        .collect();
+    lines.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut out = Vec::new();
+    for (path, sum) in lines {
+        out.extend_from_slice(sum.as_bytes());
+        out.extend_from_slice(b"  ");
+        out.extend_from_slice(path.as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The files of one plugin folder, as its release workflow packs them: the
+/// manifest, its `dist/`, a skill file, and the index naming them all.
+fn room_files(annex: &str, version: &str) -> Vec<(String, Vec<u8>)> {
+    let mut files = vec![
+        (
+            "tehas-plugin.json".to_owned(),
+            room_manifest(annex, version),
+        ),
+        ("dist/driver/main.js".to_owned(), b"driver".to_vec()),
+        ("skills/read/SKILL.md".to_owned(), b"# room skill".to_vec()),
+    ];
+    let index = room_index(&files);
+    files.push(("tehas-package.sha256".to_owned(), index));
+    files
+}
+
+/// The release tarball: the program, and the files of the one plugin
+/// folder at their paths under `plugin/`.
+fn plugin_tarball(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_path("tehas-obeya").unwrap();
+    h.set_mode(0o755);
+    h.set_size(PROGRAM.len() as u64);
+    h.set_cksum();
+    b.append(&h, PROGRAM.as_bytes()).unwrap();
+    for (path, bytes) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_path(format!("plugin/room/{path}")).unwrap();
+        h.set_mode(0o644);
+        h.set_size(bytes.len() as u64);
+        h.set_cksum();
+        b.append(&h, bytes.as_slice()).unwrap();
+    }
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&b.into_inner().unwrap()).unwrap();
+    gz.finish().unwrap()
+}
+
+/// A host with no Obeya container yet, and a release of [`TAG`] made here
+/// on GitHub: its tarball `data` signed by `tar_key` as Obeya's of that
+/// tag, its `.sha256` matching those bytes, and its declaration signed by
+/// `requires_key`.
+fn fresh_made(f: &Fake, tar_key: &TestKey, requires_key: &TestKey, data: &[u8], requires: &[u8]) {
+    let [tarball, sum_name, sig_name] = provision::layout::obeya_files(TAG, "x86_64");
+    let [requires_name, requires_sig] = provision::layout::obeya_requires(TAG);
+    let sum = sum_line(&tarball, data);
+    let sig = tar_key.sign(data, &format!("tehas-obeya {TAG} {tarball}"));
+    let requires_sig_text =
+        requires_key.sign(requires, &format!("tehas-obeya {TAG} {requires_name}"));
+    let files: Vec<(&str, &[u8])> = vec![
+        (tarball.as_str(), data),
+        (sum_name.as_str(), sum.as_bytes()),
+        (sig_name.as_str(), sig.as_bytes()),
+        (requires_name.as_str(), requires),
+        (requires_sig.as_str(), requires_sig_text.as_bytes()),
+    ];
+    let _ = f.code().clone().release(TAG, &files);
+    f.answer(&["uname -m"], 0, "x86_64\n");
+    common::well_host(f, &SUITE, ADDRESS);
+}
+
+/// A host whose settings pin the made key, and the made release on GitHub:
+/// what [`run`] refuses with the plugin fault of `files`, which must leave
+/// `want` in the refusal and no vouched set kept.
+fn refused_made(files: Vec<(String, Vec<u8>)>, want: &str) {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains(want), "{want}: {e}");
+            assert!(!w.kept().join("vouched.json").exists(), "{e}");
+            assert!(!w.kept().join("bin").exists(), "{e}");
+        }
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+}
+
+/// The made package's plugin passes every check, and its vouched set goes
+/// beside the kept release: the annex, the tag, the digest of the key the
+/// package was verified with, and one entry per plugin of the package.
+#[test]
+fn the_vouched_set_is_written_beside_the_kept_release() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let files = room_files(ANNEX, VERSION);
+    let index = files
+        .iter()
+        .find(|(p, _)| p == "tehas-package.sha256")
+        .unwrap()
+        .1
+        .clone();
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(said.iter().any(|l| l == "write vouched.json"), "{said:#?}");
+    let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["annex"], ANNEX);
+    assert_eq!(v["tag"], TAG);
+    assert_eq!(v["key_sha256"], sha256_hex(&key.public_bytes()));
+    let plugins = v["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 1, "{text}");
+    assert_eq!(plugins[0]["name"], "room");
+    assert_eq!(plugins[0]["repo_id"], REPO_ID);
+    assert_eq!(plugins[0]["commit"], COMMIT);
+    assert_eq!(plugins[0]["package_sha256"], sha256_hex(&index));
+    // No half-written file: the set was renamed in, and nothing is left
+    // of its name on the way.
+    let left: Vec<String> = std::fs::read_dir(w.kept())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !left.iter().any(|n| n.starts_with('.')),
+        "a temporary name was left: {left:?}"
+    );
+    // And the kept release is there beside it.
+    assert!(
+        w.kept()
+            .join(provision::layout::obeya_tarball(TAG, "x86_64"))
+            .exists()
+    );
+}
+
+/// The key digest the set vouches with is taken over the decoded bytes of
+/// the key, not over the file's bytes: two key files of one key that
+/// differ only in their comment line and in their line endings, with and
+/// without a final one, give one and the same `key_sha256`, the sha256 of
+/// the 42 decoded bytes of the key's base64 line.
+#[test]
+fn the_vouched_key_digest_ignores_the_comment_and_the_line_endings() {
+    let key = TestKey::new();
+    let digest = |comment: &str, end: &str, final_newline: bool| {
+        let w = world();
+        std::fs::write(
+            w.repo.join("obeya-minisign.pub"),
+            key.public_text_as(comment, end, final_newline),
+        )
+        .unwrap();
+        let data = plugin_tarball(&room_files(ANNEX, VERSION));
+        let f = fake();
+        let [requires, _] = provision::layout::obeya_requires(TAG);
+        fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+        run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+        let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["key_sha256"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let lf = digest(
+        "untrusted comment: minisign public key DEADBEEF",
+        "\n",
+        true,
+    );
+    let crlf = digest(
+        "untrusted comment: Obeya says something else",
+        "\r\n",
+        false,
+    );
+    assert_eq!(lf, crlf, "the comment or the endings changed the digest");
+    assert_eq!(lf, sha256_hex(&key.public_bytes()));
+}
+
+/// A key file whose base64 line does not decode to the 42 bytes of a
+/// minisign public key refuses the run, before anything of the release is
+/// kept: no folder of the tag at all, so no set and no unpacked program.
+#[test]
+fn a_key_that_is_not_forty_two_decoded_bytes_refuses_and_keeps_nothing() {
+    let key = TestKey::new();
+    let w = world();
+    // The key's own bytes with three more behind them: 45, not 42.
+    let mut raw = key.public_bytes();
+    raw.extend_from_slice(b"###");
+    std::fs::write(
+        w.repo.join("obeya-minisign.pub"),
+        format!(
+            "untrusted comment: not a key\n{}\n",
+            base64::engine::general_purpose::STANDARD.encode(&raw)
+        ),
+    )
+    .unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    match run(&f, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("not a minisign public key"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(!w.kept().exists(), "the refused key left a kept folder");
+}
+
+/// A package with no plugin folder vouches for the empty set: an annex UI
+/// is optional, and the set is still there for the factory to read.
+#[test]
+fn a_release_with_no_plugin_folder_vouches_for_the_empty_set() {
+    let w = world();
+    let f = fake();
+    fresh(&f);
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["annex"], "obeya");
+    assert_eq!(v["tag"], TAG);
+    // The digest is taken over the 42 decoded bytes of the key's base64
+    // line, read here the same way, from the fixture's bytes.
+    let line = String::from_utf8(obeya_fixture("key.pub"))
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(&line)
+        .unwrap();
+    assert_eq!(v["key_sha256"], sha256_hex(&decoded));
+    assert_eq!(v["plugins"].as_array().unwrap().len(), 0, "{text}");
+}
+
+#[test]
+fn a_plugin_whose_dist_no_longer_matches_its_index_refuses_the_package() {
+    let mut files = room_files(ANNEX, VERSION);
+    for (path, bytes) in &mut files {
+        if path == "dist/driver/main.js" {
+            bytes.push(b'!');
+        }
+    }
+    refused_made(files, "is not the digest its index names");
+}
+
+#[test]
+fn a_plugin_whose_manifest_is_not_in_its_index_refuses_the_package() {
+    let files: Vec<(String, Vec<u8>)> = room_files(ANNEX, VERSION)
+        .into_iter()
+        .filter(|(p, _)| p != "tehas-package.sha256")
+        .collect();
+    refused_made(files, "holds no tehas-package.sha256");
+}
+
+#[test]
+fn a_plugin_naming_another_annex_refuses_the_package() {
+    refused_made(
+        room_files("yokoten", VERSION),
+        "requires.annex names yokoten",
+    );
+}
+
+#[test]
+fn a_plugin_naming_another_release_version_refuses_the_package() {
+    refused_made(room_files(ANNEX, "9.9.9"), "at 9.9.9: the release is");
+}
+
+#[test]
+fn a_plugin_without_its_repository_or_commit_refuses_the_package() {
+    // A manifest with no repo_id: nothing to vouch for the build by.
+    let mut files = room_files(ANNEX, VERSION);
+    for (path, bytes) in &mut files {
+        if path == "tehas-plugin.json" {
+            *bytes = serde_json::to_vec(&json!({
+                "plugin": 2,
+                "name": "room",
+                "requires": {"annex": {(ANNEX): VERSION}},
+                "commit": COMMIT,
+                "skills": [],
+            }))
+            .unwrap();
+        }
+    }
+    let index = room_index(
+        &files
+            .iter()
+            .filter(|(p, _)| p != "tehas-package.sha256")
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    for (path, bytes) in &mut files {
+        if path == "tehas-package.sha256" {
+            *bytes = index.clone();
+        }
+    }
+    refused_made(files, "repo_id is needed");
+}
+
+/// A refused re check clears the kept set: a good run writes vouched.json,
+/// and a second run this host refuses before the unpack, because the
+/// release no longer fits the APIs it is asked to fit, leaves no old set:
+/// a release this host refuses is vouched for by nothing on it until it
+/// passes again.
+#[test]
+fn a_refused_recheck_leaves_no_kept_vouched_set() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let files = room_files(ANNEX, VERSION);
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The same host, asked again for an industry the release does not fit:
+    // a setting, refused on the kept release before anything is unpacked.
+    match obeya::create(
+        &f,
+        &w.l,
+        &w.loaded(),
+        &w.secrets,
+        obeya::Pair {
+            industry_version: INDUSTRY_VERSION,
+            served_apis: &[],
+        },
+        &mut |_| {},
+    ) {
+        Err(Stop::Settings(e)) => assert!(e.contains("does not fit this industry"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the refused re check kept the old set"
+    );
+}
+
+/// The refusal of a package signed by another key, before its `plugin/`
+/// folder is read at all: the kept set goes with it, none is left.
+#[test]
+fn an_unsigned_package_refuses_before_the_plugin_folder_is_read() {
+    let key = TestKey::new();
+    let other = TestKey::from_seed(11);
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let files = room_files(ANNEX, VERSION);
+    let data = plugin_tarball(&files);
+    let f = fake();
+    let [requires, _] = provision::layout::obeya_requires(TAG);
+    // The tarball signed by a key the settings do not name.
+    fresh_made(&f, &other, &key, &data, &obeya_fixture(&requires));
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => {
+            assert!(e.contains("the signature does not hold"), "{e}");
+        }
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+    assert!(!w.kept().join("vouched.json").exists());
+    assert!(!w.kept().join("bin").exists());
 }

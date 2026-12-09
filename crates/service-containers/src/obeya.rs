@@ -19,8 +19,10 @@
 //!    downloaded and checked before its tarball is asked for at all; a
 //!    release that carries no declaration is refused from the list of files
 //!    the release carries, by that value and not by a failed download), and
-//!    its program unpacked from it, the one
-//!    file it may hold ([`unpack`]), and seen to be root's alone and those
+//!    its program unpacked from it, the package holding only the program
+//!    and files under `plugin/` ([`unpack`]), the plugin folders checked
+//!    and vouched for ([`vouch`]) as `vouched.json` beside the kept release
+//!    (#2527), and the program seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/obeya/*` and nothing else; then [`steps`] and [`start_steps`] unless
@@ -42,6 +44,7 @@ use settings::view::Obeya;
 use settings::view::annex::Release;
 
 mod fits;
+mod vouch;
 
 use crate::machine;
 use crate::service::{self, Recipe};
@@ -396,9 +399,18 @@ fn program<R: Runner>(
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
     let failed = |e: String| Stop::Failed(format!("Obeya {}: {e}", rel.tag));
+    // The digest of the key is taken over its decoded bytes, asked before
+    // anything of the release is kept: a file whose key line does not
+    // decode to the 42 bytes of a minisign public key refuses the run here,
+    // as the settings' read of it already does through `is_key`.
+    let key_sha256 = vouch::key_sha256(key).map_err(failed)?;
     let machine = asked(r, "uname", &strings(&["-m"])).unwrap_or_default();
     let arch = provision::layout::arch(&machine).map_err(failed)?;
     let dir = releases(l).join(&rel.tag);
+    // The kept vouched set goes before any check that can refuse, so a
+    // re check this host refuses leaves no old set: the release is vouched
+    // for by nothing on this host until it passes again.
+    clear(&dir.join(vouch::VOUCHED)).map_err(failed)?;
     let tarball = provision::layout::obeya_tarball(&rel.tag, arch);
     let [requires, _] = provision::layout::obeya_requires(&rel.tag);
     let data = if let Ok(release) = checked(&dir, key, &rel.tag, arch) {
@@ -471,8 +483,20 @@ fn program<R: Runner>(
     let bin = dir.join("bin");
     clear(&bin).map_err(failed)?;
     say("unpack Obeya's program");
-    unpack(&data, &tarball, &bin).map_err(failed)?;
+    let version = rel.tag.strip_prefix('v').unwrap_or(&rel.tag);
+    let plugins =
+        unpack(&data, &tarball, settings::view::annex::NAME, version, &bin).map_err(failed)?;
     as_checked(l, &bin, &data, &tarball).map_err(failed)?;
+    // Every check has passed: what the signed package states is vouched
+    // for, written beside the kept files of the release (#2527).
+    let vouched = vouch::Vouched {
+        annex: settings::view::annex::NAME.to_owned(),
+        tag: rel.tag.to_owned(),
+        key_sha256,
+        plugins,
+    };
+    say(&format!("write {}", vouch::VOUCHED));
+    vouch::write(&dir, &vouched).map_err(failed)?;
     Ok(bin)
 }
 
@@ -490,7 +514,7 @@ pub(crate) fn as_checked(l: &Layout, bin: &Path, data: &[u8], name: &str) -> Res
             path.display()
         )
     })?;
-    let want = program_in(data, name, PROGRAM_MAX)?;
+    let want = contents_in(data, name, &CAPS)?.program;
     let got = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
     if got != want {
         return Err(format!(
@@ -502,27 +526,40 @@ pub(crate) fn as_checked(l: &Layout, bin: &Path, data: &[u8], name: &str) -> Res
 }
 
 /// Obeya's program from its release tarball `data`, named `name`, written
-/// to `bin`, a directory made here, private, that must not be there yet.
-/// Every entry is read and checked before anything is written, and the
-/// tarball must hold exactly one: a regular file whose path is exactly
-/// `tehas-obeya`, as Obeya's release packs it. So no other member, no
-/// directory (none is needed for one file at the top, and the release has
-/// none), no link of either kind, no device or fifo, and no path but the
-/// program's bare name: none with a `/`, so no `./`, `../` or absolute form
-/// of it. Nothing may follow the tar's end but zeros, in any gzip member,
-/// and the program is at most [`PROGRAM_MAX`]. A refusal leaves no `bin`.
-pub(crate) fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> {
+/// to `bin`, a directory made here, private, that must not be there yet,
+/// and the vouched entries of its plugin folders, checked and returned
+/// before anything is written ([`contents_in`], [`vouch::checked`]).
+/// The tarball must hold the program and, under `plugin/`, regular files
+/// and directories only: no link of any kind, no device or fifo, no
+/// absolute path, no `.` or `..` part, no backslash, no path held by two
+/// entries, no entry but the program outside
+/// `plugin/`, no more than [`PLUGIN_ENTRIES_MAX`] entries or
+/// [`PLUGIN_BYTES_MAX`] bytes under it, and every folder there a plugin
+/// folder with its manifest, its index and that index agreeing with its
+/// files. The manifest of each plugin claims this `annex` at this release
+/// `version` and carries one repository id and one commit for the whole
+/// package. Nothing may follow the tar's end but zeros, in any gzip
+/// member, and the program is at most [`PROGRAM_MAX`]. A refusal leaves
+/// no `bin` and writes no `vouched.json`.
+pub(crate) fn unpack(
+    data: &[u8],
+    name: &str,
+    annex: &str,
+    version: &str,
+    bin: &Path,
+) -> Result<Vec<vouch::VouchedPlugin>, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let program = program_in(data, name, PROGRAM_MAX)?;
+    let contents = contents_in(data, name, &CAPS)?;
+    let plugins = vouch::checked(name, &contents.files, &contents.dirs, annex, version)?;
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(bin)
         .map_err(|e| format!("{}: {e}", bin.display()))?;
-    let written = write_program(bin, &program);
+    let written = write_program(bin, &contents.program);
     if written.is_err() {
         let _ = std::fs::remove_dir_all(bin);
     }
-    written
+    written.map(|()| plugins)
 }
 
 /// The largest program [`unpack`] takes. tehas-obeya is one static binary
@@ -531,55 +568,171 @@ pub(crate) fn unpack(data: &[u8], name: &str, bin: &Path) -> Result<(), String> 
 /// short of filling memory.
 const PROGRAM_MAX: u64 = 256 * 1024 * 1024;
 
-/// The most bytes taken after the tar's end, all zeros: GNU tar pads an
-/// archive with zeros to its record, 10 KiB by default, which a release
-/// packed by tehas-obeya's `scripts/pack-release.sh` has.
-const PADDING_MAX: u64 = 1024 * 1024;
+/// The most entries [`unpack`] takes under `plugin/`: an annex's plugins
+/// are a few dozen files, so this is ample room; a tarball that never
+/// ends must stop here.
+const PLUGIN_ENTRIES_MAX: u64 = 1024;
 
-/// The bytes of the one entry `data` may hold, [`unpack`]'s rules checked
-/// for every entry, the program at most `max` bytes. Nothing is written.
-/// The path checked is `path_bytes`, the one the tar crate itself would
-/// write to: a GNU long name or a PAX `path` over the header's name.
-fn program_in(data: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
+/// The most bytes, whole, [`unpack`] takes under `plugin/`: the `dist/`
+/// and skill files of an annex's plugins, which its release workflow
+/// builds: they are read into memory whole before anything is written.
+const PLUGIN_BYTES_MAX: u64 = 64 * 1024 * 1024;
+
+/// The three bounds [`contents_in`] reads a package under.
+struct Caps {
+    program: u64,
+    entries: u64,
+    bytes: u64,
+}
+
+/// The bounds of a real run, the ones [`unpack`] and [`as_checked`] read a
+/// release under.
+const CAPS: Caps = Caps {
+    program: PROGRAM_MAX,
+    entries: PLUGIN_ENTRIES_MAX,
+    bytes: PLUGIN_BYTES_MAX,
+};
+
+/// What the tarball of a checked release holds: the program's bytes, and
+/// the regular files and directories under `plugin/`, each path read from
+/// the header as the tar itself would write it.
+#[derive(Debug)]
+struct Contents {
+    program: Vec<u8>,
+    files: Vec<vouch::EntryFile>,
+    dirs: Vec<String>,
+}
+
+/// The contents of the tarball `data`, named `name`, [`unpack`]'s rules
+/// checked for every entry under `caps`, nothing written. The path checked
+/// is `path_bytes`, the one the tar crate itself would write to: a GNU long
+/// name or a PAX `path` over the header's name. Besides the one regular
+/// file named [`PROGRAM`] the tarball may hold only regular files and
+/// directories under `plugin/`, and the caps on their count and bytes are
+/// the ones `caps` gives.
+fn contents_in(data: &[u8], name: &str, caps: &Caps) -> Result<Contents, String> {
     use std::io::Read;
     let unreadable = |e: std::io::Error| format!("{name} does not read as a tarball: {e}");
     // Every gzip member, so nothing can hide in a second one.
     let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(data));
     let mut program = None;
+    let mut files: Vec<vouch::EntryFile> = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
+    // Paths held already, files and directories alike, each without its
+    // trailing slash: no two entries may share one (the standard's "no two
+    // the same"), so every later lookup of a plugin file is unambiguous.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut plugin_entries: u64 = 0;
+    let mut plugin_bytes: u64 = 0;
     for entry in archive.entries().map_err(unreadable)? {
         let mut entry = entry.map_err(unreadable)?;
         let path = entry.path_bytes();
         let shown = String::from_utf8_lossy(&path).into_owned();
-        let named = *path == *PROGRAM.as_bytes();
-        if program.is_some() {
-            return Err(format!("{name} holds more than {PROGRAM}: {shown:?} too"));
-        }
         let kind = entry.header().entry_type();
+        if *path == *PROGRAM.as_bytes() {
+            if program.is_some() {
+                return Err(format!("{name} holds more than {PROGRAM}: {shown:?} too"));
+            }
+            if kind != tar::EntryType::Regular {
+                return Err(format!(
+                    "{name}: {shown:?} is {}, not a regular file",
+                    kind_of(kind)
+                ));
+            }
+            let too_big = || {
+                format!(
+                    "{name}: {PROGRAM} is more than the {} bytes a program may be",
+                    caps.program
+                )
+            };
+            if entry.size() > caps.program {
+                return Err(too_big());
+            }
+            // Read past the size too, so a size that lies is caught.
+            let mut bytes = Vec::new();
+            (&mut entry)
+                .take(caps.program + 1)
+                .read_to_end(&mut bytes)
+                .map_err(unreadable)?;
+            if bytes.len() as u64 > caps.program {
+                return Err(too_big());
+            }
+            program = Some(bytes);
+            continue;
+        }
+        if path.starts_with(vouch::FOLDER.as_bytes()) {
+            let text = String::from_utf8(path.to_vec())
+                .map_err(|_| format!("{name}: {shown:?} is not a path plugin/ may hold"))?;
+            plugin_entries += 1;
+            if plugin_entries > caps.entries {
+                return Err(format!(
+                    "{name} holds more than {} entries under plugin/",
+                    caps.entries
+                ));
+            }
+            if kind != tar::EntryType::Regular && kind != tar::EntryType::Directory {
+                return Err(format!(
+                    "{name}: {shown:?} is {}, not a regular file or directory",
+                    kind_of(kind)
+                ));
+            }
+            let plain = text.strip_suffix('/').unwrap_or(&text);
+            let mut components = plain.split('/');
+            let ok = components.next() == Some("plugin")
+                && components.all(|c| !c.is_empty() && c != "." && c != "..")
+                && !text.contains('\\')
+                && (kind == tar::EntryType::Directory || !text.ends_with('/'));
+            if !ok {
+                return Err(format!(
+                    "{name}: {shown:?} is not a plain path under plugin/: an empty part, \
+                     a . part, a .. part or a backslash is refused, and only a directory \
+                     may end in /"
+                ));
+            }
+            if !seen.insert(plain.to_owned()) {
+                return Err(format!(
+                    "{name} holds {shown:?} twice: under plugin/ no two entries may \
+                     share a path, whether file or directory"
+                ));
+            }
+            if kind == tar::EntryType::Directory {
+                if entry.size() != 0 {
+                    return Err(format!(
+                        "{name}: {shown:?} is a directory that holds bytes: only a \
+                         regular file holds data under plugin/, and the reader of a \
+                         directory skips its bytes"
+                    ));
+                }
+                dirs.push(format!("{plain}/"));
+                continue;
+            }
+            let left = caps.bytes - plugin_bytes;
+            let too_many = || format!("{name} holds more than {} bytes under plugin/", caps.bytes);
+            if entry.size() > left {
+                return Err(too_many());
+            }
+            let mut bytes = Vec::new();
+            (&mut entry)
+                .take(left + 1)
+                .read_to_end(&mut bytes)
+                .map_err(unreadable)?;
+            if bytes.len() as u64 > left {
+                return Err(too_many());
+            }
+            plugin_bytes += bytes.len() as u64;
+            files.push(vouch::EntryFile { path: text, bytes });
+            continue;
+        }
+        // Neither the program nor under plugin/.
         if kind != tar::EntryType::Regular {
             return Err(format!(
                 "{name}: {shown:?} is {}, not a regular file",
                 kind_of(kind)
             ));
         }
-        if !named {
-            return Err(format!(
-                "{name} holds {shown:?}: its one file is {PROGRAM}, at its top"
-            ));
-        }
-        let too_big = || format!("{name}: {PROGRAM} is more than the {max} bytes a program may be");
-        if entry.size() > max {
-            return Err(too_big());
-        }
-        // Read past the size too, so a size that lies is caught.
-        let mut bytes = Vec::new();
-        (&mut entry)
-            .take(max + 1)
-            .read_to_end(&mut bytes)
-            .map_err(unreadable)?;
-        if bytes.len() as u64 > max {
-            return Err(too_big());
-        }
-        program = Some(bytes);
+        return Err(format!(
+            "{name} holds {shown:?}: besides {PROGRAM} it may hold only files under plugin/"
+        ));
     }
     let program = program.ok_or_else(|| format!("{name} holds no {PROGRAM}"))?;
     // After the tar's end: zeros only, and not without end.
@@ -601,8 +754,17 @@ fn program_in(data: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
             "{name} holds more than {PADDING_MAX} bytes of padding after the end of its tar"
         ));
     }
-    Ok(program)
+    Ok(Contents {
+        program,
+        files,
+        dirs,
+    })
 }
+
+/// The most bytes taken after the tar's end, all zeros: GNU tar pads an
+/// archive with zeros to its record, 10 KiB by default, which a release
+/// packed by tehas-obeya's `scripts/pack-release.sh` has.
+const PADDING_MAX: u64 = 1024 * 1024;
 
 /// What an entry that is not a regular file is, for a refusal.
 fn kind_of(kind: tar::EntryType) -> String {

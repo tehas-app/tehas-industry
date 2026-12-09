@@ -7083,6 +7083,22 @@ fn an_annex_name_must_be_kebab_case() {
     );
 }
 
+/// The word `annex` is reserved and can never be an annex name: a plugin
+/// manifest names its annex in `requires.annex`, so an annex of that name
+/// could not be told from the field (plugin standard std4, section 11).
+#[test]
+fn the_word_annex_is_reserved_as_an_annex_name() {
+    let repo = Repo::new();
+    repo.write(
+        "industry.toml",
+        &format!("{INDUSTRY}\n[annex.annex]\nurl = \"https://annex.acme.test\"\n"),
+    );
+    refused(
+        &repo,
+        "annex \"annex\" is reserved: a plugin manifest names its annex in requires.annex",
+    );
+}
+
 #[test]
 fn an_annex_url_must_be_an_origin() {
     refused(

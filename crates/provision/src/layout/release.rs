@@ -97,7 +97,9 @@ pub fn sum_matches(line: &[u8], file: &str, data: &[u8]) -> Result<(), String> {
 }
 
 /// The hex `line` names for `file`, if it is `sha256sum`'s line for it.
-fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
+/// The one reader of that format: a package index line is checked with it
+/// too (tehas-industry#2527), so no second one is written.
+pub fn named_sum<'a>(line: &'a [u8], file: &str) -> Option<&'a [u8]> {
     let hex = line
         .strip_suffix(b"\n")?
         .strip_suffix(file.as_bytes())?
