@@ -760,39 +760,48 @@ impl Drop for CheckLock {
     }
 }
 
-/// Make and take the lock of the check's copy `scratch`. A load's clearing
-/// may take it in the moment between its file being made and taken, so it
-/// is made again a few times.
+/// Make and take the lock of the check's copy `scratch`. A lock already
+/// at its name is never taken away: a load's clearing may hold it and go on
+/// to clear what is under the name. One no command holds, which a check of
+/// the same number left, is taken as it is; one held is waited on a while,
+/// as the clearing takes it away, and then the check stops. A load's
+/// clearing may also take the lock in the moment between its file being
+/// made and taken, so it is tried a few times.
 fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut path = scratch.as_os_str().to_owned();
     path.push(".lock");
     let path = PathBuf::from(path);
-    for _ in 0..8 {
-        // One left by a check of the same number: no other runs.
-        let _ = std::fs::remove_file(&path);
+    for _ in 0..20 {
         let file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&path)
         {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Ok(file) => Some(file),
+            // Opened with no link followed and no wait on a pipe.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&path)
+                .ok(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         // Taken, and still the file at its name.
-        if file.try_lock().is_ok()
+        if let Some(file) = file
+            && file.try_lock().is_ok()
             && matches!(
                 (file.metadata(), std::fs::symlink_metadata(&path)),
-                (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino()
+                (Ok(a), Ok(b)) if a.is_file() && b.is_file() && a.dev() == b.dev() && a.ino() == b.ino()
             )
         {
             return Ok(CheckLock { path, file });
         }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
     Err(format!(
-        "{}: the check's lock could not be taken",
+        "{}: the check's lock is held by another command",
         path.display()
     ))
 }
@@ -1312,5 +1321,62 @@ mod tests {
         let (got, _) = on_linked_host(host_settings);
         let e = got.expect_err("loaded through the link");
         assert!(e.contains(LINK), "{e}");
+    }
+
+    /// The settings check's copy and its lock in a folder of the test's,
+    /// as [`check_scratch`] names them in root's: the lock is made and taken
+    /// by [`check_lock`] directly, which needs no root (#2357).
+    fn check_copy() -> (testing::TestDir, PathBuf, PathBuf) {
+        let root = testing::TestDir::new("industry-check-lock");
+        let scratch = root.join(format!("industry-settings-check-{}", std::process::id()));
+        let lock = root.join(format!(
+            "industry-settings-check-{}.lock",
+            std::process::id()
+        ));
+        (root, scratch, lock)
+    }
+
+    fn inode(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn the_check_makes_and_takes_its_lock_and_takes_it_away_when_done() {
+        let (_root, scratch, lock) = check_copy();
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert!(lock.is_file());
+        let other = std::fs::File::open(&lock).unwrap();
+        assert!(other.try_lock().is_err(), "the check's lock is not held");
+        drop(held);
+        assert!(!lock.exists(), "the check's lock is left");
+    }
+
+    /// A lock at the check's name that a load's clearing holds is never
+    /// taken away: the clearing goes on to clear what is under the name.
+    #[test]
+    fn the_check_never_takes_away_a_lock_another_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let clearing = std::fs::File::open(&lock).unwrap();
+        clearing.try_lock().unwrap();
+        let before = inode(&lock);
+        let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+        assert!(e.contains("held by another command"), "{e}");
+        assert_eq!(inode(&lock), before, "the held lock was taken away");
+        clearing.unlock().unwrap();
+    }
+
+    /// One a check of the same number left, which no command holds, is
+    /// taken as it is.
+    #[test]
+    fn the_check_takes_a_lock_left_at_its_name_that_no_command_holds() {
+        let (_root, scratch, lock) = check_copy();
+        std::fs::write(&lock, "").unwrap();
+        let before = inode(&lock);
+        let held = check_lock(&scratch).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(inode(&lock), before, "the lock was made again");
+        drop(held);
+        assert!(!lock.exists());
     }
 }
