@@ -118,21 +118,46 @@ pub(crate) struct Vouched {
 /// The file of a plugin folder that is its manifest (plugin standard).
 const MANIFEST: &str = "tehas-plugin.json";
 
-/// The most views a manifest holds (the manifest schema's cap): any past
-/// it are not read.
+/// The most views a manifest holds, as the vendored
+/// `api/plugin-manifest.schema.json` caps `views` (`maxItems` 4): a
+/// manifest with more is refused whole, never cut.
 const VIEWS_MAX: usize = 4;
 
-/// The longest label the bar shows, in characters; a longer one, or one
-/// with a character that hides text, shows the plugin's name instead.
-const LABEL_MAX: usize = 64;
+/// The longest label a manifest holds, in characters, as the vendored
+/// schema bounds `label` (`maxLength` 24, `minLength` 1).
+const LABEL_MAX: usize = 24;
 
 /// A plugin's manifest as the bar reads it: its label and its views. The
 /// rest is the plugin standard's and the factory's, and is left aside.
 #[derive(serde::Deserialize)]
 struct Manifest {
     label: Option<String>,
-    #[serde(default)]
-    views: Vec<ManifestView>,
+    views: Option<Vec<ManifestView>>,
+}
+
+/// Why the vendored `api/plugin-manifest.schema.json` refuses `m`, as far
+/// as the bar reads it, or None: `label` is required, one line of 1 to
+/// [`LABEL_MAX`] characters with no control character; `views`, when
+/// there, holds 1 to [`VIEWS_MAX`] views, each id once (its invalid
+/// fixtures `missing-label`, `label-over`, `views-empty`, `views-over`
+/// and `view-twice`).
+fn refused_manifest(m: &Manifest) -> Option<&'static str> {
+    match m.label.as_deref() {
+        None => return Some("it has no label"),
+        Some(l) if l.is_empty() || l.chars().count() > LABEL_MAX => {
+            return Some("its label is not 1 to 24 characters");
+        }
+        Some(l) if l.chars().any(char::is_control) => {
+            return Some("its label holds a control character");
+        }
+        Some(_) => {}
+    }
+    let views = m.views.as_deref().unwrap_or_default();
+    if m.views.is_some() && !(1..=VIEWS_MAX).contains(&views.len()) {
+        return Some("it lists not 1 to 4 views");
+    }
+    let ids: BTreeSet<&str> = views.iter().map(|v| v.id.as_str()).collect();
+    (ids.len() != views.len()).then_some("it lists one view id twice")
 }
 
 /// A view of a manifest as the bar reads it: its id, its entry and its
@@ -215,17 +240,16 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
         let Some(m) = body_now(r).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()) else {
             continue;
         };
+        if let Some(why) = refused_manifest(&m) {
+            said(format!("{plugin}: the manifest is refused: {why}"));
+            continue;
+        }
+        // A label that would hide text shows the plugin's name instead.
         let label = m
             .label
-            .filter(|l| {
-                !l.is_empty()
-                    && l.chars().count() <= LABEL_MAX
-                    && !l
-                        .chars()
-                        .any(|c| c.is_control() || wire::view_list::hides_char(c))
-            })
+            .filter(|l| !l.chars().any(wire::view_list::hides_char))
             .unwrap_or_else(|| plugin.clone());
-        for v in m.views.into_iter().take(VIEWS_MAX) {
+        for v in m.views.unwrap_or_default() {
             if !view_id(&v.id) {
                 said(format!(
                     "{plugin}: the view {} is not framed: an id the channel refuses",
@@ -1936,6 +1960,78 @@ mod vouched_tests {
         assert!(k.say_refused(ANNEX, &got.refused).is_empty());
         assert!(k.say_refused(ANNEX, &[]).is_empty());
         assert_eq!(k.say_refused(ANNEX, &got.refused).len(), 2);
+    }
+
+    /// A manifest the vendored plugin manifest schema refuses gives no
+    /// view and is said (plugin-manifest.schema.json: `label` required,
+    /// 1 to 24 characters; `views` 1 to 4; each id once): the vendored
+    /// invalid fixtures, read as a plugin's manifest (#2528).
+    #[test]
+    fn a_manifest_the_plugin_schema_refuses_gives_no_view_and_is_said() {
+        let fixtures = [
+            (
+                "view-twice",
+                include_str!(
+                    "../../../../vendor/tehas/api/fixtures/manifest/invalid/view-twice.json"
+                ),
+            ),
+            (
+                "views-over",
+                include_str!(
+                    "../../../../vendor/tehas/api/fixtures/manifest/invalid/views-over.json"
+                ),
+            ),
+            (
+                "views-empty",
+                include_str!(
+                    "../../../../vendor/tehas/api/fixtures/manifest/invalid/views-empty.json"
+                ),
+            ),
+            (
+                "label-over",
+                include_str!(
+                    "../../../../vendor/tehas/api/fixtures/manifest/invalid/label-over.json"
+                ),
+            ),
+            (
+                "missing-label",
+                include_str!(
+                    "../../../../vendor/tehas/api/fixtures/manifest/invalid/missing-label.json"
+                ),
+            ),
+        ];
+        for (name, manifest) in fixtures {
+            let d = testing::TestDir::new("workshop-vouched-schema");
+            let views = views_with(d.path(), manifest, PINNED);
+            let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+            assert!(got.views.is_empty(), "{name}: {:?}", got.views);
+            assert_eq!(got.refused.len(), 1, "{name}: {:?}", got.refused);
+            assert!(
+                got.refused[0].contains("room: the manifest is refused"),
+                "{name}: {:?}",
+                got.refused
+            );
+        }
+        // Five views of good shape are refused whole, never cut to four.
+        let five: Vec<serde_json::Value> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| json!({"id": id, "entry": "dist/view/index.html", "open": "page"}))
+            .collect();
+        let d = testing::TestDir::new("workshop-vouched-five");
+        let views = views_with(
+            d.path(),
+            &json!({"label": "Room", "views": five}).to_string(),
+            PINNED,
+        );
+        assert!(vouched(&views, PINNED, ANNEX, ORIGIN).views.is_empty());
+        // A label of exactly 24 characters is taken.
+        let d = testing::TestDir::new("workshop-vouched-label");
+        let label = "L".repeat(24);
+        let manifest = ONE_VIEW.replace("\"Room\"", &format!("\"{label}\""));
+        let views = views_with(d.path(), &manifest, PINNED);
+        let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+        assert_eq!(got.views.len(), 1, "{:?}", got.refused);
+        assert_eq!(got.views[0].label, label);
     }
 
     /// An annex with no UI plugin, or one whose plugin has no view, shows
