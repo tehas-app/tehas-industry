@@ -2,6 +2,7 @@
 //! certificates of `tests/fixtures/adapter` (made by its `make.sh`) and an
 //! in-process rustls client. No network beyond loopback, no account.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,8 +41,14 @@ fn acme() -> Bound {
     Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
-        origins: BTreeMap::new(),
+        origins: listed(),
     }
+}
+
+/// The origins of the listeners that answer not served: the host of
+/// [`GOOD`], with the credential `adapter` needs.
+fn listed() -> BTreeMap<String, bool> {
+    BTreeMap::from([("api.example.com".to_owned(), true)])
 }
 
 /// A running listener: factory acme-web holds the pins of a and b, its
@@ -68,7 +75,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
             Bound {
                 factory: (*factory).into(),
                 repo: format!("{factory}/web"),
-                origins: BTreeMap::new(),
+                origins: listed(),
             },
         );
     }
@@ -1291,14 +1298,16 @@ async fn a_host_outside_the_list_or_of_the_other_flag_is_refused_in_both_classes
 async fn a_listed_name_that_resolves_to_a_refused_address_is_not_connected_to() {
     let sup = fake("supplier", ok_json()).await;
     // The fake's own address is exempt, and the name never resolves to it.
+    // Loopback, RFC 1918, cloud metadata and IPv4-mapped loopback, built
+    // from their numbers.
     let refused_addrs: Vec<SocketAddr> = [
-        "127.0.0.2:443",
-        "10.0.0.1:443",
-        "169.254.169.254:443",
-        "[::ffff:127.0.0.1]:443",
+        IpAddr::from(Ipv4Addr::new(127, 0, 0, 2)),
+        IpAddr::from(Ipv4Addr::new(10, 0, 0, 1)),
+        IpAddr::from(Ipv4Addr::new(169, 254, 169, 254)),
+        IpAddr::from(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
     ]
-    .iter()
-    .map(|a| a.parse().unwrap())
+    .into_iter()
+    .map(|ip| SocketAddr::new(ip, 443))
     .collect();
     let supplier = Supplier::for_tests(
         test_ca(),
@@ -1315,7 +1324,7 @@ async fn a_listed_name_that_resolves_to_a_refused_address_is_not_connected_to() 
 
 #[test]
 fn the_test_seam_exempts_one_loopback_address_and_nothing_else() {
-    let at: SocketAddr = "10.0.0.1:443".parse().unwrap();
+    let at = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 443));
     let s = Supplier::for_tests(test_ca(), resolving_to(vec![]), Some(at), (CAP, CAP));
     assert!(!s.allowed(at), "a private address is never exempt");
     let at: SocketAddr = "127.0.0.1:4443".parse().unwrap();
@@ -1339,7 +1348,7 @@ async fn a_supplier_certificate_that_does_not_chain_to_the_pinned_roots_is_refus
     let sup = fake("supplier", ok_json()).await;
     let mut binary = Supplier::new().unwrap();
     binary.resolve = resolving_to(vec![sup.addr]);
-    binary.exempt = Some(sup.addr);
+    binary.exempt = vec![sup.addr];
     let run = start_forwarding(&origins(), binary).await;
     let got = send_a(&run, &none_get("files.supplier.test/items")).await;
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("tls"), "{got}");
@@ -1716,4 +1725,177 @@ async fn adapter_and_the_core_only_routes_still_answer_not_served() {
         assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("not-served"));
     }
     assert!(sup.got.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_adapter_request_to_a_host_outside_the_list_is_refused_with_403() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    // Outside the list, and listed without the credential adapter needs.
+    for host in ["other.test", "files.supplier.test"] {
+        let text = request(
+            "GET",
+            "adapter",
+            &format!("{host}/items"),
+            "Tehas-Permissions: issues:read\r\n",
+            "",
+            FAR,
+        );
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 403, "{host}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("destination"));
+    }
+    let lines = lines(&run.records, 2).await;
+    for (l, _) in &lines {
+        assert_eq!((l.class.as_deref(), l.status), (Some("adapter"), 403));
+    }
+    assert!(sup.got.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_head_answer_with_gzip_and_an_empty_body_comes_back_as_it_came() {
+    let sup = fake(
+        "supplier",
+        Script::Answer(
+            200,
+            vec![
+                ("content-encoding", "gzip".into()),
+                ("etag", "\"e1\"".into()),
+            ],
+            Vec::new(),
+        ),
+    )
+    .await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_a(
+        &run,
+        &request("HEAD", "none", "files.supplier.test/items", "", "", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{got}");
+    assert_eq!(header_of(&got, "content-encoding"), Some("gzip"));
+    assert_eq!(header_of(&got, "etag"), Some("\"e1\""));
+    assert_eq!(sup.got.lock().unwrap()[0].method, "HEAD");
+}
+
+#[tokio::test]
+async fn a_304_with_gzip_and_an_empty_body_comes_back_as_it_came() {
+    let sup = fake(
+        "supplier",
+        Script::Answer(
+            304,
+            vec![
+                ("content-encoding", "gzip".into()),
+                ("etag", "\"e1\"".into()),
+                ("x-github-request-id", "AB:304".into()),
+            ],
+            Vec::new(),
+        ),
+    )
+    .await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_a(
+        &run,
+        &request(
+            "GET",
+            "none",
+            "files.supplier.test/items",
+            "If-None-Match: \"e1\"\r\n",
+            "",
+            FAR,
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&got), 304, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{got}");
+    assert_eq!(header_of(&got, "etag"), Some("\"e1\""));
+    assert_eq!(
+        sup.got.lock().unwrap()[0].header("if-none-match"),
+        Some(&b"\"e1\""[..])
+    );
+    let lines = lines(&run.records, 1).await;
+    assert_eq!(lines[0].0.status, 304);
+    assert_eq!(lines[0].0.supplier_request_id.as_deref(), Some("AB:304"));
+}
+
+#[tokio::test]
+async fn a_head_answer_keeps_the_suppliers_content_length() {
+    let sup = fake(
+        "supplier",
+        Script::Answer(
+            200,
+            vec![
+                ("content-type", "application/json".into()),
+                ("content-length", "1234".into()),
+            ],
+            Vec::new(),
+        ),
+    )
+    .await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let got = send_a(
+        &run,
+        &request("HEAD", "none", "files.supplier.test/items", "", "", FAR),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(header_of(&got, "content-length"), Some("1234"), "{got}");
+    assert_eq!(body_of(&got), "");
+}
+
+#[tokio::test]
+async fn a_factory_that_closes_mid_call_still_leaves_its_one_line() {
+    let sup = fake("supplier", Script::Slow(Duration::from_secs(30))).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(none_get("files.supplier.test/items").as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..250 {
+        if !sup.got.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(sup.got.lock().unwrap().len(), 1, "the request was sent");
+    // The factory goes before the answer comes.
+    drop(tls);
+    let lines = lines(&run.records, 1).await;
+    let (l, _) = &lines[0];
+    assert_eq!(l.class.as_deref(), Some("none"));
+    assert_eq!(l.host.as_deref(), Some("files.supplier.test"));
+    assert_eq!(l.request_id.as_deref(), Some("req-9"));
+    assert_eq!(l.status, 499, "the line says the factory closed");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = std::fs::read_to_string(&run.records).unwrap();
+    assert_eq!(text.lines().count(), 1, "exactly one line: {text}");
+}
+
+#[tokio::test]
+async fn an_address_that_never_answers_leaves_time_for_the_next() {
+    let sup = fake("supplier", ok_json()).await;
+    // A listener whose queue is full takes no new connection and refuses
+    // none: the connection waits, as at an address that drops every packet.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap();
+    let hole = socket.listen(0).unwrap();
+    let hole_addr = hole.local_addr().unwrap();
+    let _filler = std::net::TcpStream::connect(hole_addr).unwrap();
+    let mut supplier = Supplier::for_tests(
+        test_ca(),
+        resolving_to(vec![hole_addr, sup.addr]),
+        Some(sup.addr),
+        (CAP, CAP),
+    );
+    supplier.exempt.push(hole_addr);
+    supplier.connect_max = Duration::from_millis(500);
+    let run = start_forwarding(&origins(), supplier).await;
+    let started = std::time::Instant::now();
+    let got = send_a(&run, &none_get("files.supplier.test/items")).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(sup.got.lock().unwrap().len(), 1);
 }

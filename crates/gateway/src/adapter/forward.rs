@@ -5,7 +5,9 @@
 //!
 //! - Where: the host is resolved, and each address is held to 10.3's
 //!   checks ([`super::addr`]) before it is connected to; a name with no
-//!   address that passes is not connected to at all. The port is 443.
+//!   address that passes is not connected to at all. Each address has
+//!   [`CONNECT_MAX`] to take the connection before the next is tried. The
+//!   port is 443.
 //! - TLS: 1.3, or 1.2 with the AEAD suites of the listener's own provider,
 //!   ALPN `http/1.1`, no resumption; the supplier's certificate must chain
 //!   to the webpki roots and name the host. The system's store is never
@@ -18,12 +20,17 @@
 //!   `Accept-Encoding: gzip`.
 //! - What comes back: the supplier's status and body as they came, a
 //!   `3xx` among them, never followed, and its headers by
-//!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone.
-//!   `X-GitHub-Request-Id` is kept, and recorded beside `Tehas-Request-Id`.
-//! - Encodings: `gzip` or `identity`, both ways. A body is counted after
-//!   it is inflated, against [`REQUEST_MAX`] going and [`ANSWER_MAX`]
-//!   coming, so a gzip bomb is cut at the cap. A gzip answer goes back as
-//!   it came, once it is known to inflate within the cap.
+//!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone, and
+//!   `Content-Length` on the answer to a `HEAD` alone, which has no body
+//!   to count. `X-GitHub-Request-Id` is kept, and recorded beside
+//!   `Tehas-Request-Id`.
+//! - Encodings: `gzip` or `identity`, both ways, and no other spelling. A
+//!   body is counted after it is inflated, against [`REQUEST_MAX`] going
+//!   and [`ANSWER_MAX`] coming, so a gzip bomb is cut at the cap; the
+//!   inflate runs on the blocking pool, never on an async worker. A gzip
+//!   answer goes back as it came, once it is known to inflate within the
+//!   cap; an empty one, of a `HEAD`, a `204` or a `304`, has nothing to
+//!   inflate and goes back as it came.
 //! - Time: the call is cut when `Tehas-Deadline` passes, or after
 //!   [`CALL_MAX`], whichever comes first. A request with less than
 //!   [`LEFT_MIN`] left is not sent.
@@ -44,8 +51,8 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
-    HeaderValue, LOCATION,
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
+    HeaderMap, HeaderName, HeaderValue, LOCATION,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -68,6 +75,9 @@ pub(crate) const ANSWER_MAX: usize = 10 << 20;
 pub(crate) const CALL_MAX: Duration = Duration::from_secs(120);
 /// The least time left before the deadline for a request to be sent.
 pub(crate) const LEFT_MIN: Duration = Duration::from_secs(1);
+/// How long one of a supplier's addresses has to take the connection,
+/// so an address that never answers leaves time for the next.
+const CONNECT_MAX: Duration = Duration::from_secs(5);
 /// The port of every supplier: https.
 const PORT: u16 = 443;
 
@@ -232,11 +242,13 @@ pub(crate) struct Supplier {
     pub(super) resolve: Resolve,
     request_max: usize,
     answer_max: usize,
-    /// The one address the tests' fake supplier listens on, let past the
-    /// address checks. The binary has no such field: nothing in the
+    /// How long one address has to take the connection.
+    pub(super) connect_max: Duration,
+    /// The loopback addresses the tests' fake suppliers listen on, let past
+    /// the address checks. The binary has no such field: nothing in the
     /// settings or the binary can make an exemption.
     #[cfg(test)]
-    pub(super) exempt: Option<SocketAddr>,
+    pub(super) exempt: Vec<SocketAddr>,
 }
 
 impl Supplier {
@@ -255,8 +267,9 @@ impl Supplier {
             }),
             request_max: REQUEST_MAX,
             answer_max: ANSWER_MAX,
+            connect_max: CONNECT_MAX,
             #[cfg(test)]
-            exempt: None,
+            exempt: Vec::new(),
         })
     }
 
@@ -279,14 +292,18 @@ impl Supplier {
             resolve,
             request_max: caps.0,
             answer_max: caps.1,
-            exempt: exempt.filter(|a| a.ip().is_loopback()),
+            connect_max: CONNECT_MAX,
+            exempt: exempt
+                .into_iter()
+                .filter(|a| a.ip().is_loopback())
+                .collect(),
         }
     }
 
     /// Whether `addr` may be connected to.
     pub(super) fn allowed(&self, addr: SocketAddr) -> bool {
         #[cfg(test)]
-        if self.exempt == Some(addr) {
+        if self.exempt.contains(&addr) {
             return true;
         }
         !addr::refused(addr.ip())
@@ -378,7 +395,10 @@ where
     drop(driver);
     match encoding(&head.headers) {
         Some(Encoding::Identity) => {}
-        Some(Encoding::Gzip) => match inflated_within(&raw, supplier.answer_max) {
+        // An empty body has nothing to inflate: the answer to a `HEAD`, a
+        // `204` or a `304` goes back as it came, its encoding named.
+        Some(Encoding::Gzip) if raw.is_empty() => {}
+        Some(Encoding::Gzip) => match inflated(raw.clone(), supplier.answer_max).await {
             Inflated::Within => {}
             Inflated::Over => return Err(ANSWER_CAP),
             Inflated::Broken => return Err(ENCODING),
@@ -393,6 +413,12 @@ where
     let mut response = Response::new(Full::new(raw));
     *response.status_mut() = head.status;
     *response.headers_mut() = answer_headers(head.status, &head.headers);
+    // A `HEAD` answer has no body, so its length is the supplier's to say.
+    if out.method == Method::HEAD
+        && let Some(v) = head.headers.get(CONTENT_LENGTH)
+    {
+        response.headers_mut().insert(CONTENT_LENGTH, v.clone());
+    }
     Ok(Answered {
         response,
         supplier_request_id,
@@ -429,7 +455,7 @@ where
         .to_bytes();
     match encoding(headers) {
         Some(Encoding::Identity) => Ok(raw),
-        Some(Encoding::Gzip) => match inflated_within(&raw, max) {
+        Some(Encoding::Gzip) => match inflated(raw.clone(), max).await {
             Inflated::Within => Ok(raw),
             Inflated::Over => Err(OVER),
             Inflated::Broken => Err(Failure::body("the request body does not inflate")),
@@ -481,9 +507,11 @@ async fn connect(
     if allowed.is_empty() {
         return Err(ADDRESS);
     }
+    // Each address has its own bound, so one that never answers leaves the
+    // rest of the call's time to the next.
     let mut tcp = None;
     for a in allowed {
-        if let Ok(t) = TcpStream::connect(a).await {
+        if let Ok(Ok(t)) = tokio::time::timeout(supplier.connect_max, TcpStream::connect(a)).await {
             tcp = Some(t);
             break;
         }
@@ -511,7 +539,7 @@ fn encoding(headers: &HeaderMap) -> Option<Encoding> {
         (None, _) => Some(Encoding::Identity),
         (Some(v), None) => match v.to_str().ok()?.trim().to_ascii_lowercase().as_str() {
             "identity" => Some(Encoding::Identity),
-            "gzip" | "x-gzip" => Some(Encoding::Gzip),
+            "gzip" => Some(Encoding::Gzip),
             _ => None,
         },
         (Some(_), Some(_)) => None,
@@ -523,6 +551,16 @@ enum Inflated {
     Within,
     Over,
     Broken,
+}
+
+/// Whether `gz` inflates to `max` bytes or fewer, worked out on the
+/// blocking pool, so the inflate never holds an async worker and a cut
+/// call is answered on time. A cut call leaves the inflate to finish
+/// there, bounded by `max`.
+async fn inflated(gz: Bytes, max: usize) -> Inflated {
+    tokio::task::spawn_blocking(move || inflated_within(&gz, max))
+        .await
+        .unwrap_or(Inflated::Broken)
 }
 
 /// Whether `gz` inflates to `max` bytes or fewer. The inflated bytes are
@@ -589,6 +627,19 @@ mod tests {
         assert_eq!(inflated_within(b"not gzip", 1000), Inflated::Broken);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_inflate_runs_off_the_async_workers() {
+        // On a runtime of one thread, a timer still fires while a bomb is
+        // inflated: the inflate does not hold the thread.
+        let bomb = Bytes::from(gz(&vec![0; 64 << 20]));
+        let ticked = tokio::select! {
+            biased;
+            _ = inflated(bomb, 64 << 20) => false,
+            () = tokio::time::sleep(Duration::from_millis(1)) => true,
+        };
+        assert!(ticked, "the inflate held the runtime's thread");
+    }
+
     #[test]
     fn only_gzip_and_identity_are_taken() {
         let with = |v: &[&str]| {
@@ -608,6 +659,7 @@ mod tests {
             &["gzip, br"],
             &["gzip", "gzip"],
             &["zstd"],
+            &["x-gzip"],
         ] {
             assert_eq!(with(bad), None, "{bad:?}");
         }

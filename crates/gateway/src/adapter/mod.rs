@@ -12,24 +12,27 @@
 //! refused with `400` and recorded.
 //!
 //! Each request goes through the whole version 1 gate ([`gate`]), and one
-//! that fails is answered with the status the gate gives. A `none` or
-//! `person` request that passes goes to its destination check
-//! ([`destination`]): the factory's own list, `adapter_origins`, interim
-//! until the signed list takes over. `person` reaches only an origin whose
+//! that fails is answered with the status the gate gives. An origin
+//! request that passes goes to its destination check ([`destination`]):
+//! the factory's own list, `adapter_origins`, interim until the signed
+//! list takes over. `person` and `adapter` reach only an origin whose
 //! `credential` is true, `none` only one whose `credential` is false, and
-//! any other host, in either class, is refused with `403` and
+//! any other host, in every class, is refused with `403` and
 //! `Tehas-Upstream-Error: destination`; an empty list refuses everything.
-//! What passes is forwarded ([`forward`]), and the supplier's answer, or
-//! the upstream's own failure, goes back. `adapter` and the core-only
-//! routes still forward nothing: a request of theirs that passes is
-//! answered with the gateway's own `503` and `Tehas-Upstream-Error:
-//! not-served`.
+//! A `none` or `person` request that passes is forwarded ([`forward`]),
+//! and the supplier's answer, or the upstream's own failure, goes back.
+//! `adapter` and the core-only routes still forward nothing: a request of
+//! theirs that passes is answered with the gateway's own `503` and
+//! `Tehas-Upstream-Error: not-served`.
 //!
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
 //! one, and the status. Never another header's value, a credential or a
-//! body. The records file and its lines are not touched.
+//! body. The records file and its lines are not touched. A forwarded
+//! request whose factory closes its connection before the answer is known
+//! still leaves its line, with the status [`FACTORY_GONE`], since the
+//! supplier may have had it.
 //!
 //! The listener caps its connections (#2487): [`CONNECTIONS_MAX`] open at
 //! once, of which one factory holds [`CONNECTIONS_PER_FACTORY_MAX`] at
@@ -407,22 +410,62 @@ async fn handle(
         return queue_full();
     };
     let now = Utc::now();
-    let (reply, line) = match answer(bound, &req, raw_hash, now) {
-        Answer::Done(reply, line) => (reply, line),
-        Answer::Forward(out, mut line) => {
+    match answer(bound, &req, raw_hash, now) {
+        Answer::Done(reply, line) => {
+            room.send(line);
+            reply
+        }
+        Answer::Forward(out, line) => {
+            let mut held = Held {
+                room: Some(room),
+                line: Some(line),
+            };
             let reply = match forward::forward(supplier, out, req.into_body(), now).await {
                 Ok(answered) => {
-                    line.supplier_request_id = answered.supplier_request_id;
+                    held.supplier_request_id(answered.supplier_request_id);
                     answered.response
                 }
                 Err(failure) => failure.response(),
             };
-            line.status = reply.status().as_u16();
-            (reply, line)
+            held.send(reply.status().as_u16());
+            reply
         }
-    };
-    room.send(line);
-    reply
+    }
+}
+
+/// The status a line holds when the factory closed its connection before
+/// the answer was known: the request may have reached the supplier, and
+/// nothing went back.
+const FACTORY_GONE: u16 = 499;
+
+/// A forwarded request's line in its room. Sent with the answer's status,
+/// or, when the request is dropped before that, the factory having closed
+/// its connection, with [`FACTORY_GONE`]: a request that reached the
+/// forward always leaves its one line.
+struct Held {
+    room: Option<mpsc::OwnedPermit<Line>>,
+    line: Option<Line>,
+}
+
+impl Held {
+    fn supplier_request_id(&mut self, id: Option<String>) {
+        if let Some(line) = self.line.as_mut() {
+            line.supplier_request_id = id;
+        }
+    }
+
+    fn send(&mut self, status: u16) {
+        if let (Some(room), Some(mut line)) = (self.room.take(), self.line.take()) {
+            line.status = status;
+            room.send(line);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.send(FACTORY_GONE);
+    }
 }
 
 /// What a request comes to before any supplier is reached: answered here,
@@ -452,7 +495,7 @@ const DESTINATION: &str = "destination";
 fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bool {
     matches!(
         (class, origins.get(host)),
-        (Class::Person, Some(true)) | (Class::None, Some(false))
+        (Class::Person | Class::Adapter, Some(true)) | (Class::None, Some(false))
     )
 }
 
@@ -499,6 +542,17 @@ fn answer<B>(bound: &Bound, req: &Request<B>, raw_hash: bool, now: DateTime<Utc>
                         Some(p.request_id),
                     )
                 }
+                Route::Origin {
+                    class: Class::Adapter,
+                    host,
+                    ..
+                } if !destination(&bound.origins, Class::Adapter, host) => (
+                    StatusCode::FORBIDDEN,
+                    Some(DESTINATION),
+                    "the host is not one of the factory's origins for this class",
+                    Some(p.route),
+                    Some(p.request_id),
+                ),
                 _ => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     Some(gate::NOT_SERVED),
