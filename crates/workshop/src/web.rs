@@ -718,25 +718,32 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
      form-action 'self'; frame-ancestors 'none'";
 
 /// The policy of a page whose bar is `shell` (#2528): [`POLICY`] with a
-/// `frame-src` naming exactly the view sites the bar frames plugin views
-/// from, each once, in one order, and nothing else. A bar that frames
-/// none leaves [`POLICY`] as it is, with no `frame-src`, so the page
-/// frames nothing from another origin. The origins are the view sites of
-/// annexes on for a factory whose copy industry vouched for, made from the
-/// landing origin by the settings' one rule and checked as origins, so
-/// none can carry a space or a `;` into the header.
+/// `frame-src` naming, for each plugin whose view the bar frames, that
+/// plugin's path on its view site, `<origin>/plugin/<name>/`, each once,
+/// in one order, and nothing else. A path ending in `/` lets in that
+/// folder alone, so a frame cannot load another plugin's path or the rest
+/// of the view site, though a bar that frames several plugins lets each
+/// frame reach the others' paths. The path is the one
+/// [`view_lists::PluginView::src`] frames, from the same origin and the
+/// checked plugin name. A bar that frames none leaves [`POLICY`] as it
+/// is, with no `frame-src`, so the page frames nothing from another
+/// origin. The origins are the view sites of annexes on for a factory
+/// whose copy industry vouched for, made from the landing origin by the
+/// settings' one rule and checked as origins, and the names are checked
+/// as the element takes them, so none can carry a space or a `;` into
+/// the header.
 fn shell_policy(shell: &pages::Shell) -> String {
-    let origins: BTreeSet<&str> = shell
+    let paths: BTreeSet<String> = shell
         .entries
         .iter()
         .filter_map(|e| e.view.as_ref())
-        .map(|v| v.origin.as_str())
+        .map(|v| format!("{}/plugin/{}/", v.origin, v.name))
         .collect();
-    if origins.is_empty() {
+    if paths.is_empty() {
         return POLICY.to_owned();
     }
-    let origins: Vec<&str> = origins.into_iter().collect();
-    format!("{POLICY}; frame-src {}", origins.join(" "))
+    let paths: Vec<String> = paths.into_iter().collect();
+    format!("{POLICY}; frame-src {}", paths.join(" "))
 }
 
 /// A page with [`POLICY`].
@@ -8146,11 +8153,34 @@ mod tests {
         pages::Shell::bar(Some("jules"), entries)
     }
 
-    /// The page's policy names in `frame-src` exactly the view sites its
-    /// bar frames, each once and in one order; a bar that frames none
-    /// leaves the policy as it was, with no `frame-src` at all (#2528).
+    /// A bar for `jules` that frames, for each `(origin, name)` of
+    /// `views`, the plugin `name`'s view from its view site `origin`.
+    fn framing_plugins(views: &[(&str, &str)]) -> pages::Shell {
+        let entries = views
+            .iter()
+            .map(|(o, n)| {
+                let src = format!("{o}/plugin/{n}/dist/view/index.html");
+                pages::MenuEntry {
+                    label: (*n).to_owned(),
+                    href: src.clone(),
+                    current: false,
+                    view: Some(pages::PluginFrame {
+                        name: (*n).to_owned(),
+                        origin: (*o).to_owned(),
+                        src,
+                    }),
+                }
+            })
+            .collect();
+        pages::Shell::bar(Some("jules"), entries)
+    }
+
+    /// The page's policy names in `frame-src` exactly the path of each
+    /// plugin its bar frames, `<origin>/plugin/<name>/`, each once and in
+    /// one order, and never a bare origin; a bar that frames none leaves
+    /// the policy as it was, with no `frame-src` at all (#2528).
     #[test]
-    fn the_shell_policy_frames_only_the_view_sites_its_bar_frames() {
+    fn the_shell_policy_frames_only_the_plugin_paths_its_bar_frames() {
         const BASE: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
              img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; \
              base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -8162,23 +8192,186 @@ mod tests {
         assert!(one.framed);
         assert_eq!(
             shell_policy(&one),
-            format!("{BASE}; frame-src http://obeya-view.tehas")
+            format!("{BASE}; frame-src http://obeya-view.tehas/plugin/room/")
         );
-        let two = framing(&[
-            "https://shop-view.example.org",
-            "https://obeya-view.example.org",
-            "https://shop-view.example.org",
+        let two = framing_plugins(&[
+            ("https://shop-view.example.org", "till"),
+            ("https://obeya-view.example.org", "room"),
+            ("https://shop-view.example.org", "till"),
         ]);
         assert_eq!(
             shell_policy(&two),
             format!(
-                "{BASE}; frame-src https://obeya-view.example.org https://shop-view.example.org"
+                "{BASE}; frame-src https://obeya-view.example.org/plugin/room/ \
+                 https://shop-view.example.org/plugin/till/"
             )
         );
+        // Two plugins of one view site are two paths, never its origin.
+        let site = framing_plugins(&[
+            ("http://plant-a-view.tehas", "wall"),
+            ("http://plant-a-view.tehas", "room"),
+        ]);
+        let policy = shell_policy(&site);
+        assert_eq!(
+            policy,
+            format!(
+                "{BASE}; frame-src http://plant-a-view.tehas/plugin/room/ \
+                 http://plant-a-view.tehas/plugin/wall/"
+            )
+        );
+        for p in [shell_policy(&one), shell_policy(&two), policy] {
+            let frame = p.split("; ").find_map(|d| d.strip_prefix("frame-src "));
+            for source in frame.unwrap_or_default().split(' ') {
+                assert!(source.ends_with('/') && source.contains("/plugin/"), "{p}");
+            }
+        }
         assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
         // The frame form's and the Releases view's policies keep their shape.
         let p = frame_policy("http://acme.tehas", "http://wizard.tehas");
         assert!(!p.contains("frame-src"), "{p}");
+    }
+
+    /// Whether the url `url` matches the CSP source expression `source`
+    /// of a host and a path, as CSP3 matches a request before any
+    /// redirect (section 6.7.2.12): the same scheme and host, and the
+    /// path's parts equal once percent decoded, the expression's last
+    /// part a prefix when it ends in `/` and the whole path otherwise.
+    fn csp_matches(source: &str, url: &str) -> bool {
+        fn split(u: &str) -> Option<(&str, &str)> {
+            let (scheme, rest) = u.split_once("://")?;
+            let at = rest.find('/').unwrap_or(rest.len());
+            let (host, path) = rest.split_at(at);
+            Some((&u[..scheme.len() + 3 + host.len()], path))
+        }
+        fn decode(part: &str) -> Vec<u8> {
+            let b = part.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                let hex = b
+                    .get(i + 1..i + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok());
+                match hex
+                    .filter(|_| b[i] == b'%')
+                    .map(|h| u8::from_str_radix(h, 16))
+                {
+                    Some(Ok(v)) => {
+                        out.push(v);
+                        i += 3;
+                    }
+                    _ => {
+                        out.push(b[i]);
+                        i += 1;
+                    }
+                }
+            }
+            out
+        }
+        let (Some((s_origin, s_path)), Some((u_origin, u_path))) = (split(source), split(url))
+        else {
+            return false;
+        };
+        if !s_origin.eq_ignore_ascii_case(u_origin) {
+            return false;
+        }
+        if s_path.is_empty() {
+            return true;
+        }
+        let exact = !s_path.ends_with('/');
+        let mut s_parts: Vec<&str> = s_path.split('/').collect();
+        if !exact {
+            s_parts.pop();
+        }
+        let u_parts: Vec<&str> = u_path.split('/').collect();
+        if s_parts.len() > u_parts.len() || (exact && s_parts.len() != u_parts.len()) {
+            return false;
+        }
+        s_parts
+            .iter()
+            .zip(&u_parts)
+            .all(|(s, u)| decode(s) == decode(u))
+    }
+
+    /// The `frame-src` sources of the page whose bar is `shell`.
+    fn frame_sources(shell: &pages::Shell) -> Vec<String> {
+        let p = shell_policy(shell);
+        p.split("; ")
+            .find_map(|d| d.strip_prefix("frame-src "))
+            .map(|f| f.split(' ').map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    /// Each view the bar frames is at an address its page's `frame-src`
+    /// lets in, byte for byte from the vouched view's `src`, while another
+    /// plugin's path on the same view site, a path climbing out of the
+    /// plugin's, and one that differs only in case or by an encoded slash
+    /// are not (#2528).
+    #[test]
+    fn a_framed_view_is_let_in_at_its_plugins_path_alone() {
+        let plugins = [vouched_view("room", 450)];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let shell = pages::Shell::bar(Some("jules"), got);
+        let sources = frame_sources(&shell);
+        assert_eq!(sources, ["http://plant-a-view.tehas/plugin/room/"]);
+        let src = plugins[0].src();
+        assert!(src.starts_with(&sources[0]), "{src} {sources:?}");
+        let lets_in = |url: &str| sources.iter().any(|s| csp_matches(s, url));
+        assert!(lets_in(&src));
+        assert!(lets_in(
+            "http://plant-a-view.tehas/plugin/room/dist/view/wall.html"
+        ));
+        for url in [
+            "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/roomy/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/Room/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/ROOM/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/",
+            "http://plant-a-view.tehas/",
+            "http://plant-b-view.tehas/plugin/room/dist/view/index.html",
+            "https://plant-a-view.tehas/plugin/room/dist/view/index.html",
+        ] {
+            assert!(!lets_in(url), "{url} {sources:?}");
+        }
+        // CSP3 drops the expression's empty last part, so the folder's own
+        // name without its slash is let in too; the view site serves
+        // nothing there.
+        assert!(lets_in("http://plant-a-view.tehas/plugin/room"));
+        // Percent decoded parts are compared, so an encoded letter of the
+        // plugin's own name names its own path; the view site serves no
+        // path holding a percent at all.
+        assert!(lets_in(
+            "http://plant-a-view.tehas/plugin/%72oom/dist/view/index.html"
+        ));
+        // CSP3 compares the decoded parts, so an encoded slash that climbs
+        // out is not let in by the spec; Chrome matches the decoded path by
+        // its prefix and lets it in. The view site refuses every path that
+        // holds a percent (`annex_view`'s plain parts), so it serves
+        // nothing there either way.
+        assert!(!lets_in(
+            "http://plant-a-view.tehas/plugin/room%2F..%2Fwall/dist/view/index.html"
+        ));
+        // Two plugins framed on one page let in both paths and no third.
+        let two = [
+            vouched_view("room", 450),
+            view_lists::PluginView {
+                plugin: "wall".to_owned(),
+                ..vouched_view("main", 460)
+            },
+        ];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &two);
+        let sources = frame_sources(&pages::Shell::bar(Some("jules"), got));
+        assert_eq!(
+            sources,
+            [
+                "http://plant-a-view.tehas/plugin/room/",
+                "http://plant-a-view.tehas/plugin/wall/",
+            ]
+        );
+        for v in &two {
+            assert!(sources.iter().any(|s| v.src().starts_with(s.as_str())));
+        }
+        let third = "http://plant-a-view.tehas/plugin/till/dist/view/index.html";
+        assert!(!sources.iter().any(|s| csp_matches(s, third)));
     }
 
     /// A vouched view of an annex's embedded plugin, as the bar takes it.

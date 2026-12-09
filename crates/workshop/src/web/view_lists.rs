@@ -2206,7 +2206,7 @@ mod vouched_tests {
 
     /// Through the workshop's own bar: an annex it serves has its vouched
     /// view framed for a person signed in, with the page's `frame-src`
-    /// naming its view site; an annex off has none, and its page's policy
+    /// naming its plugin's path on its view site; an annex off has none, and its page's policy
     /// has no `frame-src` (#2528).
     #[test]
     fn the_bar_frames_a_served_annexs_view_and_an_annex_off_has_none() {
@@ -2232,7 +2232,10 @@ mod vouched_tests {
             framed[0].src,
             format!("{ORIGIN}/plugin/room/dist/view/index.html")
         );
-        assert_eq!(shell_policy(&bar), format!("{POLICY}; frame-src {ORIGIN}"));
+        assert_eq!(
+            shell_policy(&bar),
+            format!("{POLICY}; frame-src {ORIGIN}/plugin/room/")
+        );
         assert!(
             on.shell_bar("/", None, "")
                 .entries
