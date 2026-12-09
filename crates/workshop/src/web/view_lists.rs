@@ -2090,6 +2090,31 @@ mod vouched_tests {
         }
     }
 
+    /// What a refusal line reads from a vouched copy is printed escaped:
+    /// an entry, a view id and a folder name holding a newline each give
+    /// one line, so a manifest cannot add a line of its own to the log.
+    #[test]
+    fn a_newline_in_what_a_refusal_reads_gives_one_line() {
+        let fake = "\nindustry-workshop: obeya's view list leaves out nothing";
+        let d = testing::TestDir::new("workshop-vouched-newline");
+        let manifest = json!({"label": "Room", "views": [
+            {"id": "room", "entry": format!("dist/view/index.html{fake}"), "open": "page"},
+            {"id": format!("wall{fake}"), "entry": "dist/view/index.html", "open": "page"}]})
+        .to_string();
+        let views = views_of(
+            d.path(),
+            &[("room", &manifest), (&format!("bad{fake}"), ONE_VIEW)],
+            PINNED,
+        );
+        let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+        assert!(got.views.is_empty(), "{:?}", got.views);
+        assert_eq!(got.refused.len(), 3, "{:?}", got.refused);
+        for line in &got.refused {
+            assert!(!line.contains('\n') && line.contains("\\u(10)"), "{line:?}");
+            assert_eq!(line.lines().count(), 1, "{line:?}");
+        }
+    }
+
     /// An annex with no UI plugin, or one whose plugin has no view, shows
     /// no plugin view: its surfaces only, as before.
     #[test]
