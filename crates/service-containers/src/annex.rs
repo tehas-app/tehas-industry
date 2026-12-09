@@ -46,7 +46,9 @@
 //! settings no longer name keeps none (#2527 A2). The view copy in the
 //! workshop's container goes in the same clear, before the settings load
 //! ([`clear_view`]), whether the workshop runs or is stopped, so a refused
-//! run leaves no copy of a release it did not vouch for served (#2528).
+//! run leaves no copy of a release it did not vouch for served; when that
+//! clear itself fails the run stops and says so, and the workshop serves
+//! the old copy only while its set names the tag the settings pin (#2528).
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5).
@@ -573,7 +575,9 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
 /// Annex `spec`'s view copy taken out of the workshop's container with
 /// its set (#2528), which `industry annex apply` runs beside
 /// [`clear_kept`], before the settings load: a run refused anywhere after
-/// it leaves no copy of a release it did not vouch for served, and a run
+/// it leaves no copy of a release it did not vouch for served (when this
+/// clear itself fails, the run stops and the old copy stays, served only
+/// while its set names the pinned tag), and a run
 /// that ends well pushes the new copy back after the vouch. The clear
 /// goes by the container's state, never by a probe run in it: a running
 /// container's copy is removed in it, a stopped one's through the file
