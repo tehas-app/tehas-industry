@@ -304,7 +304,7 @@
     },
     "annex": {
       "type": "object",
-      "required": ["name", "factories", "release", "reachable", "view_list_at", "fault"],
+      "required": ["name", "factories", "release", "reachable", "view_list_at", "fault", "plugins"],
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string", "description": "The annex's name, as its [annex.<name>] entry registers it."},
@@ -312,7 +312,18 @@
         "release": {"type": ["string", "null"], "description": "The tag of the release industry runs of it; null when industry runs none, the plant running elsewhere."},
         "reachable": {"type": ["boolean", "null"], "description": "Whether it answered the workshop's last ask for its view list: true when a list read or it answered one the workshop refused, false when no answer came (timeout, refused, broken body) or the door in front of it answered for it with status 502, 503 or 504, null when that cannot be told."},
         "view_list_at": {"type": ["integer", "null"], "description": "The second its view list last read; null while none has. Its age is the reader's, against its own clock."},
-        "fault": {"type": ["string", "null"], "description": "The kind of the workshop's last failed ask of it, while it lasts, as its view_lists entry says; null while the asks answer."}
+        "fault": {"type": ["string", "null"], "description": "The kind of the workshop's last failed ask of it, while it lasts, as its view_lists entry says; null while the asks answer."},
+        "plugins": {"type": "array", "description": "The plugins the release industry runs of it embeds, in the order its kept vouched set names them. An embedded plugin has no [[plugin]] entry of its own: the settings check refuses one, as does annex apply (#2527 A3).", "items": {"$ref": "#/$defs/annex_plugin"}}
+      }
+    },
+    "annex_plugin": {
+      "type": "object",
+      "required": ["name", "digest", "delivered"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "description": "The plugin's name, as its manifest names it."},
+        "digest": {"type": "string", "description": "The package's sha256, as the kept vouched set of the release carries it; never recomputed."},
+        "delivered": {"type": "boolean", "description": "Whether the factories it is on for have been given the package: false while nothing says it has (#2527 A4 will tell)."}
       }
     },
     "view_list_part": {
