@@ -58,6 +58,7 @@ use provision::layout::{Layout, Loaded};
 
 mod fits;
 mod vouch;
+pub use vouch::{KeptPlugin, kept_plugins};
 
 #[cfg(test)]
 mod clear_tests;

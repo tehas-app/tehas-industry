@@ -43,8 +43,11 @@ pub(crate) struct EntryFile {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// One plugin of the vouched set, as the standard's section 11 writes it.
-#[derive(Debug, serde::Serialize)]
+/// One plugin of the vouched set, as the standard's section 11 writes it,
+/// and as [`kept_plugins`] reads it back: the shape is closed, so a field
+/// the format does not hold is not a set of this format.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct VouchedPlugin {
     /// Its folder's name under `plugin/`.
     pub(crate) name: String,
@@ -57,8 +60,10 @@ pub(crate) struct VouchedPlugin {
 }
 
 /// The vouched set of one annex release, as the standard's section 11 writes
-/// it and as [`write`] keeps it. `serde_json` keeps the fields in this order.
-#[derive(serde::Serialize)]
+/// it and as [`write`] keeps it. `serde_json` keeps the fields in this
+/// order. The read side ([`kept_plugins`]) asks the same closed shape.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Vouched {
     pub(crate) annex: String,
     pub(crate) tag: String,
@@ -121,6 +126,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Whether `s` is 64 lowercase hex digits, the shape every digest of the
+/// format is written in.
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The `key_sha256` of a vouched set, from the release public key `key` as
@@ -666,9 +679,392 @@ pub(crate) fn write(dir: &Path, vouched: &Vouched) -> Result<(), String> {
     })
 }
 
+/// The steps that read a kept set ask it as this: the folder's name and
+/// the package digest the set carries (the plugin's `package_sha256`,
+/// never a digest recomputed from a claim: the set itself is what industry
+/// vouched for, and what it says stands).
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeptPlugin {
+    /// The folder's name under `plugin/`.
+    pub name: String,
+    /// The package digest the set carries for it.
+    pub digest: String,
+}
+
+/// The plugins of the kept vouched set of the release `tag` of annex
+/// `name`, read from `<dir>/<tag>/`[`VOUCHED`] under the releases folder
+/// `dir` (the folder [`super::releases`] names). Only the pinned tag's own
+/// folder is ever read, so a set kept under another tag is nothing this
+/// answers with (#2527 A2 clears those folders; A3 and A4 read this one
+/// alone). The set must say this annex, this tag and the release of that
+/// tag, and every entry must hold a plugin name of the grammar and a
+/// 64-hex package digest: what does not is refused with a fault that
+/// names why, never guessed at.
+///
+/// A missing set is no plugins: nothing has been vouched for yet. A set
+/// that is there and does not read (bytes that are not JSON, a half
+/// written file, one key held twice, a link, a folder, a field of
+/// another's shape) is the same empty list beside a named fault, so a
+/// tampered set says nothing about what the release embeds and no step
+/// builds on it. `tag` must be a release tag: a string of another shape
+/// reads no folder at all, and is refused rather than joined onto a path.
+pub fn kept_plugins(dir: &Path, name: &str, tag: &str) -> Result<Vec<KeptPlugin>, String> {
+    let release = annex_release(tag)?;
+    let at = dir.join(tag).join(VOUCHED);
+    let bytes = match std::fs::symlink_metadata(&at) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // A folder, a link or any other thing at the name is no kept set:
+        // the kept files are root's alone and are read as they stand,
+        // never through a link an unprivileged hand left.
+        Err(e) => return Err(format!("{}: {e}", at.display())),
+        Ok(m) if !m.is_file() => {
+            return Err(format!(
+                "{}: not a regular file: the kept set is one file, root's own",
+                at.display()
+            ));
+        }
+        Ok(_) => std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?,
+    };
+    if let Ok(DuplicateKey(Some(key))) = serde_json::from_slice::<DuplicateKey>(&bytes) {
+        return Err(format!(
+            "{}: the key {key} is held twice: a reader that kept the other one would \
+             read another set, so the whole is refused",
+            at.display()
+        ));
+    }
+    let set: Vouched = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("{}: does not read as a vouched set: {e}", at.display()))?;
+    if set.annex != name {
+        return Err(format!(
+            "{}: it says annex {:?}: this is the annex {name:?} at {tag:?}; a set of \
+             another annex is no answer about this one",
+            at.display(),
+            set.annex
+        ));
+    }
+    if set.tag != tag {
+        return Err(format!(
+            "{}: it says tag {:?}: this is the release {tag:?}; a set of another \
+             release is no answer about this one",
+            at.display(),
+            set.tag
+        ));
+    }
+    if set.annex_release != release {
+        return Err(format!(
+            "{}: it says release {:?}: the release of {tag:?} is {release:?}; a set \
+             that does not fit its own tag does not read",
+            at.display(),
+            set.annex_release
+        ));
+    }
+    if !is_hex64(&set.key_sha256) {
+        return Err(format!(
+            "{}: it carries key_sha256 {:?}: the digest of the release key is 64 \
+             lowercase hex digits",
+            at.display(),
+            set.key_sha256
+        ));
+    }
+    for p in &set.plugins {
+        if !is_plugin_name(&p.name) {
+            return Err(format!(
+                "{}: its plugin {:?} is no plugin name: a lowercase letter and up to \
+                 eleven letters or digits, the grammar of the folder it stands for",
+                at.display(),
+                p.name
+            ));
+        }
+        if !is_hex64(&p.package_sha256) {
+            return Err(format!(
+                "{}: the plugin {:?} carries package digest {:?}: 64 lowercase hex digits",
+                at.display(),
+                p.name,
+                p.package_sha256
+            ));
+        }
+    }
+    Ok(set
+        .plugins
+        .into_iter()
+        .map(|p| KeptPlugin {
+            name: p.name,
+            digest: p.package_sha256,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Vouched, VouchedPlugin, annex_release, hex, key_sha256, write};
+    use super::{
+        KeptPlugin, Vouched, VouchedPlugin, annex_release, hex, kept_plugins, key_sha256, write,
+    };
+
+    /// The kept set of the pinned tag, written by [`write`] and read back
+    /// by [`kept_plugins`]: none, one, two plugins, each with the digest
+    /// the set carries for it, and nothing else the set holds.
+    #[test]
+    fn the_pinned_set_reads_its_plugins_and_their_digests() {
+        let dir = testing::TestDir::new("industry-vouched-read");
+        let at = dir.join("v1.1.0-beta.1");
+        std::fs::create_dir_all(&at).unwrap();
+        let set = |plugins: &[(&str, &[u8])]| Vouched {
+            annex: settings::view::annex::NAME.to_owned(),
+            tag: "v1.1.0-beta.1".to_owned(),
+            annex_release: "1.1".to_owned(),
+            key_sha256: hex(b"the key"),
+            plugins: plugins
+                .iter()
+                .map(|(n, b)| VouchedPlugin {
+                    name: (*n).to_owned(),
+                    repo_id: "MDEwOlJlcG9zaXRvcnk0MjA3".to_owned(),
+                    commit: "0".repeat(40),
+                    package_sha256: hex(b),
+                })
+                .collect(),
+        };
+        /// The plugins a case's set vouches for: each one's name and the
+        /// bytes its package digest is taken of.
+        type Embeds<'a> = &'a [(&'a str, &'a [u8])];
+        let cases: Vec<(Embeds, Vec<KeptPlugin>)> = vec![
+            (&[], Vec::new()),
+            (
+                &[("room", b"i1")],
+                vec![KeptPlugin {
+                    name: "room".to_owned(),
+                    digest: hex(b"i1"),
+                }],
+            ),
+            (
+                &[("board", b"i2"), ("room", b"i1")],
+                vec![
+                    KeptPlugin {
+                        name: "board".to_owned(),
+                        digest: hex(b"i2"),
+                    },
+                    KeptPlugin {
+                        name: "room".to_owned(),
+                        digest: hex(b"i1"),
+                    },
+                ],
+            ),
+        ];
+        for (plugins, want) in cases {
+            write(&at, &set(plugins)).unwrap();
+            let read = kept_plugins(&dir, settings::view::annex::NAME, "v1.1.0-beta.1").unwrap();
+            assert_eq!(read, want);
+        }
+    }
+
+    /// A missing set is no plugins: no releases folder, no folder of the
+    /// tag, and no file in it all read as the empty list, not a fault.
+    #[test]
+    fn a_missing_set_is_no_plugins() {
+        let dir = testing::TestDir::new("industry-vouched-missing");
+        let at = dir.join("v1.1.0-beta.1");
+        for here in [dir.to_path_buf(), at.clone()] {
+            let _ = std::fs::create_dir_all(here);
+            assert!(
+                kept_plugins(&dir, settings::view::annex::NAME, "v1.1.0-beta.1")
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        // And nothing at all under a folder that is not there.
+        assert!(
+            kept_plugins(
+                &dir.join("nowhere"),
+                settings::view::annex::NAME,
+                "v1.1.0-beta.1"
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    /// Only the pinned tag's own folder is read: a set kept under another
+    /// tag is ignored even when its own words name the pinned tag (a moved
+    /// copy of another release's set answers nothing about this one), and
+    /// a pinned tag whose folder holds nothing reads as no plugins while
+    /// the other tag's set stands.
+    #[test]
+    fn a_set_of_another_tag_is_ignored() {
+        let dir = testing::TestDir::new("industry-vouched-other-tag");
+        let other = dir.join("v9.9.9");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            other.join(super::VOUCHED),
+            format!(
+                "{{\"annex\":{:?},\"tag\":\"v1.1.0-beta.1\",\"annex_release\":\"1.1\", \
+                 \"key_sha256\":\"{}\",\"plugins\":[{{\"name\":\"room\",\"repo_id\":\"r\", \
+                 \"commit\":\"{}\",\"package_sha256\":\"{}\"}}]}}",
+                settings::view::annex::NAME,
+                hex(b"k"),
+                "0".repeat(40),
+                hex(b"i")
+            ),
+        )
+        .unwrap();
+        let read = kept_plugins(&dir, settings::view::annex::NAME, "v1.1.0-beta.1").unwrap();
+        assert!(read.is_empty(), "another tag's set answered: {read:?}");
+    }
+
+    /// A set that is there and does not read is refused with a named
+    /// fault, never a guess: bytes that are not JSON, a key held twice, a
+    /// set of another annex or another tag or another release, an entry
+    /// whose name or digest is not of the grammar, a key digest that is
+    /// not one, a field the format does not hold, and a link or a folder
+    /// at the name. Each says what it is; none reads as plugins.
+    #[test]
+    fn a_tampered_set_is_a_named_fault() {
+        let dir = testing::TestDir::new("industry-vouched-tampered");
+        let at = dir.join("v1.1.0-beta.1");
+        std::fs::create_dir_all(&at).unwrap();
+        let file = at.join(super::VOUCHED);
+        let good = |annex: &str, tag: &str, release: &str, plugins: &str, key: &str| {
+            format!(
+                "{{\"annex\":\"{annex}\",\"tag\":\"{tag}\",\"annex_release\":\"{release}\", \
+                 \"key_sha256\":\"{key}\",\"plugins\":{plugins}}}"
+            )
+        };
+        let name = settings::view::annex::NAME;
+        let plugin = |n: &str, d: &str| {
+            format!(
+                "[{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\", \
+                 \"package_sha256\":\"{d}\"}}]",
+                "0".repeat(40)
+            )
+        };
+        let ok = || {
+            good(
+                name,
+                "v1.1.0-beta.1",
+                "1.1",
+                &plugin("room", &hex(b"i")),
+                &hex(b"k"),
+            )
+        };
+        let cases: Vec<(String, String, &str)> = vec![
+            (
+                "bytes that are not JSON".to_owned(),
+                "{".to_owned(),
+                "does not read",
+            ),
+            (
+                "a key held twice".to_owned(),
+                format!(
+                    "{{\"annex\":\"{name}\",\"annex\":\"{name}\",\"tag\":\"v1.1.0-beta.1\", \
+                     \"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[]}}",
+                    hex(b"k")
+                ),
+                "held twice",
+            ),
+            (
+                "a field the format does not hold".to_owned(),
+                format!(
+                    "{{\"annex\":\"{name}\",\"tag\":\"v1.1.0-beta.1\",\"annex_release\":\"1.1\", \
+                     \"key_sha256\":\"{}\",\"plugins\":[],\"extra\":1}}",
+                    hex(b"k")
+                ),
+                "does not read",
+            ),
+            (
+                "another annex's set".to_owned(),
+                good("yard", "v1.1.0-beta.1", "1.1", "[]", &hex(b"k")),
+                "annex",
+            ),
+            (
+                "another tag's set".to_owned(),
+                good(name, "v9.9.9", "1.1", "[]", &hex(b"k")),
+                "tag",
+            ),
+            (
+                "another release's set".to_owned(),
+                good(name, "v1.1.0-beta.1", "9.9", "[]", &hex(b"k")),
+                "release",
+            ),
+            (
+                "a plugin name outside the grammar".to_owned(),
+                good(
+                    name,
+                    "v1.1.0-beta.1",
+                    "1.1",
+                    &plugin("Room", &hex(b"i")),
+                    &hex(b"k"),
+                ),
+                "plugin name",
+            ),
+            (
+                "a digest that is not 64 hex".to_owned(),
+                good(
+                    name,
+                    "v1.1.0-beta.1",
+                    "1.1",
+                    &plugin("room", "nope"),
+                    &hex(b"k"),
+                ),
+                "package digest",
+            ),
+            (
+                "a key digest that is not 64 hex".to_owned(),
+                good(name, "v1.1.0-beta.1", "1.1", "[]", &(hex(b"k") + "0")),
+                "key_sha256",
+            ),
+        ];
+        for (what, bytes, says) in cases {
+            let _ = std::fs::remove_file(&file);
+            std::fs::write(&file, &bytes).unwrap();
+            let e = kept_plugins(&dir, name, "v1.1.0-beta.1")
+                .expect_err(&format!("{what} read as plugins"));
+            assert!(e.contains(says), "{what}: {e}");
+            assert!(e.contains(&at.display().to_string()), "{what}: {e}");
+        }
+        // A folder at the name, and a link, are refused too.
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        assert!(
+            kept_plugins(&dir, name, "v1.1.0-beta.1")
+                .unwrap_err()
+                .contains("regular file")
+        );
+        std::fs::remove_dir(&file).unwrap();
+        let aside = dir.join("elsewhere.json");
+        std::fs::write(&aside, ok()).unwrap();
+        std::os::unix::fs::symlink(&aside, &file).unwrap();
+        let e = kept_plugins(&dir, name, "v1.1.0-beta.1").unwrap_err();
+        assert!(e.contains("regular file"), "a link read as the set: {e}");
+    }
+
+    /// A `tag` that is no release tag reads no folder at all: nothing is
+    /// joined onto the path, and the folder of a real tag beside it is
+    /// never opened.
+    #[test]
+    fn a_malformed_tag_reads_no_folder() {
+        let dir = testing::TestDir::new("industry-vouched-badtag");
+        let at = dir.join("v1.1.0-beta.1");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(
+            at.join(super::VOUCHED),
+            format!(
+                "{{\"annex\":{:?},\"tag\":\"v1.1.0-beta.1\",\"annex_release\":\"1.1\", \
+                 \"key_sha256\":\"{}\",\"plugins\":[]}}",
+                settings::view::annex::NAME,
+                hex(b"k")
+            ),
+        )
+        .unwrap();
+        for tag in [
+            "2.0.0",
+            "v1",
+            "../v1.1.0-beta.1",
+            "v1.1.0-beta.1/../v1.1.0-beta.1",
+            "latest",
+        ] {
+            let e = kept_plugins(&dir, settings::view::annex::NAME, tag)
+                .expect_err(&format!("{tag:?} read a folder"));
+            assert!(e.contains("release tag"), "{tag:?}: {e}");
+        }
+    }
 
     /// The pinned tag gives its `<major>.<minor>`: a final tag and each
     /// prerelease stage of one do, and what the claim and the vouched set
