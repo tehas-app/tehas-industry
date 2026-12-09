@@ -764,9 +764,12 @@ impl Drop for CheckLock {
 /// at its name is never taken away: a load's clearing may hold it and go on
 /// to clear what is under the name. One no command holds, which a check of
 /// the same number left, is taken as it is; one held is waited on a while,
-/// as the clearing takes it away, and then the check stops. A load's
-/// clearing may also take the lock in the moment between its file being
-/// made and taken, so it is tried a few times.
+/// as the clearing takes it away, and then the check stops, saying another
+/// command holds it. A load's clearing may also take the lock in the moment
+/// between its file being made and taken, so it is tried a few times. A
+/// link, a pipe, a folder or anything else that is not a file at the lock's
+/// name is no lock: nothing holds it or takes it away, so the check stops
+/// at once, saying what it found.
 fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut path = scratch.as_os_str().to_owned();
@@ -780,14 +783,28 @@ fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
             .open(&path)
         {
             Ok(file) => Some(file),
-            // Opened with no link followed and no wait on a pipe.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&path)
-                .ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(m) = std::fs::symlink_metadata(&path)
+                    && let Some(what) = not_a_lock(&m)
+                {
+                    return Err(no_lock(&path, what));
+                }
+                // Opened with no link followed and no wait on a pipe.
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&path)
+                    .ok()
+            }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
+        if let Some(what) = file
+            .as_ref()
+            .and_then(|f| f.metadata().ok())
+            .and_then(|m| not_a_lock(&m))
+        {
+            return Err(no_lock(&path, what));
+        }
         // Taken, and still the file at its name.
         if let Some(file) = file
             && file.try_lock().is_ok()
@@ -804,6 +821,33 @@ fn check_lock(scratch: &Path) -> Result<CheckLock, String> {
         "{}: the check's lock is held by another command",
         path.display()
     ))
+}
+
+/// What is at a lock's name when it is no lock file, as `m`, a look that
+/// followed no link, says: a link, a pipe, a folder, or another thing.
+fn not_a_lock(m: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+    let t = m.file_type();
+    if t.is_file() {
+        None
+    } else if t.is_symlink() {
+        Some("a link")
+    } else if t.is_fifo() {
+        Some("a pipe")
+    } else if t.is_dir() {
+        Some("a folder")
+    } else {
+        Some("a device or a socket")
+    }
+}
+
+/// The check's refusal when `what` is at its lock's name `path`, which no
+/// command holds as a lock: there is nothing to wait on.
+fn no_lock(path: &Path, what: &str) -> String {
+    format!(
+        "{}: {what} is at the check's lock's name, not a lock file",
+        path.display()
+    )
 }
 
 /// Where `industry settings check` copies the settings it judges, for the
@@ -1365,6 +1409,50 @@ mod tests {
         assert!(e.contains("held by another command"), "{e}");
         assert_eq!(inode(&lock), before, "the held lock was taken away");
         clearing.unlock().unwrap();
+    }
+
+    /// A link, a pipe or a folder at the lock's name is no lock: the check
+    /// stops at once, says what it found there, and leaves it as it is.
+    #[test]
+    fn the_check_stops_at_once_on_a_link_a_pipe_or_a_folder_at_its_lock() {
+        let (root, scratch, lock) = check_copy();
+        let target = root.join("target.lock");
+        std::fs::write(&target, "").unwrap();
+        type Plant = fn(&Path, &Path);
+        let plants: [(&str, Plant); 3] = [
+            ("a link", |lock, target| {
+                std::os::unix::fs::symlink(target, lock).unwrap()
+            }),
+            ("a pipe", |lock, _| {
+                let made = std::process::Command::new("mkfifo")
+                    .arg(lock)
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+            }),
+            ("a folder", |lock, _| std::fs::create_dir(lock).unwrap()),
+        ];
+        for (what, plant) in plants {
+            plant(&lock, &target);
+            let before = inode(&lock);
+            let started = std::time::Instant::now();
+            let e = check_lock(&scratch).map(|_| ()).unwrap_err();
+            let took = started.elapsed();
+            assert!(e.contains(&format!("{what} is at")), "{what}: {e}");
+            assert!(!e.contains("held by another command"), "{what}: {e}");
+            assert!(
+                took < std::time::Duration::from_millis(250),
+                "{what}: the check waited {took:?}"
+            );
+            assert_eq!(inode(&lock), before, "{what} was taken away");
+            let m = std::fs::symlink_metadata(&lock).unwrap();
+            if m.is_dir() {
+                std::fs::remove_dir(&lock).unwrap();
+            } else {
+                std::fs::remove_file(&lock).unwrap();
+            }
+        }
+        assert!(target.is_file(), "the link was followed");
     }
 
     /// One a check of the same number left, which no command holds, is
