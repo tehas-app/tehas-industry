@@ -1801,7 +1801,11 @@ entry's plant table. With the entry and `annexes = ["obeya"]` under
 factory's dashboard gets an Obeya item in its menu (tehas-obeya's spec
 `docs/specs/2026-11-18-obeya.md`). It needs `[workshop]` with `url`, the
 landing site Obeya signs people in through, and `[gateway]`: Obeya shares
-millwright's pool and gateway key, as the wizard does.
+millwright's pool and gateway key, as the wizard does. The plugins the
+pinned release embeds are listed by `industry status` beside it; an
+embedded plugin comes with the release and has no setting of its own, and
+a `[[plugin]]` entry naming one is refused with 78 by `annex apply`, before
+the release's set is kept, and by the settings check once a set is kept.
 
 ```toml
 [workshop]
@@ -1895,7 +1899,9 @@ the owner's steps, done once and again for each new Obeya release:
    that declares nothing or needs an API this industry does not serve at
    that major and at least that minor, naming the API and both versions
    (tehas-industry#2105; the end-to-end repository's manifest records the
-   sets tested together).
+   sets tested together). `annex apply` keeps a vouched set of the release
+   beside it, naming the plugins it embeds with their package digests;
+   `industry status` lists them beside the pinned tag (#2527).
 3. Run it:
 
    ```

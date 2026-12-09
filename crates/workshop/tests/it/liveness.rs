@@ -85,11 +85,11 @@ fn the_panel_lists_each_annex() {
     let mut v = serde_json::to_value(status()).unwrap();
     v["annexes"] = json!([
         {"name": "obeya", "factories": ["acme-web", "acme-api"], "release": "v1.1.0",
-         "reachable": true, "view_list_at": T - 600, "fault": null},
+         "reachable": true, "view_list_at": T - 600, "fault": null, "plugins": [], "plugins_fault": null},
         {"name": "yard", "factories": [], "release": null,
-         "reachable": false, "view_list_at": null, "fault": "<timeout>"},
+         "reachable": false, "view_list_at": null, "fault": "<timeout>", "plugins": [], "plugins_fault": null},
         {"name": "dock", "factories": ["acme-api"], "release": null,
-         "reachable": null, "view_list_at": null, "fault": null}
+         "reachable": null, "view_list_at": null, "fault": null, "plugins": [], "plugins_fault": null}
     ]);
     let s: View = serde_json::from_value(v).unwrap();
     let html = panel(Some(&s), T);
@@ -107,7 +107,7 @@ fn the_panel_lists_each_annex() {
     // Annexes alone still make the panel.
     let alone: View = serde_json::from_value(json!({"api": 2, "at": T, "pools": [],
         "annexes": [{"name": "obeya", "factories": [], "release": null,
-                     "reachable": true, "view_list_at": T, "fault": null}]}))
+                     "reachable": true, "view_list_at": T, "fault": null, "plugins": [], "plugins_fault": null}]}))
     .unwrap();
     assert!(
         panel(Some(&alone), T).contains("every part working"),

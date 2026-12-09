@@ -43,7 +43,9 @@ pub const SERVED_APIS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/ser
 pub use hold::Hold;
 pub use line::Line;
 pub use liveness::{Alert, Beat, Part};
-pub use status::{API, Annex, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View};
+pub use status::{
+    API, Annex, AnnexPlugin, Disk, EVENTS_KEPT, Factory, Pool, SkillRepo, Snapshot, View,
+};
 // The usage rows keep their declared name in usage.rs. The root names the
 // struct UsageSeconds, because the root has long held the Seconds alias of
 // seconds; consumers keep the name they use through their own re-export.

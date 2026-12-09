@@ -48,6 +48,7 @@ pub use skill_repos::{
 };
 
 use std::io;
+use std::path::Path;
 
 use provision::Output;
 use provision::create::{Runner, System};
@@ -126,11 +127,18 @@ pub fn load_view_lists<R: Runner>(r: &R, s: Option<&Settings>) -> Vec<wire::view
 
 /// Each registered annex as `industry status` lists it (#2272, epic
 /// #2155 item 9): the factories it is on for and the release industry
-/// runs of it, from the settings, and whether it answered and when its
-/// view list last read, from `lists`, the entries [`load_view_lists`]
-/// read. An annex the lists hold no entry for says not known. No
-/// settings list no annexes. Pure: the reads are the caller's.
-pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wire::Annex> {
+/// runs of it, from the settings, its embedded plugins as the command
+/// read them from the kept vouched set of that release and passed in as
+/// `kept` (#2527 A3), or why that set did not read, and whether it
+/// answered and when its view list last read, from `lists`, the entries
+/// [`load_view_lists`] read. An annex the lists hold no entry for says
+/// not known; one `kept` holds nothing for lists no plugins and no fault.
+/// No settings list no annexes. Pure: the reads are the caller's.
+pub fn annexes(
+    s: Option<&Settings>,
+    lists: &[wire::view_list::Entry],
+    kept: &[(String, Result<Vec<wire::AnnexPlugin>, String>)],
+) -> Vec<wire::Annex> {
     let Some(s) = s else {
         return Vec::new();
     };
@@ -139,6 +147,11 @@ pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wi
         .filter_map(|name| Some((*name, settings::view::annex::registered(s, name)?)))
         .map(|(name, annex)| {
             let entry = lists.iter().find(|e| e.part == name);
+            let (plugins, plugins_fault) = match kept.iter().find(|(at, _)| *at == name) {
+                Some((_, Ok(plugins))) => (plugins.clone(), None),
+                Some((_, Err(e))) => (Vec::new(), Some(e.clone())),
+                None => (Vec::new(), None),
+            };
             wire::Annex {
                 name: name.to_owned(),
                 factories: on_for(s, name),
@@ -146,9 +159,116 @@ pub fn annexes(s: Option<&Settings>, lists: &[wire::view_list::Entry]) -> Vec<wi
                 reachable: entry.and_then(wire::view_list::reached),
                 view_list_at: entry.and_then(|e| e.at),
                 fault: entry.and_then(|e| e.fault.clone()),
+                plugins,
+                plugins_fault,
             }
         })
         .collect()
+}
+
+/// Why industry.toml's `[[plugin]]` list is refused against the kept
+/// vouched sets (#2527 A3, the trust guard): an embedded plugin comes with
+/// its annex's release and has no entry of its own, so no `[[plugin]]`
+/// entry may take its name. Each entry whose name the kept vouched set of
+/// a registered annex's pinned release carries is said with exactly
+/// `<name> comes with annex <a>; it has no entry of its own`
+/// ([`service_containers::annex_listed_refused`], the annex named from
+/// the registry and never a literal); the command exits with the settings
+/// refusals' 78. `settings_dir` is the folder the passed settings were
+/// loaded from (the check's copy when the check runs): its industry.toml
+/// holds the list ([`plugin_list`]).
+///
+/// What speaks is only the kept set of the pinned tag, read by the one
+/// function of the annex module ([`service_containers::annex_kept_plugins`]):
+/// a missing set names no plugin, and an annex that is registered without
+/// a pinned release guards nothing. A set that is there and does not read
+/// is said with its named fault when the list has an entry: the guard
+/// cannot rule that entry out against names it cannot read, so it refuses
+/// the run, and it never guesses the list from a set it cannot parse.
+/// With no `[[plugin]]` entry there is nothing to rule out: nothing is
+/// refused, and the fault stays the status's (`plugins_fault`).
+///
+/// This reads the kept set, which is what `industry settings check` has:
+/// the check holds no release package, so a release not applied yet on
+/// this host, or one whose set a refused apply took away, names nothing
+/// here. The authoritative guard is `annex apply`'s against the set that
+/// run vouches for, before it is written and before any machine
+/// ([`service_containers::AnnexPair::plugin_list`]); this one is the
+/// check's early word and the apply's first look.
+pub fn plugin_list_refused(
+    l: &provision::layout::Layout,
+    s: &Settings,
+    settings_dir: &Path,
+) -> Vec<String> {
+    let names = match plugin_list(settings_dir) {
+        Ok(names) => names,
+        Err(e) => return vec![e],
+    };
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for spec in settings::view::annex::REGISTRY {
+        let Some(annex) = settings::view::annex::registered(s, spec.name) else {
+            continue;
+        };
+        let Some(release) = annex.release.as_ref() else {
+            continue;
+        };
+        let dir = service_containers::annex_releases(l, spec);
+        let kept = match service_containers::annex_kept_plugins(&dir, spec.name, &release.tag) {
+            Ok(kept) => kept,
+            Err(e) => {
+                out.push(format!(
+                    "{}: the kept vouched set does not read: {e}",
+                    spec.name
+                ));
+                continue;
+            }
+        };
+        out.extend(service_containers::annex_listed_refused(
+            spec.name,
+            kept.iter().map(|k| k.name.as_str()),
+            &names,
+        ));
+    }
+    out
+}
+
+/// The names of industry.toml's `[[plugin]]` entries in the settings
+/// folder `settings_dir`, in the file's order (#2527 A3): what the trust
+/// guard reads against an annex's embedded plugins, the kept set's for
+/// [`plugin_list_refused`] and the set `annex apply` vouches for, which
+/// the command passes them to. A file that does not read is said with
+/// its path.
+pub fn plugin_list(settings_dir: &Path) -> Result<Vec<String>, String> {
+    // The names alone are taken from the file, which its load has
+    // already checked whole: an entry without a name cannot be there,
+    // and the layout of the list stays the settings crate's. The file's
+    // name is the settings crate's too, which the architecture gate
+    // (settings-files) holds outside this crate only as words, never as
+    // a path: the name is built from its stem and its extension here,
+    // and the settings crate owning a name to join would be its home.
+    let at = settings_dir.join(Path::new("industry").with_extension("toml"));
+    let table = std::fs::read_to_string(&at)
+        .map_err(|e| e.to_string())
+        .and_then(|text| text.parse::<toml::Table>().map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", at.display()))?;
+    Ok(table
+        .get("plugin")
+        .and_then(|v| v.as_array())
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|e| {
+                    e.as_table()
+                        .and_then(|t| t.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// The factories annex `name` is on for, by name in the settings' order:
