@@ -45,6 +45,7 @@ pub enum Call {
     Put(Target, PutFile, usize),
     InstallProgram(Target, HostPath, ProgramName),
     Read(Target, GuestPath),
+    Remove(Target, GuestPath),
     Pull(Target, GuestPath, HostPath, bool, Duration),
     Ids(Target, UserName),
     RootDiskUsed(MachineName),
@@ -84,6 +85,7 @@ impl Call {
             Call::Put(..) => Op::Put,
             Call::InstallProgram(..) => Op::InstallProgram,
             Call::Read(..) => Op::Read,
+            Call::Remove(..) => Op::Remove,
             Call::Pull(..) => Op::Pull,
             Call::Ids(..) => Op::Ids,
             Call::RootDiskUsed(_) => Op::RootDiskUsed,
@@ -886,6 +888,20 @@ impl Machines for FakeMachines {
     fn read(&self, t: &Target, p: &GuestPath) -> Got<Option<Vec<u8>>> {
         self.call(Call::Read(t.clone(), p.clone()))?;
         self.running(t, |m| Ok(m.files.get(p).cloned()))
+    }
+
+    /// The file at `p` and everything under it, of a machine running or
+    /// stopped: one not there is no failure.
+    fn remove(&self, t: &Target, p: &GuestPath) -> Did {
+        self.apply(|| -> Did {
+            self.call(Call::Remove(t.clone(), p.clone()))?;
+            let under = format!("{}/", p.as_str());
+            self.there(t, |m| {
+                m.files
+                    .retain(|at, _| at != p && !at.as_str().starts_with(&under));
+                Ok(())
+            })
+        })
     }
 
     fn pull(
