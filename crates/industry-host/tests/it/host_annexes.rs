@@ -108,6 +108,7 @@ fn a_registered_annex_lists_its_factories_release_and_list() {
             view_list_at: Some(1_700_000_000),
             fault: None,
             plugins: Vec::new(),
+            plugins_fault: None,
         }]
     );
 }
@@ -172,17 +173,38 @@ fn kept_plugins_are_listed_beside_the_release() {
         listed[0].plugins.is_empty(),
         "a set stood where none was read"
     );
-    let listed = annexes(Some(&s), &[], &[(name.clone(), vec![room.clone()])]);
+    assert_eq!(listed[0].plugins_fault, None);
+    let listed = annexes(Some(&s), &[], &[(name.clone(), Ok(vec![room.clone()]))]);
     assert_eq!(listed[0].plugins, vec![room.clone()]);
+    assert_eq!(listed[0].plugins_fault, None);
     let listed = annexes(
         Some(&s),
         &[],
-        &[(name.clone(), vec![board.clone(), room.clone()])],
+        &[(name.clone(), Ok(vec![board.clone(), room.clone()]))],
     );
     assert_eq!(listed[0].plugins, [board.clone(), room.clone()]);
-    let listed = annexes(Some(&s), &[], &[("yard".to_owned(), vec![room.clone()])]);
+    let listed = annexes(
+        Some(&s),
+        &[],
+        &[("yard".to_owned(), Ok(vec![room.clone()]))],
+    );
     assert!(
         listed[0].plugins.is_empty(),
         "another annex's read answered for this one"
     );
+}
+
+/// A kept set that did not read lists no plugins and carries its fault
+/// in the view itself, so the view tells it from a release that embeds
+/// nothing, whose fault is none (#2527 A3).
+#[test]
+fn a_set_that_did_not_read_is_a_fault_in_the_view() {
+    let (_root, s) = settings(PINNED, "");
+    let name = settings::view::annex::NAME.to_owned();
+    let listed = annexes(Some(&s), &[], &[(name.clone(), Err("tampered".to_owned()))]);
+    assert!(listed[0].plugins.is_empty(), "{listed:?}");
+    assert_eq!(listed[0].plugins_fault.as_deref(), Some("tampered"));
+    let listed = annexes(Some(&s), &[], &[(name, Ok(Vec::new()))]);
+    assert!(listed[0].plugins.is_empty(), "{listed:?}");
+    assert_eq!(listed[0].plugins_fault, None);
 }
