@@ -154,23 +154,64 @@ fn holder() {
     }
 }
 
-/// A child that holds a copy of the settings of the host under `root`, and
-/// that copy.
-fn holding(root: &Path) -> (std::process::Child, PathBuf) {
+/// Set to a lock's path, the lock holder below takes that lock and holds
+/// it until it is killed; unset, it does nothing.
+const HOLD_LOCK: &str = "INDUSTRY_TEST_HOLD_LOCK";
+
+/// A running command's lock, taken in a process of its own: a lock this
+/// process took would be shared with the children other tests start, until
+/// they run their program, and so held a moment after this let it go.
+#[test]
+fn lock_holder() {
+    let Some(lock) = std::env::var_os(HOLD_LOCK) else {
+        return;
+    };
+    let file = std::fs::File::open(&lock).unwrap();
+    file.try_lock().unwrap();
+    println!("holds {}", Path::new(&lock).display());
+    use std::io::Write;
+    std::io::stdout().flush().unwrap();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A child of the test that holds something until it is killed: when this
+/// is dropped, also when an assertion fails before, so none is left behind.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A child that runs the test `test` with `var` set to `value`, and what it
+/// says it holds.
+fn child(test: &str, var: &str, value: &Path) -> (Child, PathBuf) {
     use std::io::BufRead;
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "root_settings::holder", "--nocapture"])
-        .env(HOLD, root)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut child = Child(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(var, value)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(child.0.stdout.take().unwrap());
     for line in out.lines() {
-        if let Some(dir) = line.unwrap().strip_prefix("holds ") {
-            return (child, PathBuf::from(dir));
+        if let Some(held) = line.unwrap().strip_prefix("holds ") {
+            return (child, PathBuf::from(held));
         }
     }
-    panic!("the holder said no copy: {:?}", child.wait());
+    panic!("{test} said nothing it holds: {:?}", child.0.wait());
+}
+
+/// A child that holds a copy of the settings of the host under `root`, and
+/// that copy.
+fn holding(root: &Path) -> (Child, PathBuf) {
+    child("root_settings::holder", HOLD, root)
 }
 
 /// The number of a process that is gone.
@@ -191,13 +232,16 @@ fn left_behind(l: &Layout, name: &str) -> PathBuf {
     copy
 }
 
-/// The lock of the copy named `name` in root's folder of `l`, made and
-/// taken by this process, as a command that runs holds it.
-fn held_by_me(l: &Layout, name: &str) -> (std::fs::File, PathBuf) {
+/// A copy named `name` in root's folder of `l`, its lock taken by a child,
+/// as a command that runs holds it, and that child.
+fn held_by_a_child(l: &Layout, name: &str) -> (Child, PathBuf) {
     let copy = left_behind(l, name);
-    let lock = std::fs::File::open(l.upgrade().join(format!("{name}.lock"))).unwrap();
-    lock.try_lock().unwrap();
-    (lock, copy)
+    let (child, _) = child(
+        "root_settings::lock_holder",
+        HOLD_LOCK,
+        &l.upgrade().join(format!("{name}.lock")),
+    );
+    (child, copy)
 }
 
 /// Root's folder of `l`, as a load makes it.
@@ -211,10 +255,9 @@ fn roots_folder(l: &Layout, repo: &Path) {
 #[test]
 fn a_copy_a_killed_command_left_is_cleared_by_the_next_load() {
     let (root, l, repo) = host();
-    let (mut child, copy) = holding(&root);
+    let (child, copy) = holding(&root);
     assert!(copy.join("industry.toml").is_file(), "{}", copy.display());
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(child);
     assert!(copy.exists(), "a killed command takes nothing away");
     assert!(!left(&l).is_empty());
     let loaded = load(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
@@ -230,9 +273,9 @@ fn a_copy_a_killed_command_left_is_cleared_by_the_next_load() {
 fn a_copy_a_running_command_holds_survives_another_load() {
     let (root, l, repo) = host();
     roots_folder(&l, &repo);
-    let (mut child, theirs) = holding(&root);
+    let (child, theirs) = holding(&root);
     // Named as made by a process that is gone, though one runs that holds it.
-    let (mine, named_dead) = held_by_me(&l, &format!("settings-read-{}-0", gone()));
+    let (other, named_dead) = held_by_a_child(&l, &format!("settings-read-{}-0", gone()));
     let stale = left_behind(&l, &format!("settings-read-{}-0", gone()));
     let loaded = load_each(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
     assert!(
@@ -245,9 +288,8 @@ fn a_copy_a_running_command_holds_survives_another_load() {
     );
     assert!(!stale.exists(), "a copy no command holds is still there");
     drop(loaded);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    drop(mine);
+    drop(child);
+    drop(other);
     drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
     assert!(left(&l).is_empty(), "{:?}", left(&l));
 }
@@ -258,7 +300,7 @@ fn a_copy_a_running_command_holds_survives_another_load() {
 fn a_settings_check_copy_is_cleared_once_no_check_holds_it() {
     let (_root, l, repo) = host();
     roots_folder(&l, &repo);
-    let (mine, running) = held_by_me(&l, &format!("industry-settings-check-{}", gone()));
+    let (check, running) = held_by_a_child(&l, &format!("industry-settings-check-{}", gone()));
     let stale = left_behind(&l, &format!("industry-settings-check-{}", gone()));
     drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
     assert!(
@@ -266,7 +308,7 @@ fn a_settings_check_copy_is_cleared_once_no_check_holds_it() {
         "a running check's copy was taken"
     );
     assert!(!stale.exists(), "a killed check's copy is still there");
-    drop(mine);
+    drop(check);
     drop(load(&l, &repo).unwrap_or_else(|p| panic!("{p}")));
     assert!(left(&l).is_empty(), "{:?}", left(&l));
 }
