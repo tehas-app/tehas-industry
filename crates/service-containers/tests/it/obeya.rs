@@ -297,7 +297,14 @@ fn clone_pulled(f: &Fake, w: &World) {
 
 /// Run the apply, the workshop's settings clone [`clone_pulled`].
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
+    run_listing(f, w, &[])
+}
+
+/// [`run`], the settings' `[[plugin]]` list naming `listed`, as main.rs
+/// passes the names of the list it loaded (#2527 A3).
+fn run_listing(f: &Fake, w: &World, listed: &[&str]) -> Result<Vec<String>, Stop> {
     clone_pulled(f, w);
+    let listed: Vec<String> = listed.iter().map(|n| (*n).to_owned()).collect();
     let mut said = Vec::new();
     annex_create(
         f,
@@ -307,6 +314,7 @@ fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
         AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
+            plugin_list: &listed,
         },
         SPEC,
         &mut |l: &str| {
@@ -1163,6 +1171,7 @@ fn a_bad_setting_stops_create_before_any_machine() {
         AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
+            plugin_list: &[],
         },
         SPEC,
         &mut |_| {},
@@ -1301,6 +1310,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     let pair = AnnexPair {
         industry_version: "9.8.7",
         served_apis: served,
+        plugin_list: &[],
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1354,6 +1364,7 @@ fn the_config_has_the_specs_names_and_no_more() {
         AnnexPair {
             industry_version: "9.8.7",
             served_apis: served,
+            plugin_list: &[],
         },
         SPEC,
         &mut |_: &str| {},
@@ -1670,6 +1681,7 @@ fn the_samples_are_what_obeya_create_writes() {
     let pair = AnnexPair {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED,
+        plugin_list: &[],
     };
     let text = obeya::config_json(&w.obeya(), pair).unwrap_or_else(|e| panic!("{e:?}"));
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -1864,12 +1876,12 @@ const VERSION: &str = "1.1";
 const REPO_ID: &str = "MDEwOlJlcG9zaXRvcnk0MjA3";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-/// The manifest of the embedded plugin: its annex and release version in
+/// The manifest of the embedded plugin `name`: its annex and release version in
 /// `requires.annex`, and the repository and commit it was built from.
-fn room_manifest(annex: &str, version: &str) -> Vec<u8> {
+fn named_manifest(name: &str, annex: &str, version: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "plugin": 2,
-        "name": "room",
+        "name": name,
         "label": "Room",
         "asks": [],
         "requires": {"annex": {(annex): version}},
@@ -1902,10 +1914,15 @@ fn room_index(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// The files of one plugin folder, as its release workflow packs them: the
 /// manifest, its `dist/`, a skill file, and the index naming them all.
 fn room_files(annex: &str, version: &str) -> Vec<(String, Vec<u8>)> {
+    named_files("room", annex, version)
+}
+
+/// [`room_files`] for the plugin `name`.
+fn named_files(name: &str, annex: &str, version: &str) -> Vec<(String, Vec<u8>)> {
     let mut files = vec![
         (
             "tehas-plugin.json".to_owned(),
-            room_manifest(annex, version),
+            named_manifest(name, annex, version),
         ),
         ("dist/driver/main.js".to_owned(), b"driver".to_vec()),
         ("skills/read/SKILL.md".to_owned(), b"# room skill".to_vec()),
@@ -1918,6 +1935,15 @@ fn room_files(annex: &str, version: &str) -> Vec<(String, Vec<u8>)> {
 /// The release tarball: the program, and the files of the one plugin
 /// folder at their paths under `plugin/`.
 fn plugin_tarball(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    plugins_tarball(&[("room", files.to_vec())])
+}
+
+/// The files of one plugin folder: each path in it and its bytes.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// The release tarball: the program, and each plugin folder of `folders`,
+/// its name and its files, at their paths under `plugin/<name>/`.
+fn plugins_tarball(folders: &[(&str, Files)]) -> Vec<u8> {
     use std::io::Write;
     let mut b = tar::Builder::new(Vec::new());
     let mut h = tar::Header::new_gnu();
@@ -1926,13 +1952,15 @@ fn plugin_tarball(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     h.set_size(PROGRAM.len() as u64);
     h.set_cksum();
     b.append(&h, PROGRAM.as_bytes()).unwrap();
-    for (path, bytes) in files {
-        let mut h = tar::Header::new_gnu();
-        h.set_path(format!("plugin/room/{path}")).unwrap();
-        h.set_mode(0o644);
-        h.set_size(bytes.len() as u64);
-        h.set_cksum();
-        b.append(&h, bytes.as_slice()).unwrap();
+    for (name, files) in folders {
+        for (path, bytes) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_path(format!("plugin/{name}/{path}")).unwrap();
+            h.set_mode(0o644);
+            h.set_size(bytes.len() as u64);
+            h.set_cksum();
+            b.append(&h, bytes.as_slice()).unwrap();
+        }
     }
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(&b.into_inner().unwrap()).unwrap();
@@ -2789,6 +2817,7 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
         AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: &[],
+            plugin_list: &[],
         },
         SPEC,
         &mut |_| {},
@@ -2799,6 +2828,117 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
     assert!(
         !w.kept().join("vouched.json").exists(),
         "the refused re check kept the old set"
+    );
+}
+
+// --- The trust guard against the set the run vouches for (#2527 A3) ----------
+
+/// The one sentence the guard says of `plugin`, the annex named from the
+/// registry.
+fn listed_refusal(plugin: &str) -> String {
+    format!(
+        "{plugin} comes with annex {}; it has no entry of its own",
+        SPEC.name
+    )
+}
+
+/// A host whose settings pin the made key, and a release of `tag` made
+/// here on GitHub whose package embeds one plugin folder per name of
+/// `embedded`, each claiming the tag's `version`.
+fn made_embedding(w: &World, tag: &str, version: &str, embedded: &[&str]) -> Fake {
+    let key = TestKey::from_seed(81);
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let folders: Vec<(&str, Files)> = embedded
+        .iter()
+        .map(|n| (*n, named_files(n, ANNEX, version)))
+        .collect();
+    let f = fake();
+    fresh_made_at(&f, tag, &key, &plugins_tarball(&folders));
+    f
+}
+
+/// What the guard refuses `run_listing` with: a setting (78), the one
+/// sentence per listed embedded plugin and nothing else, no container
+/// touched, and no set and no unpacked program kept at `tag`.
+fn listed_refused_run(f: &Fake, w: &World, tag: &str, listed: &[&str], want: &[&str]) {
+    let got = run_listing(f, w, listed);
+    let calls = f.port().calls();
+    assert!(calls.is_empty(), "a container was touched: {calls:#?}");
+    let kept = annex_releases(&w.l, SPEC).join(tag);
+    match got {
+        Err(Stop::Settings(e)) => {
+            let lines: Vec<&str> = e.lines().collect();
+            let want: Vec<String> = want.iter().map(|n| listed_refusal(n)).collect();
+            assert_eq!(lines, want, "{e}");
+        }
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert!(
+        !kept.join("vouched.json").exists(),
+        "a refused run kept a set"
+    );
+    assert!(!kept.join("bin").exists(), "a refused run kept its program");
+}
+
+/// The bypass the guard of the kept set alone left open, made a test
+/// (the adversarial run of the first review): a host that applied a
+/// release embedding `room` and `board` and kept its set, then a
+/// `[[plugin]]` entry `board` added, and the same apply run twice with
+/// the settings unchanged. Both runs are refused with the one sentence,
+/// before any container, and neither keeps a set: the guard reads the set
+/// each run vouches for, not the one an earlier run left.
+#[test]
+fn an_apply_run_twice_refuses_a_listed_embedded_plugin_both_times() {
+    let w = world();
+    let f = made_embedding(&w, TAG, VERSION, &["room", "board"]);
+    run_listing(&f, &w, &["roomy"]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run kept no set"
+    );
+    for at in ["first", "second"] {
+        let f = made_embedding(&w, TAG, VERSION, &["room", "board"]);
+        eprintln!("the {at} run with board listed");
+        listed_refused_run(&f, &w, TAG, &["board", "roomy"], &["board"]);
+    }
+}
+
+/// A fresh host, no set kept by any run before: the release's own set
+/// refuses each listed embedded name, exactly and in the list's order,
+/// and a list of names that only look alike passes and keeps the set.
+#[test]
+fn a_fresh_host_refuses_a_listed_embedded_plugin() {
+    let w = world();
+    assert!(!w.kept().exists(), "the host is not fresh");
+    let f = made_embedding(&w, TAG, VERSION, &["room", "board"]);
+    listed_refused_run(&f, &w, TAG, &["board", "roo", "room"], &["board", "room"]);
+
+    let w = world();
+    let f = made_embedding(&w, TAG, VERSION, &["room", "board"]);
+    let said = run_listing(&f, &w, &["roomy", "roo", "boards", "Room"])
+        .unwrap_or_else(|e| panic!("names only alike were refused: {e:?}"));
+    assert!(said.iter().any(|l| l == "write vouched.json"), "{said:#?}");
+}
+
+/// A new pin whose release adds a listed name: the old pin's release
+/// embeds `room` alone and passes with `board` listed; the pin moved to
+/// a release that embeds `board` too is refused, and keeps no set under
+/// either tag.
+#[test]
+fn a_new_pin_whose_release_adds_a_listed_name_is_refused() {
+    let w = world();
+    let f = made_embedding(&w, TAG, VERSION, &["room"]);
+    run_listing(&f, &w, &["board"]).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run kept no set"
+    );
+    w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v2.0.0-rc.2\"");
+    let f = made_embedding(&w, "v2.0.0-rc.2", "2.0", &["room", "board"]);
+    listed_refused_run(&f, &w, "v2.0.0-rc.2", &["board"], &["board"]);
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the old pin's set outlived the refused run"
     );
 }
 

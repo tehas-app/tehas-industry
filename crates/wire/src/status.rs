@@ -125,11 +125,32 @@ pub struct View {
     pub apis: std::collections::BTreeMap<String, String>,
 }
 
+/// One embedded plugin of a registered annex, as `industry status` lists
+/// it beside its release (#2527): the folder's name under `plugin/`, the
+/// package digest the annex's kept vouched set carries for it, and
+/// whether it has been delivered to the factories the annex is on for.
+/// The shape is closed, every field written; the read of the kept set is
+/// the command's, as the view lists are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnnexPlugin {
+    /// The plugin's folder name, as the kept set names it.
+    pub name: String,
+    /// The package digest the kept set carries: the sha256 of the
+    /// plugin's package index, never one recomputed from a claim.
+    pub digest: String,
+    /// Whether the plugin has been delivered to the factories the annex
+    /// is on for. False for every plugin until a release delivers
+    /// (#2527 A4): nothing delivers yet.
+    pub delivered: bool,
+}
+
 /// One registered annex as `industry status` lists it (#2272): its
 /// name, the factories it is on for, the release industry runs of it,
-/// whether it answered the workshop's last ask for its view list, and
-/// when that list last read. Every field is written, null where it is
-/// not known; the shape is closed as a view list entry's is.
+/// its embedded plugins beside that release (#2527), whether it answered
+/// the workshop's last ask for its view list, and when that list last
+/// read. Every field is written, null where it is not known; the shape
+/// is closed as a view list entry's is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Annex {
@@ -155,6 +176,20 @@ pub struct Annex {
     /// its view list entry says.
     #[serde(deserialize_with = "crate::present")]
     pub fault: Option<String>,
+    /// The embedded plugins the annex's kept vouched set vouches for, in
+    /// the order the set holds them (#2527): what `industry status`
+    /// prints beside the release. The read of the set is the command's,
+    /// as the view lists are: a missing set, or one that did not read,
+    /// gives the empty list, never a guess. It must be there, as every
+    /// field is.
+    pub plugins: Vec<AnnexPlugin>,
+    /// Why the kept vouched set of its pinned release does not read, while
+    /// it does not (#2527 A3): a tampered or unreadable set lists no
+    /// plugins, and this tells it from a release that embeds none. None
+    /// when the set read, when there is none, and when no release is
+    /// pinned.
+    #[serde(deserialize_with = "crate::present")]
+    pub plugins_fault: Option<String>,
 }
 
 /// The events list, read and written one envelope at a time: an envelope

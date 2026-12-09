@@ -183,7 +183,12 @@
       "release": "v1.1.0",
       "reachable": true,
       "view_list_at": 1793279990,
-      "fault": null
+      "fault": null,
+      "plugins": [
+        {"name": "room", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "delivered": false},
+        {"name": "board", "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "delivered": false}
+      ],
+      "plugins_fault": null
     }
   ],
   "events": [

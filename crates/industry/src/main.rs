@@ -1787,6 +1787,14 @@ fn annex_apply<R: provision::create::Runner>(
         specs.push(spec);
     }
     let l = host();
+    // The plugin list is guarded against the kept sets before they go:
+    // an entry naming a plugin an annex embeds has no entry of its own
+    // (#2527 A3). This is the first look only: the walk below takes these
+    // sets away, so the guard that holds is the recipe's, against the set
+    // each run vouches for ([`annex_apply_one`]). The settings are read
+    // silently here: a load that refuses is said, and refused, by the
+    // recipe's own load below.
+    let list_refused = plugin_list_refused(&l, repo);
     // The walk goes over every annex of the run before the refusal: an
     // annex whose clear refuses leaves the sets of the annexes after it
     // gone all the same, and the run is refused after the walk.
@@ -1806,6 +1814,10 @@ fn annex_apply<R: provision::create::Runner>(
     if refused {
         return ExitCode::from(EX_FAILED);
     }
+    if !list_refused.is_empty() {
+        list_refused.iter().for_each(|p| log(p));
+        return ExitCode::from(EX_CONFIG);
+    }
     for spec in specs {
         let code = annex_apply_one(runner, spec, repo, secrets);
         if code != ExitCode::SUCCESS {
@@ -1815,9 +1827,25 @@ fn annex_apply<R: provision::create::Runner>(
     ExitCode::SUCCESS
 }
 
+/// What the `[[plugin]]` list of the settings copy `repo` is refused for
+/// against the kept vouched sets, said by [`industry_host::plugin_list_refused`]
+/// (#2527 A3). The settings are read silently: this guard runs before the
+/// kept sets go and before the load that says its own problems, and a
+/// load that refuses skips the guard: that load refuses the run below
+/// with every problem named, after the sets are gone.
+fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String> {
+    let Ok(loaded) = provision::layout::load_settings(l, repo) else {
+        return Vec::new();
+    };
+    industry_host::plugin_list_refused(l, &loaded.settings, repo)
+}
+
 /// One annex of the registry, by the recipe it is applied by: 78 for a
-/// setting, a secret, the release key or a release whose declaration does
-/// not fit the APIs this industry serves, before any machine.
+/// setting, a secret, the release key, a release whose declaration does
+/// not fit the APIs this industry serves, or a release that embeds a
+/// plugin the `[[plugin]]` list names, before any machine. The names of
+/// the list go to the recipe, which reads them against the set the run
+/// vouches for, before that set is written (#2527 A3, the trust guard).
 fn annex_apply_one<R: provision::create::Runner>(
     runner: &R,
     spec: &settings::view::annex::Spec,
@@ -1827,6 +1855,13 @@ fn annex_apply_one<R: provision::create::Runner>(
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
+    };
+    let plugin_list = match industry_host::plugin_list(loaded.dir()) {
+        Ok(names) => names,
+        Err(e) => {
+            log(&e);
+            return ExitCode::from(EX_CONFIG);
+        }
     };
     let l = host();
     let name = spec.name;
@@ -1839,6 +1874,7 @@ fn annex_apply_one<R: provision::create::Runner>(
         service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
+            plugin_list: &plugin_list,
         },
         spec,
         &mut say,
@@ -2330,9 +2366,55 @@ fn status_json<R: provision::create::Runner>(
         let installed = industry_host::installed(&skills);
         let mut view = industry_loop::status::view(snapshot, installed);
         view.view_lists = industry_host::load_view_lists(runner, settings);
-        view.annexes = industry_host::annexes(settings, &view.view_lists);
+        let plugins = annex_plugins(settings);
+        view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
         json_value(&view, None)
     })
+}
+
+/// Each registered annex with the plugins it embeds, as `industry status`
+/// lists them beside its release (#2527 A3): the kept vouched set of the
+/// release the settings pin, read by the one function of the annex module.
+/// The digests are the set's own, never recomputed, and `delivered` is
+/// false for all of them until A4 says what the factories run. A missing
+/// set names no plugins; a set that is there and does not read lists none
+/// and gives its fault, which the view itself shows beside the annex, so
+/// a reader tells it from a release that embeds nothing; it is said at
+/// this edge too, and the status keeps printing.
+fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Result<Vec<wire::AnnexPlugin>, String>)> {
+    let Some(s) = s else {
+        return Vec::new();
+    };
+    let l = host();
+    settings::view::annex::REGISTRY
+        .iter()
+        .filter_map(|spec| {
+            let annex = settings::view::annex::registered(s, spec.name)?;
+            let tag = annex.release.as_ref().map(|r| r.tag.clone())?;
+            let dir = service_containers::annex_releases(&l, spec);
+            let read = match service_containers::annex_kept_plugins(&dir, spec.name, &tag) {
+                Ok(kept) => Ok(kept
+                    .into_iter()
+                    .map(|k| wire::AnnexPlugin {
+                        name: k.name,
+                        digest: k.digest,
+                        delivered: false,
+                    })
+                    .collect::<Vec<_>>()),
+                Err(e) => {
+                    log(&format!(
+                        "{}: the kept vouched set does not read: {e}",
+                        spec.name
+                    ));
+                    Err(e)
+                }
+            };
+            match read {
+                Ok(plugins) if plugins.is_empty() => None,
+                read => Some((spec.name.to_owned(), read)),
+            }
+        })
+        .collect()
 }
 
 /// What the gate's `usage --json <project>` prints, of `name` alone. A
@@ -2462,8 +2544,10 @@ fn status(state: &Path, records: Option<&Path>, repo: Option<&Path>, json: bool)
         provision::create::OnProject::new(industry::host::cli::want_project(None, settings));
     view.view_lists = industry_host::load_view_lists(&runner, settings);
     // Each registered annex beside its view list: the settings say where
-    // it is on and its release, the list's entry whether it answered.
-    view.annexes = industry_host::annexes(settings, &view.view_lists);
+    // it is on and its release, the kept set which plugins it embeds, the
+    // list's entry whether it answered.
+    let plugins = annex_plugins(settings);
+    view.annexes = industry_host::annexes(settings, &view.view_lists, &plugins);
     let t = now();
     let stamp = match utc_of(t) {
         Ok(stamp) => stamp,
@@ -3101,5 +3185,266 @@ mod tests {
     #[test]
     fn the_loop_loads_the_settings_as_root() {
         refused(|repo, other| block_on(run_loop(repo, other, None, true)));
+    }
+
+    /// The example settings copied into `repo`, Obeya registered on
+    /// acme-web with `PINNED` as its pin's table, and one `[[plugin]]`
+    /// entry per name of `plugins` (#2527 A3).
+    fn annex_settings(repo: &Path, plugins: &[&str]) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), t).unwrap();
+                }
+            }
+        }
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            repo,
+        );
+        let toml = repo.join(std::path::Path::new("industry").with_extension("toml"));
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
+        let mut text = format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\
+             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
+        );
+        for (i, name) in plugins.iter().enumerate() {
+            text.push_str(&format!(
+                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
+                commit = format!("{:02x}", i).repeat(20),
+            ));
+        }
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(repo.join("obeya-minisign.pub"), "a key\n").unwrap();
+        std::fs::write(
+            repo.join("factories/acme-web/millwright.env"),
+            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+        )
+        .unwrap();
+    }
+
+    /// The kept set of the pinned tag under `l`, vouching for `plugins`,
+    /// each with a digest of its own.
+    fn keep(l: &provision::layout::Layout, plugins: &[&str]) {
+        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let plugins: Vec<String> = plugins
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
+                    "0".repeat(40),
+                    format!("{:02x}", i + 1).repeat(32)
+                )
+            })
+            .collect();
+        std::fs::write(
+            at.join("vouched.json"),
+            format!(
+                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
+                settings::view::annex::NAME,
+                "a".repeat(64),
+                plugins.join(",")
+            ),
+        )
+        .unwrap();
+    }
+
+    fn digest(i: usize) -> String {
+        format!("{:02x}", i + 1).repeat(32)
+    }
+
+    /// The status read gives each registered annex the plugins of the kept
+    /// set of its pinned release, the digests the set's own and
+    /// `delivered` false for all of them until A4 says what the factories
+    /// run (#2527 A3). No settings read names no annex.
+    #[test]
+    fn the_status_reads_the_embedded_plugins_of_the_kept_set() {
+        let root = testing::TestDir::new("industry-status-plugins");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &["roomy"]);
+        keep(&l, &["room", "board"]);
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        let s = provision::layout::load_settings(&super::host(), &repo)
+            .unwrap_or_else(|p| panic!("{:?}", p.0))
+            .settings;
+        let got = annex_plugins(Some(&s));
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert_eq!(
+            got,
+            vec![(
+                settings::view::annex::NAME.to_owned(),
+                Ok(vec![
+                    wire::AnnexPlugin {
+                        name: "room".to_owned(),
+                        digest: digest(0),
+                        delivered: false,
+                    },
+                    wire::AnnexPlugin {
+                        name: "board".to_owned(),
+                        digest: digest(1),
+                        delivered: false,
+                    },
+                ])
+            )]
+        );
+        assert!(annex_plugins(None).is_empty());
+    }
+
+    /// A missing kept set names no plugin: the annex lists none, never a
+    /// guess. And an annex that is registered without a pinned release
+    /// guards nothing and lists nothing of its own.
+    #[test]
+    fn no_kept_set_and_no_pin_list_no_plugins() {
+        let root = testing::TestDir::new("industry-status-no-set");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        let s = provision::layout::load_settings(&super::host(), &repo)
+            .unwrap_or_else(|p| panic!("{:?}", p.0))
+            .settings;
+        assert_eq!(annex_plugins(Some(&s)), vec![]);
+        HOST.with(|h| *h.borrow_mut() = None);
+    }
+
+    /// A set that is there and does not read says its fault on the
+    /// status's own tongue and lists no plugins: the status keeps
+    /// printing what the other reads gave (#2527 A3). The view itself
+    /// carries the fault beside the annex, in `--json` as
+    /// `plugins_fault`, so a reader tells a set that does not read from a
+    /// release that embeds nothing, whose `plugins_fault` is null.
+    #[test]
+    fn a_set_that_does_not_read_is_said_and_lists_none() {
+        let root = testing::TestDir::new("industry-status-bad-set");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &[]);
+        keep(&l, &["room"]);
+        std::fs::write(
+            l.annex_releases(settings::view::annex::NAME)
+                .join("v1.1.0")
+                .join("vouched.json"),
+            "{",
+        )
+        .unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let s = provision::layout::load_settings(&super::host(), &repo)
+            .unwrap_or_else(|p| panic!("{:?}", p.0))
+            .settings;
+        let got = annex_plugins(Some(&s));
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert!(
+            matches!(&got[..], [(name, Err(e))] if name == settings::view::annex::NAME
+                && e.contains("does not read as a vouched set")),
+            "{got:?}"
+        );
+        let view = industry_host::annexes(Some(&s), &[], &got);
+        assert!(
+            view[0].plugins.is_empty(),
+            "plugins were listed off a set that does not read"
+        );
+        let json = serde_json::to_value(&view[0]).unwrap();
+        assert!(
+            json["plugins_fault"]
+                .as_str()
+                .is_some_and(|f| f.contains("does not read as a vouched set")),
+            "{json}"
+        );
+        let none = industry_host::annexes(Some(&s), &[], &[]);
+        assert_eq!(
+            serde_json::to_value(&none[0]).unwrap()["plugins_fault"],
+            serde_json::Value::Null
+        );
+        assert!(
+            said.iter().any(|l| l.contains(settings::view::annex::NAME)
+                && l.contains("the kept vouched set does not read")),
+            "{said:#?}"
+        );
+    }
+
+    /// `annex apply` refuses a `[[plugin]]` entry naming a plugin the kept
+    /// set of the pinned release embeds: the one sentence, 78 like the
+    /// settings refusals, and the kept sets of the run gone all the same
+    /// (#2527 A2, A3).
+    #[test]
+    fn annex_apply_refuses_an_entry_naming_an_embedded_plugin() {
+        let root = testing::TestDir::new("industry-apply-refusal");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &["board", "roomy"]);
+        keep(&l, &["room", "board"]);
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = annex_apply_here(&[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG)),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l == "board comes with annex obeya; it has no entry of its own"),
+            "{said:#?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("roomy comes with")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        assert!(
+            !l_kept_set(&root).exists(),
+            "the run was refused (78) and a kept set still stands"
+        );
+    }
+
+    fn l_kept_set(root: &testing::TestDir) -> std::path::PathBuf {
+        provision::layout::Layout::under(root)
+            .annex_releases(settings::view::annex::NAME)
+            .join("v1.1.0")
+            .join("vouched.json")
+    }
+
+    /// An entry naming nothing the kept set embeds passes the guard: the
+    /// run goes on past it, and no refusal sentence is said. Here the run
+    /// ends on the tokens it is missing, not on the plugin list.
+    #[test]
+    fn an_entry_naming_nothing_embedded_passes_the_guard() {
+        let root = testing::TestDir::new("industry-apply-passes");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        annex_settings(&repo, &["roomy"]);
+        keep(&l, &["room"]);
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = annex_apply_here(&[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert!(
+            !said.iter().any(|l| l.contains("comes with annex")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        eprintln!("the run went on past the guard with {code:?}");
     }
 }

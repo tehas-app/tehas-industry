@@ -886,6 +886,15 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             let mut refused = provision::lifecycle::unsupported(s);
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::obeya::memory_refused(s));
+            // The plugin list against the kept vouched sets: an entry
+            // naming a plugin an annex embeds has no entry of its own
+            // (#2527 A3, the trust guard). It judges the copy, as every
+            // check here does. The check holds no release package, so it
+            // reads the kept set of each pinned release, and a release
+            // not applied yet on this host names nothing here: `annex
+            // apply` holds the guard against the set it vouches for,
+            // before that set is written.
+            refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(s, dir, secrets),
                 None => host_secrets_refused(s, dir),
@@ -1365,6 +1374,169 @@ mod tests {
         let (got, _) = on_linked_host(host_settings);
         let e = got.expect_err("loaded through the link");
         assert!(e.contains(LINK), "{e}");
+    }
+
+    /// The check on a copy of Obeya's settings: Obeya registered with its
+    /// release pinned to `v1.1.0`, one `[[plugin]]` entry per name of
+    /// `plugins`, and a kept vouched set of that tag under the host's
+    /// releases, vouching for `embedded`. The check's folder holds the
+    /// copy it judges, as the command puts it there. With `tampered` the
+    /// kept set is bytes that do not read as a set. Returns what the check
+    /// stopped with and what it said (#2527 A3).
+    fn check_with(
+        plugins: &[&str],
+        embedded: &[&str],
+        tampered: bool,
+    ) -> (Option<ExitCode>, Vec<String>) {
+        fn copy(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let t = to.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    std::fs::copy(e.path(), t).unwrap();
+                }
+            }
+        }
+        let root = testing::TestDir::new("industry-check-plugin");
+        let l = Layout::under(&root);
+        let given = root.join("given");
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+            &given,
+        );
+        let toml = given.join(std::path::Path::new("industry").with_extension("toml"));
+        let text = std::fs::read_to_string(&toml).unwrap().replace(
+            "\nservers = []\n",
+            "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+        );
+        let mut text = format!(
+            "{text}\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"obeya\"]\n\
+             \n[annex.obeya]\nurl = \"http://obeya.tehas\"\nlisten = \"0.0.0.0:8493\"\n\
+             \n[annex.obeya.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n\
+             \n[annex.obeya.release]\ntag = \"v1.1.0\"\nkey = \"obeya-minisign.pub\"\n"
+        );
+        for (i, name) in plugins.iter().enumerate() {
+            text.push_str(&format!(
+                "\n[[plugin]]\nname = \"{name}\"\nrepo = \"https://plugins.example.org/example-org/tehas-plugin-{name}\"\ncommit = \"{commit}\"\nceiling = \"view\"\n",
+                commit = format!("{:02x}", i).repeat(20),
+            ));
+        }
+        std::fs::write(&toml, text).unwrap();
+        std::fs::write(given.join("obeya-minisign.pub"), "a key\n").unwrap();
+        std::fs::write(
+            given.join("factories/acme-web/millwright.env"),
+            "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
+        )
+        .unwrap();
+        let at = l.annex_releases(settings::view::annex::NAME).join("v1.1.0");
+        std::fs::create_dir_all(&at).unwrap();
+        let kept: Vec<String> = embedded
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "{{\"name\":\"{n}\",\"repo_id\":\"r\",\"commit\":\"{}\",\"package_sha256\":\"{}\"}}",
+                    "0".repeat(40),
+                    format!("{:02x}", i + 1).repeat(32)
+                )
+            })
+            .collect();
+        std::fs::write(
+            at.join("vouched.json"),
+            format!(
+                "{{\"annex\":\"{}\",\"tag\":\"v1.1.0\",\"annex_release\":\"1.1\",\"key_sha256\":\"{}\",\"plugins\":[{}]}}",
+                settings::view::annex::NAME,
+                "a".repeat(64),
+                kept.join(",")
+            ),
+        )
+        .unwrap();
+        if tampered {
+            std::fs::write(at.join("vouched.json"), "{").unwrap();
+        }
+        let dir = root.join("copy");
+        let secrets = root.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let code = check_rewritten(&given, &dir, Some(&secrets));
+        HOST.with(|h| *h.borrow_mut() = None);
+        (code, SAID.with(|s| std::mem::take(&mut *s.borrow_mut())))
+    }
+
+    /// The settings check refuses a `[[plugin]]` entry naming a plugin the
+    /// kept set of a registered annex's pinned release embeds, with the
+    /// one sentence, and stops with 78 like every settings refusal; an
+    /// entry naming nothing embedded passes the guard and is never said
+    /// in that sentence (#2527 A3, the trust guard).
+    #[test]
+    fn the_check_refuses_an_entry_naming_an_embedded_plugin() {
+        let (code, said) = check_with(&["board", "roomy"], &["room", "board"], false);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter()
+                .any(|l| l == "board comes with annex obeya; it has no entry of its own"),
+            "{said:#?}"
+        );
+        assert!(
+            !said.iter().any(|l| l.contains("roomy comes with")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], false);
+        assert!(
+            !said.iter().any(|l| l.contains("comes with annex")),
+            "an entry naming nothing embedded was refused: {said:#?}"
+        );
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "the good list did not pass the check: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+    }
+
+    /// A kept set that does not read refuses the check only when the list
+    /// has an entry the set cannot rule out: with no `[[plugin]]` entry
+    /// the check passes, and the fault stays in the status
+    /// (`plugins_fault`); with one, the check stops with 78 and names the
+    /// annex and why its set does not read (#2527 A3).
+    #[test]
+    fn a_kept_set_that_does_not_read_refuses_only_a_listed_entry() {
+        let (code, said) = check_with(&[], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::SUCCESS)),
+            "an empty list was refused on a set that does not read: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
+        let (code, said) = check_with(&["roomy"], &["room"], true);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(EX_CONFIG))),
+            "{said:#?}"
+        );
+        assert!(
+            said.iter().any(
+                |l| l.starts_with("obeya: the kept vouched set does not read: ")
+                    && l.contains("vouched.json")
+            ),
+            "{said:#?}"
+        );
     }
 
     /// The settings check's copy and its lock in a folder of the test's,
