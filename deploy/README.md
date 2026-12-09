@@ -151,10 +151,14 @@ door; for an annex on for at least one factory it serves the annex's
 plugin files read only, with no session, and otherwise answers 404. It
 serves a copy only while the tag `annex apply` vouched it at is the one
 the workshop's settings clone pins now, read at serve time: once the pin
-moves the old copy is not served, and the apply that swaps in the new
-copy pulls that clone, so the new copy is served at once with no
-workshop restart. A clone that cannot be read serves nothing. Its DNS
-and TLS are as for the other sites.
+moves the old copy is not served. The apply that swaps in the new copy
+pulls that clone and then reads the tag it pins: when it is the run's
+tag the new copy is served at once with no workshop restart; when the
+clone's merged settings pin another, the run says "the workshop's
+settings clone pins <x>, not <tag>: its view site serves nothing until
+it pins <tag>" and stops with 1, and the copy is served once the clone
+pins that tag. A clone whose `industry.toml` cannot be read or parsed
+serves nothing. Its DNS and TLS are as for the other sites.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
