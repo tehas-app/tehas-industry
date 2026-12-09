@@ -66,7 +66,10 @@ fn the_2_0_obeya_verb_is_an_unknown_command_and_runs_nothing() {
 
 /// `industry annex apply obeya` and `industry annex apply` reach what 2.0's
 /// `obeya create` reached: the settings, read first, stop the command with
-/// 78 and the read's own sentence before any machine. Neither is a usage.
+/// 78 and the read's own sentence before any machine but the clear of the
+/// annex's view copy in the workshop's container, which goes first so a
+/// refused run leaves none served (#2528). With no workshop running here,
+/// the clear says so and the run goes on. Neither is a usage.
 #[test]
 fn annex_apply_with_obeya_or_no_name_reads_the_settings_first() {
     let w = World::new();
@@ -74,10 +77,15 @@ fn annex_apply_with_obeya_or_no_name_reads_the_settings_first() {
         let out = w.run(words);
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(78), "{words:?}: {err}");
-        assert!(
-            err.starts_with("industry: industry.toml: "),
+        let (cleared, read) = err
+            .split_once("industry: industry.toml: ")
+            .unwrap_or_else(|| panic!("{words:?}: {err}"));
+        assert_eq!(
+            cleared,
+            "industry: obeya: the workshop is not running, so it serves no view copy of Obeya\n",
             "{words:?}: {err}"
         );
+        assert!(!read.is_empty(), "{words:?}: {err}");
         assert!(!err.contains("usage"), "{words:?}: {err}");
     }
 }

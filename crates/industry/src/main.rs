@@ -1763,6 +1763,8 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
 /// Every kept vouched set of every annex of the run goes before the
 /// settings are loaded: a run the load refuses (78) keeps no set, and
 /// neither keeps one an annex refused earlier in the loop (#2527 A2).
+/// Each annex's view copy in the workshop's container goes with them, so
+/// such a run leaves none served either (#2528).
 fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     let mut specs = Vec::new();
     for name in names {
@@ -1779,9 +1781,16 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     // annex whose clear refuses leaves the sets of the annexes after it
     // gone all the same, and the run is refused after the walk.
     let mut refused = false;
+    let runner = provision::create::System;
     for spec in &specs {
         if let Err(e) = service_containers::annex_clear_kept(&l, spec) {
             log(&format!("{}: stopped: {e}", spec.name));
+            refused = true;
+        }
+        let name = spec.name;
+        let mut say = |line: &str| log(&format!("{name}: {line}"));
+        if let Err(e) = service_containers::annex_clear_view(&runner, spec, &mut say) {
+            say(&format!("stopped: {e}"));
             refused = true;
         }
     }

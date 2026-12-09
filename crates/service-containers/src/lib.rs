@@ -21,7 +21,7 @@ pub mod workshop;
 // of the registry beside them (#2527 A2).
 pub use annex::{
     Machine as AnnexMachine, Pair as AnnexPair, clear_kept as annex_clear_kept,
-    container_steps as annex_container_steps, create as annex_create,
-    names_problems as annex_names_problems, releases as annex_releases,
+    clear_view as annex_clear_view, container_steps as annex_container_steps,
+    create as annex_create, names_problems as annex_names_problems, releases as annex_releases,
     start_steps as annex_start_steps, steps as annex_steps,
 };

@@ -15,7 +15,9 @@ use ring::signature::KeyPair as _;
 use serde_json::json;
 use service_containers::obeya;
 use service_containers::workshop::Stop;
-use service_containers::{AnnexPair, annex_create, annex_names_problems, annex_releases};
+use service_containers::{
+    AnnexPair, annex_clear_view, annex_create, annex_names_problems, annex_releases,
+};
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
@@ -2124,14 +2126,92 @@ fn with_obeya_off_the_view_copy_is_taken_away() {
     fresh(&f);
     there(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    no_view_copy_left(&f);
+}
+
+/// The apply as `industry annex apply` runs it: the view copy in the
+/// workshop's container taken away first, beside the kept sets and before
+/// the settings load, then the annex applied (#2528).
+fn run_as_industry(f: &Fake, w: &World) -> (Vec<String>, Result<Vec<String>, Stop>) {
+    let mut said = Vec::new();
+    annex_clear_view(f, SPEC, &mut |l: &str| said.push(l.to_owned()))
+        .unwrap_or_else(|e| panic!("the clear refused: {e}"));
+    (said, run(f, w))
+}
+
+/// No view copy of the annex is left served in the workshop's container:
+/// its set beside it went first, then the copy, and nothing was pushed or
+/// swapped in after.
+fn no_view_copy_left(f: &Fake) {
     let ran = f.ran();
+    let set = format!("{ANNEX_VIEWS}/{}.set.json", SPEC.name);
     let copy = format!("{ANNEX_VIEWS}/{}", SPEC.name);
-    assert!(
-        ran.iter()
-            .any(|l| l.contains("rm -rf --") && l.contains(&copy)),
-        "{ran:#?}"
-    );
+    let clear = ran
+        .iter()
+        .find(|l| l.contains("rm -rf --") && l.contains(&set))
+        .unwrap_or_else(|| panic!("the view copy was left in place: {ran:#?}"));
+    let after = &clear[clear.find(&set).unwrap()..];
+    assert!(after.contains(&format!("{copy} ")), "{clear}");
     assert!(!ran.iter().any(|l| l.starts_with("push tree")), "{ran:#?}");
+    assert!(!ran.iter().any(|l| l.contains("mv -T")), "{ran:#?}");
+}
+
+/// A refused apply leaves no view copy served (#2528): a moved pin whose
+/// release key is refused, the plant's own refusal and a names problem
+/// each stop the run after the clear that took the copy away.
+#[test]
+fn a_refused_apply_leaves_no_view_copy_served() {
+    // The pin moved to a release the key the settings name refuses.
+    let w = world();
+    w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v1.1.0-beta.2\"");
+    std::fs::write(w.repo.join("obeya-minisign.pub"), fixture("test-key.pub")).unwrap();
+    let f = fake();
+    released(
+        &f,
+        "v1.1.0-beta.2",
+        &obeya_fixture(&files(TAG, "x86_64")[2]),
+        None,
+    );
+    fresh(&f);
+    let (_, got) = run_as_industry(&f, &w);
+    assert!(matches!(got, Err(Stop::Failed(_))), "{got:?}");
+    no_view_copy_left(&f);
+
+    // The plant's own refusal.
+    let w = world();
+    vipune_on(&w);
+    let f = fake();
+    fresh(&f);
+    let (_, got) = run_as_industry(&f, &w);
+    assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
+    no_view_copy_left(&f);
+
+    // A names problem.
+    let w = world();
+    with_names(&w, "lan");
+    let f = fake();
+    fresh(&f);
+    let (_, got) = run_as_industry(&f, &w);
+    assert!(matches!(got, Err(Stop::Settings(_))), "{got:?}");
+    no_view_copy_left(&f);
+}
+
+/// With the workshop's container not running nothing serves a view copy:
+/// the clear says so and is not a failure, as the off path checks the
+/// workshop runs first (#2528).
+#[test]
+fn with_the_workshop_not_running_the_view_clear_says_so() {
+    let f = fake();
+    f.answer(&["exec workshop: true"], 1, "");
+    let mut said = Vec::new();
+    annex_clear_view(&f, SPEC, &mut |l: &str| said.push(l.to_owned()))
+        .unwrap_or_else(|e| panic!("the clear refused: {e}"));
+    assert!(f.ran().is_empty(), "{:#?}", f.ran());
+    assert!(
+        said.iter()
+            .any(|l| l.contains("the workshop is not running")),
+        "{said:#?}"
+    );
 }
 
 /// The key digest the set vouches with is taken over the decoded bytes of

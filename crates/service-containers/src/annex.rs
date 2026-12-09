@@ -40,7 +40,9 @@
 //!
 //! The vouched set belongs to the release the settings pin alone: what a
 //! run clears of the kept sets is said at [`clear_kept`], so a tag the
-//! settings no longer name keeps none (#2527 A2).
+//! settings no longer name keeps none (#2527 A2). The view copy in the
+//! workshop's container goes in the same clear, before the settings load
+//! ([`clear_view`]), so a refused run leaves none served (#2528).
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5).
@@ -559,6 +561,25 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
         Some(why) => Err(why),
         None => Ok(()),
     }
+}
+
+/// Annex `spec`'s view copy taken out of the workshop's container with
+/// its set (#2528), which `industry annex apply` runs beside
+/// [`clear_kept`], before the settings load: a run refused anywhere after
+/// it leaves no view copy served, and a run that ends well pushes the new
+/// copy back after the vouch. A workshop's container that is not running
+/// serves nothing, so the clear says so and is no failure, as the off
+/// path asks the workshop first.
+pub fn clear_view<R: Runner>(r: &R, spec: &Spec, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    let runs = machine::root(&["true"])?;
+    if !machine::holds(r, provision::Service::Workshop, &runs) {
+        say(&format!(
+            "the workshop is not running, so it serves no view copy of {}",
+            spec.guide
+        ));
+        return Ok(());
+    }
+    run_steps(r, &annex_view_clear_steps(spec.name)?, say)
 }
 
 /// The program of the release the settings name, `(rel, key)` with the key
@@ -1276,11 +1297,8 @@ pub fn create<R: Runner>(
             let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
             // An annex off or removed keeps no view copy in the workshop's
             // container (#2528).
-            if machine::holds(r, provision::Service::Workshop, &runs) {
-                let clear = annex_view_clear_steps(spec.name).map_err(Stop::Failed)?;
-                if let Err(e) = run_steps(r, &clear, say) {
-                    problems.push(e);
-                }
+            if let Err(e) = clear_view(r, spec, say) {
+                problems.push(e);
             }
             if machine::holds(r, rec.service, &runs) {
                 say(&format!("{} is on for no factory", spec.guide));
