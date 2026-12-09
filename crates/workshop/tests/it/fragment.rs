@@ -534,3 +534,33 @@ fn the_sample_fragment_is_taken_whole() {
     assert_eq!(notes, [(418, NOTE_TEXTS[0]), (431, NOTE_TEXTS[1])]);
     crate::samples::check("fragment.json", fragment);
 }
+
+/// The bridge fragment's sample stays as it is until Obeya's room is
+/// framed (#2528): the shell framing an annex's plugin views takes no
+/// menu item from the legacy dashboard's bridge, so the sample keeps its
+/// bytes and its menu item still reaches the bridge's answer.
+#[test]
+fn the_bridge_fragment_sample_keeps_its_menu_item_until_the_room_is_framed() {
+    use sha2::Digest;
+    let body =
+        std::fs::read(std::path::Path::new(crate::samples::DIR).join("fragment.json")).unwrap();
+    let hash: String = sha2::Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        hash,
+        "9680357281353637157b853f8e7b7bffec674bf2cfb0df3cfdc04cc9ae30cd50"
+    );
+    let obeya = "http://obeya.tehas";
+    let k = fragment::read(&body, FACTORY, NOW).expect("the sample reads");
+    let merged = fragment::merge(
+        bridge_answer(false, None, None, NOW),
+        Some(&k),
+        obeya,
+        FACTORY,
+        NOW,
+    );
+    assert_eq!(merged["menu"].as_array().map(Vec::len), Some(1), "{merged}");
+    assert_eq!(merged["menu"][0]["url"], "http://obeya.tehas/f/acme-web/");
+}
