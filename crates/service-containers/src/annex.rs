@@ -25,14 +25,17 @@
 //!    its program unpacked from it, the package holding only the program
 //!    and files under `plugin/` ([`unpack`]), the plugin folders checked
 //!    and vouched for ([`vouch`]) as `vouched.json` beside the kept release
-//!    (#2527), its view copy beside it (the set without the tag and the
-//!    `plugin/` files, #2528), and the program seen to be root's alone and those
+//!    (#2527), its view copy beside it (the set, the tag it was vouched at
+//!    among it, and the `plugin/` files, #2528), and the program seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/<name>/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
 //!    names; then the view copy pushed into the workshop's container, read
-//!    only, beside the one there and swapped in. With the annex on for no
+//!    only, beside the one there and swapped in, and the workshop's
+//!    settings clone pulled, so the workshop, which reads the pin from the
+//!    clone at serve time, serves the new copy at once with no restart (a
+//!    pull that fails is named). With the annex on for no
 //!    factory, the view copy is taken out of the workshop's container and
 //!    a container that is there is turned off.
 //! 2. The workshop is asked which factories it serves the annex for. One it
@@ -59,7 +62,8 @@ use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
 use crate::workshop::{
-    Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_steps, asked, strings,
+    Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_pull_steps, annex_view_steps,
+    asked, strings,
 };
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
@@ -762,9 +766,12 @@ pub(crate) const VIEW_NEW: &str = ".view.new";
 /// the release it passes on and each plugin with its package digest. The
 /// swap in the workshop's container copies it beside the copy, root's and
 /// read only, and the workshop reads it there, never in the copy. The
-/// workshop serves the copy only while the tag is the one the settings pin
-/// (#2528, fix 2): a copy of a release the pin moved away from is never
-/// served, even one a clear missed. The workshop serves and logs no tag.
+/// workshop serves the copy only while the tag is the one its settings
+/// clone pins now, read from the clone's `industry.toml` at serve time
+/// (#2528): a copy of a release the pin moved away from is never served,
+/// even one a clear missed, and the apply pulls the clone once it has
+/// swapped a copy in, so that copy is served at once with no restart. The
+/// workshop serves and logs no tag.
 #[derive(serde::Serialize)]
 struct ViewSet<'a> {
     annex: &'a str,
@@ -1306,6 +1313,18 @@ pub fn create<R: Runner>(
             if machine::holds(r, provision::Service::Workshop, &runs) {
                 let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
                 run_steps(r, &steps, say).map_err(Stop::Failed)?;
+                // The workshop serves the copy while its set names the tag
+                // its settings clone pins now: the clone pulled, it pins
+                // this run's tag and the copy is served at once.
+                let pull = annex_view_pull_steps().map_err(Stop::Failed)?;
+                if let Err(e) = run_steps(r, &pull, say) {
+                    problems.push(format!(
+                        "the workshop's settings clone could not be brought up to date \
+                         ({e}), so the workshop serves {}'s view copy only once the clone \
+                         is pulled at this tag: run this again",
+                        spec.guide
+                    ));
+                }
             } else {
                 problems.push(format!(
                     "the workshop is not running, so {}'s view copy is not in it: start \

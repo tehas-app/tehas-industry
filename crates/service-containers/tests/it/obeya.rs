@@ -2094,6 +2094,59 @@ fn the_view_copy_goes_read_only_into_the_workshop_after_the_vouch() {
     assert!(vouched < written && written < pushed, "{said:#?}");
 }
 
+/// After the swap the apply brings the workshop's settings clone up to
+/// date, so the clone pins the tag this run vouched for and the workshop,
+/// which reads the pin from it at serve time, serves the new copy at once
+/// with no restart (#2528).
+#[test]
+fn the_workshops_settings_clone_is_pulled_after_the_view_copy_is_swapped_in() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    let ran = f.ran();
+    let at = |part: &str| {
+        ran.iter()
+            .position(|l| l.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in {ran:#?}"))
+    };
+    let swapped = at(&format!("{ANNEX_VIEWS} {}", SPEC.name));
+    let pulled = at("systemctl start industry-workshop-pull.service");
+    assert!(swapped < pulled, "{ran:#?}");
+    assert!(
+        !ran[pulled].contains("|| true"),
+        "a failed pull is not named: {}",
+        ran[pulled]
+    );
+}
+
+/// A pull of the workshop's settings clone that fails is named and the
+/// run refused: until the clone pins this run's tag the workshop serves
+/// none of the new copy (#2528).
+#[test]
+fn a_pull_of_the_workshops_settings_clone_that_fails_is_named() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    f.fail("systemctl start industry-workshop-pull.service");
+    let e = match run(&f, &w) {
+        Err(Stop::Failed(e)) => e,
+        other => panic!("a failed pull was not named: {other:?}"),
+    };
+    assert!(
+        e.contains("the workshop's settings clone could not be brought up to date"),
+        "{e}"
+    );
+}
+
 /// The workshop's user, who runs the sessions, can neither change nor
 /// rename what the view site serves (#2528): the folder of the copies is
 /// root's, mode 0755, and no folder of the workshop's own state, which is

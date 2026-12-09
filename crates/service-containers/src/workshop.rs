@@ -62,8 +62,8 @@ pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// `milestones::extra_path`). `industry doctor` names them.
 pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
 /// The view copies of the annexes (#2528), one folder per annex named
-/// for it: the annex's vouched set without its tag and the `plugin/`
-/// files of its checked package, which the workshop serves on the
+/// for it: the annex's vouched set, the tag it was vouched at among it,
+/// and the `plugin/` files of its checked package, which the workshop serves on the
 /// annex's view site. Beside each copy, not in it, is its set,
 /// `<annex>.set.json` ([`ANNEX_VIEW_SET`]): the digests every serve
 /// checks the copy against. The folder is root's, mode 0755, and not
@@ -952,6 +952,19 @@ pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
             ],
         )?,
     ])
+}
+
+/// The workshop's settings clone brought up to date after a view copy is
+/// swapped in (#2528): the workshop serves a copy only while its set names
+/// the tag the clone's `industry.toml` pins now, so the pull makes the
+/// clone pin the tag the run vouched for, and the copy is served at once,
+/// with no restart. The pull timer's own unit, so the clone is pulled as
+/// it always is.
+pub(crate) fn annex_view_pull_steps() -> Built<Vec<Step>> {
+    Ok(vec![exec(
+        "bring the workshop's settings clone up to date",
+        &systemd_argv("start", &[], "industry-workshop-pull.service"),
+    )?])
 }
 
 /// The swap of a view copy written beside: the old set gone first, so
