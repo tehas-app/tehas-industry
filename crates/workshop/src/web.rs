@@ -1440,7 +1440,7 @@ fn shell_entries<'a>(
                         run.push((
                             key.0,
                             key.1,
-                            key.2,
+                            key.2.into(),
                             (*f).to_owned(),
                             item.at.replace("{name}", f),
                             true,
@@ -1482,7 +1482,7 @@ fn shell_entries<'a>(
                         OfferedAt::Landing => (path, true),
                         OfferedAt::Origin(origin) => (format!("{origin}{path}"), false),
                     };
-                    run.push((key.0, key.1, key.2, label, at, here, None));
+                    run.push((key.0, key.1, key.2.into(), label, at, here, None));
                 }
                 continue;
             }
@@ -1490,7 +1490,7 @@ fn shell_entries<'a>(
         run.push((
             key.0,
             key.1,
-            key.2,
+            key.2.into(),
             item.name.to_owned(),
             item.at.to_owned(),
             true,
@@ -1522,7 +1522,15 @@ fn shell_entries<'a>(
             if run[..core].iter().any(|c| c.3 == v.title && c.4 == at) {
                 continue;
             }
-            run.push((v.place.order, part, &v.id, v.title.clone(), at, true, None));
+            run.push((
+                v.place.order,
+                part,
+                v.id.as_str().into(),
+                v.title.clone(),
+                at,
+                true,
+                None,
+            ));
         }
         for p in plugins {
             let several = plugins
@@ -1541,7 +1549,19 @@ fn shell_entries<'a>(
                 origin: p.origin.clone(),
                 src: src.clone(),
             };
-            run.push((p.order, &p.annex, &p.id, label, src, false, Some(frame)));
+            // The plugin's name is in the key before the view's id, so two
+            // plugins of one annex that name a view alike keep one order
+            // and are both drawn.
+            let key = format!("{}/{}", p.plugin, p.id);
+            run.push((
+                p.order,
+                &p.annex,
+                key.into(),
+                label,
+                src,
+                false,
+                Some(frame),
+            ));
         }
     }
     // Stable, so the factories keep the order given within their run.
@@ -1569,13 +1589,13 @@ fn shell_entries<'a>(
     entries
 }
 
-/// One entry of the bar's run before its sort: order, part, id, label,
-/// address, whether it is on the landing site, and the plugin's view it
-/// frames (#2528).
+/// One entry of the bar's run before its sort: order, part, id (a plugin
+/// view's is its plugin's name and its id), label, address, whether it is
+/// on the landing site, and the plugin's view it frames (#2528).
 type Run<'k> = (
     u64,
     &'k str,
-    &'k str,
+    std::borrow::Cow<'k, str>,
     String,
     String,
     bool,
@@ -8230,6 +8250,32 @@ mod tests {
             .map(|e| e.label.as_str())
             .collect();
         assert_eq!(framed, ["Room · room", "Room · wall"]);
+    }
+
+    /// Two plugins of one annex that name a view by one id, at one
+    /// number and with one label, give two frames and two entries, ordered
+    /// by the plugin's name whatever order they came in (#2528).
+    #[test]
+    fn the_shell_bar_keeps_two_plugins_views_of_one_id() {
+        let view = |plugin: &str| view_lists::PluginView {
+            plugin: plugin.to_owned(),
+            entry: "dist/view/index.html".to_owned(),
+            ..vouched_view("main", 450)
+        };
+        let plugins = [view("wall"), view("room")];
+        let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let framed: Vec<&str> = got
+            .iter()
+            .filter(|e| e.view.is_some())
+            .map(|e| e.href.as_str())
+            .collect();
+        assert_eq!(
+            framed,
+            [
+                "http://plant-a-view.tehas/plugin/room/dist/view/index.html",
+                "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
+            ]
+        );
     }
 
     /// The bar draws a framed view as the element, with the element's
