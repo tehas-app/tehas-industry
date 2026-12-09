@@ -103,14 +103,18 @@ pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
 /// The tags the settings clone pins the annexes at now (#2528): read from
 /// the clone's `industry.toml` at serve time, not at boot, so a pin that
 /// moves is seen by the next serve with no restart. The file is read on
-/// every serve and the settings loaded again only when its bytes change.
-/// A clone whose `industry.toml` cannot be read, or whose settings do not
-/// load, pins nothing, so nothing is served.
+/// every serve and parsed again only when its bytes change; no other file
+/// of the clone is read, so the factories' and the models' files cannot
+/// hold a pin back. A clone whose `industry.toml` cannot be read or
+/// parsed pins nothing, so nothing is served, and nothing of it is kept.
 pub(crate) struct Pins {
     /// The settings clone; None for fixed tags, which tests give.
     repo: Option<PathBuf>,
-    /// The bytes of `industry.toml` last loaded, and the tags they pin.
+    /// The bytes of `industry.toml` last parsed, and the tags they pin.
     kept: Mutex<Option<(Vec<u8>, Tags)>>,
+    /// What a test does to the clone just after the file is read.
+    #[cfg(test)]
+    between: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Each annex's pinned tag, by its name.
@@ -122,6 +126,8 @@ impl Pins {
         Pins {
             repo: Some(repo),
             kept: Mutex::new(None),
+            #[cfg(test)]
+            between: None,
         }
     }
 
@@ -131,15 +137,25 @@ impl Pins {
         Pins {
             repo: None,
             kept: Mutex::new(Some((Vec::new(), tags))),
+            between: None,
         }
     }
 
     /// The tag the settings clone pins `annex` at now, or None when it
     /// pins none or cannot be read.
+    ///
+    /// The clone's `industry.toml` is read once, and the tags kept are
+    /// parsed from those very bytes ([`settings::view::annex::pins`]), so
+    /// what is kept under a key is always what that key pins, however the
+    /// file moves meanwhile. A file that cannot be read or parsed serves
+    /// nothing and is not kept: the next serve reads it again, so a fixed
+    /// file is served with no restart. This runs in the door's async
+    /// handler and the lock is a blocking one, so it is held only to
+    /// compare the bytes and to keep the new tags; the read and the parse
+    /// of the one small file run outside it.
     pub(crate) fn now(&self, annex: &str) -> Option<String> {
-        let mut kept = super::lock(&self.kept);
         let Some(repo) = &self.repo else {
-            return kept.as_ref()?.1.get(annex).cloned();
+            return super::lock(&self.kept).as_ref()?.1.get(annex).cloned();
         };
         // The industry file alone, as settings names and reads it.
         let bytes = settings::workshop_files(repo, std::iter::empty::<(&str, &Path)>())
@@ -147,29 +163,20 @@ impl Pins {
             .into_iter()
             .next()?
             .1;
-        if let Some((was, tags)) = kept.as_ref()
+        #[cfg(test)]
+        if let Some(between) = &self.between {
+            between();
+        }
+        if let Some((was, tags)) = super::lock(&self.kept).as_ref()
             && *was == bytes
         {
             return tags.get(annex).cloned();
         }
-        let tags = settings::load(repo).map(|s| pinned(&s)).unwrap_or_default();
+        let tags = settings::view::annex::pins(std::str::from_utf8(&bytes).ok()?).ok()?;
         let tag = tags.get(annex).cloned();
-        *kept = Some((bytes, tags));
+        *super::lock(&self.kept) = Some((bytes, tags));
         tag
     }
-}
-
-/// Each annex of the registry `s` pins a release of, with its tag.
-fn pinned(s: &settings::Settings) -> Tags {
-    settings::view::annex::REGISTRY
-        .iter()
-        .filter_map(|a| {
-            let release = settings::view::annex::registered(s, a.name)?
-                .release
-                .as_ref()?;
-            Some((a.name.to_owned(), release.tag.clone()))
-        })
-        .collect()
 }
 
 /// The annex of the registry whose view site `first`, a host's first
@@ -893,6 +900,93 @@ mod tests {
             "industry.toml unreadable",
         )
         .await;
+    }
+
+    /// The pin moves just after the serve read the clone's industry file,
+    /// then moves back: the tags kept are the ones the bytes read pin,
+    /// never those of a later read, so the copy of the tag the pin moved
+    /// away from is never served (#2528).
+    #[tokio::test]
+    async fn a_pin_that_moves_between_the_read_and_the_parse_and_back_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-race");
+        let repo = clone_pinning(d.path(), "v1.2.0");
+        let views = d.path().join("views");
+        copy_in(&views);
+        let at = d.path().to_path_buf();
+        let pins = Pins {
+            between: Some(Box::new(move || {
+                clone_pinning(&at, PINNED);
+            })),
+            ..Pins::of(repo.clone())
+        };
+        let serve = |pins: &Pins| {
+            let tag = pins.now(ANNEX);
+            answer(
+                tag.as_deref().map(|t| (views.as_path(), t)),
+                ANNEX,
+                &Method::GET,
+                "/plugin/room/dist/main.js",
+                &ancestors(),
+            )
+        };
+        refused(serve(&pins), "the bytes read pin v1.2.0").await;
+        // The pin moves back to v1.2.0: the copy of PINNED is the copy of
+        // the tag it moved away from.
+        let pins = Pins {
+            between: None,
+            ..pins
+        };
+        clone_pinning(d.path(), "v1.2.0");
+        refused(serve(&pins), "pin moved back, old copy").await;
+        clone_pinning(d.path(), PINNED);
+        assert_eq!(serve(&pins).status(), StatusCode::OK, "pinned again");
+    }
+
+    /// A broken industry file serves nothing and is not kept: the next
+    /// serve reads it again, so once it is fixed the copy is served with
+    /// no restart (#2528).
+    #[tokio::test]
+    async fn a_broken_industry_file_then_fixed_is_served_with_no_restart() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-broken");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        let main = "/plugin/room/dist/main.js";
+        let industry = industry_file(&repo);
+        let good = std::fs::read(&industry).unwrap();
+        std::fs::write(&industry, b"[annex.obeya\ntag = ").unwrap();
+        refused(
+            Arc::clone(&app).ask_door(ask_view(main)).await,
+            "industry.toml broken",
+        )
+        .await;
+        std::fs::write(&industry, &good).unwrap();
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "fixed, no restart");
+    }
+
+    /// The factories' and the models' files are not part of the pin read:
+    /// a broken factory file while the pin moves does not keep the site at
+    /// 404 once the copy of the new pin is in (#2528).
+    #[tokio::test]
+    async fn a_broken_factory_file_does_not_hold_the_pin() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-factory");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        let copy = copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        let main = "/plugin/room/dist/main.js";
+        let factory = repo.join("factories/acme-web/factory.toml");
+        let good = std::fs::read(&factory).unwrap();
+        std::fs::write(&factory, b"not = [toml").unwrap();
+        clone_pinning(d.path(), "v1.2.0");
+        set_tag(&copy, "v1.2.0");
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "pin v1.2.0, copy v1.2.0");
+        std::fs::write(&factory, &good).unwrap();
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "factory fixed, still served");
     }
 
     /// The session cookie names no domain, so it stays on the one site
