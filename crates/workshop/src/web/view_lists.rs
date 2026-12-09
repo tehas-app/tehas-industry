@@ -127,10 +127,14 @@ const VIEWS_MAX: usize = 4;
 /// schema bounds `label` (`maxLength` 24, `minLength` 1).
 const LABEL_MAX: usize = 24;
 
-/// A plugin's manifest as the bar reads it: its label and its views. The
-/// rest is the plugin standard's and the factory's, and is left aside.
-/// A field the schema types may be left out but never be null: the
-/// schema refuses a null, so the bar does too ([`not_null`]).
+/// A plugin's manifest as the bar reads it: its label and its views,
+/// taken only once [`schema_refuses`] has found nothing in them. The bar
+/// holds to the vendored `api/plugin-manifest.schema.json` the fields it
+/// reads, and only those: the manifest object, `label`, `views` and each
+/// view's `id`, `entry` and `order`. The rest of the manifest (`open`,
+/// `area`, `group`, an unknown field and every other field) is the
+/// factory's plugin reader's, and the bar leaves it aside. The typed read
+/// after the check also refuses a field the bar reads given twice.
 #[derive(serde::Deserialize)]
 struct Manifest {
     #[serde(default, deserialize_with = "not_null")]
@@ -150,10 +154,7 @@ where
     T::deserialize(d).map(Some)
 }
 
-/// A view's order that is there: a whole number of 0 or more, written
-/// as an integer or as a whole float (`450.0`), as JSON Schema reads
-/// `"type": "integer"`. A null, a fraction, a negative number and one
-/// past `u64` are refused.
+/// A view's order that is there, as [`whole`] reads it.
 fn order<'de, D>(d: D) -> Result<Option<u64>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -171,42 +172,121 @@ where
             u64::try_from(v).map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(v), &self))
         }
         fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<u64, E> {
-            // 2^64, the first whole float past u64.
-            const PAST: f64 = 18_446_744_073_709_551_616.0;
-            if v.fract() == 0.0 && (0.0..PAST).contains(&v) {
-                // Whole and inside u64, so the cast is exact.
-                Ok(v as u64)
-            } else {
-                Err(E::invalid_value(serde::de::Unexpected::Float(v), &self))
-            }
+            whole_float(v).ok_or_else(|| E::invalid_value(serde::de::Unexpected::Float(v), &self))
         }
     }
     d.deserialize_any(Whole).map(Some)
 }
 
-/// Why the vendored `api/plugin-manifest.schema.json` refuses `m`, as far
-/// as the bar reads it, or None: `label` is required, one line of 1 to
-/// [`LABEL_MAX`] characters with no control character; `views`, when
-/// there, holds 1 to [`VIEWS_MAX`] views, each id once (its invalid
-/// fixtures `missing-label`, `label-over`, `views-empty`, `views-over`
-/// and `view-twice`).
-fn refused_manifest(m: &Manifest) -> Option<&'static str> {
-    match m.label.as_deref() {
-        None => return Some("it has no label"),
-        Some(l) if l.is_empty() || l.chars().count() > LABEL_MAX => {
-            return Some("its label is not 1 to 24 characters");
-        }
-        Some(l) if l.chars().any(char::is_control) => {
-            return Some("its label holds a control character");
-        }
-        Some(_) => {}
+/// A view's order as the schema types it (`"type": "integer"`,
+/// `minimum` 0, `maximum` 18446744073709551615), or None: a number
+/// written as an integer of 0 to `u64::MAX`, or as a float that is whole,
+/// as JSON Schema reads `450.0` against `"type": "integer"`. A float is
+/// first read as the nearest f64, so it is judged after that rounding: a
+/// fraction an f64 cannot tell from a whole number (`450.00000000000001`,
+/// `1e-400`) reads as that whole number, and a float the rounding takes
+/// to 2^64 or past (`18446744073709551615.0`) is refused, though the
+/// schema's exact maximum would take it. Written as an integer, every
+/// value of 0 to `u64::MAX` is exact.
+fn whole(n: &serde_json::Number) -> Option<u64> {
+    match n.as_u64() {
+        Some(v) => Some(v),
+        None if n.is_f64() => n.as_f64().and_then(whole_float),
+        // A negative integer.
+        None => None,
     }
-    let views = m.views.as_deref().unwrap_or_default();
-    if m.views.is_some() && !(1..=VIEWS_MAX).contains(&views.len()) {
-        return Some("it lists not 1 to 4 views");
+}
+
+/// [`whole`] of a number read as a float.
+fn whole_float(v: f64) -> Option<u64> {
+    // 2^64, the first whole float past u64.
+    const PAST: f64 = 18_446_744_073_709_551_616.0;
+    // Whole and inside u64, so the cast is exact.
+    (v.fract() == 0.0 && (0.0..PAST).contains(&v)).then_some(v as u64)
+}
+
+/// Why the vendored `api/plugin-manifest.schema.json` refuses `m` in the
+/// fields the bar reads ([`Manifest`]), or None. The manifest is an
+/// object (`type`), never an array read by position; `label` is required,
+/// a string of 1 to [`LABEL_MAX`] characters with no control character
+/// (its `description`); `views`, when there, is an array of 1 to
+/// [`VIEWS_MAX`] views, each an object with `id` and `entry` required,
+/// `id` of `^[a-z-]{1,16}$` ([`view_id`]), `entry` of the schema's
+/// pattern with no `..` part ([`schema_entry`]), and `order`, when there,
+/// [`whole`]. No null is taken: the schema allows none in these fields.
+/// Each view id is there once, the reader's rule of its invalid fixture
+/// `view-twice`.
+fn schema_refuses(m: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let Value::Object(m) = m else {
+        return Some("it is not a JSON object".into());
+    };
+    match m.get("label") {
+        None => return Some("it has no label".into()),
+        Some(Value::String(l)) if l.is_empty() || l.chars().count() > LABEL_MAX => {
+            return Some("its label is not 1 to 24 characters".into());
+        }
+        Some(Value::String(l)) if l.chars().any(char::is_control) => {
+            return Some("its label holds a control character".into());
+        }
+        Some(Value::String(_)) => {}
+        Some(_) => return Some("its label is not a string".into()),
     }
-    let ids: BTreeSet<&str> = views.iter().map(|v| v.id.as_str()).collect();
-    (ids.len() != views.len()).then_some("it lists one view id twice")
+    let views = match m.get("views") {
+        None => return None,
+        Some(Value::Array(views)) => views,
+        Some(_) => return Some("its views are not an array".into()),
+    };
+    if !(1..=VIEWS_MAX).contains(&views.len()) {
+        return Some("it lists not 1 to 4 views".into());
+    }
+    let mut ids = BTreeSet::new();
+    for (i, v) in views.iter().enumerate() {
+        let Value::Object(v) = v else {
+            return Some(format!("its view {i} is not a JSON object"));
+        };
+        let Some(Value::String(id)) = v.get("id") else {
+            return Some(format!("its view {i} has no id that is a string"));
+        };
+        if !view_id(id) {
+            return Some(format!(
+                "its view {i} has an id that is not 1 to 16 of a-z and -"
+            ));
+        }
+        if !ids.insert(id.as_str()) {
+            return Some("it lists one view id twice".into());
+        }
+        let Some(Value::String(entry)) = v.get("entry") else {
+            return Some(format!("its view {i} has no entry that is a string"));
+        };
+        if !schema_entry(entry) {
+            return Some(format!("its view {i} has an entry the schema refuses"));
+        }
+        match v.get("order") {
+            None => {}
+            Some(Value::Number(n)) if whole(n).is_some() => {}
+            Some(_) => {
+                return Some(format!(
+                    "its view {i} has an order that is not a whole number of 0 to 18446744073709551615"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// The manifest in `body` as the bar reads it, or why it is refused: not
+/// JSON, refused by the schema in a field the bar reads
+/// ([`schema_refuses`]), or a field the bar reads given twice.
+fn read_manifest(body: &[u8]) -> Result<Manifest, String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Err("it is not JSON".into());
+    };
+    if let Some(why) = schema_refuses(&value) {
+        return Err(why);
+    }
+    serde_json::from_slice::<Manifest>(body)
+        .map_err(|_| "it is not JSON of a manifest's shape".into())
 }
 
 /// A view of a manifest as the bar reads it: its id, its entry and its
@@ -219,22 +299,26 @@ struct ManifestView {
     order: Option<u64>,
 }
 
-/// Whether `entry` is a view's entry the bar frames: `dist/view/` and
-/// then one or more parts of `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, none
-/// of them `.` or `..`, as the manifest's schema has it. So nothing
-/// absolute, no backslash, no percent (no encoded dot or slash) and no
-/// way out of the folder reaches the frame's address.
-fn entry_path(entry: &str) -> bool {
+/// Whether `entry` is a view's entry as the manifest's schema has it:
+/// `^dist/view(?:/[A-Za-z0-9._-]+)+$` and no part that is `..`.
+fn schema_entry(entry: &str) -> bool {
     let Some(rest) = entry.strip_prefix("dist/view/") else {
         return false;
     };
     rest.split('/').all(|p| {
         !p.is_empty()
-            && p != "."
             && p != ".."
             && p.chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     })
+}
+
+/// Whether `entry` is a view's entry the bar frames: one the schema
+/// takes ([`schema_entry`]) with no part that is `.` either. So nothing
+/// absolute, no backslash, no percent (no encoded dot or slash) and no
+/// way out of the folder reaches the frame's address.
+fn entry_path(entry: &str) -> bool {
+    schema_entry(entry) && !entry.split('/').any(|p| p == ".")
 }
 
 /// Whether `name` is a plugin's name as the element takes it:
@@ -260,11 +344,16 @@ fn view_id(id: &str) -> bool {
 /// folder the set does not name, a changed byte, a link or a copy of
 /// another tag than the pin gives no view. Only a folder's name is taken
 /// from the listing, and only to ask for its manifest. A plugin whose
-/// name the element would refuse, a view whose id the channel would
-/// refuse, a manifest that is not JSON of the shape the bar reads or that
-/// the plugin schema refuses, and a view whose entry is not a plain path
-/// under `dist/view/` ([`entry_path`]) or is not served by the view site,
-/// checked the same way, are left out, each with a line that says so.
+/// name the element would refuse and a manifest that is not JSON, that
+/// the vendored plugin schema refuses in a field the bar reads (the
+/// manifest object, `label`, `views` and each view's `id`, `entry` and
+/// `order`: [`schema_refuses`]) or that gives one of those fields twice
+/// are left out whole, each with one line that says so. The schema's
+/// other fields (`open`, `area`, `group`, an unknown field and the rest)
+/// are the factory's plugin reader's, and the bar does not hold a
+/// manifest to them. A view whose entry the schema takes but is not a
+/// plain path under `dist/view/` ([`entry_path`]), or is not served by
+/// the view site, checked the same way, is left out with a line.
 pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin: &str) -> Vouched {
     let mut out = Vouched::default();
     let Ok(folders) = std::fs::read_dir(views.join(annex).join("plugin")) else {
@@ -299,29 +388,19 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             ));
             continue;
         };
-        let Ok(m) = serde_json::from_slice::<Manifest>(&body) else {
-            said(format!(
-                "{plugin}: the manifest is refused: it is not JSON of a manifest's shape"
-            ));
-            continue;
+        let m = match read_manifest(&body) {
+            Ok(m) => m,
+            Err(why) => {
+                said(format!("{plugin}: the manifest is refused: {why}"));
+                continue;
+            }
         };
-        if let Some(why) = refused_manifest(&m) {
-            said(format!("{plugin}: the manifest is refused: {why}"));
-            continue;
-        }
         // A label that would hide text shows the plugin's name instead.
         let label = m
             .label
             .filter(|l| !l.chars().any(wire::view_list::hides_char))
             .unwrap_or_else(|| plugin.clone());
         for v in m.views.unwrap_or_default() {
-            if !view_id(&v.id) {
-                said(format!(
-                    "{plugin}: the view {} is not framed: an id the channel refuses",
-                    v.id
-                ));
-                continue;
-            }
             if !entry_path(&v.entry) {
                 said(format!(
                     "{plugin}: the view {} is not framed: its entry {} is not a plain path under dist/view/",
@@ -1826,20 +1905,37 @@ mod vouched_tests {
     /// folder with the view files `dist/view/room.js` and
     /// `dist/view/index.html` in its index.
     fn views_of(dir: &Path, plugins: &[(&str, &str)], tag: &str) -> PathBuf {
+        views_serving(
+            dir,
+            plugins,
+            tag,
+            &["dist/view/index.html", "dist/view/room.js"],
+        )
+    }
+
+    /// [`views_of`] with the view files `files` in each folder and its
+    /// index, for a manifest whose entries are other files.
+    fn views_serving(dir: &Path, plugins: &[(&str, &str)], tag: &str, files: &[&str]) -> PathBuf {
         let views = dir.join("views");
         let mut set = Vec::new();
         for (name, manifest) in plugins {
             let folder = views.join(ANNEX).join("plugin").join(name);
             std::fs::create_dir_all(folder.join("dist/view")).unwrap();
             std::fs::write(folder.join("tehas-plugin.json"), manifest).unwrap();
-            std::fs::write(folder.join("dist/view/room.js"), b"export {};\n").unwrap();
-            std::fs::write(folder.join("dist/view/index.html"), b"<!doctype html>\n").unwrap();
+            for f in files {
+                std::fs::create_dir_all(folder.join(f).parent().unwrap()).unwrap();
+                let body: &[u8] = if f.ends_with(".js") {
+                    b"export {};\n"
+                } else {
+                    b"<!doctype html>\n"
+                };
+                std::fs::write(folder.join(f), body).unwrap();
+            }
             let mut index = String::new();
-            for p in [
-                "dist/view/index.html",
-                "dist/view/room.js",
-                "tehas-plugin.json",
-            ] {
+            let mut paths: Vec<&str> = files.to_vec();
+            paths.push("tehas-plugin.json");
+            paths.sort_unstable();
+            for p in paths {
                 index.push_str(&format!(
                     "{}  {p}\n",
                     hex(&std::fs::read(folder.join(p)).unwrap())
@@ -1932,16 +2028,14 @@ mod vouched_tests {
         );
     }
 
-    /// A view whose id the element's channel would refuse is left out, a
-    /// view with no place goes after every numbered one, and each of a
+    /// A view with no place goes after every numbered one, and each of a
     /// plugin's views is read.
     #[test]
     fn each_view_of_the_manifest_is_read_by_the_elements_rules() {
         let d = testing::TestDir::new("workshop-vouched-many");
         let manifest = r#"{"label": "Room", "views": [
             {"id": "room", "entry": "dist/view/index.html", "open": "page", "order": 450},
-            {"id": "wall", "entry": "dist/view/index.html", "open": "dock"},
-            {"id": "Bad Id", "entry": "dist/view/index.html", "open": "dock"}]}"#;
+            {"id": "wall", "entry": "dist/view/index.html", "open": "dock"}]}"#;
         let views = views_with(d.path(), manifest, PINNED);
         let got = vouched(&views, PINNED, ANNEX, ORIGIN).views;
         let wall = PluginView {
@@ -1977,7 +2071,9 @@ mod vouched_tests {
 
     /// An entry that is not a plain path under `dist/view/`, or that the
     /// view site does not serve, is never framed; nor is a view whose id
-    /// or a plugin whose name the element would refuse. Each is said.
+    /// or a plugin whose name the element would refuse. Each is said: an
+    /// entry the schema refuses refuses its manifest whole, and one the
+    /// schema takes that the bar does not frame leaves out its view.
     #[test]
     fn a_bad_entry_or_name_is_never_framed_and_is_said() {
         for entry in [
@@ -2005,12 +2101,14 @@ mod vouched_tests {
             let got = vouched(&views, PINNED, ANNEX, ORIGIN);
             assert!(got.views.is_empty(), "{entry}: {:?}", got.views);
             assert_eq!(got.refused.len(), 1, "{entry}: {:?}", got.refused);
-            assert!(
-                got.refused[0].contains("room: the view room"),
-                "{:?}",
-                got.refused
-            );
+            let said = if schema_entry(entry) {
+                "room: the view room"
+            } else {
+                "room: the manifest is refused"
+            };
+            assert!(got.refused[0].contains(said), "{:?}", got.refused);
         }
+        assert!(schema_entry("dist/view/./index.html") && schema_entry("dist/view/missing.html"));
         assert!(entry_path("dist/view/index.html"));
         assert!(entry_path("dist/view/a/b-c_d.1.js"));
         let d = testing::TestDir::new("workshop-vouched-names");
@@ -2139,6 +2237,14 @@ mod vouched_tests {
                 r#"{"label": null, "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page"}]}"#,
             ),
             ("not JSON", "label: Room\n"),
+            (
+                "a label given twice, the last good",
+                r#"{"label": null, "label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page"}]}"#,
+            ),
+            (
+                "an order given twice, the last good",
+                r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "page", "order": null, "order": 2}]}"#,
+            ),
         ];
         for (name, manifest) in cases {
             let d = testing::TestDir::new("workshop-vouched-unread");
@@ -2171,9 +2277,315 @@ mod vouched_tests {
         assert_eq!(got.views[0].order, 450);
     }
 
-    /// What a refusal line reads from a vouched copy is printed escaped:
-    /// an entry, a view id and a folder name holding a newline each give
-    /// one line, so a manifest cannot add a line of its own to the log.
+    /// The one law of the fields the bar reads (#2528): it refuses what
+    /// the vendored `api/plugin-manifest.schema.json` refuses in the
+    /// manifest object, `label`, `views` and each view's `id`, `entry` and
+    /// `order`, with no frame and one line, and frames what the schema
+    /// allows there. Each case names the schema path it comes from. The
+    /// fields the bar does not read are the plugin reader's.
+    #[test]
+    fn the_bar_holds_the_fields_it_reads_to_the_plugin_schema() {
+        use serde_json::Value;
+        let view = || json!({"id": "room", "entry": "dist/view/index.html", "open": "page"});
+        let set = |key: &str, v: Option<Value>| {
+            let mut o = view();
+            match v {
+                Some(v) => o[key] = v,
+                None => drop(o.as_object_mut().unwrap().remove(key)),
+            }
+            json!({"label": "Room", "views": [o]}).to_string()
+        };
+        let label = |v: Option<Value>| {
+            let mut m = json!({"label": "Room", "views": [view()]});
+            match v {
+                Some(v) => m["label"] = v,
+                None => drop(m.as_object_mut().unwrap().remove("label")),
+            }
+            m.to_string()
+        };
+        let views = |v: Value| json!({"label": "Room", "views": v}).to_string();
+        // One value of each JSON type, for the type a field is not.
+        let kinds = [
+            ("null", Value::Null),
+            ("a boolean", json!(true)),
+            ("an integer", json!(7)),
+            ("a fraction", json!(7.5)),
+            ("a string", json!("room")),
+            ("an array", json!([])),
+            ("an object", json!({})),
+        ];
+        let wrong = |is: &[&str]| -> Vec<(&str, Value)> {
+            kinds
+                .iter()
+                .filter(|(k, _)| !is.contains(k))
+                .map(|(k, v)| (*k, v.clone()))
+                .collect()
+        };
+        let mut refused: Vec<(String, &str, String)> = Vec::new();
+        let mut no = |name: String, source: &'static str, manifest: String| {
+            refused.push((name, source, manifest));
+        };
+        for (k, v) in wrong(&["an object"]) {
+            no(format!("a manifest that is {k}"), "#/type", v.to_string());
+        }
+        // Round 4's positional arrays.
+        for m in [
+            r#"["Room", [{"id": "room", "entry": "dist/view/index.html", "open": "page"}]]"#,
+            r#"{"label": "Room", "views": [["room", "dist/view/index.html", 7]]}"#,
+            r#"["Room", [["room", "dist/view/index.html"]]]"#,
+        ] {
+            no(
+                format!("fields by position: {m}"),
+                "#/type, #/properties/views/items/type",
+                m.to_owned(),
+            );
+        }
+        no("no label".into(), "#/required", label(None));
+        for (k, v) in wrong(&["a string"]) {
+            no(
+                format!("a label that is {k}"),
+                "#/properties/label/type",
+                label(Some(v)),
+            );
+        }
+        no(
+            "a label of 0 characters".into(),
+            "#/properties/label/minLength",
+            label(Some(json!(""))),
+        );
+        no(
+            "a label of 25 characters".into(),
+            "#/properties/label/maxLength",
+            label(Some(json!("L".repeat(25)))),
+        );
+        no(
+            "a label with a control character".into(),
+            "#/properties/label/description (control characters refused)",
+            label(Some(json!("Ro\u{7}om"))),
+        );
+        for (k, v) in wrong(&["an array"]) {
+            no(
+                format!("views that are {k}"),
+                "#/properties/views/type",
+                views(v),
+            );
+        }
+        no(
+            "no view".into(),
+            "#/properties/views/minItems",
+            views(json!([])),
+        );
+        let five: Vec<Value> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|id| json!({"id": id, "entry": "dist/view/index.html", "open": "page"}))
+            .collect();
+        no(
+            "five views".into(),
+            "#/properties/views/maxItems",
+            views(json!(five)),
+        );
+        for (k, v) in wrong(&["an object"]) {
+            no(
+                format!("a view that is {k}"),
+                "#/properties/views/items/type",
+                views(json!([v])),
+            );
+        }
+        no(
+            "a view that is an array of its fields".into(),
+            "#/properties/views/items/type",
+            views(json!([["room", "dist/view/index.html", "page"]])),
+        );
+        for field in ["id", "entry"] {
+            no(
+                format!("a view with no {field}"),
+                "#/properties/views/items/required",
+                set(field, None),
+            );
+        }
+        for (k, v) in wrong(&["a string"]) {
+            no(
+                format!("an id that is {k}"),
+                "#/properties/views/items/properties/id/type",
+                set("id", Some(v.clone())),
+            );
+            no(
+                format!("an entry that is {k}"),
+                "#/properties/views/items/properties/entry/type",
+                set("entry", Some(v)),
+            );
+        }
+        for id in ["", "abcdefghijklmnopq", "Room", "ro_om", "room1", "room\n"] {
+            no(
+                format!("the id {id:?}"),
+                "#/properties/views/items/properties/id/pattern",
+                set("id", Some(json!(id))),
+            );
+        }
+        for entry in [
+            "dist/view/",
+            "dist/view",
+            "dist/other/index.html",
+            "/dist/view/index.html",
+            "dist/view//index.html",
+            "dist/view/a b.html",
+            "dist/view/%2e%2e/index.html",
+            "dist\\view\\index.html",
+            "dist/view/index.html\n",
+        ] {
+            no(
+                format!("the entry {entry:?}"),
+                "#/properties/views/items/properties/entry/allOf/0/pattern",
+                set("entry", Some(json!(entry))),
+            );
+        }
+        for entry in ["dist/view/../view/index.html", "dist/view/.."] {
+            no(
+                format!("the entry {entry:?}"),
+                "#/properties/views/items/properties/entry/allOf/1/not",
+                set("entry", Some(json!(entry))),
+            );
+        }
+        for (k, v) in wrong(&["an integer"]) {
+            no(
+                format!("an order that is {k}"),
+                "#/properties/views/items/properties/order/type",
+                set("order", Some(v)),
+            );
+        }
+        no(
+            "the order -1".into(),
+            "#/properties/views/items/properties/order/minimum",
+            set("order", Some(json!(-1))),
+        );
+        no(
+            "the order -1.0".into(),
+            "#/properties/views/items/properties/order/minimum",
+            set("order", Some(json!(-1.0))),
+        );
+        no(
+            "the order 18446744073709551616".into(),
+            "#/properties/views/items/properties/order/maximum",
+            set("order", Some(json!(0))).replace("\"order\":0", "\"order\":18446744073709551616"),
+        );
+        no(
+            "a view id twice".into(),
+            "the reader's rule, invalid fixture view-twice (the schema states no uniqueness)",
+            views(json!([view(), view()])),
+        );
+
+        let full = include_str!("../../../../vendor/tehas/api/fixtures/manifest/valid/full.json");
+        let versioned =
+            include_str!("../../../../vendor/tehas/api/fixtures/manifest/valid/versioned.json");
+        let four: Vec<Value> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|id| json!({"id": id, "entry": "dist/view/index.html", "open": "page"}))
+            .collect();
+        let taken: Vec<(String, &str, String)> = vec![
+            (
+                "the valid fixture full".into(),
+                "fixtures/manifest/valid/full.json",
+                full.into(),
+            ),
+            (
+                "the valid fixture versioned".into(),
+                "fixtures/manifest/valid/versioned.json",
+                versioned.into(),
+            ),
+            (
+                "the order 0".into(),
+                "#/properties/views/items/properties/order/minimum",
+                set("order", Some(json!(0))),
+            ),
+            (
+                "the order 450.0".into(),
+                "#/properties/views/items/properties/order/type",
+                set("order", Some(json!(450.0))),
+            ),
+            (
+                "the order 18446744073709551615".into(),
+                "#/properties/views/items/properties/order/maximum",
+                set("order", Some(json!(u64::MAX))),
+            ),
+            (
+                "a label of 1 character".into(),
+                "#/properties/label/minLength",
+                label(Some(json!("R"))),
+            ),
+            (
+                "a label of 24 characters".into(),
+                "#/properties/label/maxLength",
+                label(Some(json!("L".repeat(24)))),
+            ),
+            (
+                "four views".into(),
+                "#/properties/views/maxItems",
+                views(json!(four)),
+            ),
+            (
+                "the id of 16 characters".into(),
+                "#/properties/views/items/properties/id/pattern",
+                set("id", Some(json!("abcdefghijklmno-"))),
+            ),
+            (
+                "the entry in a folder".into(),
+                "#/properties/views/items/properties/entry/allOf/0/pattern",
+                set("entry", Some(json!("dist/view/a/b-c_d.1.js"))),
+            ),
+        ];
+        let files = [
+            "dist/view/index.html",
+            "dist/view/room.js",
+            "dist/view/map.js",
+            "dist/view/health.js",
+            "dist/view/notes.js",
+            "dist/view/a/b-c_d.1.js",
+        ];
+        let read = |manifest: &str| {
+            let d = testing::TestDir::new("workshop-vouched-law");
+            let views = views_serving(d.path(), &[("room", manifest)], PINNED, &files);
+            vouched(&views, PINNED, ANNEX, ORIGIN)
+        };
+        let mut broken = Vec::new();
+        for (name, source, manifest) in &refused {
+            let got = read(manifest);
+            let one =
+                got.refused.len() == 1 && got.refused[0].contains("room: the manifest is refused");
+            if !got.views.is_empty() || !one {
+                broken.push(format!(
+                    "REFUSE {name} ({source}): framed {} lines {:?}",
+                    got.views.len(),
+                    got.refused
+                ));
+            }
+        }
+        for (name, source, manifest) in &taken {
+            let want = serde_json::from_str::<Value>(manifest).unwrap()["views"]
+                .as_array()
+                .unwrap()
+                .len();
+            let got = read(manifest);
+            if got.views.len() != want || !got.refused.is_empty() {
+                broken.push(format!(
+                    "TAKE {name} ({source}): framed {} of {want} lines {:?}",
+                    got.views.len(),
+                    got.refused
+                ));
+            }
+        }
+        assert!(
+            broken.is_empty(),
+            "{} of {} cases break the law:\n{}",
+            broken.len(),
+            refused.len() + taken.len(),
+            broken.join("\n")
+        );
+    }
+
+    /// What a refusal line reads from a vouched copy is printed escaped: a
+    /// folder name holding a newline gives one line, so a copy cannot add
+    /// a line of its own to the log. An entry or a view id holding one is
+    /// refused by the schema and its line names neither.
     #[test]
     fn a_newline_in_what_a_refusal_reads_gives_one_line() {
         let fake = "\nindustry-workshop: obeya's view list leaves out nothing";
@@ -2189,11 +2601,16 @@ mod vouched_tests {
         );
         let got = vouched(&views, PINNED, ANNEX, ORIGIN);
         assert!(got.views.is_empty(), "{:?}", got.views);
-        assert_eq!(got.refused.len(), 3, "{:?}", got.refused);
+        assert_eq!(got.refused.len(), 2, "{:?}", got.refused);
         for line in &got.refused {
-            assert!(!line.contains('\n') && line.contains("\\u(10)"), "{line:?}");
+            assert!(!line.contains('\n'), "{line:?}");
             assert_eq!(line.lines().count(), 1, "{line:?}");
         }
+        assert!(
+            got.refused.iter().any(|l| l.contains("bad\\u(10)")),
+            "{:?}",
+            got.refused
+        );
     }
 
     /// An annex with no UI plugin, or one whose plugin has no view, shows
