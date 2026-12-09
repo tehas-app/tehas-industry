@@ -756,14 +756,18 @@ generator's `NOT_PUBLIC` as building.
 
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
-  /plugin/<name>/<path>` with the annex's embedded plugin files, read only
-  from the copy industry vouched for, each checked against its plugin's
-  index and package digest on every serve, with `default-src 'self'`,
-  `nosniff` and a `frame-ancestors` of the landing and factory sites; no
-  session is read there and no cookie set, and anything else is a `404`.
-  The settings refuse a factory of that name now, which is not building.
-  The site stays building, and may change, until the release that frames
-  its files.
+  /plugin/<name>/<path>` with the annex's embedded plugin files when the
+  annex is also on for at least one factory, read only from the copy
+  industry vouched for, a copy of root's the workshop's user cannot
+  change, each file checked against its plugin's index and the package
+  digest in the set industry wrote beside the copy, on every serve, with
+  `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
+  and factory sites; no session is read there and no cookie set, and
+  anything else is a `404`. `annex apply` takes the copy away before the
+  settings load, so a refused run leaves none served. The settings refuse
+  a factory of that name now, which is not building ("Changed in 2.1",
+  "No factory may be named `<annex>-view`"). The site stays building, and
+  may change, until the release that frames its files.
 
 ## Reserved for a later 2.x release
 
@@ -3360,6 +3364,22 @@ refusal's `title` alone.
 | `industry::COMPATIBLE_OBEYA` and the 78 on another tag go; `annex apply` reads the release's signed declaration and refuses with 78 a release whose declaration does not fit the APIs industry serves, naming the API and both versions | pin retired, refusal | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` names a release whose declaration fits; the end-to-end repository, whose manifest records the sets tested together |
 | A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
 | `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
+
+### No factory may be named `<annex>-view`
+
+`<annex>-view.<suffix>` is each annex's view site, where the workshop
+serves the annex's embedded plugin files (#2528), so the factory name
+`<annex>-view` of every annex of the registry, `obeya-view` today, joins
+industry's own names, as `sandbox` did. The refusal is live in this
+release, though the view site stays building ("What is building"), with
+the sentence every other own name is refused with:
+`obeya-view.<domain> is industry's own name; pick another project name`.
+Another name of the same shape, such as `acme-view`, is a factory's to
+take.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `<annex>-view` for each annex of the registry (`obeya-view`) | behaviour, now refused | Operators. A settings repository with a factory named `obeya-view` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#2528) |
 
 ## Contract changes by date
 
