@@ -67,7 +67,7 @@ fn verify_refuses_another_products_file() {
 const OBEYA_FILE: &str = "tehas-obeya-v1.0.0-linux-x86_64.tar.gz";
 /// The word an annex's recipe gives [`verify_signed`] for Obeya: the program
 /// its release workflow signs. The registry holds it; a test may name it.
-const OBEYA_PROGRAM: &str = "tehas-obeya";
+const ANNEX_PROGRAM: &str = "tehas-obeya";
 
 #[test]
 fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
@@ -78,7 +78,7 @@ fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
         &key,
         data.as_bytes(),
         &sig,
-        OBEYA_PROGRAM,
+        ANNEX_PROGRAM,
         "v1.0.0",
         OBEYA_FILE,
     )
@@ -88,7 +88,7 @@ fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
             &key,
             b"something else",
             &sig,
-            OBEYA_PROGRAM,
+            ANNEX_PROGRAM,
             "v1.0.0",
             OBEYA_FILE
         )
@@ -99,7 +99,7 @@ fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
         &key,
         data.as_bytes(),
         &sig,
-        OBEYA_PROGRAM,
+        ANNEX_PROGRAM,
         "v2.0.0",
         "tehas-obeya-v2.0.0-linux-x86_64.tar.gz",
     )
@@ -109,7 +109,7 @@ fn verify_signed_accepts_obeyas_signature_of_that_file_of_that_tag() {
         &key,
         data.as_bytes(),
         &sig,
-        OBEYA_PROGRAM,
+        ANNEX_PROGRAM,
         "v1.0.0",
         "tehas-obeya-v1.0.0-linux-aarch64.tar.gz",
     )
@@ -126,7 +126,7 @@ fn verify_signed_refuses_industrys_files_and_industry_refuses_obeyas() {
         &key,
         data.as_bytes(),
         &fixture("obeya-as-industry.txt.minisig"),
-        OBEYA_PROGRAM,
+        ANNEX_PROGRAM,
         "v1.0.0",
         OBEYA_FILE,
     )
@@ -148,7 +148,7 @@ fn verify_signed_refuses_industrys_files_and_industry_refuses_obeyas() {
             &fixture("test-key.pub"),
             data.as_bytes(),
             &fixture("obeya-release.txt.minisig"),
-            OBEYA_PROGRAM,
+            ANNEX_PROGRAM,
             "v1.0.0",
             OBEYA_FILE,
         )
