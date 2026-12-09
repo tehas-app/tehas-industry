@@ -46,6 +46,9 @@ tokio.workspace = true
 github-client = { path = "../github-client" }
 tehas-ports.workspace = true
 sha2.workspace = true
+# The open of a lock already there with no link followed and no wait on
+# a pipe (#2357).
+libc.workspace = true
 
 [dev-dependencies]
 # A test app's key, as the base64 of its .pem, in a factory's layer.
