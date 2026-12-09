@@ -23,6 +23,6 @@ pub use annex::{
     KeptPlugin as AnnexKeptPlugin, Machine as AnnexMachine, Pair as AnnexPair,
     clear_kept as annex_clear_kept, container_steps as annex_container_steps,
     create as annex_create, kept_plugins as annex_kept_plugins,
-    names_problems as annex_names_problems, releases as annex_releases,
-    start_steps as annex_start_steps, steps as annex_steps,
+    listed_refused as annex_listed_refused, names_problems as annex_names_problems,
+    releases as annex_releases, start_steps as annex_start_steps, steps as annex_steps,
 };

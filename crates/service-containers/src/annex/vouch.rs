@@ -794,6 +794,28 @@ pub fn kept_plugins(dir: &Path, name: &str, tag: &str) -> Result<Vec<KeptPlugin>
         .collect())
 }
 
+/// The trust guard's refusal of the `[[plugin]]` list (#2527 A3): each
+/// name of `listed`, in its order, that `embedded`, the plugins a release
+/// of annex `annex` embeds, holds too, said with exactly `<name> comes with
+/// annex <annex>; it has no entry of its own`. An embedded plugin comes
+/// with its annex's release and has no entry of its own. Names match
+/// exactly, case and all, as the plugin name grammar has one case. The one
+/// place the sentence is made: the apply asks it of the set it has just
+/// vouched for, before that set is written, and the settings check and
+/// the apply's first look ask it of the kept set.
+pub fn listed_refused<'a>(
+    annex: &str,
+    embedded: impl IntoIterator<Item = &'a str>,
+    listed: &[String],
+) -> Vec<String> {
+    let embedded: BTreeSet<&str> = embedded.into_iter().collect();
+    listed
+        .iter()
+        .filter(|name| embedded.contains(name.as_str()))
+        .map(|name| format!("{name} comes with annex {annex}; it has no entry of its own"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

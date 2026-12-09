@@ -58,7 +58,7 @@ use provision::layout::{Layout, Loaded};
 
 mod fits;
 mod vouch;
-pub use vouch::{KeptPlugin, kept_plugins};
+pub use vouch::{KeptPlugin, kept_plugins, listed_refused};
 
 #[cfg(test)]
 mod clear_tests;
@@ -86,7 +86,9 @@ pub struct Machine<'a> {
 /// What [`create`] is given of this industry: both go into the plant's own
 /// config, and the release the settings name must fit `served_apis` by its
 /// signed declaration, or the command stops as a setting
-/// (tehas-industry#2105). Industry names no annex release.
+/// (tehas-industry#2105). Industry names no annex release. The names of
+/// the settings' `[[plugin]]` list come with them: the trust guard reads
+/// them against the plugins the release embeds (#2527 A3).
 #[derive(Clone, Copy, Debug)]
 pub struct Pair<'a> {
     /// The release industry runs, the binary's version.
@@ -94,6 +96,13 @@ pub struct Pair<'a> {
     /// The APIs this industry serves, `(api, "major.minor")`
     /// (`industry::SERVED_APIS`): the release's declaration must fit them.
     pub served_apis: &'a [(&'a str, &'a str)],
+    /// The names of industry.toml's `[[plugin]]` entries, in the file's
+    /// order: an embedded plugin has no entry of its own, so a release
+    /// whose package embeds one of these is refused with 78, the one
+    /// sentence of [`vouch::listed_refused`] for each, once its set is
+    /// vouched for and before that set is written or any machine is
+    /// touched (#2527 A3, the trust guard).
+    pub plugin_list: &'a [String],
 }
 
 /// The recipe the annex `spec` is applied by: the shared container recipe
@@ -573,9 +582,10 @@ fn program<R: Runner>(
     spec: &Spec,
     tokens: &str,
     (rel, key): (&Release, &str),
-    served: &[(&str, &str)],
+    pair: Pair<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<PathBuf, Stop> {
+    let served = pair.served_apis;
     let failed = |e: String| Stop::Failed(format!("{} {}: {e}", spec.guide, rel.tag));
     // The claim of an embedded plugin and the release the vouched set
     // passes on are the tag's `<major>.<minor>`, never the tag and never
@@ -673,6 +683,21 @@ fn program<R: Runner>(
     say(&format!("unpack {}'s program", spec.guide));
     let plugins = unpack(spec, &data, &tarball, &release, &bin).map_err(failed)?;
     as_checked(l, spec, &bin, &data, &tarball).map_err(failed)?;
+    // The trust guard, against the set this run vouches for and nothing
+    // older: a `[[plugin]]` entry naming a plugin this release embeds is
+    // refused with 78 before the set is written and before any machine,
+    // so a refused run keeps no set, whatever a set kept before said, on
+    // a fresh host and for a new pin alike (#2527 A3). The program
+    // unpacked for it goes too.
+    let refused = vouch::listed_refused(
+        spec.name,
+        plugins.iter().map(|p| p.name.as_str()),
+        pair.plugin_list,
+    );
+    if !refused.is_empty() {
+        clear(&bin).map_err(failed)?;
+        return Err(Stop::Settings(refused.join("\n")));
+    }
     // Every check has passed: what the signed package states is vouched
     // for, written beside the kept files of the release (#2527). The set
     // keeps the tag and passes the tag's release on to the factory.
@@ -1086,16 +1111,7 @@ pub fn create<R: Runner>(
             let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
                 .map_err(Stop::Settings)?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
-            let bin = program(
-                r,
-                l,
-                s,
-                spec,
-                &tokens,
-                (rel, &release_key),
-                pair.served_apis,
-                say,
-            )?;
+            let bin = program(r, l, s, spec, &tokens, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,
                 plant.config.clone(),
