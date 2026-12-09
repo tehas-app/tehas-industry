@@ -205,8 +205,9 @@ fn whole_float(v: f64) -> Option<u64> {
     (v.fract() == 0.0 && (0.0..PAST).contains(&v)).then_some(v as u64)
 }
 
-/// Why the vendored `api/plugin-manifest.schema.json` refuses `m` in the
-/// fields the bar reads ([`Manifest`]), or None. The manifest is an
+/// Why the manifest in `body` is not JSON, or the vendored
+/// `api/plugin-manifest.schema.json` refuses it in the fields the bar
+/// reads ([`Manifest`]), or None. The manifest is an
 /// object (`type`), never an array read by position; `label` is required,
 /// a string of 1 to [`LABEL_MAX`] characters with no control character
 /// (its `description`); `views`, when there, is an array of 1 to
@@ -216,8 +217,11 @@ fn whole_float(v: f64) -> Option<u64> {
 /// [`whole`]. No null is taken: the schema allows none in these fields.
 /// Each view id is there once, the reader's rule of its invalid fixture
 /// `view-twice`.
-fn schema_refuses(m: &serde_json::Value) -> Option<String> {
+fn schema_refuses(body: &[u8]) -> Option<String> {
     use serde_json::Value;
+    let Ok(m) = serde_json::from_slice::<Value>(body) else {
+        return Some("it is not JSON".into());
+    };
     let Value::Object(m) = m else {
         return Some("it is not a JSON object".into());
     };
@@ -279,10 +283,7 @@ fn schema_refuses(m: &serde_json::Value) -> Option<String> {
 /// JSON, refused by the schema in a field the bar reads
 /// ([`schema_refuses`]), or a field the bar reads given twice.
 fn read_manifest(body: &[u8]) -> Result<Manifest, String> {
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return Err("it is not JSON".into());
-    };
-    if let Some(why) = schema_refuses(&value) {
+    if let Some(why) = schema_refuses(body) {
         return Err(why);
     }
     serde_json::from_slice::<Manifest>(body)
