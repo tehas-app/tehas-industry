@@ -3353,8 +3353,9 @@ refusal's `title` alone.
 ### industry status lists each annex's embedded plugins
 
 `industry status` prints, beside each annex's release, the plugins that
-release embeds: its name and the digest of its package, in the order of
-the kept vouched set of the release the settings pin. The digest is that
+release embeds by name (with `--json`, each also with the digest of its
+package), in the order of the kept vouched set of the release the
+settings pin. The digest is that
 set's own, never recomputed, and `delivered` is false for all of them
 until a release says what the factories have been given (#2527 A4 will).
 An embedded plugin comes with its annex's release and has no setting of
@@ -3374,7 +3375,7 @@ passes and the fault stays in the status (#2527 A3).
 
 | Changed | Kind | Readers |
 | --- | --- | --- |
-| `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; and `plugins_fault`, why the kept set does not read, null while it reads or there is none; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::schema::check`, which holds the shape against `api/status.schema.json` |
+| `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; and `plugins_fault`, why the kept set does not read, null while it reads or there is none; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::check`, which holds the shape against `api/status.schema.json` |
 | A `[[plugin]]` entry naming a plugin a registered annex's pinned release embeds is refused with 78 with `<name> comes with annex <a>; it has no entry of its own`: by `annex apply` against the set it vouches for, before that set is written and before any machine, and by `industry settings check` against the kept set; a kept set that does not read is said with its named fault, and refuses with 78 only when the list has an entry it cannot rule out, so a list with no entry passes the check | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
 
 ## Contract changes by date
