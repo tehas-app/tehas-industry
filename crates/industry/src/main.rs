@@ -1776,9 +1776,12 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     }
     let l = host();
     // The plugin list is guarded against the kept sets before they go:
-    // an entry naming a plugin an on annex embeds has no entry of its own
-    // (#2527 A3). The settings are read silently here: a load that
-    // refuses is said, and refused, by the recipe's own load below.
+    // an entry naming a plugin an annex embeds has no entry of its own
+    // (#2527 A3). This is the first look only: the walk below takes these
+    // sets away, so the guard that holds is the recipe's, against the set
+    // each run vouches for ([`annex_apply_one`]). The settings are read
+    // silently here: a load that refuses is said, and refused, by the
+    // recipe's own load below.
     let list_refused = plugin_list_refused(&l, repo);
     // The walk goes over every annex of the run before the refusal: an
     // annex whose clear refuses leaves the sets of the annexes after it
@@ -1810,7 +1813,7 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
 /// against the kept vouched sets, said by [`industry_host::plugin_list_refused`]
 /// (#2527 A3). The settings are read silently: this guard runs before the
 /// kept sets go and before the load that says its own problems, and a
-/// load that refuses skips the guard — that load refuses the run below
+/// load that refuses skips the guard: that load refuses the run below
 /// with every problem named, after the sets are gone.
 fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String> {
     let Ok(loaded) = provision::layout::load_settings(l, repo) else {
@@ -1820,12 +1823,22 @@ fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String
 }
 
 /// One annex of the registry, by the recipe it is applied by: 78 for a
-/// setting, a secret, the release key or a release whose declaration does
-/// not fit the APIs this industry serves, before any machine.
+/// setting, a secret, the release key, a release whose declaration does
+/// not fit the APIs this industry serves, or a release that embeds a
+/// plugin the `[[plugin]]` list names, before any machine. The names of
+/// the list go to the recipe, which reads them against the set the run
+/// vouches for, before that set is written (#2527 A3, the trust guard).
 fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Path) -> ExitCode {
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
+    };
+    let plugin_list = match industry_host::plugin_list(loaded.dir()) {
+        Ok(names) => names,
+        Err(e) => {
+            log(&e);
+            return ExitCode::from(EX_CONFIG);
+        }
     };
     let l = host();
     let runner = provision::create::System;
@@ -1839,6 +1852,7 @@ fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Pa
         service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
+            plugin_list: &plugin_list,
         },
         spec,
         &mut say,
@@ -2341,9 +2355,11 @@ fn status_json<R: provision::create::Runner>(
 /// release the settings pin, read by the one function of the annex module.
 /// The digests are the set's own, never recomputed, and `delivered` is
 /// false for all of them until A4 says what the factories run. A missing
-/// set names no plugins; a set that is there and does not read says its
-/// fault at this edge and lists none, so the status keeps printing.
-fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Vec<wire::AnnexPlugin>)> {
+/// set names no plugins; a set that is there and does not read lists none
+/// and gives its fault, which the view itself shows beside the annex, so
+/// a reader tells it from a release that embeds nothing; it is said at
+/// this edge too, and the status keeps printing.
+fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Result<Vec<wire::AnnexPlugin>, String>)> {
     let Some(s) = s else {
         return Vec::new();
     };
@@ -2354,25 +2370,27 @@ fn annex_plugins(s: Option<&Settings>) -> Vec<(String, Vec<wire::AnnexPlugin>)> 
             let annex = settings::view::annex::registered(s, spec.name)?;
             let tag = annex.release.as_ref().map(|r| r.tag.clone())?;
             let dir = service_containers::annex_releases(&l, spec);
-            let kept = match service_containers::annex_kept_plugins(&dir, spec.name, &tag) {
-                Ok(kept) => kept,
+            let read = match service_containers::annex_kept_plugins(&dir, spec.name, &tag) {
+                Ok(kept) => Ok(kept
+                    .into_iter()
+                    .map(|k| wire::AnnexPlugin {
+                        name: k.name,
+                        digest: k.digest,
+                        delivered: false,
+                    })
+                    .collect::<Vec<_>>()),
                 Err(e) => {
                     log(&format!(
                         "{}: the kept vouched set does not read: {e}",
                         spec.name
                     ));
-                    Vec::new()
+                    Err(e)
                 }
             };
-            let plugins: Vec<wire::AnnexPlugin> = kept
-                .into_iter()
-                .map(|k| wire::AnnexPlugin {
-                    name: k.name,
-                    digest: k.digest,
-                    delivered: false,
-                })
-                .collect();
-            (!plugins.is_empty()).then(|| (spec.name.to_owned(), plugins))
+            match read {
+                Ok(plugins) if plugins.is_empty() => None,
+                read => Some((spec.name.to_owned(), read)),
+            }
         })
         .collect()
 }
@@ -3211,7 +3229,7 @@ mod tests {
             got,
             vec![(
                 settings::view::annex::NAME.to_owned(),
-                vec![
+                Ok(vec![
                     wire::AnnexPlugin {
                         name: "room".to_owned(),
                         digest: digest(0),
@@ -3222,7 +3240,7 @@ mod tests {
                         digest: digest(1),
                         delivered: false,
                     },
-                ]
+                ])
             )]
         );
         assert!(annex_plugins(None).is_empty());
@@ -3247,7 +3265,10 @@ mod tests {
 
     /// A set that is there and does not read says its fault on the
     /// status's own tongue and lists no plugins: the status keeps
-    /// printing what the other reads gave (#2527 A3).
+    /// printing what the other reads gave (#2527 A3). The view itself
+    /// carries the fault beside the annex, in `--json` as
+    /// `plugins_fault`, so a reader tells a set that does not read from a
+    /// release that embeds nothing, whose `plugins_fault` is null.
     #[test]
     fn a_set_that_does_not_read_is_said_and_lists_none() {
         let root = testing::TestDir::new("industry-status-bad-set");
@@ -3271,8 +3292,26 @@ mod tests {
         HOST.with(|h| *h.borrow_mut() = None);
         let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert!(
-            got.is_empty(),
+            matches!(&got[..], [(name, Err(e))] if name == settings::view::annex::NAME
+                && e.contains("does not read as a vouched set")),
+            "{got:?}"
+        );
+        let view = industry_host::annexes(Some(&s), &[], &got);
+        assert!(
+            view[0].plugins.is_empty(),
             "plugins were listed off a set that does not read"
+        );
+        let json = serde_json::to_value(&view[0]).unwrap();
+        assert!(
+            json["plugins_fault"]
+                .as_str()
+                .is_some_and(|f| f.contains("does not read as a vouched set")),
+            "{json}"
+        );
+        let none = industry_host::annexes(Some(&s), &[], &[]);
+        assert_eq!(
+            serde_json::to_value(&none[0]).unwrap()["plugins_fault"],
+            serde_json::Value::Null
         );
         assert!(
             said.iter().any(|l| l.contains(settings::view::annex::NAME)

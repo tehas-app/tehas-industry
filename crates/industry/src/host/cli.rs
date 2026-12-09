@@ -887,9 +887,13 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             refused.extend(provision::lifecycle::unset_required(s));
             refused.extend(service_containers::obeya::memory_refused(s));
             // The plugin list against the kept vouched sets: an entry
-            // naming a plugin an on annex embeds has no entry of its own
+            // naming a plugin an annex embeds has no entry of its own
             // (#2527 A3, the trust guard). It judges the copy, as every
-            // check here does.
+            // check here does. The check holds no release package, so it
+            // reads the kept set of each pinned release, and a release
+            // not applied yet on this host names nothing here: `annex
+            // apply` holds the guard against the set it vouches for,
+            // before that set is written.
             refused.extend(industry_host::plugin_list_refused(&host(), s, dir));
             refused.extend(match secrets {
                 Some(secrets) => secrets_refused_in(s, dir, secrets),
@@ -1484,7 +1488,15 @@ mod tests {
             !said.iter().any(|l| l.contains("comes with annex")),
             "an entry naming nothing embedded was refused: {said:#?}"
         );
-        eprintln!("the good list stopped the check with {code:?} on its secrets alone");
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", Some(ExitCode::from(0))),
+            "the good list did not pass the check: {said:#?}"
+        );
+        assert!(
+            said.iter().any(|l| l == "the settings are good"),
+            "{said:#?}"
+        );
     }
 
     /// The settings check's copy and its lock in a folder of the test's,
