@@ -30,7 +30,11 @@
 //!   inflate runs on the blocking pool, never on an async worker. A gzip
 //!   answer goes back as it came, once it is known to inflate within the
 //!   cap; an empty one, of a `HEAD`, a `204` or a `304`, has nothing to
-//!   inflate and goes back as it came.
+//!   inflate and goes back as it came. `Transfer-Encoding` is none or
+//!   `chunked` alone, the one coding hyper takes off whole: a coding
+//!   before it, `gzip, chunked` among them, would leave the body unsaid
+//!   and uncounted, so a request with one is a `400` and an answer a
+//!   `502`.
 //! - Time: the call is cut when `Tehas-Deadline` passes, or after
 //!   [`CALL_MAX`], whichever comes first. A request with less than
 //!   [`LEFT_MIN`] left is not sent.
@@ -52,7 +56,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::header::{
     ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
-    HeaderMap, HeaderName, HeaderValue, LOCATION,
+    HeaderMap, HeaderName, HeaderValue, LOCATION, TRANSFER_ENCODING,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
@@ -381,6 +385,9 @@ where
     let driver = Abort(tokio::spawn(conn));
     let answer = send.send_request(request).await.map_err(|_| ANSWER)?;
     let (head, incoming) = answer.into_parts();
+    if !transfer_coding_taken(&head.headers) {
+        return Err(ENCODING);
+    }
     let raw = Limited::new(incoming, supplier.answer_max)
         .collect()
         .await
@@ -442,6 +449,11 @@ where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     const OVER: Failure = Failure::body("the request body is over the cap");
+    if !transfer_coding_taken(headers) {
+        return Err(Failure::body(
+            "the request's Transfer-Encoding is not chunked alone",
+        ));
+    }
     let raw = Limited::new(body, max)
         .collect()
         .await
@@ -543,6 +555,21 @@ fn encoding(headers: &HeaderMap) -> Option<Encoding> {
             _ => None,
         },
         (Some(_), Some(_)) => None,
+    }
+}
+
+/// Whether the body's `Transfer-Encoding` is none, or `chunked` alone, in
+/// any case: what hyper takes off whole. Any other coding, before
+/// `chunked` or in its place, hyper leaves on the body.
+fn transfer_coding_taken(headers: &HeaderMap) -> bool {
+    let mut codings = headers
+        .get_all(TRANSFER_ENCODING)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','));
+    match (codings.next(), codings.next()) {
+        (None, _) => true,
+        (Some(c), None) => c.trim_ascii().eq_ignore_ascii_case(b"chunked"),
+        (Some(_), Some(_)) => false,
     }
 }
 
@@ -662,6 +689,33 @@ mod tests {
             &["x-gzip"],
         ] {
             assert_eq!(with(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_chunked_alone_is_taken_as_a_transfer_coding() {
+        let with = |v: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in v {
+                h.append(TRANSFER_ENCODING, HeaderValue::from_str(v).unwrap());
+            }
+            transfer_coding_taken(&h)
+        };
+        assert!(with(&[]));
+        assert!(with(&["chunked"]));
+        assert!(with(&[" Chunked "]));
+        for bad in [
+            &["gzip, chunked"][..],
+            &["gzip", "chunked"],
+            &["chunked, chunked"],
+            &["chunked", "chunked"],
+            &["identity, chunked"],
+            &["gzip"],
+            &["deflate"],
+            &[""],
+            &["chunked,"],
+        ] {
+            assert!(!with(bad), "{bad:?}");
         }
     }
 
