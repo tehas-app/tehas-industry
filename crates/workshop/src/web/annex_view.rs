@@ -979,7 +979,7 @@ mod tests {
         let copy = copy_in(&views);
         let app = booted(d.path(), &repo, &views);
         let main = "/plugin/room/dist/main.js";
-        let factory = repo.join("factories/acme-web/factory.toml");
+        let factory = repo.join(settings::factory_file("acme-web"));
         let good = std::fs::read(&factory).unwrap();
         std::fs::write(&factory, b"not = [toml").unwrap();
         clone_pinning(d.path(), "v1.2.0");
