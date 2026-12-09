@@ -11,7 +11,7 @@ fn the_version_command_prints_the_release_tag() {
     assert!(queue::milestone::is_tag(&tag), "{tag}");
 }
 
-/// main.rs gives create, the upgrade and Obeya this program's version,
+/// main.rs gives create, the upgrade and the annex recipe this program's version,
 /// `industry::version()`, the one of the binary's crate: the code that
 /// writes it left this crate (I7), and its own crate's version is 0.1.0.
 #[test]
@@ -21,7 +21,7 @@ fn main_gives_the_installs_this_programs_version() {
     for call in [
         "provision::create::create(",
         "lifecycle::Upgrade {",
-        "service_containers::obeya::create(",
+        "service_containers::annex_create(",
     ] {
         let at = main
             .find(call)
@@ -42,13 +42,13 @@ fn main_gives_the_installs_this_programs_version() {
 fn main_gives_create_the_served_apis() {
     let main = include_str!("../../src/main.rs");
     let at = main
-        .find("service_containers::obeya::create(")
-        .expect("main.rs has no service_containers::obeya::create(");
+        .find("service_containers::annex_create(")
+        .expect("main.rs has no service_containers::annex_create(");
     let end = at + main[at..].find(['}', ';']).unwrap();
     for given in ["industry::version()", "industry::SERVED_APIS"] {
         assert!(
             main[at..end].contains(given),
-            "obeya::create is not given {given}: {}",
+            "annex_create is not given {given}: {}",
             &main[at..end]
         );
     }

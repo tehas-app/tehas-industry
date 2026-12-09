@@ -637,8 +637,8 @@ fn args() -> Option<Args> {
                 }
             }
             let (repo, secrets) = (repo?, credentials(secrets)?);
-            // With a name, that annex; with none, every annex industry
-            // knows, each by its own recipe: Obeya's today.
+            // With a name, that annex; with none, every annex of the
+            // registry, all of them applied by its one recipe.
             let names = match name {
                 None => settings::view::annex::KNOWN.to_vec(),
                 Some(n) => match settings::view::annex::name_refused(&n) {
@@ -1755,15 +1755,41 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
     }
 }
 
-/// `annex apply`: each annex of `names` by its own recipe, in the
-/// registry's order; the first that does not end well ends the command
-/// with its status. Obeya's is the one recipe today.
+/// `annex apply`: each annex of `names` by the registry's one recipe, in
+/// the registry's order; the first that does not end well ends the command
+/// with its status. The recipe is generic and the registry holds every
+/// annex's own data, so no annex is named here (#2527 A2).
+///
+/// Every kept vouched set of every annex of the run goes before the
+/// settings are loaded: a run the load refuses (78) keeps no set, and
+/// neither keeps one an annex refused earlier in the loop (#2527 A2).
 fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+    let mut specs = Vec::new();
     for name in names {
-        let code = match *name {
-            settings::view::annex::NAME => obeya_apply(repo, secrets),
-            _ => ExitCode::from(EX_FAILED),
+        let Some(spec) = settings::view::annex::spec(name) else {
+            // The load refused such a name already; a name that came here
+            // another way is refused alike, and nothing is run.
+            log(&format!("{name}: the registry holds no annex {name}"));
+            return ExitCode::from(EX_CONFIG);
         };
+        specs.push(spec);
+    }
+    let l = host();
+    // The walk goes over every annex of the run before the refusal: an
+    // annex whose clear refuses leaves the sets of the annexes after it
+    // gone all the same, and the run is refused after the walk.
+    let mut refused = false;
+    for spec in &specs {
+        if let Err(e) = service_containers::annex_clear_kept(&l, spec) {
+            log(&format!("{}: stopped: {e}", spec.name));
+            refused = true;
+        }
+    }
+    if refused {
+        return ExitCode::from(EX_FAILED);
+    }
+    for spec in specs {
+        let code = annex_apply_one(spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -1771,30 +1797,32 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `annex apply obeya`: 78 for a setting, a secret, the release key or a
-/// release whose declaration does not fit the APIs this industry serves,
-/// before any machine.
-fn obeya_apply(repo: &Path, secrets: &Path) -> ExitCode {
+/// One annex of the registry, by the recipe it is applied by: 78 for a
+/// setting, a secret, the release key or a release whose declaration does
+/// not fit the APIs this industry serves, before any machine.
+fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Path) -> ExitCode {
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
     let l = host();
     let runner = provision::create::System;
-    let mut say = |line: &str| log(&format!("obeya: {line}"));
-    match service_containers::obeya::create(
+    let name = spec.name;
+    let mut say = |line: &str| log(&format!("{name}: {line}"));
+    match service_containers::annex_create(
         &runner,
         &l,
         &loaded,
         secrets,
-        service_containers::obeya::Pair {
+        service_containers::AnnexPair {
             industry_version: industry::version(),
             served_apis: industry::SERVED_APIS,
         },
+        spec,
         &mut say,
     ) {
         Ok(()) => {
-            say("Obeya is up to date");
+            say(&format!("{} is up to date", spec.guide));
             ExitCode::SUCCESS
         }
         Err(service_containers::workshop::Stop::Settings(e)) => {
@@ -2864,6 +2892,75 @@ mod tests {
     #[test]
     fn obeya_create_loads_the_settings_as_root() {
         refused(|repo, other| annex_apply(&[settings::view::annex::NAME], repo, other));
+    }
+
+    /// A run the settings load refuses keeps no kept set: the clear of
+    /// the kept sets of every annex of the run comes before that load
+    /// (#2527 A2).
+    #[test]
+    fn annex_apply_load_refusal_keeps_no_kept_set() {
+        let root = testing::TestDir::new("industry-load-keeps");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let outside = root.join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join("factories")).unwrap();
+        let old = l.annex_releases(settings::view::annex::NAME).join("v1.0.0");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("vouched.json"), "{}").unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        let code = annex_apply(&[settings::view::annex::NAME], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_CONFIG))
+        );
+        assert!(
+            !old.join("vouched.json").exists(),
+            "the run was refused (78) and the old tag's vouched.json still stands"
+        );
+    }
+
+    /// The shape of the pre-clear loop: it goes over every annex of the
+    /// run and refuses the run only after the walk, so an annex whose
+    /// clear refuses leaves the sets of the annexes after it gone all the
+    /// same (#2527 A2). The registry holds one annex today, so a run
+    /// cannot hold two of its own: this lists the one entry twice, and
+    /// makes the releases folder a link, which refuses every clear. The
+    /// loop's shape then shows itself in the refusals it logs: one per
+    /// entry of the run, not one and an early return.
+    #[test]
+    fn a_refused_clear_still_walks_every_annex_of_the_run() {
+        let root = testing::TestDir::new("industry-clear-walk");
+        let l = provision::layout::Layout::under(&root);
+        let repo = l.settings();
+        std::fs::create_dir_all(&repo).unwrap();
+        let at = l.annex_releases(settings::view::annex::NAME);
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &at).unwrap();
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        HOST.with(|h| *h.borrow_mut() = Some(l));
+        SAID.with(|s| s.borrow_mut().clear());
+        let name = settings::view::annex::NAME;
+        let code = annex_apply(&[name, name], &repo, &other);
+        HOST.with(|h| *h.borrow_mut() = None);
+        let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(EX_FAILED)),
+            "{said:#?}"
+        );
+        let stopped = said.iter().filter(|line| line.contains("stopped:")).count();
+        assert_eq!(
+            stopped, 2,
+            "the loop refused the run on the first annex and never walked the rest: {said:#?}"
+        );
     }
 
     #[test]

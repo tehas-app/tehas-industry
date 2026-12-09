@@ -8,7 +8,7 @@ use std::path::Path;
 use industry_host::{PUBLIC_KEY, verify};
 use industry_host::{bootstrap_install_steps as install_steps, init_command};
 use provision::layout::{
-    arch, files, is_key, obeya_files, obeya_requires, tehas_front, tehas_tarball,
+    annex_files, annex_requires, arch, files, is_key, tehas_front, tehas_tarball,
 };
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -66,7 +66,7 @@ fn the_release_key_is_a_key() {
 #[test]
 fn obeya_files_follow_its_release_names() {
     assert_eq!(
-        obeya_files("v0.1.0", "x86_64"),
+        annex_files("tehas-obeya", "v0.1.0", "x86_64"),
         [
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz",
             "tehas-obeya-v0.1.0-linux-x86_64.tar.gz.sha256",
@@ -80,7 +80,7 @@ fn obeya_files_follow_its_release_names() {
 #[test]
 fn obeya_requires_follow_its_release_names() {
     assert_eq!(
-        obeya_requires("v0.1.0"),
+        annex_requires("tehas-obeya", "v0.1.0"),
         [
             "tehas-obeya-v0.1.0-requires.json",
             "tehas-obeya-v0.1.0-requires.json.minisig",

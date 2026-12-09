@@ -6487,18 +6487,24 @@ fn annex_registry(
             release,
             limits,
         };
-        // One checker per known annex reads its plant's table; an annex
-        // with none refuses it.
-        if name == view::annex::NAME {
-            let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
-            if problems.len() == start {
-                obeya_section = section;
+        // One checker per plant's own settings: the registry entry says
+        // whose plant this annex is, and an annex whose entry reads no
+        // plant table refuses one (#2527 A2).
+        match view::annex::spec(&name).map(|s| s.plant) {
+            Some(view::annex::Plant::Obeya) => {
+                let section = obeya(&entry, listen_written, a.plant, gateway, workshop, problems);
+                if problems.len() == start {
+                    obeya_section = section;
+                }
             }
-        } else if a.plant.is_some() {
-            problems.push(format!(
-                "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
-                view::annex::section(&name, Some(view::annex::PLANT))
-            ));
+            _ => {
+                if a.plant.is_some() {
+                    problems.push(format!(
+                        "industry.toml: {} is not read: industry writes no settings of annex {name}'s plant",
+                        view::annex::section(&name, Some(view::annex::PLANT))
+                    ));
+                }
+            }
         }
         out.insert(name, entry);
     }

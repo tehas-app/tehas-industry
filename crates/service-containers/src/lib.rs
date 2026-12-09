@@ -7,6 +7,7 @@
 //! version are read by the caller and passed in, so nothing here reads one
 //! of its own.
 
+mod annex;
 mod machine;
 pub mod names;
 pub mod obeya;
@@ -14,3 +15,13 @@ mod service;
 pub mod toolchain;
 pub mod wizard;
 pub mod workshop;
+
+// The annex recipe stays a private module: the binary and the tests name
+// these items at the root, by a named list and no glob, and read the entry
+// of the registry beside them (#2527 A2).
+pub use annex::{
+    Machine as AnnexMachine, Pair as AnnexPair, clear_kept as annex_clear_kept,
+    container_steps as annex_container_steps, create as annex_create,
+    names_problems as annex_names_problems, releases as annex_releases,
+    start_steps as annex_start_steps, steps as annex_steps,
+};

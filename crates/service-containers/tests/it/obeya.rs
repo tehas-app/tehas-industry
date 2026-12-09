@@ -13,8 +13,9 @@ use provision::{Op, Service, Times};
 // The trait that gives an Ed25519 key pair its public half.
 use ring::signature::KeyPair as _;
 use serde_json::json;
-use service_containers::obeya::{self, CONFIG, CONTAINER, KEY_FILE, SECRETS};
+use service_containers::obeya;
 use service_containers::workshop::Stop;
+use service_containers::{AnnexPair, annex_create, annex_names_problems, annex_releases};
 use settings::view::Obeya;
 use settings::view::{ObeyaNames, Sites};
 use tehas_ports::fake::World as CodeWorld;
@@ -55,6 +56,39 @@ const SERVED: &[(&str, &str)] = &[
 const INDUSTRY_VERSION: &str = "9.8.7";
 /// The program in the release's tarball.
 const PROGRAM: &str = "the program";
+/// Obeya's entry of the annex registry: every name, path and word the
+/// recipe reads now lives there, and these tests read it there too, so no
+/// expectation is written from a second place (#2527 A2).
+const SPEC: &settings::view::annex::Spec = &settings::view::annex::OBEYA;
+const CONTAINER: &str = SPEC.name;
+const CONFIG: &str = SPEC.config;
+const SECRETS: &str = SPEC.secrets;
+const KEY_FILE: &str = SPEC.key_file;
+
+/// The release files of the entry's program: the names the apply downloads,
+/// read the way the recipe reads them.
+fn files(tag: &str, arch: &str) -> [String; 3] {
+    provision::layout::annex_files(SPEC.program, tag, arch)
+}
+
+fn requires_files(tag: &str) -> [String; 2] {
+    provision::layout::annex_requires(SPEC.program, tag)
+}
+
+fn tarball_of(tag: &str, arch: &str) -> String {
+    provision::layout::annex_tarball(SPEC.program, tag, arch)
+}
+
+/// What the recipe finds wrong with the names on a host whose sites are
+/// served under `suffix`.
+fn names_problems(o: &Obeya, suffix: &str) -> Vec<String> {
+    annex_names_problems(
+        SPEC,
+        o.workshop.as_ref().and_then(|w| w.url.as_deref()),
+        &o.section.url,
+        suffix,
+    )
+}
 
 const WORKSHOP: &str = "\n[workshop]\nlisten = \"0.0.0.0:8490\"\nfactories = [\"acme-web\"]\n\
     model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
@@ -76,10 +110,8 @@ fn obeya_fixture(name: &str) -> Vec<u8> {
 /// A host whose code host has Obeya's private repository.
 fn fake() -> Fake {
     Fake::new(Some((
-        provision::layout::OBEYA_REPO,
-        CodeWorld::new()
-            .named(provision::layout::OBEYA_REPO)
-            .private(),
+        SPEC.repo,
+        CodeWorld::new().named(SPEC.repo).private(),
     )))
 }
 
@@ -127,7 +159,7 @@ impl World {
 
     /// Where the release of [`TAG`] is kept on the host.
     fn kept(&self) -> PathBuf {
-        obeya::releases(&self.l).join(TAG)
+        annex_releases(&self.l, SPEC).join(TAG)
     }
 }
 
@@ -178,7 +210,7 @@ fn released(f: &Fake, tag: &str, signature: &[u8], sum: Option<&[u8]>) {
 
 /// The fixtures' declaration of `tag` and its signature, as Obeya's.
 fn declared(tag: &str) -> (Vec<u8>, Vec<u8>) {
-    let [requires, sig] = provision::layout::obeya_requires(tag);
+    let [requires, sig] = requires_files(tag);
     (obeya_fixture(&requires), obeya_fixture(&sig))
 }
 
@@ -191,8 +223,8 @@ fn released_declaring(
     sum: Option<&[u8]>,
     requires: Option<(Vec<u8>, Vec<u8>)>,
 ) {
-    let [tarball, sum_name, sig] = provision::layout::obeya_files(tag, "x86_64");
-    let [requires_name, requires_sig] = provision::layout::obeya_requires(tag);
+    let [tarball, sum_name, sig] = files(tag, "x86_64");
+    let [requires_name, requires_sig] = requires_files(tag);
     let data = obeya_fixture(&tarball);
     let mut files = vec![
         (tarball.as_str(), data.as_slice()),
@@ -210,13 +242,13 @@ fn released_declaring(
 
 /// The `.sha256` of [`TAG`]'s tarball, as its release writes it.
 fn good_sum() -> String {
-    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = files(TAG, "x86_64");
     sum_line(&tarball, &obeya_fixture(&tarball))
 }
 
 /// A well host with no Obeya container yet, and the release on GitHub.
 fn fresh(f: &Fake) {
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = files(TAG, "x86_64");
     fresh_signed(f, &obeya_fixture(&sig));
 }
 
@@ -236,15 +268,16 @@ fn fresh_with(f: &Fake, signature: &[u8], sum: Option<&[u8]>) {
 
 fn run(f: &Fake, w: &World) -> Result<Vec<String>, Stop> {
     let mut said = Vec::new();
-    obeya::create(
+    annex_create(
         f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        obeya::Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
         },
+        SPEC,
         &mut |l: &str| {
             said.push(l.to_owned());
         },
@@ -291,12 +324,12 @@ fn the_program_comes_from_the_named_release_signed_with_obeyas_key() {
     let f = fake();
     fresh(&f);
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [tarball, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, sum, _] = files(TAG, "x86_64");
     assert_eq!(downloads(&f), 5, "each file once");
     // A private repository: read with a token of industry's app.
     assert_eq!(f.code().sent_by(&Actor::Operator), 0);
     assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     assert!(
         said.contains(&format!("{requires}: signed with Obeya's key")),
         "{said:#?}"
@@ -347,7 +380,7 @@ fn the_release_is_kept_in_a_folder_of_roots_alone() {
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     let roots = w.l.root.join("var/lib/industry-obeya");
-    assert_eq!(obeya::releases(&w.l), roots);
+    assert_eq!(annex_releases(&w.l, SPEC), roots);
     assert!(w.kept().starts_with(&roots), "{}", w.kept().display());
     assert!(!w.kept().starts_with(w.l.home()));
     assert!(!w.l.home().join("obeya").exists());
@@ -371,9 +404,10 @@ fn the_release_is_kept_in_a_folder_of_roots_alone() {
 }
 
 /// A program at a path another user could change is not installed: a
-/// folder above it others can write, and a link in place of root's folder
-/// to a folder in the industry user's home, each stop the run with the
-/// path and the reason before any container is touched.
+/// folder above it others can write stops the run with the path and the
+/// reason before any container is touched, and a link in place of root's
+/// folder stops it earlier still, at the clear of the kept sets, which
+/// never goes through a link (#2527 A2).
 #[test]
 fn a_program_another_user_could_change_is_not_installed() {
     let refused = |w: &World| -> String {
@@ -407,13 +441,16 @@ fn a_program_another_user_could_change_is_not_installed() {
     let w = world();
     let home = w.l.home().join("obeya");
     std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(obeya::releases(&w.l).parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&home, obeya::releases(&w.l)).unwrap();
+    std::fs::create_dir_all(annex_releases(&w.l, SPEC).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&home, annex_releases(&w.l, SPEC)).unwrap();
     let e = refused(&w);
+    // The clear of the kept sets runs at the very top and speaks first:
+    // nothing is deleted through a link, so the run stops at that check
+    // and its reason (#2527 A2).
     assert!(
         e.contains(&format!(
-            "{} is a link{why}",
-            obeya::releases(&w.l).display()
+            "{}: a link where the releases folder should be",
+            annex_releases(&w.l, SPEC).display()
         )),
         "{e}"
     );
@@ -434,7 +471,7 @@ fn a_kept_release_is_checked_again_and_not_downloaded() {
     applied(&again, &digest);
     let said = run(&again, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(downloads(&again), 0);
-    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = files(TAG, "x86_64");
     assert!(said.contains(&checked_line(&tarball)), "{said:#?}");
     // The digest skip: nothing written again.
     assert!(
@@ -450,9 +487,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let tarball = w
-        .kept()
-        .join(provision::layout::obeya_tarball(TAG, "x86_64"));
+    let tarball = w.kept().join(tarball_of(TAG, "x86_64"));
     std::fs::write(&tarball, "something else").unwrap();
     let again = fake();
     fresh(&again);
@@ -460,7 +495,7 @@ fn a_kept_tarball_changed_since_is_downloaded_again() {
     assert_eq!(downloads(&again), 5);
     assert_eq!(
         std::fs::read(&tarball).unwrap(),
-        obeya_fixture(&provision::layout::obeya_tarball(TAG, "x86_64"))
+        obeya_fixture(&tarball_of(TAG, "x86_64"))
     );
 }
 
@@ -503,19 +538,37 @@ fn whatever_is_at_bin_is_cleared_and_the_install_goes_on() {
     }
 }
 
-/// A dangling link where the release is kept is cleared, and the release
-/// downloaded again.
+/// A link where the release is kept is refused, and followed by nothing:
+/// the kept sets are root's alone and the apply runs as root, so the clear
+/// of the kept sets never goes through a link, and the run stops before
+/// anything of the release is asked for (#2527 A2).
 #[test]
-fn a_dangling_link_for_the_kept_release_is_cleared() {
+fn a_link_for_the_kept_release_is_refused_and_not_followed() {
     let w = world();
     let kept = w.kept();
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(kept.with_file_name("nowhere"), &kept).unwrap();
+    let target = w.root.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("vouched.json"), r#"{"tag":"v1.1.0-beta.1"}"#).unwrap();
+    std::os::unix::fs::symlink(&target, &kept).unwrap();
     let f = fake();
     fresh(&f);
-    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    assert_eq!(downloads(&f), 5);
-    assert!(std::fs::symlink_metadata(&kept).unwrap().is_dir());
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("link"), "{e}"),
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+    assert_eq!(downloads(&f), 0, "the refused run downloaded past the link");
+    assert!(
+        target.join("vouched.json").exists(),
+        "something was deleted through the link"
+    );
+    assert!(
+        std::fs::symlink_metadata(&kept)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link itself was taken instead"
+    );
 }
 
 #[test]
@@ -524,7 +577,7 @@ fn a_kept_sha256_changed_since_is_downloaded_again() {
     let f = fake();
     fresh(&f);
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
-    let [_, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, sum, _] = files(TAG, "x86_64");
     std::fs::write(w.kept().join(&sum), format!("{}\n", "0".repeat(64))).unwrap();
     let again = fake();
     fresh(&again);
@@ -589,12 +642,12 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
     let w = world();
     w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v1.1.0-beta.2\"");
     let f = fake();
-    let [old_tarball, _, old_sig] = provision::layout::obeya_files(TAG, "x86_64");
-    let [tarball, sum, sig] = provision::layout::obeya_files("v1.1.0-beta.2", "x86_64");
+    let [old_tarball, _, old_sig] = files(TAG, "x86_64");
+    let [tarball, sum, sig] = files("v1.1.0-beta.2", "x86_64");
     let data = obeya_fixture(&old_tarball);
     let line = sum_line(&tarball, &data);
     let signature = obeya_fixture(&old_sig);
-    let [requires, requires_sig] = provision::layout::obeya_requires("v1.1.0-beta.2");
+    let [requires, requires_sig] = requires_files("v1.1.0-beta.2");
     let (text, text_sig) = declared("v1.1.0-beta.2");
     let _ = f.code().clone().release(
         "v1.1.0-beta.2",
@@ -613,7 +666,7 @@ fn a_release_signed_for_another_tag_is_refused_before_anything_is_unpacked() {
         "{e}"
     );
     assert!(
-        !obeya::releases(&w.l)
+        !annex_releases(&w.l, SPEC)
             .join("v1.1.0-beta.2")
             .join("bin")
             .exists()
@@ -631,7 +684,7 @@ fn refused_unpacked_nothing(f: &Fake, w: &World) -> String {
 fn refused_for_sum(sum: Option<&str>, want: &str) {
     let w = world();
     let f = fake();
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = files(TAG, "x86_64");
     fresh_with(&f, &obeya_fixture(&sig), sum.map(str::as_bytes));
     let e = refused_unpacked_nothing(&f, &w);
     assert!(e.starts_with("Obeya v1.1.0-beta.1: "), "{e}");
@@ -640,7 +693,7 @@ fn refused_for_sum(sum: Option<&str>, want: &str) {
 
 #[test]
 fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpacked() {
-    let [tarball, _, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, _, _] = files(TAG, "x86_64");
     let other = format!("{}  {tarball}\n", "0".repeat(64));
     let want = format!("{tarball}: its SHA-256 is not the one {tarball}.sha256 names");
     refused_for_sum(Some(&other), &want);
@@ -651,13 +704,13 @@ fn a_sha256_that_does_not_match_the_tarball_is_refused_before_anything_is_unpack
 
 #[test]
 fn a_release_with_no_sha256_is_refused_before_anything_is_unpacked() {
-    let [_, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, sum, _] = files(TAG, "x86_64");
     refused_for_sum(None, &format!("the release v1.1.0-beta.1 has no {sum}"));
 }
 
 #[test]
 fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
-    let [tarball, sum, _] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, sum, _] = files(TAG, "x86_64");
     let hex = sha256_hex(&obeya_fixture(&tarball));
     let want = format!("{sum} is not the line sha256sum writes for {tarball}");
     for bad in [
@@ -692,8 +745,8 @@ fn a_malformed_sha256_is_refused_before_anything_is_unpacked() {
 /// (docs/specs/2026-12-01-ui-layer.md, section 11.4).
 #[test]
 fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container() {
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
-    let [requires, requires_sig] = provision::layout::obeya_requires(TAG);
+    let [_, _, sig] = files(TAG, "x86_64");
+    let [requires, requires_sig] = requires_files(TAG);
     let (text, _) = declared(TAG);
     for (what, given, missing) in [
         ("no declaration", None, &requires),
@@ -708,7 +761,7 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
         let sum = good_sum();
         if let Some(text) = &given {
             // A release with the declaration and not its signature.
-            let [tarball, sum_name, _] = provision::layout::obeya_files(TAG, "x86_64");
+            let [tarball, sum_name, _] = files(TAG, "x86_64");
             let data = obeya_fixture(&tarball);
             let signature = obeya_fixture(&sig);
             let _ = f.code().clone().release(
@@ -753,7 +806,7 @@ fn a_release_that_declares_nothing_is_refused_as_a_setting_before_any_container(
 fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
     let w = world();
     let f = fake();
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = files(TAG, "x86_64");
     released_declaring(
         &f,
         TAG,
@@ -762,7 +815,7 @@ fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
         None,
     );
     fresh(&f);
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     match run(&f, &w) {
         Err(Stop::Settings(e)) => assert!(
             e.contains(&format!("(the release {TAG} has no {requires})")),
@@ -786,8 +839,8 @@ fn a_release_that_declares_nothing_is_refused_before_its_files_are_asked_for() {
 /// unpacked.
 #[test]
 fn a_declaration_not_signed_as_obeyas_for_its_tag_is_refused_before_any_container() {
-    let [requires, _] = provision::layout::obeya_requires(TAG);
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [requires, _] = requires_files(TAG);
+    let [_, _, sig] = files(TAG, "x86_64");
     let (text, _) = declared(TAG);
 
     // Signed with the right key as industry's file.
@@ -833,7 +886,7 @@ fn a_declaration_not_signed_as_obeyas_for_its_tag_is_refused_before_any_containe
 fn misfit_refused(name: &str) -> String {
     let w = world();
     let f = fake();
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = files(TAG, "x86_64");
     released_declaring(
         &f,
         TAG,
@@ -876,7 +929,7 @@ fn a_release_that_does_not_fit_is_refused_as_a_setting_before_any_container() {
 fn a_release_that_does_not_fit_downloads_no_tarball() {
     let w = world();
     let f = fake();
-    let [_, _, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [_, _, sig] = files(TAG, "x86_64");
     released_declaring(
         &f,
         TAG,
@@ -901,13 +954,13 @@ fn a_release_that_does_not_fit_downloads_no_tarball() {
     let calls = f.port().calls();
     assert!(calls.is_empty(), "{calls:#?}");
     let kept = w.kept();
-    let [tarball, sum, sig] = provision::layout::obeya_files(TAG, "x86_64");
+    let [tarball, sum, sig] = files(TAG, "x86_64");
     for file in [tarball, sum, sig] {
         assert!(!kept.join(&file).exists(), "{file} was downloaded");
     }
     // The declaration and its signature are there: they are what was read
     // and refused on.
-    let [requires, requires_sig] = provision::layout::obeya_requires(TAG);
+    let [requires, requires_sig] = requires_files(TAG);
     assert_eq!(
         std::fs::read(kept.join(&requires)).unwrap(),
         obeya_fixture("misfit.requires.json")
@@ -938,7 +991,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
     let w = world();
     w.industry_toml("tag = \"v1.1.0-beta.1\"", "tag = \"v1.1.0-beta.2\"");
     let f = fake();
-    let [tarball, _, sig] = provision::layout::obeya_files("v1.1.0-beta.2", "x86_64");
+    let [tarball, _, sig] = files("v1.1.0-beta.2", "x86_64");
     let sum = sum_line(&tarball, &obeya_fixture(&tarball));
     released(
         &f,
@@ -954,7 +1007,7 @@ fn a_signed_tarball_that_holds_more_than_the_program_is_refused_before_any_conta
         )),
         "{e}"
     );
-    let kept = obeya::releases(&w.l).join("v1.1.0-beta.2");
+    let kept = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
     assert!(kept.join(&tarball).is_file());
     assert!(!kept.join("bin").exists());
 }
@@ -1071,15 +1124,16 @@ fn a_bad_setting_stops_create_before_any_machine() {
     std::fs::remove_file(loaded.dir().join("obeya-minisign.pub")).unwrap();
     let f = fake();
     fresh(&f);
-    match obeya::create(
+    match annex_create(
         &f,
         &w.l,
         &loaded,
         &w.secrets,
-        obeya::Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: SERVED,
         },
+        SPEC,
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("obeya-minisign.pub"), "{e}"),
@@ -1213,7 +1267,7 @@ fn the_config_has_the_specs_names_and_no_more() {
     // A version that is no crate's, and a table that is no build's: the
     // config has the ones it is given.
     let served: &[(&str, &str)] = &[("obeya", "2.4"), ("gateway", "2.1"), ("a2ui", "3.0")];
-    let pair = obeya::Pair {
+    let pair = AnnexPair {
         industry_version: "9.8.7",
         served_apis: served,
     };
@@ -1260,15 +1314,16 @@ fn the_config_has_the_specs_names_and_no_more() {
     // create writes the config with the version and the table it is given;
     // Obeya's declaration fits that table too.
     let served: &[(&str, &str)] = &[("obeya", "2.4"), ("gateway", "2.1"), ("a2ui", "3.0")];
-    obeya::create(
+    annex_create(
         &f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        obeya::Pair {
+        AnnexPair {
             industry_version: "9.8.7",
             served_apis: served,
         },
+        SPEC,
         &mut |_: &str| {},
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
@@ -1364,8 +1419,8 @@ fn on_a_host_with_names_the_workshop_and_obeya_must_be_on_them() {
         "{e}"
     );
     let o = w.obeya();
-    assert!(obeya::names_problems(&o, "tehas").is_empty());
-    assert_eq!(obeya::names_problems(&o, "example.org").len(), 2);
+    assert!(names_problems(&o, "tehas").is_empty());
+    assert_eq!(names_problems(&o, "example.org").len(), 2);
 }
 
 #[test]
@@ -1508,7 +1563,7 @@ fn the_units_sandbox_is_the_wizards_line_for_line() {
     use service_containers::obeya::obeya_units;
     use service_containers::wizard::wizard_units;
     let wizard = wizard_units();
-    let obeya = obeya_units();
+    let obeya = obeya_units().unwrap();
     assert_eq!(wizard.len(), obeya.len());
     for ((_, w), (name, o)) in wizard.iter().zip(&obeya) {
         let w: Vec<String> = sandbox_lines(w)
@@ -1560,7 +1615,7 @@ fn sample(name: &str, text: &str) {
 #[test]
 fn the_samples_are_what_obeya_create_writes() {
     let w = world();
-    let pair = obeya::Pair {
+    let pair = AnnexPair {
         industry_version: INDUSTRY_VERSION,
         served_apis: SERVED,
     };
@@ -1571,7 +1626,7 @@ fn the_samples_are_what_obeya_create_writes() {
         "config.json",
         &format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
     );
-    let units = service_containers::obeya::obeya_units();
+    let units = service_containers::obeya::obeya_units().unwrap();
     let unit = &units
         .iter()
         .find(|(name, _)| name == "tehas-obeya.service")
@@ -1583,7 +1638,7 @@ fn the_samples_are_what_obeya_create_writes() {
             .unwrap_or_else(|| panic!("no {head} in the unit"))
             .to_owned()
     };
-    let files = ["x86_64", "aarch64"].map(|a| provision::layout::obeya_files("v1.2.3", a));
+    let files = ["x86_64", "aarch64"].map(|a| files("v1.2.3", a));
     let install = json!({
         "exec_start": line("ExecStart="),
         "environment_file": line("EnvironmentFile="),
@@ -1595,12 +1650,12 @@ fn the_samples_are_what_obeya_create_writes() {
             "{SECRETS}/{}",
             settings::gateway_key_env(settings::MILLWRIGHT)
         ),
-        "program": provision::layout::OBEYA_PROGRAM,
+        "program": SPEC.program,
         "release": {
             "files": files,
-            // As `release::verify_obeya` wants it: product, tag, file.
-            "trusted_comment": format!("{} v1.2.3 {}", provision::layout::OBEYA_PROGRAM, files[0][0]),
-            "program_in_tarball": provision::layout::OBEYA_PROGRAM,
+            // As `release::verify_signed` wants it: product, tag, file.
+            "trusted_comment": format!("{} v1.2.3 {}", SPEC.program, files[0][0]),
+            "program_in_tarball": SPEC.program,
         },
     });
     sample(
@@ -1644,7 +1699,7 @@ fn a_vipune_memory_stops_the_apply_before_anything() {
     }
     assert!(f.ran().is_empty(), "{:#?}", f.ran());
     assert_eq!(downloads(&f), 0);
-    assert!(!obeya::releases(&w.l).exists());
+    assert!(!annex_releases(&w.l, SPEC).exists());
 }
 
 /// Obeya's container gets nothing of vipune: no program, no model, and no
@@ -1836,8 +1891,8 @@ fn plugin_tarball(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// tag, its `.sha256` matching those bytes, and its declaration signed by
 /// `requires_key`.
 fn fresh_made(f: &Fake, tar_key: &TestKey, requires_key: &TestKey, data: &[u8], requires: &[u8]) {
-    let [tarball, sum_name, sig_name] = provision::layout::obeya_files(TAG, "x86_64");
-    let [requires_name, requires_sig] = provision::layout::obeya_requires(TAG);
+    let [tarball, sum_name, sig_name] = files(TAG, "x86_64");
+    let [requires_name, requires_sig] = requires_files(TAG);
     let sum = sum_line(&tarball, data);
     let sig = tar_key.sign(data, &format!("tehas-obeya {TAG} {tarball}"));
     let requires_sig_text =
@@ -1863,7 +1918,7 @@ fn refused_made(files: Vec<(String, Vec<u8>)>, want: &str) {
     std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
     let data = plugin_tarball(&files);
     let f = fake();
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
     match run(&f, &w) {
         Err(Stop::Failed(e)) => {
@@ -1892,7 +1947,7 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
         .clone();
     let data = plugin_tarball(&files);
     let f = fake();
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
     let said = run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(said.iter().any(|l| l == "write vouched.json"), "{said:#?}");
@@ -1918,11 +1973,7 @@ fn the_vouched_set_is_written_beside_the_kept_release() {
         "a temporary name was left: {left:?}"
     );
     // And the kept release is there beside it.
-    assert!(
-        w.kept()
-            .join(provision::layout::obeya_tarball(TAG, "x86_64"))
-            .exists()
-    );
+    assert!(w.kept().join(tarball_of(TAG, "x86_64")).exists());
 }
 
 /// The key digest the set vouches with is taken over the decoded bytes of
@@ -1942,7 +1993,7 @@ fn the_vouched_key_digest_ignores_the_comment_and_the_line_endings() {
         .unwrap();
         let data = plugin_tarball(&room_files(ANNEX, VERSION));
         let f = fake();
-        let [requires, _] = provision::layout::obeya_requires(TAG);
+        let [requires, _] = requires_files(TAG);
         fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
         run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
         let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
@@ -1985,7 +2036,7 @@ fn a_key_that_is_not_forty_two_decoded_bytes_refuses_and_keeps_nothing() {
     .unwrap();
     let data = plugin_tarball(&room_files(ANNEX, VERSION));
     let f = fake();
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
     match run(&f, &w) {
         Err(Stop::Settings(e)) => assert!(e.contains("not a minisign public key"), "{e}"),
@@ -2098,7 +2149,7 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
     let files = room_files(ANNEX, VERSION);
     let data = plugin_tarball(&files);
     let f = fake();
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
     run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(
@@ -2107,15 +2158,16 @@ fn a_refused_recheck_leaves_no_kept_vouched_set() {
     );
     // The same host, asked again for an industry the release does not fit:
     // a setting, refused on the kept release before anything is unpacked.
-    match obeya::create(
+    match annex_create(
         &f,
         &w.l,
         &w.loaded(),
         &w.secrets,
-        obeya::Pair {
+        AnnexPair {
             industry_version: INDUSTRY_VERSION,
             served_apis: &[],
         },
+        SPEC,
         &mut |_| {},
     ) {
         Err(Stop::Settings(e)) => assert!(e.contains("does not fit this industry"), "{e}"),
@@ -2138,7 +2190,7 @@ fn an_unsigned_package_refuses_before_the_plugin_folder_is_read() {
     let files = room_files(ANNEX, VERSION);
     let data = plugin_tarball(&files);
     let f = fake();
-    let [requires, _] = provision::layout::obeya_requires(TAG);
+    let [requires, _] = requires_files(TAG);
     // The tarball signed by a key the settings do not name.
     fresh_made(&f, &other, &key, &data, &obeya_fixture(&requires));
     match run(&f, &w) {
@@ -2149,4 +2201,175 @@ fn an_unsigned_package_refuses_before_the_plugin_folder_is_read() {
     }
     assert!(!w.kept().join("vouched.json").exists());
     assert!(!w.kept().join("bin").exists());
+}
+
+/// The vouched set follows the generic recipe and counts for the release the
+/// settings pin alone: the settings moved from another tag, and a set an
+/// earlier run left there does not stand. The only set on the host when a
+/// run ends is the pinned tag's (#2527 A2).
+#[test]
+fn only_the_pinned_tag_keeps_a_vouched_set() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    // A set an earlier run left for a tag the settings no longer name.
+    let old = annex_releases(&w.l, SPEC).join("v1.0.0");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("vouched.json"),
+        "{\"annex\":\"obeya\",\"tag\":\"v1.0.0\",\"key_sha256\":\"old\",\"plugins\":[]}",
+    )
+    .unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(!old.join("vouched.json").exists(), "the old tag kept a set");
+    let text = std::fs::read_to_string(w.kept().join("vouched.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["tag"], TAG);
+    assert_eq!(v["plugins"].as_array().unwrap().len(), 1, "{text}");
+}
+
+/// The clear of the kept sets comes before every check that can refuse, the
+/// key decode and the architecture of this host among them: a host that
+/// refuses at uname of all things leaves no old set standing, pinned tag or
+/// old tag (#2527 A2).
+#[test]
+fn the_kept_sets_are_cleared_before_the_earliest_refusal() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // A set an earlier run left for a tag the settings no longer name.
+    let old = annex_releases(&w.l, SPEC).join("v1.0.0");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(
+        old.join("vouched.json"),
+        r#"{"annex":"obeya","tag":"v1.0.0"}"#,
+    )
+    .unwrap();
+    // This host now answers with an architecture no release is built for:
+    // a refusal this early downloads nothing, checks nothing and unpacks
+    // nothing.
+    f.answer(&["uname -m"], 0, "riscv64\n");
+    match run(&f, &w) {
+        Err(Stop::Failed(e)) => assert!(e.contains("no release is built for riscv64"), "{e}"),
+        other => panic!("not refused as a failure: {other:?}"),
+    }
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the refused run kept the pinned tag's set"
+    );
+    assert!(
+        !old.join("vouched.json").exists(),
+        "the refused run kept the old tag's set"
+    );
+}
+
+/// A run refused at the settings leaves no kept set at any tag: a good run
+/// on one tag writes `vouched.json`; the settings then move the pin to
+/// another tag whose key file is not a key, and that run is refused at the
+/// release key read, before its key is even asked of the code host: the
+/// old tag's set and a set an earlier run left for the new tag both go
+/// with it, because the clear runs at the very top of the apply (#2527 A2).
+#[test]
+fn a_settings_refusal_leaves_no_vouched_set_at_either_tag() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The settings move to another tag, and its key file is not a key.
+    let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("vouched.json"), r#"{"tag":"v1.1.0-beta.2"}"#).unwrap();
+    std::fs::write(w.repo.join("not-a-key.pub"), "not a minisign key\n").unwrap();
+    w.industry_toml(
+        "tag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"",
+        "tag = \"v1.1.0-beta.2\"\nkey = \"not-a-key.pub\"",
+    );
+    let again = fake();
+    match run(&again, &w) {
+        Err(Stop::Settings(e)) => assert!(e.contains("not a minisign public key"), "{e}"),
+        other => panic!("not refused as a setting: {other:?}"),
+    }
+    assert_eq!(downloads(&again), 0, "the refused run asked the code host");
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the old tag kept the set the good run wrote"
+    );
+    assert!(
+        !moved.join("vouched.json").exists(),
+        "the new tag kept a set an earlier run left"
+    );
+}
+
+/// A run refused by the settings load keeps no kept set either: the load
+/// `industry annex apply` runs first refuses a tag move that names a key
+/// file which is not there, and the set of the good run must be gone all
+/// the same, because the clear of the kept sets runs before that load
+/// (#2527 A2). This test re-enacts that order at the crate's interface,
+/// since the binary is not reachable from here: industry's unit test
+/// `annex_apply_load_refusal_keeps_no_kept_set` is what guards the order
+/// inside `annex_apply`, that the clear runs before the load.
+#[test]
+fn a_load_refusal_keeps_no_vouched_set_at_either_tag() {
+    let key = TestKey::new();
+    let w = world();
+    std::fs::write(w.repo.join("obeya-minisign.pub"), key.public_text()).unwrap();
+    let data = plugin_tarball(&room_files(ANNEX, VERSION));
+    let f = fake();
+    let [requires, _] = requires_files(TAG);
+    fresh_made(&f, &key, &key, &data, &obeya_fixture(&requires));
+    run(&f, &w).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        w.kept().join("vouched.json").exists(),
+        "the good run wrote no set"
+    );
+    // The settings move the pin to another tag and name a key file that
+    // is not there; a set an earlier run left stands at the new tag too.
+    let moved = annex_releases(&w.l, SPEC).join("v1.1.0-beta.2");
+    std::fs::create_dir_all(&moved).unwrap();
+    std::fs::write(moved.join("vouched.json"), r#"{"tag":"v1.1.0-beta.2"}"#).unwrap();
+    w.industry_toml(
+        "tag = \"v1.1.0-beta.1\"\nkey = \"obeya-minisign.pub\"",
+        "tag = \"v1.1.0-beta.2\"\nkey = \"gone.pub\"",
+    );
+    // What industry's annex_apply does before the settings load: every
+    // kept set of the annex goes first.
+    service_containers::annex_clear_kept(&w.l, SPEC).expect("the clear refused");
+    match provision::layout::load_settings(&w.l, &w.repo) {
+        Ok(_) => panic!("the load took a missing key file"),
+        Err(p) => assert!(
+            p.0.iter()
+                .any(|s| s.contains("gone.pub") && s.contains("not a file")),
+            "refused for another reason: {:?}",
+            p.0
+        ),
+    }
+    assert!(
+        !w.kept().join("vouched.json").exists(),
+        "the run was refused at the settings and the old tag's set still stands"
+    );
+    assert!(
+        !moved.join("vouched.json").exists(),
+        "the run was refused at the settings and the new tag's set still stands"
+    );
 }
