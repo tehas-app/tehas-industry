@@ -182,9 +182,11 @@ pub fn annexes(
 /// function of the annex module ([`service_containers::annex_kept_plugins`]):
 /// a missing set names no plugin, and an annex that is registered without
 /// a pinned release guards nothing. A set that is there and does not read
-/// is said with its named fault: the guard cannot vouch for names it
-/// cannot read, so it refuses the run on that alone, and it never guesses
-/// the list from a set it cannot parse.
+/// is said with its named fault when the list has an entry: the guard
+/// cannot rule that entry out against names it cannot read, so it refuses
+/// the run, and it never guesses the list from a set it cannot parse.
+/// With no `[[plugin]]` entry there is nothing to rule out: nothing is
+/// refused, and the fault stays the status's (`plugins_fault`).
 ///
 /// This reads the kept set, which is what `industry settings check` has:
 /// the check holds no release package, so a release not applied yet on
@@ -202,6 +204,9 @@ pub fn plugin_list_refused(
         Ok(names) => names,
         Err(e) => return vec![e],
     };
+    if names.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for spec in settings::view::annex::REGISTRY {
         let Some(annex) = settings::view::annex::registered(s, spec.name) else {

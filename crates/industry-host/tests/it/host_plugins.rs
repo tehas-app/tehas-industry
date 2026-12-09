@@ -197,6 +197,22 @@ fn a_set_that_does_not_read_is_said() {
     );
 }
 
+/// A set that does not read refuses nothing while the list is empty: no
+/// entry is there for it to rule out, and the fault stays the status's
+/// (`plugins_fault`), never the settings'.
+#[test]
+fn a_set_that_does_not_read_refuses_no_empty_list() {
+    let (_root, l, repo) = settings(&[], PINNED);
+    keep(&l, "v1.1.0", "v1.1.0", &["room"]);
+    let at = l
+        .annex_releases(settings::view::annex::NAME)
+        .join("v1.1.0")
+        .join("vouched.json");
+    std::fs::write(&at, "{").unwrap();
+    let refused = plugin_list_refused(&l, &s(&repo), &repo);
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
 /// The settings of a copy, loaded: the guard reads the same file it
 /// judges, so it is taken with the tree.
 fn s(repo: &Path) -> settings::Settings {
