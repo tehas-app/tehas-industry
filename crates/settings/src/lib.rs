@@ -1663,7 +1663,8 @@ fn own_gateway_keys() -> [(String, &'static str); 1] {
 /// would be one of industry's own, or a name `industry upgrade` unsets
 /// (`mcp-caller`): the upgrade would delete that factory's key. A developer
 /// `alice` beside a factory `dev-alice` is refused with the developer, in
-/// `load`.
+/// `load`. Each annex of the registry's view site, `<annex>-view`
+/// ([`view::annex::VIEW_LABEL`]), is one of industry's own names (#2528).
 pub fn reserved_factory_name(name: &str) -> Option<String> {
     if [
         CHAT_NAME,
@@ -1674,6 +1675,9 @@ pub fn reserved_factory_name(name: &str) -> Option<String> {
         SANDBOX_NAME,
     ]
     .contains(&name)
+        || view::annex::REGISTRY
+            .iter()
+            .any(|a| name.strip_prefix(a.name) == Some(view::annex::VIEW_LABEL))
     {
         return Some(format!(
             "{name}.<domain> is industry's own name; pick another project name"

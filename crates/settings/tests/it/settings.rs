@@ -3931,6 +3931,32 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
     assert_eq!(said.len(), 1, "{problems:#?}");
 }
 
+/// Each annex of the registry has a view site, `<annex>-view`, where the
+/// workshop serves its embedded plugin files (#2528): no factory may take
+/// that name, said in the sentence every other site name of industry's is
+/// refused with, and the load refuses such a factory alike.
+#[test]
+fn no_factory_may_take_an_annex_view_name() {
+    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    assert_eq!(VIEW_LABEL, "-view");
+    for entry in REGISTRY {
+        let name = format!("{}{VIEW_LABEL}", entry.name);
+        assert_eq!(
+            settings::reserved_factory_name(&name),
+            Some(format!(
+                "{name}.<domain> is industry's own name; pick another project name"
+            )),
+            "{name}"
+        );
+        let repo = Repo::new();
+        repo.factory(&name);
+        refused(&repo, &format!("{name}.<domain> is industry's own name"));
+    }
+    // Only the registry's annexes: another name of the same shape is a
+    // factory's to take.
+    assert_eq!(settings::reserved_factory_name("acme-view"), None);
+}
+
 #[test]
 fn no_factory_may_be_called_obeya() {
     let repo = Repo::new();

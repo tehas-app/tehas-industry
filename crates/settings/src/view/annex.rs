@@ -149,6 +149,13 @@ impl Default for Limits {
 /// runs its recipe (#2263).
 pub const NAME: &str = "obeya";
 
+/// The label an annex's view site carries after its name,
+/// `<annex>-view` (#2528): the exact name the workshop serves the
+/// annex's embedded plugin files on, read only, from the copy industry
+/// vouched for. A sibling of the factories' sites, never a name under
+/// one, and no factory may take it ([crate::reserved_factory_name]).
+pub const VIEW_LABEL: &str = "-view";
+
 /// The plant whose own settings an entry reads, and whose `config.json`
 /// industry writes for it (#2527 A2, epic #2155 items 1 to 3). What an
 /// annex's plant reads is its own contract, so the word is the registry's,
