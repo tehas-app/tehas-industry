@@ -96,6 +96,42 @@ fn every_kept_set_of_a_real_host_goes() {
     }
 }
 
+/// A link stands in the releases folder where a kept tag should be, and
+/// real kept folders beside it: the walk goes over the whole folder
+/// before it refuses, so every real folder loses its set and the run is
+/// refused at the link after the walk. Read_dir answers in no promised
+/// order, so the real folders sit on both sides of the link by name: a
+/// folder that the walk reaches after the link may still keep no set
+/// (#2527 A2).
+#[test]
+fn a_refused_link_still_clears_every_real_set() {
+    let (_dir, l) = host("industry-annex-clear-link-and-real");
+    let at = releases(&l, &OBEYA);
+    std::fs::create_dir_all(&at).unwrap();
+    let target = _dir.join("elsewhere");
+    std::fs::create_dir_all(&target).unwrap();
+    let kept = target.join(vouch::VOUCHED);
+    std::fs::write(&kept, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, at.join("a-link")).unwrap();
+    let tags: Vec<String> = (0..20).map(|i| format!("v1.0.{i}")).collect();
+    for tag in &tags {
+        std::fs::create_dir_all(at.join(tag)).unwrap();
+        std::fs::write(at.join(tag).join(vouch::VOUCHED), "{}").unwrap();
+    }
+    let e = clear_kept(&l, &OBEYA).expect_err("the link passed");
+    assert!(e.contains("link"), "{e}");
+    assert!(kept.exists(), "a set behind the link was deleted as root");
+    let standing: Vec<&String> = tags
+        .iter()
+        .filter(|tag| at.join(tag).join(vouch::VOUCHED).exists())
+        .collect();
+    assert!(
+        standing.is_empty(),
+        "the run was refused at the link and {} real kept sets still stand: {standing:?}",
+        standing.len(),
+    );
+}
+
 /// A plain file beside the per-tag folders, a stray download left by
 /// someone: it is no kept release folder and holds no set, so the clear
 /// skips it and the run goes on; only a link refuses (#2527 A2).

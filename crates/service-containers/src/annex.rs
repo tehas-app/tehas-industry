@@ -485,6 +485,12 @@ fn clear(path: &Path) -> Result<(), String> {
 /// unprivileged hand left there. An entry of the releases folder that is a
 /// plain file is no kept release folder: it holds no set, and it is
 /// skipped, not refused (a stray download stops no run, #2527 A2).
+///
+/// The walk goes over the whole releases folder before it refuses: the
+/// first entry that is a link or cannot be read is remembered, the real
+/// folders reach the clear whatever side of it `read_dir` listed them on,
+/// and the remembered refusal ends the run after the walk. So a run the
+/// clear itself refuses keeps no real set either (#2527 A2).
 pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     let dir = releases(l, spec);
     // The folder itself, then every per-tag entry: a link is never
@@ -507,16 +513,40 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     if kept_folder(&dir, "the releases folder")?.is_none() {
         return Ok(()); // nothing kept yet: nothing to clear
     }
+    // The first refusal of the walk is kept to the end: the walk itself
+    // goes on, so no real set stands behind a refused entry while the
+    // run is refused anyway (#2527 A2).
+    let mut refused: Option<String> = None;
+    let mut remember = |why: String| {
+        if refused.is_none() {
+            refused = Some(why);
+        }
+    };
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let at = entry.path();
-        // Gone between the listing and this look: nothing kept there.
-        if kept_folder(&at, "a kept release")? == Some(true) {
-            clear(&at.join(vouch::VOUCHED))?;
+        let at = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                remember(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        match kept_folder(&at, "a kept release") {
+            Ok(Some(true)) => {
+                if let Err(e) = clear(&at.join(vouch::VOUCHED)) {
+                    remember(e);
+                }
+            }
+            // A plain file, or gone between the listing and this look:
+            // nothing kept there.
+            Ok(_) => {}
+            Err(e) => remember(e),
         }
     }
-    Ok(())
+    match refused {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
 }
 
 /// The program of the release the settings name, `(rel, key)` with the key
