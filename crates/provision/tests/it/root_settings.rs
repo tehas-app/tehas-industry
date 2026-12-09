@@ -250,6 +250,24 @@ fn roots_folder(l: &Layout, repo: &Path) {
     assert!(left(l).is_empty(), "{:?}", left(l));
 }
 
+/// The number a load of this process's put last in its copy's name: the
+/// loads after it take greater ones.
+fn number(dir: &Path) -> usize {
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    name.rsplit('-').next().unwrap().parse().unwrap()
+}
+
+/// Root's folder of `l`, as a load makes it, and the number that load put
+/// in its copy's name: the names this process's loads take next are past
+/// it, however many loads other tests made before.
+fn roots_folder_at(l: &Layout, repo: &Path) -> usize {
+    let loaded = load(l, repo).unwrap_or_else(|p| panic!("{p}"));
+    let n = number(loaded.dir());
+    drop(loaded);
+    assert!(left(l).is_empty(), "{:?}", left(l));
+    n
+}
+
 /// A root command killed with SIGKILL leaves its copy, and the next load as
 /// root clears it (#2357).
 #[test]
@@ -419,5 +437,46 @@ fn a_clearing_in_another_load_never_takes_a_name_a_running_load_reused() {
         lock.exists()
     );
     drop(loaded);
+    assert!(left(&l).is_empty(), "{:?}", left(&l));
+}
+
+/// A copy an older release left with no lock beside it stays as it is,
+/// though it is at a name a load of this process would take: the load
+/// passes over the name, as over one whose lock is there, and takes
+/// nothing away at it, then or when it is done (#2357).
+#[test]
+fn a_copy_an_older_release_left_with_no_lock_stays_at_a_name_a_load_would_take() {
+    let (_root, l, repo) = host();
+    let from = roots_folder_at(&l, &repo) + 1;
+    let up = l.upgrade();
+    let me = std::process::id();
+    let names = from..from + 512;
+    for n in names.clone() {
+        let c = up.join(format!("settings-read-{me}-{n}"));
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("older-release-marker"), "").unwrap();
+    }
+    let loaded = load(&l, &repo).unwrap_or_else(|p| panic!("{p}"));
+    let at = loaded.dir().to_owned();
+    assert!(
+        number(&at) >= names.end,
+        "the load took {}, a name an older release's copy is at",
+        at.display()
+    );
+    drop(loaded);
+    let gone: Vec<_> = names
+        .clone()
+        .map(|n| up.join(format!("settings-read-{me}-{n}")))
+        .filter(|c| !c.join("older-release-marker").exists())
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "copies an older release left were taken away: {gone:?}; the load used {}",
+        at.display()
+    );
+    assert!(!at.exists(), "the load's own copy is still there");
+    for n in names {
+        std::fs::remove_dir_all(up.join(format!("settings-read-{me}-{n}"))).unwrap();
+    }
     assert!(left(&l).is_empty(), "{:?}", left(&l));
 }

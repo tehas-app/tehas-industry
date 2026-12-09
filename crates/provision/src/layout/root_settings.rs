@@ -24,9 +24,11 @@
 //! carries. A load never takes away a lock already at the name it would
 //! use, though a dead process of its own number left it: another load's
 //! clearing may hold that lock and go on to clear what is under the name,
-//! so the load moves on to the next name. It follows no link: a lock or a
-//! copy that is not a file or a folder of the folder's owner is left as it
-//! is (#2357).
+//! so the load moves on to the next name. A copy with no lock beside it,
+//! which a release before this one left, stays as it is: neither the
+//! clearing nor a load takes it away, and a load moves on past its name
+//! too. It follows no link: a lock or a copy that is not a file or a
+//! folder of the folder's owner is left as it is (#2357).
 //!
 //! Who counts as root is the seam the tests use: the process's effective
 //! user is root, or is the owner of the folder the host is put under
@@ -67,17 +69,21 @@ impl Loaded {
 
 /// Root's copy of the settings and its lock, taken: the copy is taken away
 /// when this is dropped, also when it stopped half made, and then its lock,
-/// let go of last.
+/// let go of last. Only what the load made goes: the copy once the load
+/// began to make it, at a name nothing was at, and the lock it made.
 #[derive(Debug)]
 struct Held {
     copy: PathBuf,
+    made: bool,
     lock: PathBuf,
     file: File,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.copy);
+        if self.made {
+            let _ = std::fs::remove_dir_all(&self.copy);
+        }
         let _ = std::fs::remove_file(&self.lock);
         let _ = self.file.unlock();
     }
@@ -92,8 +98,8 @@ const LOCK: &str = ".lock";
 
 /// How many locks a load makes for its copy before it gives up: another
 /// load's clearing may take a lock in the moment between its file being
-/// made and taken. A name whose lock is already there is passed over and
-/// not counted.
+/// made and taken. A name whose lock or copy is already there is passed
+/// over and not counted.
 const TRIES: usize = 8;
 
 /// Whether `name` is a copy's, as [`COPY_NAMES`] says.
@@ -178,12 +184,22 @@ fn clear_stale(folder: &Path) {
 /// A name for a copy in root's `folder` and its lock, made and taken. A
 /// lock already at a name is never taken away, though a process of this
 /// one's number left it: another load's clearing may hold it, past its
-/// checks, and would clear the copy made under it. The next name is tried.
+/// checks, and would clear the copy made under it. Nor is a copy, or
+/// anything else, already at a name with no lock beside it: a release
+/// before this one left it, and it stays as it is. The next name is tried.
+/// Only this process makes names of its number, each once, so nothing
+/// comes to be at a name found free but what this load makes there.
 fn held(folder: &Path) -> Result<Held, String> {
     let mut tries = 0;
     while tries < TRIES {
         let n = COPIES.fetch_add(1, Ordering::Relaxed);
         let name = format!("settings-read-{}-{n}", std::process::id());
+        let copy = folder.join(&name);
+        match std::fs::symlink_metadata(&copy) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", copy.display())),
+            Ok(_) => continue,
+        }
         let lock = folder.join(format!("{name}{LOCK}"));
         let file = match OpenOptions::new()
             .write(true)
@@ -197,7 +213,8 @@ fn held(folder: &Path) -> Result<Held, String> {
         };
         tries += 1;
         let held = Held {
-            copy: folder.join(&name),
+            copy,
+            made: false,
             lock,
             file,
         };
@@ -245,10 +262,9 @@ fn loaded(
         let folder = l.upgrade();
         super::root_only(&folder).map_err(|e| Problems(vec![e]))?;
         clear_stale(&folder);
-        let copy = held(&folder).map_err(|e| Problems(vec![e]))?;
-        // One a process of the same number left with no lock beside it,
-        // which no command runs: a lock of this name was made just now.
-        let _ = std::fs::remove_dir_all(&copy.copy);
+        let mut copy = held(&folder).map_err(|e| Problems(vec![e]))?;
+        // Nothing was at the name: what comes to be there is this load's.
+        copy.made = true;
         settings::copy(repo, &copy.copy, false).map_err(|e| Problems(vec![e]))?;
         Some(copy)
     } else {
