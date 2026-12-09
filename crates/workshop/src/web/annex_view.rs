@@ -1,0 +1,557 @@
+//! An annex's view site, `<annex>-view` (tehas-app/tehas-industry#2528):
+//! the annex's embedded plugin files, served read only from the copy
+//! industry vouched for, on one exact origin per annex, so a later step
+//! can frame them. Nothing frames them yet.
+//!
+//! `industry annex apply` pushes the copy into this container, root's and
+//! read only, under [`FOLDER`] of the workshop's state, one folder per
+//! annex: the annex's vouched set without its tag and its `plugin/<name>/`
+//! files. The copy is never trusted on its own: every serve reads the set,
+//! checks the plugin's index against its package digest and the file
+//! against its line in the index, and refuses a link anywhere on the way.
+//!
+//! The site reads no session and sets no cookie: it never reaches the
+//! gate, the sign-in or a table. It answers `GET` alone, with
+//! `default-src 'self'`, `nosniff`, a type from [`KINDS`] and a
+//! `frame-ancestors` of the landing and factory sites. Anything else, an
+//! annex this industry does not serve, one off or removed, a path that is
+//! not plain, a path not in the index, a digest that does not match, a
+//! link, a type not listed: 404, with the one body every other unknown
+//! path has.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use super::*;
+
+/// The folder of the workshop's state that holds the annexes' view
+/// copies, one folder per annex named for it: what service-containers'
+/// `workshop::ANNEX_VIEWS` names in the container.
+pub(crate) const FOLDER: &str = "annex-views";
+
+/// The set file of a copy, as the apply writes it.
+const SET: &str = "vouched.json";
+
+/// The index of a plugin folder: every other file of it, one `sha256sum`
+/// line each (plugin standard std4, section 3a).
+const INDEX: &str = "tehas-package.sha256";
+
+/// The first part of every path the site serves: the copy's layout,
+/// `plugin/<name>/`.
+const PLUGIN: &str = "plugin";
+
+/// The types the site serves, by the file's extension; any other is not
+/// served.
+const KINDS: [(&str, &str); 17] = [
+    ("html", "text/html; charset=utf-8"),
+    ("htm", "text/html; charset=utf-8"),
+    ("js", "text/javascript; charset=utf-8"),
+    ("mjs", "text/javascript; charset=utf-8"),
+    ("css", "text/css; charset=utf-8"),
+    ("json", "application/json"),
+    ("map", "application/json"),
+    ("svg", "image/svg+xml"),
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("ico", "image/x-icon"),
+    ("woff2", "font/woff2"),
+    ("woff", "font/woff"),
+    ("txt", "text/plain; charset=utf-8"),
+];
+
+/// The annexes whose view files this workshop serves: those of the
+/// registry the settings register with a release and turn on for at
+/// least one factory. One off or removed is not among them.
+pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
+    settings::view::annex::REGISTRY
+        .iter()
+        .filter(|a| {
+            settings::view::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())
+                && s.factories.keys().any(|f| {
+                    settings::view::annex::listed(s, f)
+                        .iter()
+                        .any(|n| n == a.name)
+                })
+        })
+        .map(|a| a.name.to_owned())
+        .collect()
+}
+
+/// The annex of the registry whose view site `first`, a host's first
+/// label, names: `<annex>-view` ([`settings::view::annex::VIEW_LABEL`]).
+pub(crate) fn annex_of(first: &str) -> Option<String> {
+    settings::view::annex::KNOWN
+        .iter()
+        .find(|a| first.strip_prefix(**a) == Some(settings::view::annex::VIEW_LABEL))
+        .map(|a| (*a).to_owned())
+}
+
+/// The policy of every file the site serves: its own origin alone, and
+/// framed only by `ancestors`, the landing and factory sites, or by none.
+pub(crate) fn policy(ancestors: &[String]) -> String {
+    let framed = if ancestors.is_empty() {
+        "'none'".to_owned()
+    } else {
+        ancestors.join(" ")
+    };
+    format!("default-src 'self'; frame-ancestors {framed}")
+}
+
+/// The answer to `method` on `path`, the raw path as it came, of the view
+/// site of `annex`, whose copy is `copy` when this workshop serves it.
+pub(crate) fn answer(
+    copy: Option<&Path>,
+    annex: &str,
+    method: &Method,
+    path: &str,
+    ancestors: &[String],
+) -> Response<Out> {
+    match file(copy, annex, method, path) {
+        Some((kind, bytes)) => {
+            let mut r = full(StatusCode::OK, kind, bytes);
+            if let Ok(p) = HeaderValue::from_str(&policy(ancestors)) {
+                r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, p);
+            }
+            r
+        }
+        None => not_found(),
+    }
+}
+
+/// What of the copy `path` names, with its type, once every check holds;
+/// None for anything else.
+fn file(
+    copy: Option<&Path>,
+    annex: &str,
+    method: &Method,
+    path: &str,
+) -> Option<(&'static str, Vec<u8>)> {
+    if *method != Method::GET {
+        return None;
+    }
+    let copy = copy?;
+    let parts = plain_parts(path)?;
+    let [first, plugin, rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    if *first != PLUGIN || rest.is_empty() {
+        return None;
+    }
+    let kind = kind_of(rest.last()?)?;
+    let set: Set = serde_json::from_slice(&read_plain(copy, &[SET])?).ok()?;
+    if set.annex != annex {
+        return None;
+    }
+    let digest = &set
+        .plugins
+        .iter()
+        .find(|p| p.name == *plugin)?
+        .package_sha256;
+    let folder = [PLUGIN, plugin];
+    let index = read_plain(copy, &[&folder[..], &[INDEX]].concat())?;
+    if hex(&index) != *digest {
+        return None;
+    }
+    let wanted = rest.join("/");
+    let line = std::str::from_utf8(&index)
+        .ok()?
+        .lines()
+        .filter_map(|l| l.split_once("  "))
+        .find(|(_, p)| *p == wanted)?;
+    let bytes = read_plain(copy, &[&folder[..], rest].concat())?;
+    (hex(&bytes) == line.0).then_some((kind, bytes))
+}
+
+/// The set of a copy as the apply writes it: the annex and each plugin
+/// with its package digest. No tag is in it.
+#[derive(serde::Deserialize)]
+struct Set {
+    annex: String,
+    plugins: Vec<SetPlugin>,
+}
+
+#[derive(serde::Deserialize)]
+struct SetPlugin {
+    name: String,
+    package_sha256: String,
+}
+
+/// The parts of `path`, the raw path as it came, when it is plain: no
+/// percent at all (nothing the site serves is named with one, so nothing
+/// encoded is decoded), no backslash, and no empty, `.` or `..` part.
+fn plain_parts(path: &str) -> Option<Vec<&str>> {
+    let rest = path.strip_prefix('/')?;
+    if rest.contains(['%', '\\', '\0']) {
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts
+        .iter()
+        .all(|p| !p.is_empty() && *p != "." && *p != "..")
+        .then_some(parts)
+}
+
+/// The type of a file named `name`, by its extension in [`KINDS`].
+fn kind_of(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    KINDS
+        .iter()
+        .find(|(e, _)| e.eq_ignore_ascii_case(ext))
+        .map(|(_, k)| *k)
+}
+
+/// The bytes of the regular file `parts` names under `copy`, when no part
+/// of the way, `copy` itself included, is a link: each is looked at
+/// without following it, a folder must be a folder and the file a
+/// regular file.
+fn read_plain(copy: &Path, parts: &[&str]) -> Option<Vec<u8>> {
+    let (last, folders) = parts.split_last()?;
+    let mut at = copy.to_path_buf();
+    if !std::fs::symlink_metadata(&at).ok()?.is_dir() {
+        return None;
+    }
+    for f in folders {
+        at.push(f);
+        if !std::fs::symlink_metadata(&at).ok()?.is_dir() {
+            return None;
+        }
+    }
+    at.push(last);
+    if !std::fs::symlink_metadata(&at).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read(&at).ok()
+}
+
+/// The lowercase hex of the SHA-256 of `bytes`, as `sha256sum` writes it.
+fn hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const ANNEX: &str = settings::view::annex::NAME;
+    const SCRIPT: &[u8] = b"export const room = 1;\n";
+
+    /// A copy as the apply writes it, in `dir`: one plugin, `room`, with a
+    /// manifest, a script and an index naming both; a file `stray.js` in
+    /// the folder that the index does not name.
+    fn copy_in(dir: &Path) -> PathBuf {
+        let copy = dir.join(ANNEX);
+        let room = copy.join("plugin/room");
+        std::fs::create_dir_all(room.join("dist")).unwrap();
+        std::fs::write(room.join("tehas-plugin.json"), b"{}").unwrap();
+        std::fs::write(room.join("dist/main.js"), SCRIPT).unwrap();
+        std::fs::write(room.join("stray.js"), b"stray").unwrap();
+        index(&copy);
+        copy
+    }
+
+    /// The index of `room` over its manifest and its script, and the set
+    /// naming its digest.
+    fn index(copy: &Path) {
+        let room = copy.join("plugin/room");
+        let mut lines = Vec::new();
+        for p in ["dist/main.js", "tehas-plugin.json"] {
+            lines.push(format!(
+                "{}  {p}\n",
+                hex(&std::fs::read(room.join(p)).unwrap())
+            ));
+        }
+        let index = lines.concat();
+        std::fs::write(room.join(INDEX), &index).unwrap();
+        let set = json!({
+            "annex": ANNEX,
+            "annex_release": "1.1",
+            "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
+        });
+        std::fs::write(copy.join(SET), set.to_string()).unwrap();
+    }
+
+    fn ancestors() -> Vec<String> {
+        vec![
+            "http://industry.tehas".to_owned(),
+            "http://acme-web.tehas".to_owned(),
+        ]
+    }
+
+    fn get(copy: Option<&Path>, path: &str) -> Response<Out> {
+        answer(copy, ANNEX, &Method::GET, path, &ancestors())
+    }
+
+    async fn body(r: Response<Out>) -> Vec<u8> {
+        r.into_body().collect().await.unwrap().to_bytes().to_vec()
+    }
+
+    /// The one refusal: a 404 with the body every unknown path has, and no
+    /// cookie.
+    async fn refused(r: Response<Out>, why: &str) {
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{why}");
+        assert!(r.headers().get(header::SET_COOKIE).is_none(), "{why}");
+        let want = body(not_found()).await;
+        assert_eq!(body(r).await, want, "{why}: not the one body");
+    }
+
+    #[tokio::test]
+    async fn a_file_the_index_names_with_its_digest_is_served() {
+        let d = testing::TestDir::new("workshop-annex-view-good");
+        let copy = copy_in(d.path());
+        let r = get(Some(&copy), "/plugin/room/dist/main.js");
+        assert_eq!(r.status(), StatusCode::OK);
+        let h = r.headers().clone();
+        assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.starts_with("default-src 'self'"), "{csp}");
+        assert!(
+            csp.contains("frame-ancestors http://industry.tehas http://acme-web.tehas"),
+            "{csp}"
+        );
+        assert!(h.get(header::SET_COOKIE).is_none());
+        assert_eq!(body(r).await, SCRIPT);
+    }
+
+    #[tokio::test]
+    async fn a_tampered_byte_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-tampered");
+        let copy = copy_in(d.path());
+        let mut bytes = SCRIPT.to_vec();
+        bytes[0] ^= 1;
+        std::fs::write(copy.join("plugin/room/dist/main.js"), bytes).unwrap();
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "tampered file",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_index_that_is_not_the_vouched_one_serves_nothing() {
+        let d = testing::TestDir::new("workshop-annex-view-index");
+        let copy = copy_in(d.path());
+        let at = copy.join("plugin/room").join(INDEX);
+        let mut index = std::fs::read(&at).unwrap();
+        index.extend_from_slice(format!("{}  stray.js\n", hex(b"stray")).as_bytes());
+        std::fs::write(&at, index).unwrap();
+        refused(get(Some(&copy), "/plugin/room/stray.js"), "index changed").await;
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "index changed",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_path_not_in_the_index_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-unlisted");
+        let copy = copy_in(d.path());
+        for path in [
+            "/plugin/room/stray.js",
+            "/plugin/room/tehas-package.sha256",
+            "/plugin/room/",
+            "/plugin/room",
+            "/plugin/",
+            "/",
+            "/vouched.json",
+            "/plugin/other/dist/main.js",
+            "/dist/main.js",
+        ] {
+            refused(get(Some(&copy), path), path).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_that_climbs_or_hides_a_part_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-traversal");
+        let copy = copy_in(d.path());
+        for path in [
+            "/plugin/room/../room/dist/main.js",
+            "/plugin/room/./dist/main.js",
+            "/plugin/room/dist/../dist/main.js",
+            "/plugin/room//dist/main.js",
+            "/plugin/room/%2e%2e/room/dist/main.js",
+            "/plugin/room/%2E%2E/room/dist/main.js",
+            "/plugin/room/dist%2fmain.js",
+            "/plugin/room/dist/%6dain.js",
+            "/plugin/room/dist\\main.js",
+            "/plugin/../vouched.json",
+        ] {
+            refused(get(Some(&copy), path), path).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_annex_off_or_removed_serves_nothing() {
+        let d = testing::TestDir::new("workshop-annex-view-off");
+        let copy = copy_in(d.path());
+        // Off: the workshop does not serve it, whatever the copy holds.
+        refused(get(None, "/plugin/room/dist/main.js"), "annex off").await;
+        // Removed: the apply took the copy away.
+        std::fs::remove_dir_all(&copy).unwrap();
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "annex removed",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_link_in_the_copy_is_not_followed() {
+        let d = testing::TestDir::new("workshop-annex-view-link");
+        let copy = copy_in(d.path());
+        let room = copy.join("plugin/room");
+        // A file that is a link to bytes that match its line.
+        let elsewhere = d.path().join("elsewhere.js");
+        std::fs::write(&elsewhere, SCRIPT).unwrap();
+        std::fs::remove_file(room.join("dist/main.js")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, room.join("dist/main.js")).unwrap();
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "a linked file",
+        )
+        .await;
+        // A folder on the way that is a link.
+        std::fs::remove_file(room.join("dist/main.js")).unwrap();
+        let other = d.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("main.js"), SCRIPT).unwrap();
+        std::fs::remove_dir_all(room.join("dist")).unwrap();
+        std::os::unix::fs::symlink(&other, room.join("dist")).unwrap();
+        refused(
+            get(Some(&copy), "/plugin/room/dist/main.js"),
+            "a linked folder",
+        )
+        .await;
+        // The copy itself a link.
+        let real = copy_in(&d.path().join("real"));
+        let linked = d.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        refused(
+            get(Some(&linked), "/plugin/room/dist/main.js"),
+            "a linked copy",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn only_get_is_answered() {
+        let d = testing::TestDir::new("workshop-annex-view-method");
+        let copy = copy_in(d.path());
+        for m in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
+            let r = answer(
+                Some(&copy),
+                ANNEX,
+                &m,
+                "/plugin/room/dist/main.js",
+                &ancestors(),
+            );
+            refused(r, m.as_str()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_type_not_listed_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-kind");
+        let copy = copy_in(d.path());
+        let room = copy.join("plugin/room");
+        std::fs::write(room.join("dist/run.sh"), b"echo").unwrap();
+        let mut index = std::fs::read_to_string(room.join(INDEX)).unwrap();
+        index.push_str(&format!("{}  dist/run.sh\n", hex(b"echo")));
+        std::fs::write(room.join(INDEX), &index).unwrap();
+        let set = json!({
+            "annex": ANNEX,
+            "annex_release": "1.1",
+            "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
+        });
+        std::fs::write(copy.join(SET), set.to_string()).unwrap();
+        refused(get(Some(&copy), "/plugin/room/dist/run.sh"), "no type").await;
+        assert_eq!(
+            get(Some(&copy), "/plugin/room/dist/main.js").status(),
+            StatusCode::OK
+        );
+    }
+
+    #[test]
+    fn the_view_site_is_the_registrys_annex_with_its_label() {
+        let name = format!("{ANNEX}{}", settings::view::annex::VIEW_LABEL);
+        assert_eq!(annex_of(&name).as_deref(), Some(ANNEX));
+        assert_eq!(annex_of("acme-view"), None);
+        assert_eq!(annex_of(ANNEX), None);
+        assert_eq!(annex_of(&format!("x{name}")), None);
+        assert_eq!(policy(&[]), "default-src 'self'; frame-ancestors 'none'");
+    }
+
+    /// The view site through the whole door: its exact name picks its
+    /// arm, which reads no session and sets no cookie, the sign-in's
+    /// routes and the landing's included, and a served file comes from
+    /// the copy under the workshop's state.
+    #[tokio::test]
+    async fn the_door_serves_the_view_site_with_no_session_and_no_cookie() {
+        let d = testing::TestDir::new("workshop-annex-view-door");
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.view_lists_dir(d.path().to_path_buf());
+        copy_in(&d.path().join(FOLDER));
+        app.view_list_annexes(ViewListAnnexes::serving(&[ANNEX]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        let ask = |path: &str, cookie: Option<&str>| {
+            let mut b = Request::builder()
+                .uri(path)
+                .header(header::HOST, host.as_str());
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            b.body(axum::body::Body::empty()).unwrap()
+        };
+        let r = Arc::clone(&app)
+            .ask_door(ask("/plugin/room/dist/main.js", Some("industry-session=x")))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(r.headers().get(header::SET_COOKIE).is_none());
+        assert_eq!(body(r).await, SCRIPT);
+        for path in [
+            "/auth/signin",
+            "/auth/take?code=x",
+            "/",
+            "/health",
+            "/api/x/messages",
+        ] {
+            let r = Arc::clone(&app).ask_door(ask(path, None)).await;
+            refused(r, path).await;
+        }
+        // Not served: the same site answers nothing.
+        let store = Arc::new(Store::open(&d.path().join("off.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let off = App::new(store, notify, Vec::new());
+        off.view_lists_dir(d.path().to_path_buf());
+        off.view_list_annexes(ViewListAnnexes::serving(&[]));
+        let r = off.ask_door(ask("/plugin/room/dist/main.js", None)).await;
+        refused(r, "annex off").await;
+    }
+
+    /// The session cookie names no domain, so it stays on the one site
+    /// that set it and never reaches a view site beside it.
+    #[test]
+    fn the_session_cookie_is_host_only() {
+        for c in [
+            auth::set_cookie("http://industry.tehas", "x"),
+            auth::host_site_cookie("http://acme-web-host.tehas", "x"),
+        ] {
+            assert!(!c.to_ascii_lowercase().contains("domain"), "{c}");
+        }
+    }
+}

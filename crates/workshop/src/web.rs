@@ -8,6 +8,8 @@
 //! served (spec `docs/specs/2026-11-08-host-bridge.md`): the host bridge's
 //! answer and a way on to the host site, and no session. `<factory>-host` is
 //! that factory's host site, where the ticket page and its session are.
+//! `<annex>-view` is an annex's view site, its embedded plugin files read
+//! only from the vouched copy, with no session (`annex_view`, #2528).
 //! Anything else is not found. Every window of a factory sees the same lines
 //! and queue; only the window at the controls may send a message or move the
 //! queue, and the server, not the page, decides that.
@@ -65,6 +67,7 @@ use workshop_sync::{Floor, Reads};
 use workshop_sync::ticket_chat::{self, Fut, Setup as TicketSetup};
 use workshop_sync::{ChatKind, Store};
 
+mod annex_view;
 mod ask;
 mod debug_output;
 mod fragments;
@@ -138,13 +141,25 @@ fn asker() -> ask::Asker {
 }
 
 /// The annexes the view-list poll asks, read from the registry once at
-/// boot (#2262): what [`App::view_list_annexes`] takes.
-pub struct ViewListAnnexes(Vec<view_lists::Annex>);
+/// boot (#2262): what [`App::view_list_annexes`] takes. With them, the
+/// annexes whose view site this workshop serves (#2528): those with a
+/// release, on for a factory.
+pub struct ViewListAnnexes(Vec<view_lists::Annex>, BTreeSet<String>);
 
 impl ViewListAnnexes {
-    /// The annexes `s` registers, each at its `[annex.<name>] url`.
+    /// The annexes `s` registers, each at its `[annex.<name>] url`, and
+    /// those whose view files are served.
     pub fn of(s: &settings::Settings) -> ViewListAnnexes {
-        ViewListAnnexes(view_lists::annexes(s))
+        ViewListAnnexes(view_lists::annexes(s), annex_view::served(s))
+    }
+
+    /// No annex to ask, and the view sites of `annexes` served.
+    #[cfg(test)]
+    fn serving(annexes: &[&str]) -> ViewListAnnexes {
+        ViewListAnnexes(
+            Vec::new(),
+            annexes.iter().map(|a| (*a).to_owned()).collect(),
+        )
     }
 
     /// The annex of [`settings::view::annex::NAME`] alone at `origin`, as
@@ -152,10 +167,13 @@ impl ViewListAnnexes {
     /// oracle's fixture, which stands the annex in with no settings
     /// repository.
     pub fn one_at(origin: String) -> ViewListAnnexes {
-        ViewListAnnexes(vec![view_lists::Annex {
-            name: settings::view::annex::NAME.to_owned(),
-            origin: Some(origin),
-        }])
+        ViewListAnnexes(
+            vec![view_lists::Annex {
+                name: settings::view::annex::NAME.to_owned(),
+                origin: Some(origin),
+            }],
+            BTreeSet::new(),
+        )
     }
 }
 
@@ -385,6 +403,11 @@ pub struct App {
     /// Each part's last good view list, which the list poll keeps until
     /// the shell (#2098) draws views from it.
     view_lists: view_lists::Kept,
+    /// The folder of the annexes' view copies under the workshop's state,
+    /// and the annexes whose view site is served, both set at boot
+    /// (#2528). Without both, every view site answers 404.
+    view_dir: OnceLock<std::path::PathBuf>,
+    view_annexes: OnceLock<BTreeSet<String>>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -453,6 +476,10 @@ enum Site {
     Factory(String),
     /// A factory's host site, by the factory's name: `<factory><label>`.
     Host(String),
+    /// An annex's view site, by the annex's name: `<annex>-view`, where its
+    /// embedded plugin files are served read only from the vouched copy,
+    /// with no session and no cookie (#2528).
+    AnnexView(String),
 }
 
 /// `host` without its port.
@@ -469,7 +496,9 @@ fn host_name(host: &str) -> &str {
 /// The site `host` names. `factory` says whether a name is a factory of
 /// `[workshop]`; the settings refuse a factory called `chat` or `industry`.
 /// `host_of` names the factory whose host site a first label is, if any; the
-/// settings refuse a host site with a factory's name.
+/// settings refuse a host site with a factory's name. An annex's view site
+/// is the exact label [`annex_view::annex_of`] reads, which the settings
+/// refuse a factory too.
 fn site(
     host: &str,
     factory: impl Fn(&str) -> bool,
@@ -483,6 +512,7 @@ fn site(
     match first.as_str() {
         settings::CHAT_NAME => Some(Site::Chat),
         settings::INDUSTRY_NAME => Some(Site::Industry),
+        v if annex_view::annex_of(v).is_some() => annex_view::annex_of(v).map(Site::AnnexView),
         f if factory(f) => Some(Site::Factory(f.to_owned())),
         other => host_of(other).map(Site::Host),
     }
@@ -2100,6 +2130,8 @@ impl App {
             fragments: Mutex::new(BTreeMap::new()),
             fragment_faults: Mutex::new(BTreeMap::new()),
             view_lists: view_lists::Kept::default(),
+            view_dir: OnceLock::new(),
+            view_annexes: OnceLock::new(),
             tickets: OnceLock::new(),
             sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -2564,8 +2596,11 @@ impl App {
     /// the poll's entries reach the status view through it, read on the
     /// host read-only through the machine port as the file
     /// `service_containers::workshop::STATE` and `wire::view_list::FILE`
-    /// name together. The container is given nothing new for it.
+    /// name together. The container is given nothing new for it. The
+    /// annexes' view copies are under the same state, in
+    /// [`annex_view::FOLDER`] (#2528).
     pub fn view_lists_dir(&self, dir: std::path::PathBuf) {
+        let _ = self.view_dir.set(dir.join(annex_view::FOLDER));
         self.view_lists.set_dir(dir);
     }
 
@@ -2605,7 +2640,38 @@ impl App {
     /// The annexes the list poll asks, as the registry named them at
     /// boot (#2262): each at its own `[annex.<name>] url`.
     pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
+        let _ = self.view_annexes.set(annexes.1);
         self.view_lists.set_annexes(annexes.0);
+    }
+
+    /// The answer of annex `annex`'s view site (#2528): read from its copy
+    /// when this workshop serves it, framed only by the landing site and
+    /// the factories' sites. No session is read and no cookie set.
+    fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
+        let copy = self
+            .view_annexes
+            .get()
+            .filter(|on| on.contains(annex))
+            .and(self.view_dir.get())
+            .map(|dir| dir.join(annex));
+        let ancestors: Vec<String> = self
+            .landing_site()
+            .map(|landing| {
+                let factories = self
+                    .board
+                    .tabs
+                    .keys()
+                    .filter_map(|f| settings::dashboard_origin(&landing, f));
+                std::iter::once(landing.clone()).chain(factories).collect()
+            })
+            .unwrap_or_default();
+        annex_view::answer(
+            copy.as_deref(),
+            annex,
+            req.method(),
+            req.uri().path(),
+            &ancestors,
+        )
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -3100,8 +3166,9 @@ impl App {
         // site's come from the landing site's session (auth.rs).
         match site {
             // A factory site holds no session: what of it needs none was
-            // answered before the gate.
-            Site::Factory(_) => None,
+            // answered before the gate. Nor does a view site, which never
+            // reaches the gate.
+            Site::Factory(_) | Site::AnnexView(_) => None,
             Site::Host(f) => auth.host_site(f),
             _ => Some(auth.sites.site(*site == Site::Chat)),
         }
@@ -3536,6 +3603,17 @@ impl App {
     /// sign-in's arms and the dispatcher, as the old gate did inside the
     /// dispatcher.
     async fn ask_door(self: Arc<Self>, req: AxumRequest) -> Response<Out> {
+        // An annex's view site holds no session: it is answered here,
+        // before the gate, the sign-in's arms and every table, so nothing
+        // of theirs reads a cookie or sets one there (#2528).
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        if let Some(Site::AnnexView(annex)) = self.site_of(host) {
+            return self.annex_view(&annex, &req);
+        }
         let app = Arc::clone(&self);
         let mut svc = self
             .door
@@ -3941,7 +4019,7 @@ impl App {
             .unwrap_or("");
         match self.site_of(host) {
             Some(Site::Host(f)) => auth.person_at(&auth.host_site(&f)?, cookie, now()),
-            Some(Site::Factory(_)) => None,
+            Some(Site::Factory(_) | Site::AnnexView(_)) => None,
             _ => auth.person(cookie, now()),
         }
     }
@@ -3965,7 +4043,7 @@ impl App {
             Site::Chat => Some(a.sites.site(true)),
             Site::Industry => Some(a.sites.site(false)),
             Site::Host(f) => a.host_site(&f),
-            Site::Factory(_) => None,
+            Site::Factory(_) | Site::AnnexView(_) => None,
         });
         if site.is_some_and(|s| auth::same_origin(from, &s)) {
             Ok(())
