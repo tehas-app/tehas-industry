@@ -1804,8 +1804,8 @@ landing site Obeya signs people in through, and `[gateway]`: Obeya shares
 millwright's pool and gateway key, as the wizard does. The plugins the
 pinned release embeds are listed by `industry status` beside it; an
 embedded plugin comes with the release and has no setting of its own, and
-a `[[plugin]]` entry naming one is refused with 78 by the settings check
-and by `annex apply`.
+a `[[plugin]]` entry naming one is refused with 78 by `annex apply`, before
+the release's set is kept, and by the settings check once a set is kept.
 
 ```toml
 [workshop]
