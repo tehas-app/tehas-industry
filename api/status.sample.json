@@ -187,7 +187,8 @@
       "plugins": [
         {"name": "room", "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "delivered": false},
         {"name": "board", "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "delivered": false}
-      ]
+      ],
+      "plugins_fault": null
     }
   ],
   "events": [
