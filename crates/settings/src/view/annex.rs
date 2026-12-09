@@ -14,7 +14,8 @@
 //! routes are under `/annex/obeya/` since #2263, the prefix built from
 //! [NAME] at the door; the `tehas-obeya` project name is not an annex name
 //! in the sense of this module. The registry is this file's list: [KNOWN] names what industry
-//! knows, [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
+//! knows, [REGISTRY] holds each entry with the data its recipe reads
+//! ([Spec], #2527 A2), [GRANTS] is the grant words a `[annex.<name>]` entry may hold,
 //! and [name_refused] is the word on a name. 2.0's names for Obeya's
 //! settings are read no more since 2.1 (#2263): [retired] says what to
 //! write in their place.
@@ -23,8 +24,10 @@ use serde::{Deserialize, Serialize};
 
 /// The annexes industry knows: every `[annex.<name>]` must name one of
 /// these, and every `[workshop] annexes` entry must be registered under
-/// one. Fail closed: a name outside this list is refused, not guessed.
-pub const KNOWN: [&str; 1] = [NAME];
+/// one. Fail closed: a name outside this list is refused, not guessed. The
+/// names are the registry's: [REGISTRY] holds each with the data its recipe
+/// reads, and this is their list (#2527 A2).
+pub const KNOWN: [&str; REGISTRY.len()] = [OBEYA.name];
 
 /// The grant words an `[annex.<name>]` entry may hold (epic #2155 item
 /// 5): what the annex may ask of a person's factory. An entry's `grants`
@@ -146,6 +149,139 @@ impl Default for Limits {
 /// runs its recipe (#2263).
 pub const NAME: &str = "obeya";
 
+/// The plant whose own settings an entry reads, and whose `config.json`
+/// industry writes for it (#2527 A2, epic #2155 items 1 to 3). What an
+/// annex's plant reads is its own contract, so the word is the registry's,
+/// and the code of the recipe holds none: an entry says which plant's
+/// checker and config the apply uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plant {
+    /// `[annex.obeya]` and its `[annex.obeya.plant]` table, written into
+    /// Obeya's `config.json` as 2.0's `[obeya]` was.
+    Obeya,
+}
+
+/// One annex of the registry, as data: what industry needs to run its
+/// plant, and the names, paths and words its container is built with
+/// (#2527 A2, epic #2155 item 3). The recipe of `industry annex apply`
+/// reads an entry whole and names no annex itself, so a second annex of
+/// the same dress is an entry here and no new code. Every path follows the
+/// dress of a plant industry runs: its state under `/var/lib`, its
+/// settings, config and secrets under `/etc`, its unit under
+/// `/etc/systemd/system`; each is written out rather than built from
+/// [name], so an annex that breaks the dress is data too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spec {
+    /// The annex's name, as `[annex.<name>]` writes it.
+    pub name: &'static str,
+    /// `owner/repo`: where the annex's releases are.
+    pub repo: &'static str,
+    /// The program its package's tarball holds: the one file beside
+    /// `plugin/`, the front of every release file's name, and the word each
+    /// of its files is signed under.
+    pub program: &'static str,
+    /// The plant whose settings and config this entry reads.
+    pub plant: Plant,
+    /// What the annex is called in a sentence a person reads: its own name,
+    /// as its own module and guide say it.
+    pub guide: &'static str,
+    /// The kind of release the refusal of an undeclared one names, article
+    /// and all: what a person is told to set the tag to.
+    pub release_words: &'static str,
+    /// How the annex's key is named in a refusal.
+    pub key_words: &'static str,
+    /// The variable in industry's secrets holding its key: [key_env]'s for
+    /// [name], written out so the recipe holds no `String`.
+    pub key_env: &'static str,
+    /// The container, and the user that runs the service in it: [name].
+    pub user: &'static str,
+    /// The service's state directory, and the mode it is made with.
+    pub state: &'static str,
+    pub state_mode: &'static str,
+    /// What the service reads and cannot write: root's, read through its
+    /// group.
+    pub settings_dir: &'static str,
+    /// What the service reads as its own config.
+    pub config: &'static str,
+    /// The directory its secrets are put in.
+    pub secrets: &'static str,
+    /// The file of mode 600 the unit's environment reads its key from.
+    pub key_file: &'static str,
+    /// The service's unit, and the directory its drop-ins go in.
+    pub unit: &'static str,
+    pub drop_ins: &'static str,
+    /// The command that shows the unit's process, for the sandbox check.
+    pub status_sh: &'static str,
+    /// The step name that says what the install brings.
+    pub install_words: &'static str,
+    /// The useradd step name, and the enable, restart, answer and turn-off
+    /// step names, whole.
+    pub user_words: &'static str,
+    pub enable_words: &'static str,
+    pub restart_words: &'static str,
+    pub answer_words: &'static str,
+    pub turn_off_words: &'static str,
+    /// What the container is called in the address refusals.
+    pub container_words: &'static str,
+    /// The whole refusal of a plant that did not run under its sandbox.
+    pub no_sandbox_words: &'static str,
+    /// What the plant's files and program say when nothing changed.
+    pub applied_words: &'static str,
+    /// The workshop's served route the apply asks, for this annex.
+    pub served_route: &'static str,
+    /// The workshop's half of the names check, in the plant's own words.
+    pub workshop_calls_words: &'static str,
+    pub workshop_needed_words: &'static str,
+}
+
+/// Obeya's entry: tehas-obeya from its own repository, run as it has been
+/// since 2.1, with every name, path and word the recipe reads said here
+/// (#2527 A2). A reader that needs one of its facts at compile time, a
+/// `const` of its own, asks this; every other reader asks [spec].
+pub const OBEYA: Spec = Spec {
+    name: NAME,
+    repo: "tehas-app/tehas-annex-obeya",
+    program: "tehas-obeya",
+    plant: Plant::Obeya,
+    guide: "Obeya",
+    release_words: "an Obeya release",
+    key_words: "Obeya's key",
+    key_env: ANNEX_OBEYA_KEY,
+    user: NAME,
+    state: "/var/lib/tehas-obeya",
+    state_mode: "0700",
+    settings_dir: "/etc/tehas-obeya",
+    config: "/etc/tehas-obeya/config.json",
+    secrets: "/etc/tehas-obeya/secrets",
+    key_file: "/etc/tehas-obeya/key.env",
+    unit: "tehas-obeya.service",
+    drop_ins: "/etc/systemd/system/tehas-obeya.service.d",
+    status_sh: "cat /proc/$(systemctl show -p MainPID --value tehas-obeya.service)/status",
+    install_words: "install the trusted roots",
+    user_words: "make Obeya's user",
+    enable_words: "start Obeya at boot",
+    restart_words: "start Obeya with what was written",
+    answer_words: "see Obeya answer",
+    turn_off_words: "turn Obeya off",
+    container_words: "Obeya's container",
+    no_sandbox_words: "Obeya did not run under its sandbox (NoNewPrivs and no capabilities), so it is stopped, will not start at boot, and nothing is recorded as applied",
+    applied_words: "Obeya's files and program: already applied",
+    served_route: "/annex/obeya/serves",
+    workshop_calls_words: "Obeya's calls would not reach it",
+    workshop_needed_words: "Obeya",
+};
+
+/// The registry: every annex industry knows, each with the data its recipe
+/// reads (#2527 A2). An entry is added here, and no code names an annex;
+/// the settings' load and `annex apply` both ask this list.
+pub const REGISTRY: [&Spec; 1] = [&OBEYA];
+
+/// The annex `name`'s entry, or None when the registry holds none: fail
+/// closed, a name outside the registry is refused, not guessed.
+pub fn spec(name: &str) -> Option<&'static Spec> {
+    REGISTRY.into_iter().find(|s| s.name == name)
+}
+
 /// The header of annex `name`'s entry in `industry.toml`, as a person
 /// writes it: `[annex.<name>]`, or `[annex.<name>.<table>]` for one of
 /// its tables. Sentences that name a section build it here, never from a
@@ -254,9 +390,51 @@ pub fn key_env(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ANNEX_HEADER, ANNEX_KEY_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, key_env, name_refused,
-        retired, section,
+        ANNEX_HEADER, ANNEX_KEY_HEADER, ANNEX_OBEYA_KEY, GRANTS, NAME, Plant, REGISTRY, key_env,
+        name_refused, retired, section, spec,
     };
+
+    /// The registry is the one place an annex is named: every entry is on
+    /// [KNOWN] and asks for itself, and Obeya's entry holds the data its
+    /// recipe reads, so the recipe can hold none of it (#2527 A2).
+    #[test]
+    fn the_registry_holds_every_known_annex_with_the_data_its_recipe_reads() {
+        for entry in REGISTRY {
+            assert!(
+                super::KNOWN.contains(&entry.name),
+                "{} is not known",
+                entry.name
+            );
+            assert_eq!(
+                spec(entry.name),
+                Some(entry),
+                "{} asks another entry",
+                entry.name
+            );
+        }
+        let obeya = spec(NAME).expect("Obeya is registered");
+        // The repository: the annex's own, under the organisation, named
+        // for it. Split so the test writes no second copy of the name.
+        let (organisation, name) = obeya.repo.split_once('/').unwrap();
+        assert_eq!(organisation, "tehas-app");
+        assert_eq!(name, format!("tehas-annex-{}", obeya.name));
+        assert_eq!(obeya.program, "tehas-obeya");
+        assert_eq!(obeya.plant, Plant::Obeya);
+        assert_eq!(obeya.key_env, ANNEX_OBEYA_KEY);
+        assert_eq!(obeya.state, format!("/var/lib/{}", obeya.program));
+        assert_eq!(obeya.settings_dir, format!("/etc/{}", obeya.program));
+        assert_eq!(obeya.config, format!("{}/config.json", obeya.settings_dir));
+        assert_eq!(obeya.secrets, format!("{}/secrets", obeya.settings_dir));
+        assert_eq!(obeya.key_file, format!("{}/key.env", obeya.settings_dir));
+        assert_eq!(obeya.unit, format!("{}.service", obeya.program));
+        assert_eq!(
+            obeya.drop_ins,
+            format!("/etc/systemd/system/{}.d", obeya.unit)
+        );
+        assert_eq!(obeya.served_route, format!("/annex/{}/serves", obeya.name));
+        // A name the registry holds no entry for has no entry: fail closed.
+        assert_eq!(spec("yokoten"), None);
+    }
 
     #[test]
     fn the_annex_key_variable_is_the_name_in_its_caps() {
