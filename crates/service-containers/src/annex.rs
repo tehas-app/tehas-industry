@@ -1343,7 +1343,7 @@ pub fn create<R: Runner>(
                         .map_err(|e| match e {
                             Stop::Settings(e) | Stop::Failed(e) => e,
                         })
-                        .and_then(|dir| clone_pin(r, &dir, spec.name));
+                        .and_then(|dir| clone_pin(r, loaded.dir(), &dir, spec.name));
                     match pinned {
                         Ok(Some(now)) if now == tag => {}
                         Ok(now) => problems.push(format!(

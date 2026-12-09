@@ -982,14 +982,22 @@ pub(crate) fn settings_in_clone<R: Runner>(r: &R, repo: &Path) -> Result<String,
 /// The tag the workshop's settings clone pins annex `annex` at now, read
 /// from the clone's `industry.toml` in the workshop's container, the file
 /// the workshop's view site reads at serve time (#2528); None when it pins
-/// none. `dir` is [`settings_in_clone`]'s. Err when the file cannot be
-/// read or its pins parsed.
+/// none. `dir` is [`settings_in_clone`]'s; `settings` is the tree the run
+/// read its settings from, whose first file [`settings::workshop_files`]
+/// names is the industry file, so its name is the settings' own. Err when
+/// the file cannot be read or its pins parsed.
 pub(crate) fn clone_pin<R: Runner>(
     r: &R,
+    settings: &Path,
     dir: &str,
     annex: &str,
 ) -> Result<Option<String>, String> {
-    let file = format!("{dir}/industry.toml");
+    let name = settings::workshop_files(settings, std::iter::empty::<(&str, &Path)>())?
+        .into_iter()
+        .next()
+        .map(|(name, _)| name)
+        .ok_or("the settings name no industry file")?;
+    let file = format!("{dir}/{name}");
     let run = root(&["cat", "--", &file])?;
     let text = machine::asked(r, ON, &run).ok_or_else(|| format!("{file} cannot be read"))?;
     let pins = settings::view::annex::pins(&text)?;
