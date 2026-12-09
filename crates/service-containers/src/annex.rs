@@ -109,10 +109,25 @@ fn recipe(spec: &Spec) -> Result<Recipe<'static>, String> {
             spec.name
         )
     })?;
-    // The port answers for the workshop and the wizard too, and those are
-    // no annexes: the registry is the one owner of annex names, and an
-    // entry it holds none for names a container this recipe is never
-    // applied to (#2527 A2).
+    // The port answers for the workshop and the wizard besides its annex
+    // containers, and the off steps and the bring up of a recipe act on
+    // the named container: the kind the port gives the name is read first,
+    // so a container of the port that is no annex is refused by what the
+    // port says it is, whatever else the registry holds (#2527 A2).
+    match service {
+        provision::Service::Workshop | provision::Service::Wizard => {
+            return Err(format!(
+                "annex {:?} is named by the port's service {service:?}, which is no \
+                 annex: a recipe resolves only to an annex service, and an entry \
+                 naming a container of the port that is no annex is refused by its \
+                 kind, not only by whether the registry holds an entry of that name",
+                spec.name
+            ));
+        }
+        provision::Service::Obeya => {}
+    }
+    // The registry is the one owner of annex names, and an entry it holds
+    // none for names a container this recipe is never applied to (#2527 A2).
     if annex::spec(spec.name).is_none() {
         return Err(format!(
             "annex {:?} names a container of the host's port that is no annex: \

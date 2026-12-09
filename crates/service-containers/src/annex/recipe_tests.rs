@@ -150,3 +150,41 @@ fn an_entry_naming_a_container_that_is_no_annex_is_refused() {
         assert!(e.contains(name) && e.contains("no annex"), "{e}");
     }
 }
+
+/// The refusal of such an entry rests on the kind the port gives the
+/// name, not only on whether the registry happens to hold an entry of it:
+/// the recipe's off steps and bring up act on the named container, so a
+/// container the port answers for as no annex is refused by its kind, as
+/// the recipe reads the kind first (#2527 A2).
+#[test]
+fn an_entry_naming_a_non_annex_service_is_refused_by_its_kind() {
+    for name in [settings::WIZARD_NAME, settings::WORKSHOP_CONTAINER] {
+        let y = Spec { name, ..yokoten() };
+        let e = match recipe(&y) {
+            Ok(_) => panic!("an entry naming the {name:?} container was accepted"),
+            Err(e) => e,
+        };
+        assert!(
+            e.contains(name) && e.contains("no annex") && e.contains("by its kind"),
+            "{e}"
+        );
+    }
+}
+
+/// No name of the registry is one the host's port gives a container that
+/// is no annex: every entry of it resolves to an annex service, whatever
+/// else its data says. The port's answer is what the recipe acts on, so
+/// this is the seam that must never drift (#2527 A2).
+#[test]
+fn no_registry_name_is_given_a_service_that_is_no_annex() {
+    for entry in settings::view::annex::REGISTRY {
+        let service = provision::Service::named(entry.name)
+            .unwrap_or_else(|| panic!("the port names no container for {:?}", entry.name));
+        assert!(
+            matches!(service, provision::Service::Obeya),
+            "the registry entry {:?} names a container the port gives as {service:?}, \
+             which is no annex service",
+            entry.name
+        );
+    }
+}
