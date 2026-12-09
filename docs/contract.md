@@ -741,7 +741,9 @@ generator's `NOT_PUBLIC` as building.
   and `person` classes forward, to the origins of the factory's interim
   `adapter_origins` list alone (`person` to those whose `credential` is
   true, `none` to those whose `credential` is false; any other host is
-  `403`), after 10.3's address checks and with TLS from the webpki roots;
+  `403`, and so is an `adapter` request to a host not listed with the
+  credential), after 10.3's address checks and with TLS from the webpki
+  roots;
   the supplier's answer comes back with its headers by an allow-list, a
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
