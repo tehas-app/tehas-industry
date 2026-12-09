@@ -5,29 +5,35 @@
 //!
 //! `industry annex apply` pushes the copy into this container, root's and
 //! read only, under [`FOLDER`], one folder per annex: the annex's vouched
-//! set without its tag and its `plugin/<name>/` files. Beside each copy,
+//! set, the tag it was vouched at among it, and its `plugin/<name>/`
+//! files. Beside each copy,
 //! not in it, the apply writes the copy's set in the same swap, root's and
 //! read only ([`SET_BESIDE`]). [`FOLDER`] is root's and outside the
 //! workshop's state, so the workshop's user, who runs the sessions, can
 //! neither change a copy or its set nor rename either aside. The copy is
 //! never trusted on its own: every serve reads the set beside it, never
 //! the one inside it, serves only while that set names the tag the
-//! settings pin now, checks the plugin's index against its package digest
-//! there and the file against its line in the index, and refuses a link
-//! anywhere on the way.
+//! workshop's settings clone pins now, read from the clone's
+//! `industry.toml` at serve time, not at boot ([`Pins`]), checks the
+//! plugin's index against its package digest there and the file against
+//! its line in the index, and refuses a link anywhere on the way. So once
+//! the pin moves, the old copy is not served; once the apply has swapped
+//! in the copy of the new tag and pulled the clone, that copy is served at
+//! once, with no restart. A clone that cannot be read serves nothing.
 //!
 //! The site reads no session and sets no cookie: it never reaches the
 //! gate, the sign-in or a table. It answers `GET` alone, with
 //! `default-src 'self'`, `nosniff`, a type from [`KINDS`] and a
 //! `frame-ancestors` of the landing and factory sites. Anything else, an
-//! annex this industry does not serve, one off or removed, a copy of a
-//! release the pin moved away from, a path that is
-//! not plain, a path not in the index, a digest that does not match, a
+//! annex this industry does not serve, one off or removed when the
+//! workshop started, a copy of a release the clone's pin moved away from,
+//! a clone that cannot be read, a path that is not plain, a path not in the index, a digest that does not match, a
 //! link, a type not listed: 404, with the one body every other unknown
 //! path has.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use super::*;
 
@@ -72,12 +78,12 @@ const KINDS: [(&str, &str); 17] = [
     ("txt", "text/plain; charset=utf-8"),
 ];
 
-/// The annexes whose view files this workshop serves, each with the tag
-/// the settings pin it at: those of the registry the settings register
-/// with a release and turn on for at least one factory. One off or
-/// removed is not among them. A copy is served only while its set names
-/// that tag (#2528).
-pub(crate) fn served(s: &settings::Settings) -> BTreeMap<String, String> {
+/// The annexes whose view files this workshop serves: those of the
+/// registry the settings register with a release and turn on for at least
+/// one factory, read when the workshop starts. One off or removed is not
+/// among them. The tag each is pinned at is not taken from here but read
+/// at serve time ([`Pins`], #2528).
+pub(crate) fn served(s: &settings::Settings) -> BTreeSet<String> {
     settings::view::annex::REGISTRY
         .iter()
         .filter(|a| {
@@ -87,6 +93,76 @@ pub(crate) fn served(s: &settings::Settings) -> BTreeMap<String, String> {
                     .any(|n| n == a.name)
             })
         })
+        .filter(|a| {
+            settings::view::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())
+        })
+        .map(|a| a.name.to_owned())
+        .collect()
+}
+
+/// The tags the settings clone pins the annexes at now (#2528): read from
+/// the clone's `industry.toml` at serve time, not at boot, so a pin that
+/// moves is seen by the next serve with no restart. The file is read on
+/// every serve and the settings loaded again only when its bytes change.
+/// A clone whose `industry.toml` cannot be read, or whose settings do not
+/// load, pins nothing, so nothing is served.
+pub(crate) struct Pins {
+    /// The settings clone; None for fixed tags, which tests give.
+    repo: Option<PathBuf>,
+    /// The bytes of `industry.toml` last loaded, and the tags they pin.
+    kept: Mutex<Option<(Vec<u8>, Tags)>>,
+}
+
+/// Each annex's pinned tag, by its name.
+type Tags = BTreeMap<String, String>;
+
+impl Pins {
+    /// The pins of the settings clone at `repo`.
+    pub(crate) fn of(repo: PathBuf) -> Pins {
+        Pins {
+            repo: Some(repo),
+            kept: Mutex::new(None),
+        }
+    }
+
+    /// Fixed pins, never read from a clone.
+    #[cfg(test)]
+    pub(crate) fn fixed(tags: Tags) -> Pins {
+        Pins {
+            repo: None,
+            kept: Mutex::new(Some((Vec::new(), tags))),
+        }
+    }
+
+    /// The tag the settings clone pins `annex` at now, or None when it
+    /// pins none or cannot be read.
+    pub(crate) fn now(&self, annex: &str) -> Option<String> {
+        let mut kept = super::lock(&self.kept);
+        let Some(repo) = &self.repo else {
+            return kept.as_ref()?.1.get(annex).cloned();
+        };
+        // The industry file alone, as settings names and reads it.
+        let bytes = settings::workshop_files(repo, std::iter::empty::<(&str, &Path)>())
+            .ok()?
+            .into_iter()
+            .next()?
+            .1;
+        if let Some((was, tags)) = kept.as_ref()
+            && *was == bytes
+        {
+            return tags.get(annex).cloned();
+        }
+        let tags = settings::load(repo).map(|s| pinned(&s)).unwrap_or_default();
+        let tag = tags.get(annex).cloned();
+        *kept = Some((bytes, tags));
+        tag
+    }
+}
+
+/// Each annex of the registry `s` pins a release of, with its tag.
+fn pinned(s: &settings::Settings) -> Tags {
+    settings::view::annex::REGISTRY
+        .iter()
         .filter_map(|a| {
             let release = settings::view::annex::registered(s, a.name)?
                 .release
@@ -118,7 +194,7 @@ pub(crate) fn policy(ancestors: &[String]) -> String {
 
 /// The answer to `method` on `path`, the raw path as it came, of the view
 /// site of `annex`, whose copy and set are in `views` when this workshop
-/// serves it, with the tag the settings pin it at.
+/// serves it, with the tag the settings clone pins it at now.
 pub(crate) fn answer(
     views: Option<(&Path, &str)>,
     annex: &str,
@@ -162,8 +238,8 @@ fn file(
     // never the copy's own.
     let beside = format!("{annex}{SET_BESIDE}");
     let set: Set = serde_json::from_slice(&read_plain(views, &[&beside])?).ok()?;
-    // A copy of a release the pin moved away from is never served, even
-    // one a clear missed (#2528).
+    // A copy of a release the clone's pin moved away from is never
+    // served, even one a clear missed (#2528).
     if set.annex != annex || set.tag != pinned {
         return None;
     }
@@ -404,7 +480,7 @@ mod tests {
     }
 
     /// A copy whose set beside it names another tag than the one the
-    /// settings pin now serves nothing, so a copy of a release the pin
+    /// settings clone pins now serves nothing, so a copy of a release the pin
     /// moved away from is never served, even one a clear missed (#2528).
     #[tokio::test]
     async fn a_copy_whose_set_names_another_tag_is_not_served() {
@@ -670,6 +746,153 @@ mod tests {
         moved.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, "v1.2.0")]));
         let r = moved.ask_door(ask("/plugin/room/dist/main.js", None)).await;
         refused(r, "pin moved").await;
+    }
+
+    /// A settings clone in `dir`, the example settings with the workshop
+    /// on Obeya for `acme-web` and Obeya's release pinned at `tag`.
+    fn clone_pinning(dir: &Path, tag: &str) -> PathBuf {
+        fn copy_tree(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let repo = dir.join("settings");
+        if !repo.exists() {
+            copy_tree(
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+                &repo,
+            );
+            std::fs::write(repo.join("release.pub"), b"key").unwrap();
+            std::fs::write(
+                repo.join("factories/acme-web/millwright.env"),
+                "MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL=http://127.0.0.1:9/mcp\n",
+            )
+            .unwrap();
+        }
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
+        let text = std::fs::read_to_string(industry_file(&example))
+            .unwrap()
+            .replace(
+                "\nservers = []\n",
+                "\nservers = [{ url = \"https://models.example.org/v1\" }]\n",
+            );
+        let text = format!(
+            "{text}\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+             model = \"qwen3.8-flash-next\"\npool = \"main\"\nurl = \"http://industry.tehas\"\n\
+             annexes = [\"{ANNEX}\"]\n\
+             \n[annex.{ANNEX}]\nurl = \"https://plant.example.org\"\nlisten = \"127.0.0.1:8493\"\n\
+             \n[annex.{ANNEX}.release]\ntag = \"{tag}\"\nkey = \"release.pub\"\n\
+             \n[annex.{ANNEX}.plant]\nmodel = \"qwen3.8-flash-next\"\npool = \"main\"\n"
+        );
+        std::fs::write(industry_file(&repo), text).unwrap();
+        repo
+    }
+
+    /// The industry file of the settings at `repo`, by the name settings
+    /// gives it.
+    fn industry_file(repo: &Path) -> PathBuf {
+        let files = settings::workshop_files(repo, std::iter::empty::<(&str, &Path)>()).unwrap();
+        repo.join(&files[0].0)
+    }
+
+    /// The set beside `copy` naming `tag`, as an apply of that tag writes it.
+    fn set_tag(copy: &Path, tag: &str) {
+        let mut set: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(beside(copy)).unwrap()).unwrap();
+        set["tag"] = json!(tag);
+        std::fs::write(beside(copy), set.to_string()).unwrap();
+    }
+
+    /// The door of a workshop booted on the settings clone `repo`, serving
+    /// the view copies in `views`.
+    fn booted(d: &Path, repo: &Path, views: &Path) -> Arc<App> {
+        let store = Arc::new(Store::open(&d.join("pins.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.annex_views_in(views.to_path_buf());
+        let s = settings::load(repo).unwrap_or_else(|p| panic!("{:?}", p.0));
+        app.view_list_annexes(ViewListAnnexes::of(&s, repo));
+        app
+    }
+
+    fn ask_view(path: &str) -> AxumRequest {
+        let host = format!("{ANNEX}{}.tehas", settings::view::annex::VIEW_LABEL);
+        Request::builder()
+            .uri(path)
+            .header(header::HOST, host.as_str())
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    /// The pin is the one the settings clone holds now, read at serve
+    /// time, not the one it held when the workshop started (#2528): once
+    /// it moves, before the apply, the old copy is not served.
+    #[tokio::test]
+    async fn a_copy_of_the_tag_the_pin_moved_from_is_not_served() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-moved");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        let main = "/plugin/room/dist/main.js";
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "pinned at boot");
+        clone_pinning(d.path(), "v1.2.0");
+        refused(
+            Arc::clone(&app).ask_door(ask_view(main)).await,
+            "pin moved, old copy",
+        )
+        .await;
+    }
+
+    /// Once the apply has put in the copy of the tag the settings clone
+    /// pins now, it is served at once, with no restart (#2528).
+    #[tokio::test]
+    async fn a_copy_applied_for_the_new_pin_is_served_with_no_restart() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-applied");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        let copy = copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        let main = "/plugin/room/dist/main.js";
+        clone_pinning(d.path(), "v1.2.0");
+        set_tag(&copy, "v1.2.0");
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "applied, no restart");
+        assert_eq!(body(r).await, SCRIPT);
+    }
+
+    /// A settings clone that cannot be read serves nothing (#2528).
+    #[tokio::test]
+    async fn a_settings_clone_that_cannot_be_read_serves_nothing() {
+        let d = testing::TestDir::new("workshop-annex-view-pin-unread");
+        let repo = clone_pinning(d.path(), PINNED);
+        let views = d.path().join("views");
+        copy_in(&views);
+        let app = booted(d.path(), &repo, &views);
+        let main = "/plugin/room/dist/main.js";
+        let r = Arc::clone(&app).ask_door(ask_view(main)).await;
+        assert_eq!(r.status(), StatusCode::OK, "pinned at boot");
+        let industry = industry_file(&repo);
+        std::fs::remove_file(&industry).unwrap();
+        refused(
+            Arc::clone(&app).ask_door(ask_view(main)).await,
+            "no industry.toml",
+        )
+        .await;
+        std::fs::create_dir(&industry).unwrap();
+        refused(
+            Arc::clone(&app).ask_door(ask_view(main)).await,
+            "industry.toml unreadable",
+        )
+        .await;
     }
 
     /// The session cookie names no domain, so it stays on the one site

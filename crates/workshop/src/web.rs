@@ -143,26 +143,40 @@ fn asker() -> ask::Asker {
 /// The annexes the view-list poll asks, read from the registry once at
 /// boot (#2262): what [`App::view_list_annexes`] takes. With them, the
 /// annexes whose view site this workshop serves (#2528): those with a
-/// release, on for a factory, each with the tag it is pinned at.
-pub struct ViewListAnnexes(Vec<view_lists::Annex>, BTreeMap<String, String>);
+/// release, on for a factory, and the settings clone whose `industry.toml`
+/// says, at serve time, the tag each is pinned at.
+pub struct ViewListAnnexes(
+    Vec<view_lists::Annex>,
+    BTreeSet<String>,
+    Option<annex_view::Pins>,
+);
 
 impl ViewListAnnexes {
-    /// The annexes `s` registers, each at its `[annex.<name>] url`, and
-    /// those whose view files are served.
-    pub fn of(s: &settings::Settings) -> ViewListAnnexes {
-        ViewListAnnexes(view_lists::annexes(s), annex_view::served(s))
+    /// The annexes `s`, read from the settings clone at `repo`, registers,
+    /// each at its `[annex.<name>] url`, and those whose view files are
+    /// served, each while its copy's set names the tag that clone pins
+    /// when the file is asked for.
+    pub fn of(s: &settings::Settings, repo: &std::path::Path) -> ViewListAnnexes {
+        ViewListAnnexes(
+            view_lists::annexes(s),
+            annex_view::served(s),
+            Some(annex_view::Pins::of(repo.to_path_buf())),
+        )
     }
 
     /// No annex to ask, and the view sites of `annexes` served, each
-    /// pinned at its tag.
+    /// pinned at its tag, with no settings clone.
     #[cfg(test)]
     fn serving(annexes: &[(&str, &str)]) -> ViewListAnnexes {
         ViewListAnnexes(
             Vec::new(),
-            annexes
-                .iter()
-                .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
-                .collect(),
+            annexes.iter().map(|(a, _)| (*a).to_owned()).collect(),
+            Some(annex_view::Pins::fixed(
+                annexes
+                    .iter()
+                    .map(|(a, tag)| ((*a).to_owned(), (*tag).to_owned()))
+                    .collect(),
+            )),
         )
     }
 
@@ -176,7 +190,8 @@ impl ViewListAnnexes {
                 name: settings::view::annex::NAME.to_owned(),
                 origin: Some(origin),
             }],
-            BTreeMap::new(),
+            BTreeSet::new(),
+            None,
         )
     }
 }
@@ -408,10 +423,11 @@ pub struct App {
     /// the shell (#2098) draws views from it.
     view_lists: view_lists::Kept,
     /// The folder of the annexes' view copies when a test names one, else
-    /// [`annex_view::FOLDER`], and the annexes whose view site is served,
-    /// set at boot (#2528). Without those, every view site answers 404.
+    /// [`annex_view::FOLDER`], the annexes whose view site is served, set
+    /// at boot, and the settings clone's pins, read at serve time (#2528).
+    /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
-    view_annexes: OnceLock<BTreeMap<String, String>>,
+    view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -2648,26 +2664,29 @@ impl App {
     /// The annexes the list poll asks, as the registry named them at
     /// boot (#2262): each at its own `[annex.<name>] url`.
     pub fn view_list_annexes(&self, annexes: ViewListAnnexes) {
-        let _ = self.view_annexes.set(annexes.1);
+        if let Some(pins) = annexes.2 {
+            let _ = self.view_annexes.set((annexes.1, pins));
+        }
         self.view_lists.set_annexes(annexes.0);
     }
 
     /// The answer of annex `annex`'s view site (#2528): read from its copy
-    /// in [`annex_view::FOLDER`] when this workshop serves it, framed only
-    /// by the landing site and the factories' sites. No session is read
-    /// and no cookie set.
+    /// in [`annex_view::FOLDER`] when this workshop serves it, at the tag
+    /// the settings clone pins now, framed only by the landing site and
+    /// the factories' sites. No session is read and no cookie set.
     fn annex_view(&self, annex: &str, req: &AxumRequest) -> Response<Out> {
-        let views = self
+        let pinned = self
             .view_annexes
             .get()
-            .and_then(|on| on.get(annex))
-            .map(|pinned| {
-                let dir = self
-                    .view_dir
-                    .get()
-                    .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
-                (dir, pinned.as_str())
-            });
+            .filter(|(on, _)| on.contains(annex))
+            .and_then(|(_, pins)| pins.now(annex));
+        let views = pinned.as_deref().map(|pinned| {
+            let dir = self
+                .view_dir
+                .get()
+                .map_or(std::path::Path::new(annex_view::FOLDER), |d| d.as_path());
+            (dir, pinned)
+        });
         let ancestors: Vec<String> = self
             .landing_site()
             .map(|landing| {

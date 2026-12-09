@@ -739,7 +739,7 @@ fn ready(s: &Serve) -> Result<Ready, Vec<String>> {
         wizard,
         obeya,
         annex_keys,
-        view_list_annexes: web::ViewListAnnexes::of(&settings),
+        view_list_annexes: web::ViewListAnnexes::of(&settings, &s.repo),
         app,
         github_api: s.github_api.clone(),
         shift,
