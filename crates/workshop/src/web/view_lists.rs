@@ -72,6 +72,191 @@ fn authority(origin: &str) -> Option<&str> {
     origin.split_once("://").map(|(_, rest)| rest)
 }
 
+/// One view of an annex's embedded plugin (#2528): read from the plugin's
+/// manifest in the copy industry vouched for, never from the plant's
+/// list, so a plant cannot claim a plugin view. The shell's bar frames it
+/// on the annex's view site, read only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginView {
+    /// The annex whose package embeds the plugin.
+    pub(crate) annex: String,
+    /// The plugin's name, which the element names its frame by.
+    pub(crate) plugin: String,
+    /// The view's id in the manifest.
+    pub(crate) id: String,
+    /// The plugin's label in the manifest, or its name.
+    pub(crate) label: String,
+    /// The view's place in the menu, smaller first; one with none goes
+    /// after every numbered item.
+    pub(crate) order: u64,
+    /// The annex's view site, where the frame loads the view.
+    pub(crate) origin: String,
+}
+
+impl PluginView {
+    /// The address the frame loads: the view on its annex's view site.
+    pub(crate) fn src(&self) -> String {
+        format!("{}/view:{}/", self.origin, self.id)
+    }
+}
+
+/// The file of a plugin folder that is its manifest (plugin standard).
+const MANIFEST: &str = "tehas-plugin.json";
+
+/// The most views a manifest holds (the manifest schema's cap): any past
+/// it are not read.
+const VIEWS_MAX: usize = 4;
+
+/// The longest label the bar shows, in characters; a longer one, or one
+/// with a character that hides text, shows the plugin's name instead.
+const LABEL_MAX: usize = 64;
+
+/// A plugin's manifest as the bar reads it: its label and its views. The
+/// rest is the plugin standard's and the factory's, and is left aside.
+#[derive(serde::Deserialize)]
+struct Manifest {
+    label: Option<String>,
+    #[serde(default)]
+    views: Vec<ManifestView>,
+}
+
+/// A view of a manifest as the bar reads it: its id and its place.
+#[derive(serde::Deserialize)]
+struct ManifestView {
+    id: String,
+    order: Option<u64>,
+}
+
+/// Whether `name` is a plugin's name as the element takes it:
+/// `^[a-z][a-z0-9]{0,11}$`.
+fn plugin_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 12
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// Whether `id` is a view's id as the manifest and the channel take it:
+/// `^[a-z-]{1,16}$`.
+fn view_id(id: &str) -> bool {
+    (1..=16).contains(&id.len()) && id.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+}
+
+/// The views of `annex`'s embedded plugins, from its copy in `views`
+/// vouched at `pinned`, on its view site `origin` (#2528). Each plugin's
+/// manifest is read through the view site's own answer, so it is the
+/// file the set beside the copy vouches for, checked against the plugin's
+/// index and package digest at this very read, or it is not read: a
+/// folder the set does not name, a changed byte, a link or a copy of
+/// another tag than the pin gives no view. Only a folder's name is taken
+/// from the listing, and only to ask for its manifest. A plugin or a view
+/// whose name the element or the channel would refuse is left out.
+pub(crate) fn vouched(
+    views: &std::path::Path,
+    pinned: &str,
+    annex: &str,
+    origin: &str,
+) -> Vec<PluginView> {
+    let Ok(folders) = std::fs::read_dir(views.join(annex).join("plugin")) else {
+        return Vec::new();
+    };
+    let mut plugins: Vec<String> = folders
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| plugin_name(n))
+        .collect();
+    plugins.sort();
+    let mut out = Vec::new();
+    for plugin in plugins {
+        let r = super::annex_view::answer(
+            Some((views, pinned)),
+            annex,
+            &Method::GET,
+            &format!("/plugin/{plugin}/{MANIFEST}"),
+            &[],
+        );
+        if r.status() != StatusCode::OK {
+            continue;
+        }
+        let Some(m) = body_now(r).and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()) else {
+            continue;
+        };
+        let label = m
+            .label
+            .filter(|l| {
+                !l.is_empty()
+                    && l.chars().count() <= LABEL_MAX
+                    && !l
+                        .chars()
+                        .any(|c| c.is_control() || wire::view_list::hides_char(c))
+            })
+            .unwrap_or_else(|| plugin.clone());
+        for v in m.views.into_iter().take(VIEWS_MAX) {
+            if !view_id(&v.id) {
+                continue;
+            }
+            out.push(PluginView {
+                annex: annex.to_owned(),
+                plugin: plugin.clone(),
+                id: v.id,
+                label: label.clone(),
+                order: v.order.unwrap_or(u64::MAX),
+                origin: origin.to_owned(),
+            });
+        }
+    }
+    out
+}
+
+/// The whole body of `r` when it is there already, as a served file's
+/// is; None for one that would have to wait, which a served file never
+/// does.
+fn body_now(r: Response<Out>) -> Option<Bytes> {
+    use std::future::Future as _;
+    let mut collect = std::pin::pin!(r.into_body().collect());
+    match collect
+        .as_mut()
+        .poll(&mut Context::from_waker(std::task::Waker::noop()))
+    {
+        Poll::Ready(Ok(c)) => Some(c.to_bytes()),
+        _ => None,
+    }
+}
+
+impl App {
+    /// The views of every annex's embedded plugins the bar may frame now
+    /// (#2528): for each annex whose view site this workshop serves, on
+    /// for a factory with a release, while the settings clone pins it at a
+    /// tag, the views of its copy vouched at that tag, on its view site
+    /// beside the landing site. None with no sign-in set up, as there is
+    /// then no landing site.
+    pub(super) fn plugin_views(&self) -> Vec<PluginView> {
+        let (Some((on, pins)), Some(landing)) = (self.view_annexes.get(), self.landing_site())
+        else {
+            return Vec::new();
+        };
+        let dir = self
+            .view_dir
+            .get()
+            .map_or(std::path::Path::new(super::annex_view::FOLDER), |d| {
+                d.as_path()
+            });
+        let mut out = Vec::new();
+        for annex in on {
+            let Some(pinned) = pins.now(annex) else {
+                continue;
+            };
+            let site = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+            let Some(origin) =
+                settings::dashboard_origin(&landing, &site).filter(|o| settings::is_origin(o))
+            else {
+                continue;
+            };
+            out.extend(vouched(dir, &pinned, annex, &origin));
+        }
+        out
+    }
+}
+
 /// What the list poll keeps: each part's last good list and when it was
 /// read, and each part's last failed ask by kind, so a poll that stays
 /// broken says so once.
@@ -1391,5 +1576,185 @@ mod tests {
         let entries = kept.entries(NOW);
         assert_eq!(entries[0].fault.as_deref(), Some("unreadable"), "{hides}");
         assert_eq!(wire::view_list::reached(&entries[0]), None);
+    }
+}
+
+/// The views of an annex's embedded plugins, read from the copy industry
+/// vouched for and never from the plant's list (#2528).
+#[cfg(test)]
+mod vouched_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const ANNEX: &str = settings::view::annex::NAME;
+    /// The tag the copies of these tests are vouched at and pinned at.
+    const PINNED: &str = "v1.1.0-beta.2";
+    /// The view site's origin beside the landing site of these tests.
+    const ORIGIN: &str = "http://obeya-view.tehas";
+    /// A manifest with one view in the menu's place 450.
+    const ONE_VIEW: &str = r#"{"name": "room", "label": "Room", "views": [{"id": "room", "entry": "dist/view/room.js", "open": "page", "order": 450}]}"#;
+
+    fn hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// The folder of the view copies under `dir`, holding the annex's copy
+    /// as the apply writes it: the plugin `room` with `manifest`, a view
+    /// script and an index naming both, and the set beside the copy
+    /// naming the plugin's package digest and `tag`.
+    fn views_with(dir: &Path, manifest: &str, tag: &str) -> PathBuf {
+        let views = dir.join("views");
+        let room = views.join(ANNEX).join("plugin/room");
+        std::fs::create_dir_all(room.join("dist/view")).unwrap();
+        std::fs::write(room.join("tehas-plugin.json"), manifest).unwrap();
+        std::fs::write(room.join("dist/view/room.js"), b"export {};\n").unwrap();
+        let mut index = String::new();
+        for p in ["dist/view/room.js", "tehas-plugin.json"] {
+            index.push_str(&format!(
+                "{}  {p}\n",
+                hex(&std::fs::read(room.join(p)).unwrap())
+            ));
+        }
+        std::fs::write(room.join("tehas-package.sha256"), &index).unwrap();
+        let set = json!({
+            "annex": ANNEX,
+            "tag": tag,
+            "annex_release": "1.1",
+            "plugins": [{"name": "room", "package_sha256": hex(index.as_bytes())}],
+        });
+        std::fs::write(views.join(format!("{ANNEX}.set.json")), set.to_string()).unwrap();
+        views
+    }
+
+    fn room(order: u64) -> PluginView {
+        PluginView {
+            annex: ANNEX.to_owned(),
+            plugin: "room".to_owned(),
+            id: "room".to_owned(),
+            label: "Room".to_owned(),
+            order,
+            origin: ORIGIN.to_owned(),
+        }
+    }
+
+    /// A view the vouched manifest names is read, with its label, its
+    /// place and its frame's address on the view site.
+    #[test]
+    fn a_view_the_vouched_manifest_names_is_read() {
+        let d = testing::TestDir::new("workshop-vouched-in");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+        assert_eq!(got, [room(450)]);
+        assert_eq!(got[0].src(), "http://obeya-view.tehas/view:room/");
+    }
+
+    /// Nothing the set does not vouch for gives a view: a tampered
+    /// manifest, a copy of another tag than the pin, a plugin the set does
+    /// not name, a name the element would refuse, and a manifest that is
+    /// a link.
+    #[test]
+    fn nothing_the_set_does_not_vouch_for_gives_a_view() {
+        let d = testing::TestDir::new("workshop-vouched-out");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        assert!(
+            vouched(&views, "v1.2.0", ANNEX, ORIGIN).is_empty(),
+            "pin moved"
+        );
+        let manifest = views.join(ANNEX).join("plugin/room/tehas-plugin.json");
+        std::fs::write(&manifest, ONE_VIEW.replace("450", "45")).unwrap();
+        assert!(
+            vouched(&views, PINNED, ANNEX, ORIGIN).is_empty(),
+            "tampered"
+        );
+
+        let d = testing::TestDir::new("workshop-vouched-unnamed");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let plugin = views.join(ANNEX).join("plugin");
+        std::fs::rename(plugin.join("room"), plugin.join("shop")).unwrap();
+        assert!(
+            vouched(&views, PINNED, ANNEX, ORIGIN).is_empty(),
+            "not in the set"
+        );
+        std::fs::rename(plugin.join("shop"), plugin.join("Room")).unwrap();
+        assert!(
+            vouched(&views, PINNED, ANNEX, ORIGIN).is_empty(),
+            "a bad name"
+        );
+
+        let d = testing::TestDir::new("workshop-vouched-link");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let manifest = views.join(ANNEX).join("plugin/room/tehas-plugin.json");
+        let aside = d.path().join("aside.json");
+        std::fs::rename(&manifest, &aside).unwrap();
+        std::os::unix::fs::symlink(&aside, &manifest).unwrap();
+        assert!(vouched(&views, PINNED, ANNEX, ORIGIN).is_empty(), "a link");
+    }
+
+    /// A view whose id the element's channel would refuse is left out, a
+    /// view with no place goes after every numbered one, and each of a
+    /// plugin's views is read.
+    #[test]
+    fn each_view_of_the_manifest_is_read_by_the_elements_rules() {
+        let d = testing::TestDir::new("workshop-vouched-many");
+        let manifest = r#"{"label": "Room", "views": [
+            {"id": "room", "entry": "dist/view/room.js", "open": "page", "order": 450},
+            {"id": "wall", "entry": "dist/view/room.js", "open": "dock"},
+            {"id": "Bad Id", "entry": "dist/view/room.js", "open": "dock"}]}"#;
+        let views = views_with(d.path(), manifest, PINNED);
+        let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+        let wall = PluginView {
+            id: "wall".to_owned(),
+            order: u64::MAX,
+            ..room(0)
+        };
+        assert_eq!(got, [room(450), wall]);
+    }
+
+    /// An annex with no UI plugin, or one whose plugin has no view, shows
+    /// no plugin view: its surfaces only, as before.
+    #[test]
+    fn no_plugin_and_no_view_give_no_view() {
+        let d = testing::TestDir::new("workshop-vouched-none");
+        assert!(vouched(&d.path().join("views"), PINNED, ANNEX, ORIGIN).is_empty());
+        let views = views_with(d.path(), r#"{"label": "Room"}"#, PINNED);
+        assert!(vouched(&views, PINNED, ANNEX, ORIGIN).is_empty());
+    }
+
+    /// The workshop's own reading: an annex it serves gives its vouched
+    /// views on its view site beside the landing site; an annex off, the
+    /// oracle's fixture, which serves no view site, and a workshop with no
+    /// sign-in give none.
+    #[test]
+    fn the_workshop_reads_the_views_of_the_annexes_it_serves() {
+        let d = testing::TestDir::new("workshop-vouched-app");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let app = |annexes: ViewListAnnexes, signed: bool| {
+            let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+            let (notify, _) = broadcast::channel(16);
+            let app = App::new(store, notify, Vec::new());
+            app.annex_views_in(views.clone());
+            app.view_list_annexes(annexes);
+            if signed {
+                app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+                    origin: "http://industry.tehas".to_owned(),
+                })));
+            }
+            app
+        };
+        let on = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]), true);
+        assert_eq!(on.plugin_views(), [room(450)]);
+        let off = app(ViewListAnnexes::serving(&[]), true);
+        assert!(off.plugin_views().is_empty());
+        let oracle = app(
+            ViewListAnnexes::one_at("http://plant.tehas".to_owned()),
+            true,
+        );
+        assert!(oracle.plugin_views().is_empty());
+        let unsigned = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]), false);
+        assert!(unsigned.plugin_views().is_empty());
     }
 }
