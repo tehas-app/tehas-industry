@@ -3931,6 +3931,32 @@ fn a_clash_the_developer_check_refuses_is_said_once() {
     assert_eq!(said.len(), 1, "{problems:#?}");
 }
 
+/// Each annex of the registry has a view site, `<annex>-view`, where the
+/// workshop serves its embedded plugin files (#2528): no factory may take
+/// that name, said in the sentence every other site name of industry's is
+/// refused with, and the load refuses such a factory alike.
+#[test]
+fn no_factory_may_take_an_annex_view_name() {
+    use settings::view::annex::{REGISTRY, VIEW_LABEL};
+    assert_eq!(VIEW_LABEL, "-view");
+    for entry in REGISTRY {
+        let name = format!("{}{VIEW_LABEL}", entry.name);
+        assert_eq!(
+            settings::reserved_factory_name(&name),
+            Some(format!(
+                "{name}.<domain> is industry's own name; pick another project name"
+            )),
+            "{name}"
+        );
+        let repo = Repo::new();
+        repo.factory(&name);
+        refused(&repo, &format!("{name}.<domain> is industry's own name"));
+    }
+    // Only the registry's annexes: another name of the same shape is a
+    // factory's to take.
+    assert_eq!(settings::reserved_factory_name("acme-view"), None);
+}
+
 #[test]
 fn no_factory_may_be_called_obeya() {
     let repo = Repo::new();
@@ -7102,6 +7128,44 @@ fn the_registry_reads_a_full_annex() {
     assert_eq!((r.tag.as_str(), r.key.as_str()), ("v1.2.3", "obeya.pub"));
     assert_eq!(a.limits.messages_per_10_minutes, 40);
     assert_eq!(a.limits.tokens_per_person_per_day, 2_000_000);
+}
+
+/// The pins of industry.toml's text alone (#2528): the tag each annex's
+/// release names, read from the text given and no other file, so a bad
+/// factory file does not change them; a text the load refuses pins
+/// nothing.
+#[test]
+fn the_pins_are_read_from_the_industry_text_alone() {
+    let repo = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"v1.2.3\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(repo.path().join("industry.toml")).unwrap();
+    let pins = annex::pins(&text).expect("the text pins");
+    assert_eq!(
+        pins.into_iter().collect::<Vec<_>>(),
+        [("obeya".to_owned(), "v1.2.3".to_owned())]
+    );
+    // No release: no pin.
+    let bare = annex_repo("https://obeya.acme.test", "");
+    let text = std::fs::read_to_string(bare.path().join("industry.toml")).unwrap();
+    assert!(annex::pins(&text).unwrap().is_empty());
+    // Refused: not toml, an unknown key, an unknown annex, a tag that is
+    // not a release tag.
+    for bad in [
+        "[annex.obeya\n".to_owned(),
+        "nonsense = 1\n".to_owned(),
+        "[annex.yokoten]\nurl = \"https://y.test\"\n".to_owned(),
+    ] {
+        assert!(annex::pins(&bad).is_err(), "{bad}");
+    }
+    let latest = annex_repo(
+        "https://obeya.acme.test",
+        "[annex.obeya.release]\ntag = \"latest\"\nkey = \"obeya.pub\"\n",
+    );
+    let text = std::fs::read_to_string(latest.path().join("industry.toml")).unwrap();
+    let why = annex::pins(&text).unwrap_err();
+    assert!(why.contains("is not a release tag"), "{why}");
 }
 
 #[test]

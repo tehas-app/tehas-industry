@@ -25,6 +25,7 @@ fn two_sites(chat: Option<&WorkshopNames>, gateway: Option<std::net::SocketAddr>
         gateway,
         wizard: None,
         obeya: None,
+        annex_views: Vec::new(),
     }
 }
 
@@ -301,6 +302,7 @@ fn no_site_shuts_out_the_concierge() {
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
             wizard: Some(wizard_names()),
             obeya: Some(obeya_names()),
+            annex_views: Vec::new(),
         },
     );
     assert!(!c.contains("not_the_concierge"), "{c}");
@@ -456,6 +458,7 @@ fn with_wizard() -> String {
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
             wizard: Some(wizard_names()),
             obeya: None,
+            annex_views: Vec::new(),
         },
     )
 }
@@ -596,6 +599,7 @@ fn with_obeya() -> String {
             gateway: Some("192.0.2.1:8480".parse().unwrap()),
             wizard: Some(wizard_names()),
             obeya: Some(obeya_names()),
+            annex_views: Vec::new(),
         },
     )
 }
@@ -712,6 +716,7 @@ fn every_site_but_the_gateways_compresses_what_a_browser_loads() {
             port: 8491,
         }),
         obeya: Some(obeya_names()),
+        annex_views: Vec::new(),
     };
     let c = caddyfile_of("tehas", bridge(), PREFIX, &s);
     let snippet = compress(&c);
@@ -752,4 +757,49 @@ fn without_optional_sites_the_wildcards_still_compress() {
     let c = caddyfile_of("tehas", bridge(), PREFIX, &two_sites(None, None));
     assert!(compress(&c).contains("encode zstd gzip"), "{c}");
     assert_eq!(c.matches("import compress\n").count(), 2, "{c}");
+}
+
+// --- An annex's view site (#2528) ---------------------------------------------
+
+/// Each annex the settings register with a release gets its view site,
+/// `<annex>-view.<suffix>`, an exact name that goes to the workshop whole:
+/// the workshop serves the annex's embedded plugin files there, read only,
+/// from the copy industry vouched for. The name is the registry's, built
+/// with its label, and the site stands behind the same door as a host site.
+#[test]
+fn each_annex_with_a_release_gets_its_view_site_on_the_workshop() {
+    let annex = settings::view::annex::REGISTRY[0].name;
+    let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+    let sites = Sites {
+        chat: Some(chat()),
+        annex_views: vec![annex.to_owned()],
+        ..Sites::default()
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &sites);
+    let s = site(&c, &format!("http://{view}.tehas {{"));
+    assert!(s.contains(&format!("name {CONTAINER}.incus")), "{s}");
+    assert!(s.contains("port 8490"), "{s}");
+    assert!(refuses(s), "{s}");
+    // Not under a wildcard of its own, and only the one name.
+    assert_eq!(c.matches(&format!("{view}.tehas")).count(), 1, "{c}");
+}
+
+/// Without the workshop there is nothing to serve the view files, and an
+/// annex with no release has none to serve: no view site either way.
+#[test]
+fn no_view_site_without_the_workshop_or_a_release() {
+    let annex = settings::view::annex::REGISTRY[0].name;
+    let view = format!("{annex}{}", settings::view::annex::VIEW_LABEL);
+    let no_workshop = Sites {
+        annex_views: vec![annex.to_owned()],
+        ..Sites::default()
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &no_workshop);
+    assert!(!c.contains(&view), "{c}");
+    let no_release = Sites {
+        chat: Some(chat()),
+        ..Sites::default()
+    };
+    let c = caddyfile_of("tehas", bridge(), PREFIX, &no_release);
+    assert!(!c.contains(&view), "{c}");
 }

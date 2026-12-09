@@ -963,7 +963,7 @@ async fn main() -> ExitCode {
             names,
             repo,
             secrets,
-        } => annex_apply(&names, &repo, &secrets),
+        } => annex_apply(&provision::create::System, &names, &repo, &secrets),
         Args::AnnexRefused(why) => {
             log(&why);
             ExitCode::from(EX_CONFIG)
@@ -1763,7 +1763,19 @@ fn wizard_create(repo: &Path, secrets: &Path) -> ExitCode {
 /// Every kept vouched set of every annex of the run goes before the
 /// settings are loaded: a run the load refuses (78) keeps no set, and
 /// neither keeps one an annex refused earlier in the loop (#2527 A2).
-fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+/// Each annex's view copy in the workshop's container goes with them,
+/// whether the workshop runs or is stopped, so a run refused after that
+/// clear leaves no copy of a release it did not vouch for served either;
+/// when that clear itself fails the run stops here and says so, and the
+/// workshop serves the old copy only while its set names the tag the
+/// settings pin (#2528). Every machine is reached through
+/// `runner`, the host's own outside the tests, which give a fake.
+fn annex_apply<R: provision::create::Runner>(
+    runner: &R,
+    names: &[&str],
+    repo: &Path,
+    secrets: &Path,
+) -> ExitCode {
     let mut specs = Vec::new();
     for name in names {
         let Some(spec) = settings::view::annex::spec(name) else {
@@ -1792,6 +1804,12 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
             log(&format!("{}: stopped: {e}", spec.name));
             refused = true;
         }
+        let name = spec.name;
+        let mut say = |line: &str| log(&format!("{name}: {line}"));
+        if let Err(e) = service_containers::annex_clear_view(runner, spec, &mut say) {
+            say(&format!("stopped: {e}"));
+            refused = true;
+        }
     }
     if refused {
         return ExitCode::from(EX_FAILED);
@@ -1801,7 +1819,7 @@ fn annex_apply(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
         return ExitCode::from(EX_CONFIG);
     }
     for spec in specs {
-        let code = annex_apply_one(spec, repo, secrets);
+        let code = annex_apply_one(runner, spec, repo, secrets);
         if code != ExitCode::SUCCESS {
             return code;
         }
@@ -1828,7 +1846,12 @@ fn plugin_list_refused(l: &provision::layout::Layout, repo: &Path) -> Vec<String
 /// plugin the `[[plugin]]` list names, before any machine. The names of
 /// the list go to the recipe, which reads them against the set the run
 /// vouches for, before that set is written (#2527 A3, the trust guard).
-fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Path) -> ExitCode {
+fn annex_apply_one<R: provision::create::Runner>(
+    runner: &R,
+    spec: &settings::view::annex::Spec,
+    repo: &Path,
+    secrets: &Path,
+) -> ExitCode {
     let loaded = match first_settings(repo) {
         Ok(loaded) => loaded,
         Err(code) => return code,
@@ -1841,11 +1864,10 @@ fn annex_apply_one(spec: &settings::view::annex::Spec, repo: &Path, secrets: &Pa
         }
     };
     let l = host();
-    let runner = provision::create::System;
     let name = spec.name;
     let mut say = |line: &str| log(&format!("{name}: {line}"));
     match service_containers::annex_create(
-        &runner,
+        runner,
         &l,
         &loaded,
         secrets,
@@ -2926,6 +2948,43 @@ mod tests {
         SAID.with(|s| s.borrow_mut().push(line.to_owned()));
     }
 
+    /// A host with no machine at all, whose machine port is the fake's,
+    /// so `annex apply`'s tests never reach a host's own machines (#2528).
+    /// A host command is refused.
+    #[derive(Default)]
+    struct NoMachines(provision::FakeMachines);
+
+    impl provision::create::Runner for NoMachines {
+        fn machines(&self) -> impl provision::Machines + '_ {
+            &self.0
+        }
+
+        fn machine_host(&self) -> impl provision::MachineHost + '_ {
+            &self.0
+        }
+
+        fn ask(&self, program: &str, _: &[String]) -> std::io::Result<provision::Output> {
+            Err(std::io::Error::other(format!("{program}: no host here")))
+        }
+
+        fn run(&self, program: &str, _: &[String]) -> std::io::Result<provision::Output> {
+            Err(std::io::Error::other(format!("{program}: no host here")))
+        }
+    }
+
+    /// `annex apply` of `names` on a host with no machine, which it only
+    /// asks for the workshop's container.
+    fn annex_apply_here(names: &[&str], repo: &Path, secrets: &Path) -> ExitCode {
+        let host = NoMachines::default();
+        let code = annex_apply(&host, names, repo, secrets);
+        let calls = host.0.calls();
+        assert!(
+            calls.iter().all(|c| matches!(c, provision::Call::State(_))),
+            "{calls:?}"
+        );
+        code
+    }
+
     /// `run` given the checkout and a folder for the rest, on the host as
     /// root sees it; it must stop with 78 on the link.
     fn refused(run: impl FnOnce(&Path, &Path) -> ExitCode) {
@@ -2975,7 +3034,7 @@ mod tests {
 
     #[test]
     fn obeya_create_loads_the_settings_as_root() {
-        refused(|repo, other| annex_apply(&[settings::view::annex::NAME], repo, other));
+        refused(|repo, other| annex_apply_here(&[settings::view::annex::NAME], repo, other));
     }
 
     /// A run the settings load refuses keeps no kept set: the clear of
@@ -2996,7 +3055,7 @@ mod tests {
         let other = root.join("other");
         std::fs::create_dir_all(&other).unwrap();
         HOST.with(|h| *h.borrow_mut() = Some(l));
-        let code = annex_apply(&[settings::view::annex::NAME], &repo, &other);
+        let code = annex_apply_here(&[settings::view::annex::NAME], &repo, &other);
         HOST.with(|h| *h.borrow_mut() = None);
         assert_eq!(
             format!("{code:?}"),
@@ -3032,7 +3091,7 @@ mod tests {
         HOST.with(|h| *h.borrow_mut() = Some(l));
         SAID.with(|s| s.borrow_mut().clear());
         let name = settings::view::annex::NAME;
-        let code = annex_apply(&[name, name], &repo, &other);
+        let code = annex_apply_here(&[name, name], &repo, &other);
         HOST.with(|h| *h.borrow_mut() = None);
         let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert_eq!(
@@ -3335,7 +3394,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         HOST.with(|h| *h.borrow_mut() = Some(l));
         SAID.with(|s| s.borrow_mut().clear());
-        let code = annex_apply(&[settings::view::annex::NAME], &repo, &other);
+        let code = annex_apply_here(&[settings::view::annex::NAME], &repo, &other);
         HOST.with(|h| *h.borrow_mut() = None);
         let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert_eq!(
@@ -3379,7 +3438,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         HOST.with(|h| *h.borrow_mut() = Some(l));
         SAID.with(|s| s.borrow_mut().clear());
-        let code = annex_apply(&[settings::view::annex::NAME], &repo, &other);
+        let code = annex_apply_here(&[settings::view::annex::NAME], &repo, &other);
         HOST.with(|h| *h.borrow_mut() = None);
         let said = SAID.with(|s| std::mem::take(&mut *s.borrow_mut()));
         assert!(

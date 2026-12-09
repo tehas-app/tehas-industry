@@ -83,6 +83,11 @@ pub struct Sites {
     pub gateway: Option<std::net::SocketAddr>,
     pub wizard: Option<WizardNames>,
     pub obeya: Option<ObeyaNames>,
+    /// The annexes of the registry the settings register with a release,
+    /// in the registry's order: each has a view site,
+    /// `<annex>-view.<suffix>` ([`super::annex::VIEW_LABEL`]), where the
+    /// workshop serves its embedded plugin files (#2528).
+    pub annex_views: Vec<String>,
 }
 
 impl Sites {
@@ -94,6 +99,13 @@ impl Sites {
             gateway: gateway_site(s),
             wizard: s.wizard.as_ref().map(|w| WizardNames::new(w, bridge)),
             obeya: Obeya::of(s).map(|o| ObeyaNames::new(&o, bridge)),
+            annex_views: super::annex::REGISTRY
+                .iter()
+                .filter(|a| {
+                    super::annex::registered(s, a.name).is_some_and(|r| r.release.is_some())
+                })
+                .map(|a| a.name.to_owned())
+                .collect(),
         }
     }
 }

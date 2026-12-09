@@ -596,6 +596,20 @@ impl<T: Transport> Machines for IncusMachines<T> {
         }
     }
 
+    fn remove(&self, t: &Target, p: &GuestPath) -> Did {
+        let what = What::exit(format!("{PROGRAM} file delete"));
+        let out = self.ask(
+            Op::Remove,
+            &what,
+            &argv::file_delete(&self.project, t.name(), p),
+        )?;
+        if out.ok() || classify::file_absent(&out) {
+            Ok(())
+        } else {
+            Err(what.failed(&out))
+        }
+    }
+
     fn pull(
         &self,
         t: &Target,

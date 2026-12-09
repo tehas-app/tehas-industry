@@ -25,19 +25,34 @@
 //!    its program unpacked from it, the package holding only the program
 //!    and files under `plugin/` ([`unpack`]), the plugin folders checked
 //!    and vouched for ([`vouch`]) as `vouched.json` beside the kept release
-//!    (#2527), and the program seen to be root's alone and those
+//!    (#2527), its view copy beside it (the set, the tag it was vouched at
+//!    among it, and the `plugin/` files, #2528), and the program seen to be root's alone and those
 //!    bytes right before it is installed ([`as_checked`]); [`container_steps`], the container at
 //!    its fixed address on the bridge, which Caddy lets reach the workshop's
 //!    `/annex/<name>/*` and nothing else; then [`steps`] and [`start_steps`] unless
 //!    the container says it has applied exactly them (a digest); Caddy's
-//!    names. With the annex on for no factory, a container that is there is
-//!    turned off.
+//!    names; then the view copy pushed into the workshop's container, read
+//!    only, beside the one there and swapped in, and the workshop's
+//!    settings clone pulled, then the tag it pins read in the container:
+//!    the workshop reads the pin from the clone at serve time, so a clone
+//!    that pins this run's tag has the new copy served at once with no
+//!    restart, and a clone that pins another is named ("the workshop's
+//!    settings clone pins <x>, not <tag>: its view site serves nothing
+//!    until it pins <tag>") and the run ends 1, as a pull that fails is
+//!    named. With the annex on for no
+//!    factory, the view copy is taken out of the workshop's container and
+//!    a container that is there is turned off.
 //! 2. The workshop is asked which factories it serves the annex for. One it
 //!    does not serve yet is named, so the workshop is restarted.
 //!
 //! The vouched set belongs to the release the settings pin alone: what a
 //! run clears of the kept sets is said at [`clear_kept`], so a tag the
-//! settings no longer name keeps none (#2527 A2).
+//! settings no longer name keeps none (#2527 A2). The view copy in the
+//! workshop's container goes in the same clear, before the settings load
+//! ([`clear_view`]), whether the workshop runs or is stopped, so a refused
+//! run leaves no copy of a release it did not vouch for served; when that
+//! clear itself fails the run stops and says so, and the workshop serves
+//! the old copy only while its set names the tag the settings pin (#2528).
 //!
 //! Every secret reaches the container on a command's standard input, never
 //! on its command line (AGENTS.md rule 5).
@@ -52,7 +67,10 @@ use settings::view::annex::{self, Release, Spec};
 use crate::machine;
 use crate::obeya;
 use crate::service::{self, Recipe};
-use crate::workshop::{Put, Stop, asked, strings};
+use crate::workshop::{
+    Put, Stop, annex_view_clear_steps, annex_view_paths, annex_view_pull_steps, annex_view_steps,
+    asked, clone_pin, settings_in_clone, strings,
+};
 use provision::create::{Runner, Step, run_steps};
 use provision::layout::{Layout, Loaded};
 
@@ -472,7 +490,9 @@ fn clear(path: &Path) -> Result<(), String> {
     gone.map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Every kept vouched set goes: the pinned tag's, because this run has not
+/// Every kept vouched set goes, and the view copy kept beside it with
+/// what a broken write left of one ([`VIEW`], [`VIEW_NEW`], #2528): the
+/// pinned tag's, because this run has not
 /// vouched for it yet, and every other tag's because the settings name that
 /// tag no more (#2527 A2). Industry vouches for the release the settings pin
 /// and for nothing else, so the set of the tag now kept is the only one this
@@ -547,8 +567,11 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
         };
         match kept_folder(&at, "a kept release") {
             Ok(Some(true)) => {
-                if let Err(e) = clear(&at.join(vouch::VOUCHED)) {
-                    remember(e);
+                // The view copy is the set's too, and goes with it (#2528).
+                for kept in [vouch::VOUCHED, VIEW, VIEW_NEW] {
+                    if let Err(e) = clear(&at.join(kept)) {
+                        remember(e);
+                    }
                 }
             }
             // A plain file, or gone between the listing and this look:
@@ -560,6 +583,58 @@ pub fn clear_kept(l: &Layout, spec: &Spec) -> Result<(), String> {
     match refused {
         Some(why) => Err(why),
         None => Ok(()),
+    }
+}
+
+/// Annex `spec`'s view copy taken out of the workshop's container with
+/// its set (#2528), which `industry annex apply` runs beside
+/// [`clear_kept`], before the settings load: a run refused anywhere after
+/// it leaves no copy of a release it did not vouch for served (when this
+/// clear itself fails, the run stops and the old copy stays, served only
+/// while its set names the pinned tag), and a run
+/// that ends well pushes the new copy back after the vouch. The clear
+/// goes by the container's state, never by a probe run in it: a running
+/// container's copy is removed in it, a stopped one's through the file
+/// interface, as its disk keeps the copy for when it starts again. Only a
+/// container that is not there at all has nothing to clear. A state that
+/// does not read, or a removal that fails, refuses with its reason.
+pub fn clear_view<R: Runner>(r: &R, spec: &Spec, say: &mut impl FnMut(&str)) -> Result<(), String> {
+    use provision::{MachineState as _, Machines as _};
+    let on = provision::Target::Service(provision::Service::Workshop);
+    let refused = |e: provision::Fault| {
+        format!(
+            "{}'s view copy may still be in the workshop's container, which this run \
+             cannot take away: {e}",
+            spec.guide
+        )
+    };
+    let presence = r.machines().state(&on).map_err(|e| {
+        format!(
+            "cannot tell whether the workshop's container is there, so {}'s view copy \
+             may still be in it: {e}",
+            spec.guide
+        )
+    })?;
+    match presence {
+        provision::Presence::Missing => {
+            say(&format!(
+                "there is no workshop container, so no view copy of {} is there to clear",
+                spec.guide
+            ));
+            Ok(())
+        }
+        provision::Presence::Running => run_steps(r, &annex_view_clear_steps(spec.name)?, say),
+        provision::Presence::Stopped => {
+            say(&format!(
+                "take {}'s view copy out of the stopped workshop's container",
+                spec.guide
+            ));
+            for path in annex_view_paths(spec.name) {
+                let at = provision::GuestPath::new(&path).map_err(|e| e.to_string())?;
+                r.machines().remove(&on, &at).map_err(refused)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -584,7 +659,7 @@ fn program<R: Runner>(
     (rel, key): (&Release, &str),
     pair: Pair<'_>,
     say: &mut impl FnMut(&str),
-) -> Result<PathBuf, Stop> {
+) -> Result<(PathBuf, PathBuf), Stop> {
     let served = pair.served_apis;
     let failed = |e: String| Stop::Failed(format!("{} {}: {e}", spec.guide, rel.tag));
     // The claim of an embedded plugin and the release the vouched set
@@ -710,7 +785,125 @@ fn program<R: Runner>(
     };
     say(&format!("write {}", vouch::VOUCHED));
     vouch::write(&dir, &vouched).map_err(failed)?;
-    Ok(bin)
+    say(&format!("write {}'s view copy", spec.guide));
+    let view = write_view(spec, &dir, &vouched, &data, &tarball).map_err(failed)?;
+    Ok((bin, view))
+}
+
+/// The folder beside a kept release's files that holds its view copy
+/// (#2528), and the one it is written in first: the copy is written whole
+/// beside and renamed in, so no partial copy is ever pushed.
+pub(crate) const VIEW: &str = "view";
+pub(crate) const VIEW_NEW: &str = ".view.new";
+
+/// The vouched set of a view copy: the annex, the tag it was vouched at,
+/// the release it passes on and each plugin with its package digest. The
+/// swap in the workshop's container copies it beside the copy, root's and
+/// read only, and the workshop reads it there, never in the copy. The
+/// workshop serves the copy only while the tag is the one its settings
+/// clone pins now, read from the clone's `industry.toml` at serve time
+/// (#2528): a copy of a release the pin moved away from is never served,
+/// even one a clear missed, and the apply pulls the clone once it has
+/// swapped a copy in and reads the tag the clone pins then: that copy is
+/// served at once with no restart when the clone pins this run's tag, and
+/// the run names a clone that pins another and ends 1. The workshop
+/// serves and logs no tag.
+#[derive(serde::Serialize)]
+struct ViewSet<'a> {
+    annex: &'a str,
+    tag: &'a str,
+    annex_release: &'a str,
+    plugins: Vec<ViewPlugin<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct ViewPlugin<'a> {
+    name: &'a str,
+    package_sha256: &'a str,
+}
+
+/// The view copy of the vouched release `vouched`, kept in `dir`: its set
+/// as [`ViewSet`] writes it and every file under `plugin/` of the checked
+/// tarball `data`, named `name`, read again from those bytes, as
+/// [`as_checked`] reads the program. Written whole in [`VIEW_NEW`], then
+/// renamed to [`VIEW`]; a refusal leaves neither. The copy is the folder
+/// named for the annex inside it, which the push takes by its name.
+fn write_view(
+    spec: &Spec,
+    dir: &Path,
+    vouched: &vouch::Vouched,
+    data: &[u8],
+    name: &str,
+) -> Result<PathBuf, String> {
+    let new = dir.join(VIEW_NEW);
+    clear(&new)?;
+    let written = write_view_in(spec, &new.join(spec.name), vouched, data, name);
+    if let Err(e) = written {
+        let _ = clear(&new);
+        return Err(e);
+    }
+    let view = dir.join(VIEW);
+    clear(&view)?;
+    std::fs::rename(&new, &view).map_err(|e| format!("{}: {e}", view.display()))?;
+    Ok(view.join(spec.name))
+}
+
+/// [`write_view`]'s files, in `copy`.
+fn write_view_in(
+    spec: &Spec,
+    copy: &Path,
+    vouched: &vouch::Vouched,
+    data: &[u8],
+    name: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let contents = contents_in(data, name, spec.program, &CAPS)?;
+    let make = |at: &Path| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(at)
+            .map_err(|e| format!("{}: {e}", at.display()))
+    };
+    let put = |at: &Path, bytes: &[u8]| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .open(at)
+            .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+            .map_err(|e| format!("{}: {e}", at.display()))
+    };
+    make(copy)?;
+    let set = ViewSet {
+        annex: &vouched.annex,
+        tag: &vouched.tag,
+        annex_release: &vouched.annex_release,
+        plugins: vouched
+            .plugins
+            .iter()
+            .map(|p| ViewPlugin {
+                name: &p.name,
+                package_sha256: &p.package_sha256,
+            })
+            .collect(),
+    };
+    let text = serde_json::to_vec_pretty(&set).map_err(|e| e.to_string())?;
+    put(&copy.join(vouch::VOUCHED), &text)?;
+    // Every path was checked plain under plugin/ by `contents_in`: no
+    // empty, `.` or `..` part, no backslash and no link.
+    for d in &contents.dirs {
+        make(&copy.join(d))?;
+    }
+    for f in &contents.files {
+        let at = copy.join(&f.path);
+        if let Some(parent) = at.parent() {
+            make(parent)?;
+        }
+        put(&at, &f.bytes)?;
+    }
+    Ok(())
 }
 
 /// The program [`unpack`] wrote in `bin`, right before root digests it and
@@ -1108,10 +1301,11 @@ pub fn create<R: Runner>(
                 }
             }
             let (rel, release_key) = release_key(s, spec, loaded.dir())?;
+            let tag = rel.tag.clone();
             let tokens = provision::create::tokens(secrets, repo, settings::MILLWRIGHT)
                 .map_err(Stop::Settings)?;
             let (secret_files, key) = service::service_secrets(&rec, &tokens)?;
-            let bin = program(r, l, s, spec, &tokens, (rel, &release_key), pair, say)?;
+            let (bin, view) = program(r, l, s, spec, &tokens, (rel, &release_key), pair, say)?;
             let files = service::puts(
                 &rec,
                 plant.config.clone(),
@@ -1119,14 +1313,14 @@ pub fn create<R: Runner>(
                 &key,
                 plant.units.clone(),
             );
-            Some((plant, files, bin, key))
+            Some((plant, files, bin, view, key, tag))
         }
         None => None,
     };
 
     let mut problems = Vec::new();
     match container {
-        Some((plant, files, bin, key)) => {
+        Some((plant, files, bin, view, key, tag)) => {
             service::bring_up(
                 &rec,
                 r,
@@ -1139,6 +1333,54 @@ pub fn create<R: Runner>(
                 &bin,
                 say,
             )?;
+            // The view copy into the workshop's container, after the vouch
+            // and the plant: written beside, made read only, swapped in
+            // (#2528). The workshop is asked first, as the off path asks
+            // it: one not running is named, and nothing is pushed.
+            let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
+            if machine::holds(r, provision::Service::Workshop, &runs) {
+                let steps = annex_view_steps(spec.name, &view).map_err(Stop::Failed)?;
+                run_steps(r, &steps, say).map_err(Stop::Failed)?;
+                // The workshop serves the copy while its set names the tag
+                // its settings clone pins now. The pull brings the clone to
+                // its merged default branch, which need not be the tree
+                // this run read, so the clone's pin is read after it: the
+                // copy is served at once only when it is this run's tag,
+                // and the run says so when it is not.
+                let pull = annex_view_pull_steps().map_err(Stop::Failed)?;
+                if let Err(e) = run_steps(r, &pull, say) {
+                    problems.push(format!(
+                        "the workshop's settings clone could not be brought up to date \
+                         ({e}), so the workshop serves {}'s view copy only once the clone \
+                         is pulled at this tag: run this again",
+                        spec.guide
+                    ));
+                } else {
+                    let pinned = settings_in_clone(r, repo)
+                        .map_err(|e| match e {
+                            Stop::Settings(e) | Stop::Failed(e) => e,
+                        })
+                        .and_then(|dir| clone_pin(r, loaded.dir(), &dir, spec.name));
+                    match pinned {
+                        Ok(Some(now)) if now == tag => {}
+                        Ok(now) => problems.push(format!(
+                            "the workshop's settings clone pins {}, not {tag}: its view \
+                             site serves nothing until it pins {tag}",
+                            now.as_deref().unwrap_or("no tag")
+                        )),
+                        Err(e) => problems.push(format!(
+                            "the workshop's settings clone pins nothing that can be read \
+                             ({e}), not {tag}: its view site serves nothing until it pins {tag}"
+                        )),
+                    }
+                }
+            } else {
+                problems.push(format!(
+                    "the workshop is not running, so {}'s view copy is not in it: start \
+                     the workshop, then run this again",
+                    spec.guide
+                ));
+            }
             // The workshop puts the annex in the menu only of a factory it
             // serves it for, which it reads when it starts.
             match ask_served(r, spec, &plant, &key) {
@@ -1168,6 +1410,11 @@ pub fn create<R: Runner>(
         // state.
         None => {
             let runs = machine::root(&["true"]).map_err(Stop::Failed)?;
+            // An annex off or removed keeps no view copy in the workshop's
+            // container (#2528).
+            if let Err(e) = clear_view(r, spec, say) {
+                problems.push(e);
+            }
             if machine::holds(r, rec.service, &runs) {
                 say(&format!("{} is on for no factory", spec.guide));
                 let off = service::off_steps(&rec).map_err(Stop::Failed)?;

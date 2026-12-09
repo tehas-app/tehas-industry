@@ -61,6 +61,24 @@ pub const CLONE: &str = "/var/lib/industry-workshop/settings";
 /// and the backlog, which are no slot (the workshop's
 /// `milestones::extra_path`). `industry doctor` names them.
 pub const MILESTONES_EXTRA: &str = "/var/lib/industry-workshop/milestones";
+/// The view copies of the annexes (#2528), one folder per annex named
+/// for it: the annex's vouched set, the tag it was vouched at among it,
+/// and the `plugin/` files of its checked package, which the workshop serves on the
+/// annex's view site. Beside each copy, not in it, is its set,
+/// `<annex>.set.json` ([`ANNEX_VIEW_SET`]): the digests every serve
+/// checks the copy against. The folder is root's, mode 0755, and not
+/// under [`STATE`], which is the workshop's user's: that user, who runs
+/// the sessions, can neither write in it nor rename a copy or a set
+/// aside. The copy and its set are root's and read only. The workshop's
+/// own reader names the same folder (`workshop::web::annex_view::FOLDER`),
+/// and a test holds the two names alike. Named here alone in this crate.
+pub const ANNEX_VIEWS: &str = "/var/lib/industry-annex-views";
+
+/// The name of an annex's set beside its view copy in [`ANNEX_VIEWS`],
+/// after the annex's name (`workshop::web::annex_view::SET_BESIDE`, which
+/// a test holds alike). Named here alone in this crate: the swap is given
+/// the set's whole name, never a spelling of its own.
+pub const ANNEX_VIEW_SET: &str = ".set.json";
 /// The secrets, as files of mode 600 named by their variables.
 pub const SECRETS: &str = "/var/lib/industry-workshop/secrets";
 /// pi's gh configuration, which serve keeps the app's agent-scoped token in.
@@ -871,6 +889,172 @@ pub fn workshop_steps(c: &WorkshopMachine<'_>, f: &Found) -> Built<Vec<Step>> {
     Ok(steps)
 }
 
+/// The view copy of annex `annex`, kept on the host at `copy` (a folder
+/// named for the annex), into the workshop's container by the push the
+/// skills it keeps read only take (#2528): into [`ANNEX_VIEWS`], root's
+/// and out of the reach of the workshop's user, beside the copy there,
+/// made root's and read only to everyone, then swapped in whole with its
+/// set beside it, so the workshop never reads a half-written copy. The
+/// workshop checks every file against that set on every serve, never
+/// against the copy's own, so the copy is never trusted on its own.
+pub(crate) fn annex_view_steps(annex: &str, copy: &Path) -> Built<Vec<Step>> {
+    let beside = format!("{ANNEX_VIEWS}/.{annex}.new");
+    Ok(vec![
+        exec(
+            "make the folder of the annexes' view copies, root's",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "0755",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                ANNEX_VIEWS,
+            ],
+        )?,
+        exec(
+            &format!("clear what is beside {annex}'s view copy"),
+            &["rm", "-rf", "--", &beside],
+        )?,
+        exec(
+            &format!("make the folder beside {annex}'s view copy"),
+            &[
+                "install", "-d", "-m", "0755", "-o", "root", "-g", "root", &beside,
+            ],
+        )?,
+        machine::push(
+            &format!("push {annex}'s view copy"),
+            ON,
+            copy,
+            &format!("{beside}/"),
+            true,
+        )?,
+        exec(
+            &format!("keep {annex}'s view copy root's"),
+            &["chown", "-R", "root:root", "--", &beside],
+        )?,
+        exec(
+            &format!("keep {annex}'s view copy read only"),
+            &["chmod", "-R", "a-w", "--", &beside],
+        )?,
+        exec(
+            &format!("swap in {annex}'s view copy"),
+            &[
+                "sh",
+                "-c",
+                ANNEX_VIEW_SWAP,
+                "sh",
+                ANNEX_VIEWS,
+                annex,
+                &format!("{annex}{ANNEX_VIEW_SET}"),
+            ],
+        )?,
+    ])
+}
+
+/// The directory with `industry.toml` in the workshop's settings clone
+/// for the settings checkout `repo`: the clone itself, or the directory
+/// in it at the checkout's own place in its repository. Git is asked as
+/// the industry user, whose checkout it is (#2357).
+pub(crate) fn settings_in_clone<R: Runner>(r: &R, repo: &Path) -> Result<String, Stop> {
+    let repo_s = repo.display().to_string();
+    let words = provision::host_as_user(
+        HOST_USER,
+        &strings(&git_argv(&["-C", &repo_s, "rev-parse", "--show-prefix"])),
+    );
+    let prefix = asked(r, words.program, &words.args)
+        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
+        return Err(Stop::Settings(format!(
+            "{repo_s}: the settings directory {prefix:?} cannot be named in the container"
+        )));
+    }
+    Ok(if prefix.is_empty() {
+        CLONE.to_owned()
+    } else {
+        format!("{CLONE}/{prefix}")
+    })
+}
+
+/// The tag the workshop's settings clone pins annex `annex` at now, read
+/// from the clone's `industry.toml` in the workshop's container, the file
+/// the workshop's view site reads at serve time (#2528); None when it pins
+/// none. `dir` is [`settings_in_clone`]'s; `settings` is the tree the run
+/// read its settings from, whose first file [`settings::workshop_files`]
+/// names is the industry file, so its name is the settings' own. Err when
+/// the file cannot be read or its pins parsed.
+pub(crate) fn clone_pin<R: Runner>(
+    r: &R,
+    settings: &Path,
+    dir: &str,
+    annex: &str,
+) -> Result<Option<String>, String> {
+    let name = settings::workshop_files(settings, std::iter::empty::<(&str, &Path)>())?
+        .into_iter()
+        .next()
+        .map(|(name, _)| name)
+        .ok_or("the settings name no industry file")?;
+    let file = format!("{dir}/{name}");
+    let run = root(&["cat", "--", &file])?;
+    let text = machine::asked(r, ON, &run).ok_or_else(|| format!("{file} cannot be read"))?;
+    let pins = settings::view::annex::pins(&text)?;
+    Ok(pins.get(annex).cloned())
+}
+
+/// The workshop's settings clone brought up to date after a view copy is
+/// swapped in (#2528): the workshop serves a copy only while its set names
+/// the tag the clone's `industry.toml` pins now. The pull brings the clone
+/// to its merged default branch, which need not pin the tag the run
+/// vouched for, so the apply reads the clone's pin after it
+/// ([`clone_pin`]): the copy is served at once, with no restart, only when
+/// the clone pins that tag. The pull timer's own unit, so the clone is
+/// pulled as it always is.
+pub(crate) fn annex_view_pull_steps() -> Built<Vec<Step>> {
+    Ok(vec![exec(
+        "bring the workshop's settings clone up to date",
+        &systemd_argv("start", &[], "industry-workshop-pull.service"),
+    )?])
+}
+
+/// The swap of a view copy written beside: the old set gone first, so
+/// nothing is served meanwhile; the old copy out of the way, the new one
+/// in its place by a rename; its set copied beside it, read only, and
+/// renamed in last of all; then the old copy gone. `$1` is
+/// [`ANNEX_VIEWS`], `$2` the annex and `$3` its set's name, the annex's
+/// with [`ANNEX_VIEW_SET`] after it, never a part of the script.
+const ANNEX_VIEW_SWAP: &str = "set -e; cd -- \"$1\"; rm -f -- \"$3\" \".$3.new\"; \
+     rm -rf -- \".$2.old\"; \
+     if [ -e \"$2\" ] || [ -L \"$2\" ]; then mv -T -- \"$2\" \".$2.old\"; fi; \
+     mv -T -- \".$2.new/$2\" \"$2\"; cp -- \"$2/vouched.json\" \".$3.new\"; \
+     chmod 0444 -- \".$3.new\"; mv -T -- \".$3.new\" \"$3\"; \
+     rm -rf -- \".$2.old\" \".$2.new\"";
+
+/// Every path of annex `annex`'s view copy in the workshop's container,
+/// its set first, then the copy and what a broken run left beside them
+/// (#2528).
+pub(crate) fn annex_view_paths(annex: &str) -> [String; 5] {
+    [
+        format!("{ANNEX_VIEWS}/{annex}{ANNEX_VIEW_SET}"),
+        format!("{ANNEX_VIEWS}/.{annex}{ANNEX_VIEW_SET}.new"),
+        format!("{ANNEX_VIEWS}/{annex}"),
+        format!("{ANNEX_VIEWS}/.{annex}.new"),
+        format!("{ANNEX_VIEWS}/.{annex}.old"),
+    ]
+}
+
+/// Annex `annex`'s view copy taken out of the running workshop's
+/// container, its set first, so nothing of it is served from that moment,
+/// with what a broken run left beside it (#2528).
+pub(crate) fn annex_view_clear_steps(annex: &str) -> Built<Vec<Step>> {
+    let mut rm = vec!["rm".to_owned(), "-rf".to_owned(), "--".to_owned()];
+    rm.extend(annex_view_paths(annex));
+    let rm: Vec<&str> = rm.iter().map(String::as_str).collect();
+    Ok(vec![exec(&format!("take {annex}'s view copy away"), &rm)?])
+}
+
 /// The scan user 1.x's night guard made in the workshop's container.
 const PATROL_SCAN: &str = "patrol-scan";
 
@@ -1400,23 +1584,7 @@ pub fn create<R: Runner>(
             "{repo_s}: origin {remote:?} is not a GitHub repository, which the workshop's App can read"
         ))
     })?;
-    let words = provision::host_as_user(
-        HOST_USER,
-        &strings(&git_argv(&["-C", &repo_s, "rev-parse", "--show-prefix"])),
-    );
-    let prefix = asked(r, words.program, &words.args)
-        .ok_or_else(|| Stop::Settings(format!("{repo_s}: not a git checkout")))?;
-    let prefix = prefix.trim_end_matches('/');
-    if prefix.split('/').any(|p| p == ".." || p == ".") || prefix.contains([' ', '\n']) {
-        return Err(Stop::Settings(format!(
-            "{repo_s}: the settings directory {prefix:?} cannot be named in the container"
-        )));
-    }
-    let settings_dir = if prefix.is_empty() {
-        CLONE.to_owned()
-    } else {
-        format!("{CLONE}/{prefix}")
-    };
+    let settings_dir = settings_in_clone(r, repo)?;
     let gate_keys_at = l.gate_home().join(".ssh/authorized_keys");
     let industry_keys_at = l.home().join(".ssh/authorized_keys");
     let sudoers_at = l.sudoers_gate();

@@ -485,6 +485,18 @@ pub(crate) fn cat(p: &Project, n: &str, at: &GuestPath) -> Line {
     root(p, n, &["cat", at.as_str()])
 }
 
+/// `at` in `n` taken away with everything under it, through Incus's file
+/// interface, which reaches a stopped instance's files too. Incus names a
+/// file of an instance as `<instance>/<path>`.
+pub(crate) fn file_delete(p: &Project, n: &str, at: &GuestPath) -> Line {
+    Line::incus(p.first(vec![
+        "file".to_owned(),
+        "delete".to_owned(),
+        "--force".to_owned(),
+        format!("{n}{}", at.as_str()),
+    ]))
+}
+
 /// `from` in `n` copied to the host's `to`, bounded by `timeout` on the
 /// host. Incus names a file of an instance as `<instance>/<path>`;
 /// `<name>:` would be a remote. None for a bound under one second. The

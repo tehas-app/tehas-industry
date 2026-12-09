@@ -424,6 +424,47 @@ fn a_capped_answer_that_counted_no_error_still_faces_the_cap() {
     );
 }
 
+/// A removal goes through Incus's file interface, which reaches a stopped
+/// machine's files too (#2528): one line, the whole path under the
+/// instance's name, forced so a folder goes with what it holds. Incus's own
+/// line for a path not there is no failure; any other failure is one.
+#[test]
+fn a_removal_is_one_file_delete_and_a_path_not_there_is_no_failure() {
+    use std::cell::RefCell;
+    struct Says(RefCell<Vec<Vec<String>>>, i32, &'static str);
+
+    impl Transport for Says {
+        fn call(&self, line: &Line, _stdin: Option<&[u8]>, _how: How) -> std::io::Result<Output> {
+            self.0.borrow_mut().push(line.argv());
+            Ok(Output {
+                status: Some(self.1),
+                stdout: Vec::new(),
+                stderr: self.2.to_owned(),
+                stderr_bytes: self.2.len(),
+            })
+        }
+    }
+
+    let at = GuestPath::new("/var/lib/views/obeya").unwrap();
+    let m = IncusMachines::new(Says(RefCell::default(), 0, ""));
+    assert_eq!(m.remove(&factory("own"), &at), Ok(()));
+    assert_eq!(
+        *m.transport().0.borrow(),
+        [[
+            "incus",
+            "file",
+            "delete",
+            "--force",
+            "own/var/lib/views/obeya"
+        ]]
+    );
+    let gone = IncusMachines::new(Says(RefCell::default(), 1, "Error: file does not exist\n"));
+    assert_eq!(gone.remove(&factory("own"), &at), Ok(()));
+    let refused = IncusMachines::new(Says(RefCell::default(), 1, "Error: permission denied"));
+    let e = refused.remove(&factory("own"), &at).unwrap_err();
+    assert!(e.to_string().contains("permission denied"), "{e:?}");
+}
+
 /// A size that does not hold names the key that is wrong.
 #[test]
 fn a_zero_memory_names_limits_memory() {

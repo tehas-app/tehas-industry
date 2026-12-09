@@ -85,6 +85,38 @@ pub fn registered<'a>(s: &'a crate::Settings, name: &str) -> Option<&'a Annex> {
     s.annexes.get(name)
 }
 
+/// The tags `text`, the text of `industry.toml`, pins the registry's
+/// annexes at: each `[annex.<name>.release] tag`, by name; an annex with
+/// no release is not among them (#2528). The text alone is read, no other
+/// file of the tree, so a reader that read the file once has the pins of
+/// exactly those bytes: the workshop's view site keys what it keeps on
+/// them. Err, with the sentence, when the text is not industry.toml as
+/// the load reads it, holds 2.0's Obeya settings, names an annex industry
+/// does not know or pins a tag that is not a release tag; the load
+/// refuses each of these too.
+pub fn pins(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    if let Some(why) = retired("industry.toml", text, true).into_iter().next() {
+        return Err(why);
+    }
+    let file: crate::IndustryFile =
+        toml::from_str(text).map_err(|e| crate::parse_error("industry.toml", e))?;
+    let mut out = std::collections::BTreeMap::new();
+    for (name, a) in file.annex {
+        if let Some(why) = name_refused(&name) {
+            return Err(format!("industry.toml: {why}"));
+        }
+        let Some(r) = a.release else { continue };
+        if !crate::is_tag(&r.tag) || crate::Tag::parse(&r.tag).is_none() {
+            return Err(format!(
+                "industry.toml: annex {name:?} release tag {:?} is not a release tag, vX.Y.Z",
+                r.tag
+            ));
+        }
+        out.insert(name, r.tag);
+    }
+    Ok(out)
+}
+
 /// Which annexes `factory` is on: its own `[workshop] annexes`, else
 /// industry's, else none. Every name here is registered: the load refuses
 /// a list that names one that is not.
@@ -148,6 +180,13 @@ impl Default for Limits {
 /// runs its service. No project may take it. `industry annex apply obeya`
 /// runs its recipe (#2263).
 pub const NAME: &str = "obeya";
+
+/// The label an annex's view site carries after its name,
+/// `<annex>-view` (#2528): the exact name the workshop serves the
+/// annex's embedded plugin files on, read only, from the copy industry
+/// vouched for. A sibling of the factories' sites, never a name under
+/// one, and no factory may take it ([crate::reserved_factory_name]).
+pub const VIEW_LABEL: &str = "-view";
 
 /// The plant whose own settings an entry reads, and whose `config.json`
 /// industry writes for it (#2527 A2, epic #2155 items 1 to 3). What an

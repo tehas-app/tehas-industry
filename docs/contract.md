@@ -754,6 +754,34 @@ generator's `NOT_PUBLIC` as building.
   building, and may change, until the release that forwards every class
   (the generator's `NOT_PUBLIC`).
 
+- An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
+  per annex with a release pinned, where the workshop answers `GET
+  /plugin/<name>/<path>` with the annex's embedded plugin files when the
+  annex is also on for at least one factory, read only from the copy
+  industry vouched for, a copy of root's the workshop's user cannot
+  change, each file checked against its plugin's index and the package
+  digest in the set industry wrote beside the copy, on every serve, and
+  served only while that set names the tag the workshop's settings clone
+  pins now, read from the clone's `industry.toml` at serve time (once the
+  pin moves the old copy is not served; `annex apply` pulls that clone
+  after it swaps the new copy in and then reads the tag the clone pins:
+  when it is the run's tag the new copy is served at once with no
+  workshop restart, and when it is another the run says "the workshop's
+  settings clone pins <x>, not <tag>: its view site serves nothing until
+  it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
+  be read or parsed serves nothing), with
+  `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
+  and factory sites; no session is read there and no cookie set, and
+  anything else is a `404`. `annex apply` takes the copy away before the
+  settings load, from the workshop's container whether it runs or is
+  stopped, and stops with `1` when it cannot, leaving the old copy, which
+  is served only while its set names the tag the settings pin; a run
+  refused after the clear leaves no copy of a release it did not vouch
+  for served. The settings refuse
+  a factory of that name now, which is not building ("Changed in 2.1",
+  "No factory may be named `<annex>-view`"). The site stays building, and
+  may change, until the release that frames its files.
+
 ## Reserved for a later 2.x release
 
 A reserved name is not sent yet, but its name and meaning are fixed: a
@@ -3349,6 +3377,22 @@ refusal's `title` alone.
 | `industry::COMPATIBLE_OBEYA` and the 78 on another tag go; `annex apply` reads the release's signed declaration and refuses with 78 a release whose declaration does not fit the APIs industry serves, naming the API and both versions | pin retired, refusal | Operators of each host that runs Obeya, and its settings repository, whose `[annex.obeya.release] tag` names a release whose declaration fits; the end-to-end repository, whose manifest records the sets tested together |
 | A release without `tehas-obeya-<tag>-requires.json` is refused with 78 | refusal | Operators and settings repositories that name an Obeya release from before the declaration: every release up to `v2.0.0-alpha.3` carries none |
 | `config.json` gains `industry_apis`, the APIs industry serves and their versions, in the served table's order; `industry_version` is still written | key added | Obeya on each host, which finds there the APIs this industry serves |
+
+### No factory may be named `<annex>-view`
+
+`<annex>-view.<suffix>` is each annex's view site, where the workshop
+serves the annex's embedded plugin files (#2528), so the factory name
+`<annex>-view` of every annex of the registry, `obeya-view` today, joins
+industry's own names, as `sandbox` did. The refusal is live in this
+release, though the view site stays building ("What is building"), with
+the sentence every other own name is refused with:
+`obeya-view.<domain> is industry's own name; pick another project name`.
+Another name of the same shape, such as `acme-view`, is a factory's to
+take.
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| The factory name `<annex>-view` for each annex of the registry (`obeya-view`) | behaviour, now refused | Operators. A settings repository with a factory named `obeya-view` is refused with 78 by the settings check and every command that loads the settings: move it to another name before the upgrade. (#2528) |
 
 ### industry status lists each annex's embedded plugins
 

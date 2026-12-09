@@ -145,6 +145,21 @@ that name stay as they were. Each such factory also has a host site,
 `<project>-host.<suffix>` (see "Ticket pages on a host site"), that
 goes to the workshop whole behind the same door.
 
+Each annex with a release pinned has a view site, `<annex>-view.<suffix>`
+(`obeya-view` for Obeya), that goes to the workshop whole behind the same
+door; for an annex on for at least one factory it serves the annex's
+plugin files read only, with no session, and otherwise answers 404. It
+serves a copy only while the tag `annex apply` vouched it at is the one
+the workshop's settings clone pins now, read at serve time: once the pin
+moves the old copy is not served. The apply that swaps in the new copy
+pulls that clone and then reads the tag it pins: when it is the run's
+tag the new copy is served at once with no workshop restart; when the
+clone's merged settings pin another, the run says "the workshop's
+settings clone pins <x>, not <tag>: its view site serves nothing until
+it pins <tag>" and stops with 1, and the copy is served once the clone
+pins that tag. A clone whose `industry.toml` cannot be read or parsed
+serves nothing. Its DNS and TLS are as for the other sites.
+
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
 tehas answers 404 under `/host/`, so a public page links its tickets to
