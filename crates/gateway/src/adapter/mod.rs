@@ -489,9 +489,9 @@ impl Answer {
 /// The word of the `403` a host outside the factory's list gets.
 const DESTINATION: &str = "destination";
 
-/// 10.4's destinations, by the factory's list: `person` reaches a host
-/// whose `credential` is true, `none` one whose `credential` is false;
-/// any other host, and every host of an empty list, is refused.
+/// 10.4's destinations, by the factory's list: `person` and `adapter`
+/// reach a host whose `credential` is true, `none` one whose `credential`
+/// is false; any other host, and every host of an empty list, is refused.
 fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bool {
     matches!(
         (class, origins.get(host)),
