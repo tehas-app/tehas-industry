@@ -2022,7 +2022,7 @@ async fn a_request_with_a_transfer_coding_other_than_chunked_is_a_400() {
         let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
         let got = send_bytes(&run, &head(te), &body).await;
         assert_eq!(status_of(&got), 400, "{te}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{te}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{te}");
         assert!(sup.got.lock().unwrap().is_empty(), "{te}: sent on");
     }
     // Plain chunked is taken off whole, and the body goes on.
@@ -2245,4 +2245,153 @@ async fn permissions_outside_the_grammar_are_a_protocol_400_on_the_wire() {
     for (l, _) in &lines {
         assert_eq!(l.status, 400, "no mint answered, nothing forwarded");
     }
+}
+
+/// Each request body the upstream does not take is a `400` of the
+/// gateway's own, so it carries the protocol word as a refusal of the gate
+/// does: over the cap, as it came or once inflated, an encoding other than
+/// gzip or identity, gzip that does not inflate, a transfer coding other
+/// than chunked, and a body that did not come whole. Nothing reaches the
+/// supplier, and each refusal leaves its line with the route it named.
+#[tokio::test]
+async fn each_request_body_refusal_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let head = |class: &str, host: &str, extra: &str| {
+        let auth = if class == "person" {
+            format!("Authorization: {PERSON_TOKEN}\r\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "POST /v1/{class}/{host}/items HTTP/1.1\r\nHost: localhost\r\n\
+             Tehas-Request-Id: req-9\r\nTehas-Deadline: {FAR}\r\n\
+             Tehas-Port-Method: issues.list\r\n{auth}{extra}Connection: close\r\n\r\n"
+        )
+    };
+    let length = |n: usize| format!("Content-Length: {n}\r\n");
+    let big = vec![b'x'; CAP + 1];
+    let bomb = gz(&vec![b'a'; CAP * 4]);
+    let cases: Vec<(&str, String, Vec<u8>)> = vec![
+        ("over the cap", length(big.len()), big.clone()),
+        (
+            "over the cap once inflated",
+            format!("Content-Encoding: gzip\r\n{}", length(bomb.len())),
+            bomb.clone(),
+        ),
+        (
+            "not gzip or identity",
+            format!("Content-Encoding: br\r\n{}", length(1)),
+            b"x".to_vec(),
+        ),
+        (
+            "does not inflate",
+            format!("Content-Encoding: gzip\r\n{}", length(8)),
+            b"not gzip".to_vec(),
+        ),
+        (
+            "a transfer coding other than chunked",
+            "Transfer-Encoding: gzip, chunked\r\n".into(),
+            chunked(&gz(b"x")),
+        ),
+        (
+            "did not come whole",
+            "Transfer-Encoding: chunked\r\n".into(),
+            b"zz\r\nx\r\n0\r\n\r\n".to_vec(),
+        ),
+    ];
+    let mut n = 0;
+    for (class, host) in [("none", "files.supplier.test"), ("person", "supplier.test")] {
+        for (what, extra, body) in &cases {
+            let got = send_bytes(&run, &head(class, host, extra), body).await;
+            assert_eq!(status_of(&got), 400, "{class} {what}: {got:.300}");
+            assert_eq!(
+                header_of(&got, UPSTREAM_ERROR),
+                Some("protocol"),
+                "{class} {what}: {got:.300}"
+            );
+            n += 1;
+            let lines = lines(&run.records, n).await;
+            let (l, text) = &lines[n - 1];
+            assert_eq!(l.status, 400, "{class} {what}: {text}");
+            assert_eq!(l.factory, "acme-web", "{text}");
+            assert_eq!(l.class.as_deref(), Some(class), "{text}");
+            assert_eq!(l.host.as_deref(), Some(host), "{text}");
+            assert_eq!(l.path.as_deref(), Some("/items"), "{text}");
+            assert_eq!(l.request_id.as_deref(), Some("req-9"), "{text}");
+        }
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+}
+
+/// A first line too long is a `400` of the gateway's own, read before the
+/// HTTP parser reads anything, so it carries the protocol word; nothing
+/// reaches the supplier, and it leaves its line.
+#[tokio::test]
+async fn an_over_long_first_line_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    let mut line = b"GET /v1/none/files.supplier.test/".to_vec();
+    line.resize(FIRST_LINE_MAX + 1, b'a');
+    tls.write_all(&line).await.unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(10)).await;
+    assert_eq!(status_of(&got), 400, "{got:.200}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
+    assert!(closed, "the connection stayed open");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!(
+        (&l.class, &l.host, &l.path),
+        (&None, &None, &None),
+        "{text}"
+    );
+}
+
+/// A first line not complete in time is the same `400` with the same word.
+#[tokio::test]
+async fn a_late_first_line_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(b"GET /v1/none/files.supplier.test/a")
+        .await
+        .unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(8)).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
+    assert!(closed, "the connection stayed open");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!(
+        (&l.class, &l.host, &l.path),
+        (&None, &None, &None),
+        "{text}"
+    );
+}
+
+/// A head the HTTP parser cannot read is answered `400` by the parser
+/// itself, before the gate sees a request: it carries no word and leaves
+/// no line, and nothing reaches the supplier.
+#[tokio::test]
+async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(
+        b"GET /v1/none/files.supplier.test/a HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let (got, _) = read_for(&mut tls, Duration::from_secs(10)).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{got}");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 0, "{text}");
 }

@@ -9,7 +9,7 @@
 //! A connection carries one request: keep alive is off. Its first line is
 //! read before hyper reads it ([`first_line`]), so the gate sees a raw `#`
 //! in the target that hyper's parser drops; a line too long or too slow is
-//! refused with `400` and recorded.
+//! refused with `400` and `Tehas-Upstream-Error: protocol`, and recorded.
 //!
 //! Each request goes through the whole version 1 gate ([`gate`]), and one
 //! that fails is answered with the status the gate gives. An origin

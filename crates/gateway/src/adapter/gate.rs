@@ -189,8 +189,11 @@ pub(crate) const ORIGIN_METHODS: [Method; 6] = [
 /// credential, and the core-only routes.
 pub(crate) const NOT_SERVED: &str = "not-served";
 
-/// The word of every `400` the gate answers: the request is not of the
-/// protocol's form. A supplier's `400` never carries it.
+/// The word of every `400` the listener answers itself: the gate's, a
+/// request body the upstream does not take, and a first line too long or
+/// too slow. The request is not of the protocol's form. A supplier's `400`
+/// never carries it, nor does a `400` the HTTP parser sends by itself for
+/// a broken head.
 pub(crate) const PROTOCOL: &str = "protocol";
 
 fn bad(why: &'static str) -> Refused {
