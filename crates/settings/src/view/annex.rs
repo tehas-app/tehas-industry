@@ -406,6 +406,19 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
+/// The header a relayed call carries the framed version in: the
+/// `/_v/<version>/` the view was loaded from, when it has one. An annex
+/// that does not serve that version answers with [RELAY_HEADER] `reload`.
+pub const FRAMED_HEADER: &str = "x-industry-framed";
+
+/// The header that says the word a relayed call ends with. An annex's
+/// answer carries it as `reload` when the annex does not serve the framed
+/// version, whatever the status; the relay then ends the call `reload`,
+/// and the view's element offers the person a reload. The workshop's relay
+/// route says its own outcomes to the page in it too: `refused`, `down`,
+/// `reload` or `failed`. Any other word of an annex's is not passed on.
+pub const RELAY_HEADER: &str = "x-industry-relay";
+
 /// The header each answer of the workshop's annex door carries, refusals
 /// too: the served APIs and their versions, `obeya=2.0,view-list=2.0,...`
 /// (docs/specs/2026-12-01-ui-layer.md, section 11.3, #2226), so an annex

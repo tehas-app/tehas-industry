@@ -1,0 +1,1210 @@
+//! The shell's relay of a framed annex view (docs/specs/2026-12-01-ui-layer.md,
+//! section 7.4): `/relay/<annex>/<path>` on the landing site. The shell
+//! page gives each `<tehas-plugin-view>` of an annex's embedded plugin a
+//! relay (`assets/shell-relay.wire.js`), which sends the view's `request`
+//! and `subscribe` here with the person's cookie and its own header,
+//! `x-industry-relay: call`. This route checks that the call is the page's
+//! own on the landing site ([`own_call`]), that the person is signed in,
+//! that the annex is one this workshop serves now, with a release pinned
+//! and on for a factory, and that the path decodes once to a plain one.
+//! Then it sends the call to the annex's API root, [`API_ROOT`], over the
+//! annex's own door, the bridge's, with the annex key and a frame session
+//! of the person, as the annex's own calls of the workshop carry them,
+//! through the one ask of the door ([`ask::relay_door`]). Nothing of the
+//! browser's request goes on but the method, the path, the framed version
+//! and the JSON body: no cookie, no origin, no other header.
+//!
+//! What the route says itself it says in [`RELAY_HEADER`], as the word the
+//! view's call ends with: `refused` (signed out, not the page's own call,
+//! an annex not served, a path, method, version or body the relay does
+//! not send), `down` (the annex cannot be reached in time), `reload` (the
+//! annex does not serve the framed version) or `failed` (an answer over
+//! the view's cap, or of a type the relay does not pass on). Every other
+//! answer is the annex's own, its status and body passed on with JSON or
+//! text as the relay spells it, or its event stream as it comes. Every
+//! answer is sniff free and sandboxed ([`ANSWER_POLICY`]).
+
+use std::time::Duration;
+
+use super::ask::{self, Raw, Relay, Relayed};
+use super::*;
+
+/// The route's first segment, before the annex's name.
+pub(crate) const SEGMENT: &str = "relay";
+/// The header the route says its own outcome in, the word a view's call
+/// ends with. An answer without it is the annex's.
+pub(crate) use settings::view::annex::RELAY_HEADER;
+/// The header a write names its method in: the page sends every write as
+/// a `POST`, so the route's methods are `GET` and `POST` alone.
+pub(crate) const METHOD_HEADER: &str = "x-industry-method";
+/// The most bytes of a call's body: the element's `RELAY_MAX`, the relay
+/// contract's cap on a whole call.
+pub(crate) const CALL_MAX: usize = 16 * 1024 * 1024;
+/// The most bytes of an answer passed on: the element's `HOST_MAX`, past
+/// which it would end the call `failed` anyway.
+pub(crate) const ANSWER_MAX: usize = 1024 * 1024;
+/// How long an annex has to answer a call whole.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an annex has to answer the head of its stream; past the head
+/// a stream has no time limit, and it ends when the page stops it.
+pub(crate) const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// The annex's API root on its site, under which every relayed path goes:
+/// the annex serves its own API there, so a relayed call never reaches
+/// another path of the annex's site, the bridge fragment or the view list
+/// industry asks with the same key itself.
+pub(crate) const API_ROOT: &str = "/api/";
+/// The writes the page may name in [`METHOD_HEADER`].
+const WRITES: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+/// The longest path, with its query, as the request schema bounds a path.
+const PATH_MAX: usize = 2048;
+
+/// The route's own outcome, by the word a view's call ends with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    Refused,
+    Down,
+    Reload,
+    Failed,
+}
+
+impl Said {
+    fn word(self) -> &'static str {
+        match self {
+            Said::Refused => "refused",
+            Said::Down => "down",
+            Said::Reload => "reload",
+            Said::Failed => "failed",
+        }
+    }
+}
+
+/// The route's own answer: a problem of `status` saying `why`, with the
+/// outcome's word in [`RELAY_HEADER`].
+fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
+    let mut r = error(status, why);
+    r.headers_mut()
+        .insert(RELAY_HEADER, HeaderValue::from_static(said.word()));
+    private(r)
+}
+
+/// The answer to a path the door's plain-path rule refuses under the
+/// relay: the door's 400, said as the relay's `refused`.
+pub(crate) fn refused_path() -> Response<Out> {
+    said(
+        Said::Refused,
+        StatusCode::BAD_REQUEST,
+        "the path is not a plain one",
+    )
+}
+
+/// What the relay keeps: the one client it asks annexes' doors with, and
+/// each person's frame session for the relayed calls, by login, so a
+/// person's calls carry one session while it lives.
+#[derive(Default)]
+pub(crate) struct Kept {
+    client: OnceLock<ask::Asker>,
+    frames: Mutex<BTreeMap<String, String>>,
+}
+
+/// The path and query a call is sent to under the annex's API root,
+/// [`API_ROOT`] and the path as it came, when the relay sends it: `rest`, the raw path
+/// after `/relay/<annex>/`, decoded once, holds no dot or dot dot segment
+/// (with a `;` parameter too), no empty segment inside it, no backslash,
+/// colon, percent or control character, and does not start with `/`; the
+/// query decoded once holds no control character; neither is malformed.
+/// The raw path is sent as it came, never decoded twice.
+pub(crate) fn target(rest: &str, query: Option<&str>) -> Option<String> {
+    if rest.is_empty() || rest.len() + query.map_or(0, |q| q.len() + 1) > PATH_MAX {
+        return None;
+    }
+    if !rest.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let decoded = decode_once(rest)?;
+    let control = |c: char| c.is_control();
+    if decoded.contains(['\\', ':', '%']) || decoded.chars().any(control) {
+        return None;
+    }
+    let segments: Vec<&str> = decoded.split('/').collect();
+    for (i, seg) in segments.iter().enumerate() {
+        let name = seg.split(';').next().unwrap_or("");
+        if name == "." || name == ".." || (seg.is_empty() && i + 1 < segments.len()) {
+            return None;
+        }
+    }
+    match query {
+        Some(q) => {
+            if decode_once(q)?.chars().any(control) {
+                return None;
+            }
+            Some(format!("{API_ROOT}{rest}?{q}"))
+        }
+        None => Some(format!("{API_ROOT}{rest}")),
+    }
+}
+
+/// `s` with each `%XX` decoded once, as UTF-8, or None for a `%` that is
+/// not followed by two hex digits or bytes that are not UTF-8.
+fn decode_once(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3)?;
+            let v = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The word the page's relay says in [`RELAY_HEADER`] on every call it
+/// sends.
+pub(crate) const CALL: &str = "call";
+
+/// Whether a call is the page's own on the landing site `landing`: it
+/// carries [`RELAY_HEADER`] `call`, which a page of another site cannot
+/// send without a preflight that industry never grants; a
+/// `Sec-Fetch-Site` that is there says `same-origin`; an `Origin` that is
+/// there is the landing site; and it is no navigation. The session cookie
+/// is SameSite=Lax, so a link or a form of another site would carry it.
+/// A plain http browser sends neither `Sec-Fetch-Site` nor `Origin` on a
+/// same-origin read, so the header is what lets that read in.
+pub(crate) fn own_call(headers: &HeaderMap, landing: &str) -> bool {
+    let named = headers
+        .get(RELAY_HEADER)
+        .is_some_and(|v| v.as_bytes() == CALL.as_bytes());
+    let fetch_site = headers.get("sec-fetch-site").map(|v| v.to_str().ok());
+    let origin = headers.get(header::ORIGIN).map(|v| v.to_str().ok());
+    let navigates = headers
+        .get("sec-fetch-mode")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"navigate"));
+    named
+        && !navigates
+        && fetch_site.is_none_or(|v| v == Some("same-origin"))
+        && origin.is_none_or(|v| auth::same_origin(v, landing))
+}
+
+/// The media type an annex's answer is passed on with, from its
+/// `Content-Type`: one type, JSON, a problem in JSON or plain text, with
+/// parameters or none, and never a list. Sent in the relay's own spelling,
+/// never the annex's. None for anything else, a missing type among them.
+fn passed_type(kind: Option<&HeaderValue>) -> Option<&'static str> {
+    let kind = kind?.to_str().ok()?;
+    if kind.contains(',') {
+        return None;
+    }
+    let essence = kind.split(';').next()?.trim().to_ascii_lowercase();
+    match essence.as_str() {
+        "application/json" => Some("application/json"),
+        "application/problem+json" => Some("application/problem+json"),
+        "text/plain" => Some("text/plain; charset=utf-8"),
+        _ => None,
+    }
+}
+
+/// Whether `v` is a framed version, the element's `/_v/<version>/`.
+fn framed_word(v: &str) -> bool {
+    (1..=64).contains(&v.len())
+        && v.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+}
+
+/// The answer the page gets for how a relayed call went: the annex's
+/// answer with its status, its type when it is JSON or text, and its
+/// body; its stream; or the route's own word.
+pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
+    match relayed {
+        Relayed::Answer { status, kind, body } => {
+            let passed = passed_type(kind.as_ref());
+            if passed.is_none() && !body.is_empty() {
+                return said(
+                    Said::Failed,
+                    StatusCode::BAD_GATEWAY,
+                    "the annex answered a type the relay does not pass on",
+                );
+            }
+            let mut r = Response::new(Out::from(body));
+            *r.status_mut() = status;
+            if let Some(k) = passed {
+                r.headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(k));
+            }
+            private(r)
+        }
+        Relayed::Stream(body) => {
+            let mut r = Response::new(Out::new(body));
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            );
+            private(r)
+        }
+        Relayed::Reload => said(
+            Said::Reload,
+            StatusCode::CONFLICT,
+            "the annex does not serve this version",
+        ),
+        Relayed::Failed(Raw::Timeout) => said(
+            Said::Down,
+            StatusCode::GATEWAY_TIMEOUT,
+            "the annex did not answer in time",
+        ),
+        Relayed::Failed(Raw::TooLarge) => said(
+            Said::Failed,
+            StatusCode::BAD_GATEWAY,
+            "the annex's answer is too large",
+        ),
+        Relayed::Failed(_) => said(
+            Said::Down,
+            StatusCode::BAD_GATEWAY,
+            "the annex cannot be reached",
+        ),
+    }
+}
+
+/// The policy of every answer of the relay: nothing in it loads, runs or
+/// is drawn as a page of the landing site.
+const ANSWER_POLICY: &str = "default-src 'none'; sandbox";
+
+/// `r` as no cache keeps, no browser reads as another type, and no
+/// browser runs as a page.
+fn private(mut r: Response<Out>) -> Response<Out> {
+    let h = r.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ANSWER_POLICY),
+    );
+    r
+}
+
+impl App {
+    /// `/relay/<annex>/<rest>` on the landing site: the checks of the
+    /// module's doc, then the call to the annex's own door.
+    pub(super) async fn relay(
+        self: Arc<Self>,
+        annex: &str,
+        rest: &str,
+        req: AxumRequest,
+    ) -> Response<Out> {
+        let refused = |status, why| said(Said::Refused, status, why);
+        let Some(auth) = self.auth.get().map(|a| &a.auth) else {
+            return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
+        };
+        if !own_call(req.headers(), &auth.sites.site(false)) {
+            return refused(StatusCode::FORBIDDEN, "call from the site itself");
+        }
+        let cookie = req
+            .headers()
+            .get(header::COOKIE)
+            .and_then(|c| c.to_str().ok());
+        let Some(person) = auth.person(cookie, now()) else {
+            return refused(StatusCode::UNAUTHORIZED, "sign in first");
+        };
+        let Some(access) = self.relay_access(annex) else {
+            return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
+        };
+        let method = if req.method() == Method::GET {
+            Method::GET
+        } else {
+            let named = req
+                .headers()
+                .get(METHOD_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .filter(|m| WRITES.contains(m));
+            match named.map(|m| Method::from_bytes(m.as_bytes())) {
+                Some(Ok(m)) => m,
+                _ => return refused(StatusCode::BAD_REQUEST, "not a method the relay sends"),
+            }
+        };
+        let Some(target) = target(rest, req.uri().query()) else {
+            return refused(StatusCode::BAD_REQUEST, "not a path the relay sends");
+        };
+        let framed = match req
+            .headers()
+            .get(settings::view::annex::FRAMED_HEADER)
+            .map(|v| v.to_str().ok().filter(|v| framed_word(v)))
+        {
+            None => None,
+            Some(Some(v)) => Some(v.to_owned()),
+            Some(None) => {
+                return refused(StatusCode::BAD_REQUEST, "not a version the relay sends");
+            }
+        };
+        let stream = method == Method::GET
+            && req
+                .headers()
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v == "text/event-stream");
+        let body = if method == Method::GET {
+            None
+        } else {
+            let body = match read_body_up_to(req, CALL_MAX).await {
+                Ok(b) => b,
+                Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                    return refused(StatusCode::PAYLOAD_TOO_LARGE, "the call is too big");
+                }
+                Err(_) => return refused(StatusCode::BAD_REQUEST, "the call did not read"),
+            };
+            if body.is_empty() {
+                None
+            } else if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_err() {
+                return refused(StatusCode::BAD_REQUEST, "the call's body is not JSON");
+            } else {
+                Some(body)
+            }
+        };
+        let Some(session) = self.relay_session(auth, &person) else {
+            return said(
+                Said::Down,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no session can be made",
+            );
+        };
+        let client = self.relay.client.get_or_init(asker);
+        let call = Relay {
+            method,
+            target: &target,
+            key: access.key(),
+            session: &session,
+            framed: framed.as_deref(),
+            stream,
+            body,
+        };
+        let timeout = if stream { STREAM_TIMEOUT } else { CALL_TIMEOUT };
+        answer_of(
+            ask::relay_door(
+                client,
+                access.door(),
+                access.authority(),
+                call,
+                ANSWER_MAX,
+                timeout,
+            )
+            .await,
+        )
+    }
+
+    /// The access of `annex` when the relay may call it: an annex whose
+    /// view site this workshop serves, on for a factory with a release,
+    /// pinned at a tag now, and the one annex whose key and door the
+    /// workshop holds, the annex module's ([`settings::view::annex::NAME`]).
+    /// A name the view site does not serve picks nothing.
+    fn relay_access(&self, annex: &str) -> Option<&workshop_sync::obeya::ObeyaAccess> {
+        let (on, pins) = self.view_annexes.get()?;
+        if annex != settings::view::annex::NAME || !on.contains(annex) {
+            return None;
+        }
+        pins.now(annex)?;
+        self.obeya.get()
+    }
+
+    /// A frame session of `person` for the relayed calls, as the annex's
+    /// own sign-in hands one: the one kept for them while it lives, or a
+    /// new one, made and taken here in one step, so no frame holds its
+    /// code. The person's sign-out ends it with their other frames.
+    fn relay_session(&self, auth: &Auth, person: &auth::Person) -> Option<String> {
+        let at = now();
+        let mut frames = lock(&self.relay.frames);
+        if let Some(id) = frames.get(&person.login)
+            && auth
+                .frame_person(Seat::Obeya, id, at)
+                .is_some_and(|p| p.login == person.login)
+        {
+            return Some(id.clone());
+        }
+        // The verifier never leaves this step: any well formed one does.
+        let verifier = auth::challenge(&format!("{}:{at}:{}", person.login, frames.len()));
+        let code = auth
+            .frame_code(Seat::Obeya, person, &auth::challenge(&verifier), at)
+            .ok()?;
+        let id = auth.frame_take(Seat::Obeya, &code, &verifier, at)?;
+        // A session that ended, by sign-out or idle, leaves its entry.
+        frames.retain(|_, f| auth.frame_alive(Seat::Obeya, f, at));
+        frames.insert(person.login.clone(), id.clone());
+        Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use workshop_sync::obeya::ObeyaAccess;
+
+    const LANDING: &str = "http://industry.tehas";
+    const PLANT: &str = "https://plant.example.org";
+    const KEY: &str = "annex-key-not-real";
+    const PINNED: &str = "v2.0.0";
+
+    /// What the fake door heard: each request's head and body.
+    type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// A door that answers every ask with `answer`, written whole, then
+    /// closes; it keeps each request's head and body.
+    async fn door(answer: Vec<u8>) -> (std::net::SocketAddr, Heard) {
+        let heard: Heard = Arc::default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let keep = Arc::clone(&heard);
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let answer = answer.clone();
+                let keep = Arc::clone(&keep);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if s.read(&mut byte).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8_lossy(&head).to_string();
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|n| n.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    let mut body = vec![0u8; length];
+                    let _ = s.read_exact(&mut body).await;
+                    keep.lock().unwrap().push((head, body));
+                    let _ = s.write_all(&answer).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (at, heard)
+    }
+
+    fn json_answer(status: u16, body: &str, extra: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{extra}\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    struct Rig {
+        app: Arc<App>,
+        auth: Arc<Auth>,
+        cookie: String,
+        heard: Heard,
+    }
+
+    /// The workshop with the sign-in, the annex served at [`PINNED`] and
+    /// its door answering `answer`; jules is signed in.
+    async fn rig_serving(answer: Vec<u8>, served: &[(&str, &str)]) -> Rig {
+        let d = testing::TestDir::new("workshop-relay");
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        std::mem::forget(d);
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: LANDING.to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        let (at, heard) = door(answer).await;
+        app.obeya_with(ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned()).with_door(at));
+        app.view_list_annexes(ViewListAnnexes::serving(served));
+        let id = auth
+            .session_for(
+                auth::Person::new("jules".into(), "gho_secret".into()),
+                now(),
+            )
+            .unwrap();
+        Rig {
+            app,
+            auth,
+            cookie: format!("{}={id}", auth::COOKIE),
+            heard,
+        }
+    }
+
+    async fn rig(answer: Vec<u8>) -> Rig {
+        rig_serving(answer, &[(settings::view::annex::NAME, PINNED)]).await
+    }
+
+    /// A call of the page's relay: from the landing site, with the cookie.
+    fn call(r: &Rig, method: Method, path: &str) -> hyper::http::request::Builder {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "industry.tehas")
+            .header(header::COOKIE, r.cookie.as_str())
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call")
+    }
+
+    async fn ask(r: &Rig, req: hyper::http::request::Builder, body: Vec<u8>) -> Response<Out> {
+        Arc::clone(&r.app)
+            .ask_door(req.body(Out::from(body)).unwrap())
+            .await
+    }
+
+    async fn text(r: Response<Out>) -> String {
+        String::from_utf8(r.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    }
+
+    fn word(r: &Response<Out>) -> Option<&str> {
+        r.headers().get(RELAY_HEADER).and_then(|v| v.to_str().ok())
+    }
+
+    /// The value of header `name` in a request head, in lower case.
+    fn header_in(head: &str, name: &str) -> Option<String> {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+        })
+    }
+
+    #[tokio::test]
+    async fn a_request_reaches_the_annexs_door_with_the_key_and_a_session_of_the_person() {
+        let r = rig(json_answer(
+            200,
+            r#"{"board":[1]}"#,
+            "Set-Cookie: plant=1\r\nX-Other: 1\r\n",
+        ))
+        .await;
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/acme-web/board?since=3")
+                .header(header::ORIGIN, LANDING)
+                .header(settings::view::annex::FRAMED_HEADER, "2.0.0")
+                .header(header::AUTHORIZATION, "Bearer page"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(word(&a), None);
+        assert_eq!(a.headers()[header::CONTENT_TYPE], "application/json");
+        assert!(a.headers().get(header::SET_COOKIE).is_none());
+        assert!(a.headers().get("x-other").is_none());
+        assert_eq!(a.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(text(a).await, r#"{"board":[1]}"#);
+        let heard = r.heard.lock().unwrap().clone();
+        assert_eq!(heard.len(), 1);
+        let (head, body) = &heard[0];
+        assert!(
+            head.starts_with("GET /api/f/acme-web/board?since=3 HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert_eq!(
+            header_in(head, "host").as_deref(),
+            Some("plant.example.org")
+        );
+        assert_eq!(
+            header_in(head, settings::view::annex::ANNEX_KEY_HEADER).as_deref(),
+            Some(KEY)
+        );
+        assert_eq!(
+            header_in(head, settings::view::annex::FRAMED_HEADER).as_deref(),
+            Some("2.0.0")
+        );
+        // The person is a frame session of their own, never the page's
+        // cookie, and nothing else of the browser's request goes on.
+        let session = header_in(head, SESSION_HEADER).unwrap();
+        let person = r.auth.frame_person(Seat::Obeya, &session, now()).unwrap();
+        assert_eq!(person.login, "jules");
+        assert!(!r.cookie.contains(&session));
+        for gone in ["cookie", "origin", "sec-fetch-site", "authorization"] {
+            assert_eq!(header_in(head, gone), None, "{gone}: {head}");
+        }
+        assert!(body.is_empty());
+        // The next call carries the same session while it lives.
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/acme-web/board"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+        let heard = r.heard.lock().unwrap().clone();
+        assert_eq!(header_in(&heard[1].0, SESSION_HEADER), Some(session));
+    }
+
+    #[tokio::test]
+    async fn a_write_goes_with_its_named_method_and_its_json_body() {
+        let r = rig(json_answer(201, r#"{"id":7}"#, "")).await;
+        for m in WRITES {
+            let a = ask(
+                &r,
+                call(&r, Method::POST, "/relay/obeya/f/1/drafts")
+                    .header(METHOD_HEADER, m)
+                    .header(header::CONTENT_TYPE, "application/json"),
+                br#"{"title":"A"}"#.to_vec(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::CREATED, "{m}");
+            assert_eq!(text(a).await, r#"{"id":7}"#);
+        }
+        let heard = r.heard.lock().unwrap().clone();
+        let lines: Vec<String> = heard
+            .iter()
+            .map(|(h, _)| h.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "POST /api/f/1/drafts HTTP/1.1",
+                "PUT /api/f/1/drafts HTTP/1.1",
+                "PATCH /api/f/1/drafts HTTP/1.1",
+                "DELETE /api/f/1/drafts HTTP/1.1",
+            ]
+        );
+        for (head, body) in &heard {
+            assert_eq!(body, br#"{"title":"A"}"#);
+            assert_eq!(
+                header_in(head, "content-type").as_deref(),
+                Some("application/json")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_annexs_refusal_is_its_own_answer() {
+        let r = rig(json_answer(403, r#"{"title":"Not yours."}"#, "")).await;
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::FORBIDDEN);
+        assert_eq!(word(&a), None);
+        assert_eq!(text(a).await, r#"{"title":"Not yours."}"#);
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_gets_the_annexs_event_stream_as_it_comes() {
+        let stream =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                       event: board\ndata: {\"n\":1}\n\n"
+                .to_vec();
+        let r = rig(stream).await;
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/live")
+                .header(header::ACCEPT, "text/event-stream"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(word(&a), None);
+        assert_eq!(a.headers()[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(text(a).await, "event: board\ndata: {\"n\":1}\n\n");
+        let heard = r.heard.lock().unwrap().clone();
+        assert_eq!(
+            header_in(&heard[0].0, "accept").as_deref(),
+            Some("text/event-stream")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_annex_that_does_not_serve_the_framed_version_ends_the_call_reload() {
+        let r = rig(json_answer(
+            409,
+            "{}",
+            &format!("{RELAY_HEADER}: reload\r\n"),
+        ))
+        .await;
+        for accept in ["application/json", "text/event-stream"] {
+            let a = ask(
+                &r,
+                call(&r, Method::GET, "/relay/obeya/f/1/live")
+                    .header(header::ACCEPT, accept)
+                    .header(settings::view::annex::FRAMED_HEADER, "1.9.0"),
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::CONFLICT);
+            assert_eq!(word(&a), Some("reload"));
+        }
+    }
+
+    /// Each refusal says `refused` and reaches no door.
+    async fn refused(
+        r: &Rig,
+        req: hyper::http::request::Builder,
+        body: Vec<u8>,
+        status: StatusCode,
+    ) {
+        let a = ask(r, req, body).await;
+        assert_eq!(a.status(), status);
+        assert_eq!(word(&a), Some("refused"));
+        assert!(r.heard.lock().unwrap().is_empty());
+    }
+
+    /// The page's relay sends its own header, `x-industry-relay: call`, on
+    /// every call, which a page of another site cannot send without a
+    /// preflight industry never grants. A plain http browser sends neither
+    /// `Sec-Fetch-Site` nor `Origin` on a same-origin read, so the header
+    /// alone lets it in; a call without it is refused, and so is one whose
+    /// `Sec-Fetch-Site` or `Origin` names another site, and a navigation.
+    #[tokio::test]
+    async fn a_call_is_the_pages_own_by_its_header_and_never_another_sites() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        let bare = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, "industry.tehas")
+                .header(header::COOKIE, r.cookie.as_str())
+        };
+        let path = "/relay/obeya/f/1/board";
+        // Without the header, or with another word in it, nothing goes,
+        // whatever else the call says.
+        for req in [
+            bare(path),
+            bare(path).header("sec-fetch-site", "same-origin"),
+            bare(path).header(header::ORIGIN, LANDING),
+            bare(path)
+                .header("sec-fetch-site", "same-origin")
+                .header(RELAY_HEADER, "reload"),
+        ] {
+            refused(&r, req, Vec::new(), StatusCode::FORBIDDEN).await;
+        }
+        // Another site's call with the header, and a navigation.
+        for req in [
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "cross-site"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-site"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header(header::ORIGIN, "http://chat.tehas"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::ORIGIN, "https://evil.example"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", "navigate"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-mode", "navigate"),
+        ] {
+            refused(&r, req, Vec::new(), StatusCode::FORBIDDEN).await;
+        }
+        // The plain http browser's same-origin read: the header alone.
+        let a = ask(&r, bare(path).header(RELAY_HEADER, "call"), Vec::new()).await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(word(&a), None);
+        // The landing site's Origin with the header is the site itself.
+        let a = ask(
+            &r,
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header(header::ORIGIN, LANDING),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+    }
+
+    /// The relay reaches the annex's API root alone, `/api/`: never a path
+    /// of the annex's site that industry asks with the same key itself,
+    /// its bridge fragment or its view list.
+    #[tokio::test]
+    async fn the_relay_reaches_the_annexs_api_root_alone() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        for path in [
+            "/relay/obeya/bridge/acme-web.json",
+            "/relay/obeya/view-list",
+            "/relay/obeya/f/acme/chats",
+        ] {
+            let a = ask(&r, call(&r, Method::GET, path), Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::OK, "{path}");
+        }
+        let heard: Vec<String> = r
+            .heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(h, _)| h.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                "GET /api/bridge/acme-web.json HTTP/1.1",
+                "GET /api/view-list HTTP/1.1",
+                "GET /api/f/acme/chats HTTP/1.1",
+            ]
+        );
+    }
+
+    /// An answer's type passes only as one media type, JSON or text, with
+    /// parameters; a list, HTML or a look-alike ends the call `failed`, so
+    /// no annex can have the landing site draw its markup.
+    #[tokio::test]
+    async fn an_answer_of_another_type_ends_the_call_failed() {
+        for kind in [
+            "application/json, text/html",
+            "text/plain,text/html",
+            "text/html",
+            "application/jsonfoo",
+            "application/javascript",
+            "image/svg+xml",
+        ] {
+            let answer = format!(
+                "HTTP/1.1 200 X\r\nContent-Type: {kind}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let r = rig(answer.into_bytes()).await;
+            let a = ask(
+                &r,
+                call(&r, Method::GET, "/relay/obeya/f/1/board"),
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{kind}");
+            assert_eq!(word(&a), Some("failed"), "{kind}");
+        }
+        for (kind, sent) in [
+            ("application/json; charset=utf-8", "application/json"),
+            ("Application/JSON", "application/json"),
+            ("text/plain; charset=utf-8", "text/plain; charset=utf-8"),
+            ("application/problem+json", "application/problem+json"),
+        ] {
+            let answer = format!(
+                "HTTP/1.1 200 X\r\nContent-Type: {kind}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let r = rig(answer.into_bytes()).await;
+            let a = ask(
+                &r,
+                call(&r, Method::GET, "/relay/obeya/f/1/board"),
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::OK, "{kind}");
+            assert_eq!(a.headers()[header::CONTENT_TYPE], sent, "{kind}");
+        }
+    }
+
+    /// Every answer of the relay, the annex's, its stream and the route's
+    /// own, is sniff free and sandboxed: no browser draws it as a page of
+    /// the landing site.
+    #[tokio::test]
+    async fn every_relayed_answer_is_sniff_free_and_sandboxed() {
+        let stream = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: 1\n\n".to_vec();
+        let r = rig(stream).await;
+        let streamed = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/live")
+                .header(header::ACCEPT, "text/event-stream"),
+            Vec::new(),
+        )
+        .await;
+        let r = rig(json_answer(200, "{}", "")).await;
+        let answered = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        let refusal = ask(
+            &r,
+            call(&r, Method::GET, "/relay/other/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        for (what, a) in [
+            ("stream", streamed),
+            ("answer", answered),
+            ("refusal", refusal),
+        ] {
+            assert_eq!(
+                a.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff",
+                "{what}"
+            );
+            assert_eq!(
+                a.headers()[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; sandbox",
+                "{what}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_person_not_signed_in_is_refused() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        let req = Request::builder()
+            .uri("/relay/obeya/f/1/board")
+            .header(header::HOST, "industry.tehas")
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call");
+        refused(&r, req, Vec::new(), StatusCode::UNAUTHORIZED).await;
+        let req = Request::builder()
+            .uri("/relay/obeya/f/1/board")
+            .header(header::HOST, "industry.tehas")
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call")
+            .header(header::COOKIE, format!("{}=nope", auth::COOKIE));
+        refused(&r, req, Vec::new(), StatusCode::UNAUTHORIZED).await;
+    }
+
+    #[tokio::test]
+    async fn only_a_served_annex_with_its_release_pinned_is_called() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        for path in [
+            "/relay/other/f/1/board",
+            "/relay/obeya-view/f/1/board",
+            "/relay/Obeya/f/1/board",
+        ] {
+            refused(
+                &r,
+                call(&r, Method::GET, path),
+                Vec::new(),
+                StatusCode::NOT_FOUND,
+            )
+            .await;
+        }
+        let off = rig_serving(json_answer(200, "{}", ""), &[]).await;
+        refused(
+            &off,
+            call(&off, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_path_that_decodes_to_more_than_a_plain_one_is_refused() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        for path in [
+            "/relay/obeya/",
+            "/relay/obeya",
+            "/relay/obeya/f/a%5cb",
+            "/relay/obeya/f/a%3ab",
+            "/relay/obeya/f/a%00b",
+            "/relay/obeya/f/a%0ab",
+            "/relay/obeya/f/a%7f",
+            "/relay/obeya/f/%c2%85",
+            "/relay/obeya/f/%zz",
+            "/relay/obeya/f/%c3",
+            "/relay/obeya/f/a:b",
+            "/relay/obeya/f/..;x/b",
+            "/relay/obeya/f/.;x/b",
+            "/relay/obeya/f/1/board?at=%0a",
+            "/relay/obeya/-f/1",
+        ] {
+            let a = ask(&r, call(&r, Method::GET, path), Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(word(&a), Some("refused"), "{path}");
+        }
+        // The door's own plain-path rule answers first, as the relay's
+        // refusal too.
+        for path in [
+            "/relay/obeya/f/../x",
+            "/relay/obeya/f/%2e%2e/x",
+            "/relay/obeya/f/%2fx",
+            "/relay/obeya/f/%252e/x",
+        ] {
+            let a = ask(&r, call(&r, Method::GET, path), Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(word(&a), Some("refused"), "{path}");
+        }
+        assert!(r.heard.lock().unwrap().is_empty());
+        // A colon or an encoded slash in the query is the query's.
+        assert_eq!(
+            target("f/1/board", Some("at=10:30&p=a%2Fb")).as_deref(),
+            Some("/api/f/1/board?at=10:30&p=a%2Fb")
+        );
+        assert_eq!(target("f/1/", None).as_deref(), Some("/api/f/1/"));
+        assert_eq!(target("f//1", None), None);
+    }
+
+    #[tokio::test]
+    async fn a_method_version_or_body_the_relay_does_not_send_is_refused() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        let path = "/relay/obeya/f/1/drafts";
+        refused(
+            &r,
+            call(&r, Method::POST, path),
+            b"{}".to_vec(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::POST, path).header(METHOD_HEADER, "TRACE"),
+            b"{}".to_vec(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::POST, path).header(METHOD_HEADER, "GET"),
+            b"{}".to_vec(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::POST, path).header(METHOD_HEADER, "POST"),
+            b"not json".to_vec(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::GET, path).header(settings::view::annex::FRAMED_HEADER, "../1"),
+            Vec::new(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        refused(
+            &r,
+            call(&r, Method::POST, path).header(METHOD_HEADER, "POST"),
+            vec![b' '; CALL_MAX + 1],
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        // At the cap, a call goes.
+        let mut big = vec![b' '; CALL_MAX - 2];
+        big.splice(0..0, *b"\"");
+        big.push(b'"');
+        let a = ask(
+            &r,
+            call(&r, Method::POST, path).header(METHOD_HEADER, "PUT"),
+            big,
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn an_annex_that_cannot_be_reached_ends_the_call_down() {
+        let r = rig(Vec::new()).await;
+        // The door closes with no answer.
+        let a = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(a.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(word(&a), Some("down"));
+        // No door at all: nothing is asked.
+        let d = testing::TestDir::new("workshop-relay-nodoor");
+        let store = Arc::new(Store::open(&d.path().join("chat.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.sign_in_with(Arc::clone(&r.auth));
+        app.obeya_with(ObeyaAccess::new(PLANT.to_owned(), KEY.to_owned()));
+        app.view_list_annexes(ViewListAnnexes::serving(&[(
+            settings::view::annex::NAME,
+            PINNED,
+        )]));
+        let a = app
+            .ask_door(
+                call(&r, Method::GET, "/relay/obeya/f/1/board")
+                    .body(Out::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(a.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(word(&a), Some("down"));
+    }
+
+    #[test]
+    fn each_way_the_ask_fails_has_its_word() {
+        let w = |r: Raw| {
+            let a = answer_of(Relayed::Failed(r));
+            (
+                a.status().as_u16(),
+                a.headers()[RELAY_HEADER].to_str().unwrap().to_owned(),
+            )
+        };
+        assert_eq!(w(Raw::Timeout), (504, "down".to_owned()));
+        assert_eq!(w(Raw::Refused), (502, "down".to_owned()));
+        assert_eq!(w(Raw::NoDoor), (502, "down".to_owned()));
+        assert_eq!(w(Raw::CannotAsk), (502, "down".to_owned()));
+        assert_eq!(w(Raw::BrokenBody), (502, "down".to_owned()));
+        assert_eq!(w(Raw::TooLarge), (502, "failed".to_owned()));
+        let reload = answer_of(Relayed::Reload);
+        assert_eq!(reload.headers()[RELAY_HEADER], "reload");
+        // An answer's type passes only when it is JSON or text, as the
+        // relay spells it; an empty answer needs none.
+        let typed = |k: Option<&'static str>, body: &'static [u8]| {
+            let a = answer_of(Relayed::Answer {
+                status: StatusCode::OK,
+                kind: k.map(HeaderValue::from_static),
+                body: Bytes::from_static(body),
+            });
+            (
+                a.headers().get(RELAY_HEADER).cloned(),
+                a.headers().get(header::CONTENT_TYPE).cloned(),
+            )
+        };
+        assert_eq!(
+            typed(Some("application/json; charset=utf-8"), b"{}"),
+            (None, Some(HeaderValue::from_static("application/json")))
+        );
+        assert_eq!(
+            typed(Some("text/plain"), b"x"),
+            (
+                None,
+                Some(HeaderValue::from_static("text/plain; charset=utf-8"))
+            )
+        );
+        assert_eq!(typed(None, b""), (None, None));
+        for bad in [Some("text/html"), Some("application/javascript"), None] {
+            assert_eq!(
+                typed(bad, b"x").0,
+                Some(HeaderValue::from_static("failed")),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_framed_version_is_the_elements_word() {
+        for ok in ["2.0.0", "2.0.0-rc.3", "1.0.0+build.1", "a"] {
+            assert!(framed_word(ok), "{ok}");
+        }
+        for bad in ["", ".1", "../1", "1/2", "1 2", &"1".repeat(65)] {
+            assert!(!framed_word(bad), "{bad}");
+        }
+    }
+
+    /// The page's relay names the route's headers as their owners do: it
+    /// cannot import a Rust constant, so this holds its copies equal.
+    #[test]
+    fn the_pages_relay_names_the_routes_headers_as_their_owners() {
+        let wire = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/shell-relay.wire.js"),
+        )
+        .unwrap();
+        for (name, value) in [
+            ("RELAY_HEADER", RELAY_HEADER),
+            ("METHOD_HEADER", METHOD_HEADER),
+            ("FRAMED_HEADER", settings::view::annex::FRAMED_HEADER),
+        ] {
+            let line = format!("export const {name} = \"{value}\";");
+            assert!(wire.contains(&line), "{line}");
+        }
+        assert!(wire.contains(&format!("const ROUTE = \"/{SEGMENT}/\";")));
+    }
+}

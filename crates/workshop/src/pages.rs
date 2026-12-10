@@ -45,12 +45,24 @@ pub struct MenuEntry {
 /// name gives the plugin's path the page's `frame-src` names, and the
 /// address the frame loads there, inside that path. The page
 /// gives the element no driver, so every press of the view is refused.
+/// The annex is the one whose embedded plugin it is, which the page's
+/// relay sends the view's calls to (#2586), and the view its id in the
+/// manifest, which the element tells the view on `ready` (#2587).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginFrame {
     pub name: String,
     pub origin: String,
     pub src: String,
+    pub annex: String,
+    pub view: String,
 }
+
+/// The theme a framed view is told on `ready`: the pages' own, the name
+/// of [`site::theme::THEME_NAME`] between `theme-` and `.css` (#2587).
+pub const VIEW_THEME: &str = "beesknees26";
+
+/// The locale a framed view is told on `ready`: the pages' `lang`.
+pub const VIEW_LOCALE: &str = "en";
 
 /// The shell's bar as the frame draws it (#2098): the menu the core views
 /// and the parts' kept lists make, and the person, or nothing where the
@@ -198,6 +210,36 @@ struct Room<'a> {
 /// The room's stub page.
 pub fn room(shell: Option<&Shell>) -> String {
     render(&Room { shell })
+}
+
+/// The page of a view an annex's embedded plugin opens as a page (#2587).
+#[derive(Template)]
+#[template(path = "view.html")]
+struct ViewPage<'a> {
+    shell: Option<&'a Shell>,
+    frame: &'a PluginFrame,
+    frame_label: &'a str,
+    part: Option<&'a str>,
+    scripts: bool,
+}
+
+/// The page of `frame`, a view opened as a page, under `label`: one frame
+/// the size of the page, told `part`, the factory it was opened for, when
+/// there is one. The element's script and the relay load here unless the
+/// bar loads them.
+pub fn view_page(
+    frame: &PluginFrame,
+    label: &str,
+    part: Option<&str>,
+    shell: Option<&Shell>,
+) -> String {
+    render(&ViewPage {
+        scripts: !shell.is_some_and(|s| s.framed),
+        shell,
+        frame,
+        frame_label: label,
+        part,
+    })
 }
 
 /// A file the pages load, by its path: its type and its bytes. Scripts and

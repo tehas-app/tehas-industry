@@ -94,6 +94,9 @@ pub(crate) struct PluginView {
     pub(crate) order: u64,
     /// The annex's view site, where the frame loads the view.
     pub(crate) origin: String,
+    /// Whether the manifest opens the view as a page, `"open": "page"`,
+    /// which has its own route, `/v/<annex>/<view>` (#2587).
+    pub(crate) page: bool,
 }
 
 impl PluginView {
@@ -131,10 +134,12 @@ const LABEL_MAX: usize = 24;
 /// taken only once [`schema_refuses`] has found nothing in them. The bar
 /// holds to the vendored `api/plugin-manifest.schema.json` the fields it
 /// reads, and only those: the manifest object, `label`, `views` and each
-/// view's `id`, `entry` and `order`. The rest of the manifest (`open`,
-/// `area`, `group`, an unknown field and every other field) is the
-/// factory's plugin reader's, and the bar leaves it aside. The typed read
-/// after the check also refuses a field the bar reads given twice.
+/// view's `id`, `entry` and `order`. A view's `open` is read only for
+/// whether it is `"page"` ([`opens_page`]), and never refuses a manifest.
+/// The rest of the manifest (`area`, `group`, an unknown field and every
+/// other field) is the factory's plugin reader's, and the bar leaves it
+/// aside. The typed read after the check also refuses a field the bar
+/// reads given twice.
 #[derive(serde::Deserialize)]
 struct Manifest {
     #[serde(default, deserialize_with = "not_null")]
@@ -290,14 +295,62 @@ fn read_manifest(body: &[u8]) -> Result<Manifest, String> {
         .map_err(|_| "it is not JSON of a manifest's shape".into())
 }
 
-/// A view of a manifest as the bar reads it: its id, its entry and its
-/// place.
+/// A view of a manifest as the bar reads it: its id, its entry, its
+/// place, and whether it opens as a page.
 #[derive(serde::Deserialize)]
 struct ManifestView {
     id: String,
     entry: String,
     #[serde(default, deserialize_with = "order")]
     order: Option<u64>,
+    #[serde(default, rename = "open", deserialize_with = "opens_page")]
+    page: bool,
+}
+
+/// Whether a view's `open` is `"page"`. Any other value is the factory's
+/// plugin reader's to judge, so it reads as not a page and never refuses
+/// the manifest here (#2587).
+fn opens_page<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Page;
+    impl<'v> serde::de::Visitor<'v> for Page {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any value")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<bool, E> {
+            Ok(v == "page")
+        }
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'v>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: serde::de::MapAccess<'v>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(Page)
 }
 
 /// Whether `entry` is a view's entry as the manifest's schema has it:
@@ -349,10 +402,10 @@ fn view_id(id: &str) -> bool {
 /// the vendored plugin schema refuses in a field the bar reads (the
 /// manifest object, `label`, `views` and each view's `id`, `entry` and
 /// `order`: [`schema_refuses`]) or that gives one of those fields twice
-/// are left out whole, each with one line that says so. The schema's
-/// other fields (`open`, `area`, `group`, an unknown field and the rest)
-/// are the factory's plugin reader's, and the bar does not hold a
-/// manifest to them. A view whose entry the schema takes but is not a
+/// are left out whole, each with one line that says so. A view's `open`
+/// says only whether it is a page. The schema's other fields (`area`,
+/// `group`, an unknown field and the rest) are the factory's plugin
+/// reader's, and the bar does not hold a manifest to them. A view whose entry the schema takes but is not a
 /// plain path under `dist/view/` ([`entry_path`]), or is not served by
 /// the view site, checked the same way, is left out with a line.
 pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin: &str) -> Vouched {
@@ -425,6 +478,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
                 label: label.clone(),
                 order: v.order.unwrap_or(u64::MAX),
                 origin: origin.to_owned(),
+                page: v.page,
             });
         }
     }
@@ -1965,6 +2019,7 @@ mod vouched_tests {
             label: "Room".to_owned(),
             order,
             origin: ORIGIN.to_owned(),
+            page: true,
         }
     }
 
@@ -2043,6 +2098,7 @@ mod vouched_tests {
         let wall = PluginView {
             id: "wall".to_owned(),
             order: u64::MAX,
+            page: false,
             ..room(0)
         };
         assert_eq!(got, [room(450), wall]);
@@ -2746,5 +2802,192 @@ mod vouched_tests {
         let bar = off.shell_bar("/", Some("jules"), "");
         assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
         assert_eq!(shell_policy(&bar), POLICY);
+    }
+
+    /// A view is a page view only when its manifest opens it as one,
+    /// `"open": "page"`; any other value, or none, is not, and the
+    /// manifest is read all the same, as the factory's reader holds it to
+    /// the rest (#2587).
+    #[test]
+    fn a_view_is_a_page_only_when_its_manifest_opens_it_as_one() {
+        let d = testing::TestDir::new("workshop-vouched-open");
+        for (open, page) in [
+            (r#""open": "page","#, true),
+            (r#""open": "dock","#, false),
+            (r#""open": "bar","#, false),
+            (r#""open": 7,"#, false),
+            ("", false),
+        ] {
+            let manifest = format!(
+                r#"{{"label": "Room", "views": [{{"id": "room", "entry": "dist/view/index.html", {open} "order": 450}}]}}"#
+            );
+            let views = views_with(d.path(), &manifest, PINNED);
+            let got = vouched(&views, PINNED, ANNEX, ORIGIN);
+            assert!(got.refused.is_empty(), "{open}: {:?}", got.refused);
+            assert_eq!(got.views.len(), 1, "{open}");
+            assert_eq!(got.views[0].page, page, "{open}");
+        }
+    }
+
+    /// A stand-in for a factory's session: the page route reads no line.
+    struct Still;
+    impl workshop_sessions::Sink for Still {
+        fn input(&self, _: workshop_sessions::Input) {}
+    }
+
+    /// The page route (#2587, spec section 5): a view the vouched manifest
+    /// opens as a page has its own address, `/v/<part>/<view>`, the part
+    /// being the annex, with one frame the size of the page, told the
+    /// factory it was opened for when the annex is on for it, and none
+    /// otherwise. The element gets its view, theme and locale, the annex
+    /// its relay names, and nothing of the person.
+    #[tokio::test]
+    async fn a_page_view_has_its_own_route_with_one_frame_told_its_factory() {
+        let d = testing::TestDir::new("workshop-vouched-page");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("page.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let sink: Arc<dyn workshop_sessions::Sink> = Arc::new(Still);
+        let app = App::new(
+            store,
+            notify,
+            vec![
+                ("acme-web".to_owned(), Arc::clone(&sink)),
+                ("acme-api".to_owned(), sink),
+            ],
+        );
+        app.annex_views_in(views.clone());
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        app.obeya_with(
+            workshop_sync::obeya::ObeyaAccess::new(
+                "http://obeya.tehas".to_owned(),
+                "key-not-real".to_owned(),
+            )
+            .with_factories(["acme-web".to_owned()]),
+        );
+        let id = auth
+            .session_for(
+                auth::Person::new("jules".into(), "gho_secret".into()),
+                now(),
+            )
+            .unwrap();
+        let cookie = format!("{}={id}", auth::COOKIE);
+        let get = |path: &str, cookie: Option<&str>| {
+            let mut b = Request::builder()
+                .uri(path)
+                .header(header::HOST, "industry.tehas");
+            if let Some(c) = cookie {
+                b = b.header(header::COOKIE, c);
+            }
+            b.body(Out::empty()).unwrap()
+        };
+        let page = |r: Response<Out>| async move {
+            let policy = r
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .map(|v| v.to_str().unwrap().to_owned());
+            let body = r.into_body().collect().await.unwrap().to_bytes();
+            (policy, String::from_utf8(body.to_vec()).unwrap())
+        };
+        let r = Arc::clone(&app)
+            .ask_door(get("/v/obeya/room?factory=acme-web", Some(&cookie)))
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let (policy, html) = page(r).await;
+        assert_eq!(
+            policy.as_deref(),
+            Some(format!("{POLICY}; frame-src {ORIGIN}/plugin/room/").as_str())
+        );
+        let element = format!(
+            "<tehas-plugin-view class=\"plugin-page-view\" name=\"room\" \
+             src=\"{ORIGIN}/plugin/room/dist/view/index.html\" data-annex=\"{ANNEX}\" \
+             view=\"room\" theme=\"{}\" locale=\"{}\" part=\"acme-web\" \
+             aria-label=\"Room\"></tehas-plugin-view>",
+            pages::VIEW_THEME,
+            pages::VIEW_LOCALE
+        );
+        assert_eq!(html.matches(&element).count(), 1, "{html}");
+        assert_eq!(html.matches("plugin-page-view").count(), 1, "{html}");
+        for script in [
+            crate::assets::PLUGIN_VIEW_JS,
+            crate::assets::SHELL_RELAY_WIRE_JS,
+        ] {
+            assert!(html.contains(script), "{script}: {html}");
+        }
+        // Nothing of the person's session goes to the element or its frame.
+        assert!(!html.contains(id.as_str()), "{html}");
+        assert!(!html.contains("gho_secret"), "{html}");
+        // With no factory named, the element is told none.
+        let (_, html) = page(
+            Arc::clone(&app)
+                .ask_door(get("/v/obeya/room", Some(&cookie)))
+                .await,
+        )
+        .await;
+        assert!(html.contains("class=\"plugin-page-view\""), "{html}");
+        assert!(!html.contains(" part="), "{html}");
+        // A factory the annex is not on for, or one not known, an annex
+        // or a view not served, and a page asked twice: nothing here.
+        for path in [
+            "/v/obeya/room?factory=acme-api",
+            "/v/obeya/room?factory=ghost",
+            "/v/obeya/room?factory=",
+            "/v/obeya/wall",
+            "/v/other/room",
+            "/v/obeya/room/more",
+        ] {
+            let r = Arc::clone(&app).ask_door(get(path, Some(&cookie))).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        // Signed out, the page is the sign-in's, with no frame.
+        let (_, html) = page(
+            Arc::clone(&app)
+                .ask_door(get("/v/obeya/room?factory=acme-web", None))
+                .await,
+        )
+        .await;
+        assert!(!html.contains("plugin-page-view"), "{html}");
+        assert!(html.contains("/auth/signin"), "{html}");
+    }
+
+    /// A view the manifest does not open as a page has no page route.
+    #[tokio::test]
+    async fn a_view_that_is_not_a_page_has_no_route() {
+        let d = testing::TestDir::new("workshop-vouched-dock");
+        let views = views_with(
+            d.path(),
+            r#"{"label": "Room", "views": [{"id": "room", "entry": "dist/view/index.html", "open": "dock"}]}"#,
+            PINNED,
+        );
+        let store = Arc::new(Store::open(&d.path().join("dock.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.annex_views_in(views);
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        let auth = Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        }));
+        app.sign_in_with(Arc::clone(&auth));
+        let id = auth
+            .session_for(
+                auth::Person::new("jules".into(), "gho_secret".into()),
+                now(),
+            )
+            .unwrap();
+        let r = app
+            .ask_door(
+                Request::builder()
+                    .uri("/v/obeya/room")
+                    .header(header::HOST, "industry.tehas")
+                    .header(header::COOKIE, format!("{}={id}", auth::COOKIE))
+                    .body(Out::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
     }
 }

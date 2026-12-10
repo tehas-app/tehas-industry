@@ -1455,40 +1455,45 @@ fn route_table_registrations_are_read() {
     );
 }
 
-/// The landing shapes and the workshop's own dispatcher are internal:
-/// neither source lists a public route. A public route or a public entry
-/// added to either source breaks this pin (#2090).
+/// The landing shapes and the workshop's own dispatcher are internal but
+/// for the two routes of an annex's framed views: the page of a view
+/// opened as a page (#2587) and the relay of its calls (#2586). Any other
+/// public route or public entry added to either source breaks this pin
+/// (#2090).
 #[test]
-fn the_landing_and_handle_sources_list_no_public_routes() {
+fn the_landing_and_handle_sources_list_only_the_views_public_routes() {
     let root = root();
     let mut checked = 0;
-    for r in xtask::surface::ROUTES
-        .iter()
-        .filter(|r| r.func == "landing_router" || r.func == "dispatch")
-    {
+    for (func, want_list, want_public) in [
+        (
+            "landing_router",
+            &["GET /v/<part>/<view>"][..],
+            &["GET /v/<part>/<view>"][..],
+        ),
+        (
+            "dispatch",
+            &["* /relay/<annex>/<path>"][..],
+            &["GET /relay/<annex>/<path>", "POST /relay/<annex>/<path>"][..],
+        ),
+    ] {
+        let r = xtask::surface::ROUTES
+            .iter()
+            .find(|r| r.func == func)
+            .unwrap_or_else(|| panic!("{func} is in the table"));
         let code = xtask::surface::Code::load(&root, &[r.file]).unwrap();
         let found = xtask::surface::routes(&code, r.file, r.func, r.prefix)
             .unwrap_or_else(|e| panic!("{}: {e}", r.func));
         assert!(!found.is_empty(), "{} reads no routes", r.func);
-        let public: Vec<&String> = found
+        let public: Vec<&str> = found
             .iter()
             .filter(|route| {
                 r.public
                     .is_none_or(|list| list.iter().any(|p| glob(p, route)))
             })
+            .map(String::as_str)
             .collect();
-        assert!(
-            public.is_empty(),
-            "{}: {} of {} routes are public: {public:?}",
-            r.func,
-            public.len(),
-            found.len()
-        );
-        assert!(
-            r.public.is_none_or(<[_]>::is_empty),
-            "{}: its public list is not empty",
-            r.func
-        );
+        assert_eq!(public, want_public, "{}: its public routes", r.func);
+        assert_eq!(r.public, Some(want_list), "{}: its public list", r.func);
         checked += 1;
     }
     assert_eq!(checked, 2, "both sources stay in the table");
@@ -1659,5 +1664,20 @@ fn shaping_is_building_not_public() {
     assert_eq!(shaping.len(), 2, "Shaping NOT_PUBLIC entries");
     for (p, why) in shaping {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
+}
+
+/// The relay of an annex's framed views reads and sends three headers of
+/// its own (#2586): each is a `header` line of the surface, read from its
+/// owner's constant, so a rename trips the surface check.
+#[test]
+fn the_relays_headers_are_on_the_surface() {
+    let surface = xtask::surface::generate(&root()).expect("the surface reads");
+    for name in [
+        "header x-industry-relay",
+        "header x-industry-method",
+        "header x-industry-framed",
+    ] {
+        assert!(surface.names.iter().any(|n| n == name), "{name}");
     }
 }

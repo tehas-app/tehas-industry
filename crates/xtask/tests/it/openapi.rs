@@ -784,6 +784,7 @@ const WIZ: &str = "crates/workshop/src/wizard_api.rs";
 const OBEYA: &str = "crates/workshop/src/web/obeya.rs";
 
 const SITE: &str = "crates/site/src/lib.rs";
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
 
 /// The gates a door borrows an answer from by calling it: the token the
 /// owning function's own text must hold, the gate's file, and the gate
@@ -812,7 +813,39 @@ const SHARED: [(&str, &str, &str); 6] = [
 /// carry, with no owning text saying it and no gate called, fails the
 /// test: that is the document naming a fault no code answers.
 #[rustfmt::skip]
-const NAMED: [(&str, u16, &str, &str, &str); 203] = [
+const NAMED: [(&str, u16, &str, &str, &str); 219] = [
+    ("GET /relay/<annex>/<path>", 401, RELAY, "relay",
+     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
+    ("GET /relay/<annex>/<path>", 403, RELAY, "relay",
+     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
+    ("GET /relay/<annex>/<path>", 404, RELAY, "relay",
+     "dispatch -> App::relay; an annex not served now is NOT_FOUND in relay's own body"),
+    ("GET /relay/<annex>/<path>", 409, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
+    ("GET /relay/<annex>/<path>", 502, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
+    ("GET /relay/<annex>/<path>", 503, RELAY, "relay",
+     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
+    ("GET /relay/<annex>/<path>", 504, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
+    ("POST /relay/<annex>/<path>", 401, RELAY, "relay",
+     "dispatch -> App::relay; no session for the cookie is UNAUTHORIZED in relay's own body"),
+    ("POST /relay/<annex>/<path>", 403, RELAY, "relay",
+     "dispatch -> App::relay; a call not from the landing site is FORBIDDEN in relay's own body"),
+    ("POST /relay/<annex>/<path>", 404, RELAY, "relay",
+     "dispatch -> App::relay; an annex not served now is NOT_FOUND in relay's own body"),
+    ("POST /relay/<annex>/<path>", 409, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; the annex's reload header is CONFLICT"),
+    ("POST /relay/<annex>/<path>", 502, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex not reached, or an answer over the cap, is BAD_GATEWAY"),
+    ("POST /relay/<annex>/<path>", 503, RELAY, "relay",
+     "dispatch -> App::relay; no frame session made is SERVICE_UNAVAILABLE in relay's own body"),
+    ("POST /relay/<annex>/<path>", 504, RELAY, "answer_of",
+     "dispatch -> App::relay -> answer_of; an annex that does not answer in time is GATEWAY_TIMEOUT"),
+    ("POST /relay/<annex>/<path>", 413, RELAY, "relay",
+     "dispatch -> App::relay; a call over CALL_MAX is PAYLOAD_TOO_LARGE in relay's own body"),
+    ("GET /v/<part>/<view>", 404, SITE, "not_found",
+     "landing_router -> h_view_page -> App::view_page; the page's 404 is web.rs not_found(), which answers through site::not_found"),
     ("GET /api/<factory>/messages/<id>", 401, WEB, "message_answer",
      "dispatch -> chat_data -> message_answer; sender_of finds no key, the handler itself answers UNAUTHORIZED"),
     ("GET /api/<factory>/messages/<id>", 403, WEB, "message_answer",

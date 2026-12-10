@@ -3,8 +3,11 @@
    that frames it has its own. The menu is the shell's own views and the
    parts' kept lists (docs/specs/2026-12-01-ui-layer.md, section 7.2).
    An annex's embedded plugin view is drawn as the vendored element that
-   frames it on its view site, with its script and no driver, read only
-   (#2528). #}
+   frames it on its view site, with its script and no driver (#2528). The
+   element is told its annex for the page's relay, its view, the theme and
+   the locale, and no factory, as the bar is no factory's (#2586, #2587).
+   A view the manifest opens as a page has its own route too, /v/<annex>/<view>;
+   its frame here goes in a change of its own. #}
 {% if let Some(sh) = shell -%}
 <header class="shell-bar">
   <a class="shell-mark" href="/" aria-label="tehas industry">
@@ -15,7 +18,7 @@
   <nav class="shell-nav" id="shell-nav" aria-label="Industry">
     {%- for e in &sh.entries %}
     {%- if let Some(v) = &e.view %}
-    <tehas-plugin-view class="shell-nav-view" name="{{ v.name }}" src="{{ v.src }}" aria-label="{{ e.label }}"></tehas-plugin-view>
+    <tehas-plugin-view class="shell-nav-view" name="{{ v.name }}" src="{{ v.src }}" data-annex="{{ v.annex }}" view="{{ v.view }}" theme="{{ crate::pages::VIEW_THEME }}" locale="{{ crate::pages::VIEW_LOCALE }}" aria-label="{{ e.label }}"></tehas-plugin-view>
     {%- else %}
     <a class="shell-nav-btn"{% if e.current %} aria-current="page"{% endif %} href="{{ e.href }}">{{ e.label }}</a>
     {%- endif %}
@@ -24,6 +27,7 @@
   <span class="shell-user" id="shell-user">{% if let Some(login) = &sh.login %}<i>{{ sh.initial }}</i>{{ login }}{% endif %}</span>
   {%- if sh.framed %}
   <script type="module" src="{{ crate::assets::PLUGIN_VIEW_JS }}"></script>
+  <script type="module" src="{{ crate::assets::SHELL_RELAY_WIRE_JS }}"></script>
   {%- endif %}
 </header>
 {%- endif %}

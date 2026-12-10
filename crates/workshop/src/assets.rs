@@ -73,6 +73,8 @@ pub const PLUGIN_VIEW_JS: &str = "/plugin-view.83d1cb33.js";
 pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
+/// `shell-relay.wire.js` as the pages name it.
+pub const SHELL_RELAY_WIRE_JS: &str = "/shell-relay.wire.4a1ddd4a.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/solid.9bbcf36b.js";
 /// `state.js` as the pages name it.
@@ -84,14 +86,14 @@ pub const SWAP_JS: &str = "/swap.bd576b84.js";
 /// `theme-beesknees26.css` as the pages name it.
 pub const THEME_BEESKNEES26_CSS: &str = "/theme-beesknees26.b7015abb.css";
 /// `theme-industry.css` as the pages name it.
-pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.9b64e109.css";
+pub const THEME_INDUSTRY_CSS: &str = "/theme-industry.ef319530.css";
 /// `ticket.css` as the pages name it.
 pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 /// `ticket.js` as the pages name it.
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 38] = [
+pub const FILES: [Asset; 39] = [
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -241,6 +243,11 @@ pub const FILES: [Asset; 38] = [
         path: REQUEST_JS,
         kind: JS,
         bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
+        path: SHELL_RELAY_WIRE_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/shell-relay.wire.js"),
     },
     Asset {
         path: SOLID_JS,
