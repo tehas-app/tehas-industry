@@ -8216,12 +8216,16 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
         &[("review", &["https://api.example"])],
     );
     let lines: Vec<(String, String)> = s.plugin_lines(f, &st).unwrap().into_iter().collect();
+    // Every line this state asks for is written, and none is empty: a
+    // missing line fails here, never passes the shape checks below.
     let get = |k: &str| -> String {
-        lines
+        let v = lines
             .iter()
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.clone())
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("the push wrote no {k}: {lines:?}"));
+        assert!(!v.is_empty(), "the push wrote {k} empty");
+        v
     };
     let plugins = get("TEHAS_PLUGINS");
     assert!(!plugins.contains("  "));
