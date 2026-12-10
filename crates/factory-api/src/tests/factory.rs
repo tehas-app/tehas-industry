@@ -760,17 +760,7 @@ fn an_api_answer_is_ok_only_when_the_factory_can_be_managed() {
         stderr: "store busy".to_owned(),
         stderr_bytes: 0,
     };
-    // The vendored sample predates the fleet release (#1760): the factory
-    // this test stands for names its two plugin words, as `fake::World`
-    // adds them, until the signed beta.1 re vendor puts them in the
-    // sample itself.
-    let mut sample: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../vendor/tehas/api/api.sample.json")).unwrap();
-    sample["features"]
-        .as_array_mut()
-        .unwrap()
-        .extend([crate::PLUGIN_FLEET.into(), crate::PLUGIN_LIST.into()]);
-    let sample = &sample.to_string();
+    let sample = include_str!("../../../../vendor/tehas/api/api.sample.json");
     assert_eq!(
         api_read_ok(Ok(out(Some(0), sample)))
             .unwrap()

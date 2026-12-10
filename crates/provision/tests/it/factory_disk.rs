@@ -7,20 +7,8 @@ use std::sync::Mutex;
 
 use provision::{Backend, Output, read_disk};
 
-/// tehas's own sample, with the two plugin words of the fleet release
-/// added: a factory that lists every feature industry needs (#1760). The
-/// kit sample predates the release, so the fake names the words itself;
-/// the signed beta.1 re vendor puts them in the sample and this reads the
-/// file whole.
-fn api_sample() -> String {
-    let mut sample: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../vendor/tehas/api/api.sample.json")).unwrap();
-    sample["features"]
-        .as_array_mut()
-        .unwrap()
-        .extend(["plugin-fleet".into(), "plugin-list".into()]);
-    sample.to_string()
-}
+/// tehas's own sample: a factory that lists every feature industry needs.
+const API: &str = include_str!("../../../../vendor/tehas/api/api.sample.json");
 const NO_DISK: &str = r#"{"api": 1, "repo": "acme/web", "features": ["status", "limit"]}"#;
 const DISK: &str = r#"{"api": 1, "time": "2026-11-13T10:00:00Z", "dockerRoot": "/var/lib/docker",
   "filesystems": [{"paths": ["/home/tehas/tehas", "/var/lib/docker"], "mount": "/dev/sda1",
@@ -72,7 +60,7 @@ impl Backend for Fake {
 
 #[tokio::test]
 async fn the_disk_is_the_factorys_own_answer_as_lines() {
-    let f = Fake::new(out(0, &api_sample(), ""), out(0, DISK, ""));
+    let f = Fake::new(out(0, API, ""), out(0, DISK, ""));
     let lines = read_disk(&f, "acme-web", false).await.unwrap();
     assert_eq!(
         lines,
@@ -83,7 +71,7 @@ async fn the_disk_is_the_factorys_own_answer_as_lines() {
     );
     assert_eq!(f.calls(), ["acme-web api --json", "acme-web disk --json"]);
 
-    let f = Fake::new(out(0, &api_sample(), ""), out(0, DISK, ""));
+    let f = Fake::new(out(0, API, ""), out(0, DISK, ""));
     read_disk(&f, "acme-web", true).await.unwrap();
     assert_eq!(f.calls()[1], "acme-web disk --full --json");
 }
@@ -106,17 +94,17 @@ async fn an_answer_that_does_not_read_is_a_failure_never_an_empty_disk() {
         ),
         (out(0, "{}", ""), out(0, DISK, ""), "tehas api: "),
         (
-            out(0, &api_sample(), ""),
+            out(0, API, ""),
             out(78, "", "settings"),
             "tehas disk --json: exit 78: settings",
         ),
         (
-            out(0, &api_sample(), ""),
+            out(0, API, ""),
             out(0, "not json", ""),
             "tehas disk --json: ",
         ),
         (
-            out(0, &api_sample(), ""),
+            out(0, API, ""),
             out(0, &DISK.replace("1000", "null"), ""),
             "a figure is null and says no why",
         ),

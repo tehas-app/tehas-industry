@@ -253,17 +253,14 @@ impl World {
 
     fn api(&self) -> Output {
         let mut api: Value = serde_json::from_str(API_SAMPLE).unwrap_or_default();
-        if let Some(features) = api["features"].as_array_mut() {
-            if self.sessions_word {
-                features.push(json!(SESSIONS));
-            }
-            // The fake stands for a factory of the plugin fleet release,
-            // which is what industry 2.1 manages (#1760): the vendored
-            // kit's sample predates the release and names neither word,
-            // so the fake adds both until the signed beta.1 re vendor
-            // brings them in the sample itself.
-            features.push(json!(crate::PLUGIN_FLEET));
-            features.push(json!(crate::PLUGIN_LIST));
+        // The vendored kit's own sample as it is: it names neither plugin
+        // word, so the fake stands for a factory of the kit's release,
+        // managed with no plugin lines. A test that needs a factory of the
+        // plugin fleet names the words itself (#1760).
+        if self.sessions_word
+            && let Some(features) = api["features"].as_array_mut()
+        {
+            features.push(json!(SESSIONS));
         }
         said(0, &api.to_string(), "")
     }

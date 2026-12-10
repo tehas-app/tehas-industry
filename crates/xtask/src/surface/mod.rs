@@ -438,6 +438,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         .str_list(factory_api::MODULES[0].0, "NEEDED")?
         .into_iter()
         .chain(code.str_list(factory_api::MODULES[0].0, "OPTIONAL")?)
+        .chain(code.str_list(factory_api::MODULES[0].0, "PLUGIN_WORDS")?)
     {
         all.insert(format!("feature-word {w}"));
     }
