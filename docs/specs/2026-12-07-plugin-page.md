@@ -343,15 +343,16 @@ shape. The 1.x copy vendored today is no shape to build against; #1758
 to #1760 read only once the vendored kit carries the v2 schemas (item 6
 of "What industry needs from the factory").
 
-Version gaps are settled one way, the contract's: feature words in
-`factory_api::NEEDED`. When #1760 builds, two words join `NEEDED`, not
-`OPTIONAL`: `plugin-fleet`, the release that reads `TEHAS_PLUGINS_MAX`,
+Version gaps are settled by feature words. The two plugin words are in
+neither `factory_api::NEEDED` nor `OPTIONAL` but in a list of their own,
+`factory_api::PLUGIN_WORDS`, as no released factory sends them yet:
+`plugin-fleet`, the release that reads `TEHAS_PLUGINS_MAX`,
 `TEHAS_PLUGINS_OFF` and `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and
 `runs`, and takes approvals; and `plugin-list`, its accept path for a
-pushed list. A factory that lacks either is not managed, as for every
-word of `NEEDED`: industry pushes it nothing and says which word it
-lacks. There is no path for an older factory: no line held back for
-it, and no list left to its own update. Findings and data stay on the
+pushed list. A factory that lacks them is managed as any other: the
+push writes it no plugin line, the gate hands it no plugin approval,
+and it is handed no list. There is no other path for an older factory:
+no line held back for it, and no list left to its own update. Findings and data stay on the
 factory: the page shows what a plugin did, never what it found.
 
 ## The page (#1759)
@@ -422,7 +423,7 @@ page:
 | A list over the factory's `TEHAS_PLUGINS_MAX`; a word or number over the ceiling; a refused or revoked pin; a third-party plugin on with no approval at the exact bytes | `industry settings check`, before the push | the push stops, naming the factory and the reason; the page shows the same reason |
 | A candidate list that fails its checks | fetch | the accepted state is unchanged, nothing is forwarded, and `industry status` warns naming the check |
 | A revoked pin | the check, and the factory's own rule | the push refuses; the page says revoked with the list's reason |
-| A factory whose `tehas api` lacks `plugin-fleet` or `plugin-list` | the manageable check | not managed, as for every word of `NEEDED`: nothing is pushed to it, and the page names the word it lacks |
+| A factory whose `tehas api` lacks `plugin-fleet` or `plugin-list` | the push and the gate | managed: without `plugin-fleet` the push writes no plugin line and the gate refuses the approval naming the word; without `plugin-list` no list is handed over |
 | A third-party commit the factory has not taken an approval for | `factory plugin-approve`, and the factory's own rule | the commit stays pending there and the page says so; the lines that turn it on wait |
 | An unmet `requires` of industry or an annex | the check | the plugin stays off with the reason, shown on the page |
 
@@ -492,7 +493,7 @@ At the interfaces, on the ports' fakes; each a module of its crate's
 | The push: lines made from list and record, a grants line kept while off, an origins line only from origin records, nothing else changed | `crates/settings`, beside `view/push.rs` |
 | A pin move: no growth writes a grant carry and an origin carry, each narrowed to what is asked, and moves the lines; growth keeps the old commit until the admin's yes; a word taken back while a move waits is written at both commits and never comes back; a third-party carry waits for the code approval | the store's module and the push's tests |
 | The approval word hands over the code record and a third-party plugin is not turned on before it | `crates/gate-client` and the factory seam |
-| A factory lacking `plugin-fleet` or `plugin-list` is not managed and gets no push | `crates/factory-api` and the loop |
+| A factory listing exactly the vendored kit's words is managed and gets no plugin line and no approval; every word of `NEEDED` is in the vendored `api/features.txt` | `crates/factory-api`, the loop, the push and the gate |
 | The list: a bad signature changes nothing, a lower serial is discarded, an expired list warns, revocations merge and stay | the list's owner module, on a fetched-list fake |
 | The record: only added, the newest record of a set at a commit in force and older ones counting for nothing, a withdrawal a newer record with fewer words, a carry copying only the record in force and tracing through a carry of a carry to the first grant or origin record, an account id and never a login | the store's module |
 | The gate words read the vendored v2 samples whole, and one sample with a field added | `crates/gate-client` and the factory seam |
@@ -532,7 +533,9 @@ security change, it is one.
    plugin-review`, `factory plugin-list` and `factory plugin-approve`
    are proposed here; the words are internal and naming them is the
    implementation's. The feature words `plugin-fleet` and `plugin-list`
-   are proposed to the factory, whose words they are.
+   are proposed to the factory, whose words they are; the signed
+   v2.1.0-beta.1 kit names neither, so a factory of it is managed with
+   no plugin line and no approval.
 3. **The adapter row.** The page reads a plugin whose kind is
    `adapter` and never turns or moves it: its selector stays internal
    to the factory (plugin spec v2, 10.1) and the adapter track
