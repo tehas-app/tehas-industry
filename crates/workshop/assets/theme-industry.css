@@ -51,3 +51,8 @@ button[aria-busy="true"]::after {
 .shell-user { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; color: var(--bar-text); white-space: nowrap; }
 .shell-user i { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--stage-proto-soft); color: var(--stage-proto); }
 @media (max-width: 900px) { .shell-bar { gap: 16px; padding: 0 16px; } .shell-mark .shell-logo { width: 32px; height: 32px; } .shell-mark .shell-wordmark { height: 20px; } }
+
+/* A view an annex's embedded plugin opens as a page (#2587): one frame the
+   size of the page below the bar. The element sizes its frame to itself. */
+.plugin-page { display: block; padding: 0; }
+.plugin-page-view { display: block; width: 100%; height: calc(100dvh - 64px); min-height: 320px; }

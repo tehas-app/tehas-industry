@@ -185,8 +185,8 @@ pub(crate) enum Relayed {
     /// `text/event-stream`: its body as it comes, with no time limit past
     /// its head.
     Stream(Incoming),
-    /// The annex answered with its reload header: it does not serve the
-    /// framed version.
+    /// The annex answered with its relay header saying `reload`: it does
+    /// not serve the framed version.
     Reload,
     /// The ask failed: [`Raw::NoDoor`], [`Raw::CannotAsk`],
     /// [`Raw::Refused`], [`Raw::Timeout`], [`Raw::TooLarge`] or
@@ -206,7 +206,7 @@ pub(crate) async fn relay_door(
     body_max: usize,
     timeout: Duration,
 ) -> Relayed {
-    use settings::view::annex::{FRAMED_HEADER, RELOAD_HEADER, SESSION_HEADER};
+    use settings::view::annex::{FRAMED_HEADER, RELAY_HEADER, SESSION_HEADER};
     let Some(door) = door else {
         return Relayed::Failed(Raw::NoDoor);
     };
@@ -233,7 +233,11 @@ pub(crate) async fn relay_door(
         Ok(Err(_)) => return Relayed::Failed(Raw::Refused),
         Ok(Ok(resp)) => resp,
     };
-    if resp.headers().contains_key(RELOAD_HEADER) {
+    if resp
+        .headers()
+        .get(RELAY_HEADER)
+        .is_some_and(|w| w.as_bytes() == b"reload")
+    {
         return Relayed::Reload;
     }
     let status = resp.status();

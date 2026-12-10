@@ -1,0 +1,117 @@
+//! The page of a view an annex's embedded plugin opens as a page
+//! (docs/specs/2026-12-01-ui-layer.md, section 5): `/v/<part>/<view>` on
+//! the landing site, the part being the annex whose package embeds the
+//! plugin. The page holds one frame the size of the page, from the copy
+//! industry vouched for, told the factory it was opened for by the
+//! `factory` query, when the annex is on for that factory (#2587). The
+//! bar keeps its own frame of the view until a change of its own takes it
+//! away.
+
+use super::view_lists::PluginView;
+use super::*;
+
+/// The one view of `views` that `part` and `view` name and that its
+/// manifest opens as a page: the annex's, by the view's id. None when no
+/// view is one, and when two plugins of the annex both give one by that
+/// id, so an address never picks one of two.
+pub(crate) fn page_view<'v>(
+    views: &'v [PluginView],
+    part: &str,
+    view: &str,
+) -> Option<&'v PluginView> {
+    let mut named = views
+        .iter()
+        .filter(|v| v.page && v.annex == part && v.id == view);
+    let one = named.next()?;
+    named.next().is_none().then_some(one)
+}
+
+impl App {
+    /// The page of view `view` of annex `part` for the person signed in
+    /// as `login`, or 404: a view that is not one the bar frames now or
+    /// that its manifest does not open as a page, and a `factory` that is
+    /// empty, not known here or not one the annex is on for.
+    pub(super) fn view_page(
+        &self,
+        part: &str,
+        view: &str,
+        query: &str,
+        login: Option<&str>,
+    ) -> Response<Out> {
+        let views = self.plugin_views();
+        let Some(v) = page_view(&views, part, view) else {
+            return not_found();
+        };
+        let factory = match param(query, "factory") {
+            None => None,
+            Some(f) if self.annex_on_for(part, f) => Some(f.to_owned()),
+            Some(_) => return not_found(),
+        };
+        let frame = pages::PluginFrame {
+            name: v.plugin.clone(),
+            origin: v.origin.clone(),
+            src: v.src(),
+            annex: v.annex.clone(),
+            view: v.id.clone(),
+        };
+        let path = P_VIEW_PAGE.replace("{part}", part).replace("{view}", view);
+        let shell = self.shell_bar(&path, login, "");
+        let frames = shell
+            .entries
+            .iter()
+            .filter_map(|e| e.view.as_ref())
+            .chain(std::iter::once(&frame));
+        page_under(
+            &framing_policy(frames),
+            pages::view_page(&frame, &v.label, factory.as_deref(), Some(&shell)),
+        )
+    }
+
+    /// Whether annex `annex` is on for factory `f`: a factory this
+    /// workshop runs that the annex module's annex serves. The one annex
+    /// whose access the workshop holds is the only one it can say so of.
+    fn annex_on_for(&self, annex: &str, f: &str) -> bool {
+        annex == settings::view::annex::NAME
+            && self.board.tabs.contains_key(f)
+            && self.obeya.get().is_some_and(|o| o.serves(f))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(annex: &str, plugin: &str, id: &str, page: bool) -> PluginView {
+        PluginView {
+            annex: annex.to_owned(),
+            plugin: plugin.to_owned(),
+            id: id.to_owned(),
+            entry: "dist/view/index.html".to_owned(),
+            label: "Room".to_owned(),
+            order: 450,
+            origin: "http://plant-a-view.tehas".to_owned(),
+            page,
+        }
+    }
+
+    #[test]
+    fn an_address_names_one_page_view_of_its_annex_or_none() {
+        let views = [
+            view("plant-a", "room", "room", true),
+            view("plant-a", "room", "wall", false),
+            view("plant-b", "room", "room", true),
+            view("plant-a", "till", "main", true),
+            view("plant-a", "pin", "main", true),
+        ];
+        let got = |part: &str, id: &str| {
+            page_view(&views, part, id).map(|v| (v.annex.as_str(), v.plugin.as_str()))
+        };
+        assert_eq!(got("plant-a", "room"), Some(("plant-a", "room")));
+        assert_eq!(got("plant-b", "room"), Some(("plant-b", "room")));
+        // Not a page, not this annex's, or two plugins giving one id.
+        assert_eq!(got("plant-a", "wall"), None);
+        assert_eq!(got("plant-c", "room"), None);
+        assert_eq!(got("plant-a", "main"), None);
+        assert_eq!(got("plant-a", "ghost"), None);
+    }
+}

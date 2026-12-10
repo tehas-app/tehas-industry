@@ -235,27 +235,30 @@ pub const ROUTES: [RouteSource; 10] = [
         public: Some(&["GET /health"]),
     },
     // The landing shapes have one owner in `web.rs`: the consts the
-    // consult, this table and the arms share. None of their routes was
-    // ever on the surface, so this source lists nothing; it reads them
-    // so the old arms cannot come back unread (#2163).
+    // consult, this table and the arms share. The source reads them all
+    // so the old arms cannot come back unread (#2163). Only the page of a
+    // view an annex's embedded plugin opens as a page is public (#2587):
+    // an annex's plugin links to it.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "landing_router",
         prefix: "/",
-        public: Some(&[]),
+        public: Some(&["GET /v/<part>/<view>"]),
     },
     // The workshop's own dispatcher is internal: what remains of it after
     // the contraction is the press and the two roads that never rode the
     // table (#2163). The door asks it as its fallback; the gate's layer
     // and the sign-in's table ride the door (#2090). The senders'
     // messages answer in `chat_data`, so only the source below lists them.
+    // The relay of an annex's framed views is public (#2586): the view's
+    // calls reach the annex through it.
     RouteSource {
         kind: "route",
         file: "crates/workshop/src/web.rs",
         func: "dispatch",
         prefix: "/",
-        public: Some(&[]),
+        public: Some(&["* /relay/<annex>/<path>"]),
     },
     // The chat family's answers moved to the one method that owns them
     // (#2090); the reader follows the answers to where they are, as it

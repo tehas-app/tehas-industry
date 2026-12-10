@@ -19,7 +19,8 @@
 
 // The route the landing site relays on, before the annex's name.
 const ROUTE = "/relay/";
-// The headers of the landing site's relay route.
+// The headers of the landing site's relay route, by their owners in
+// settings::view::annex and the workshop's web::relay.
 export const RELAY_HEADER = "x-industry-relay";
 export const METHOD_HEADER = "x-industry-method";
 export const FRAMED_HEADER = "x-industry-framed";
@@ -108,7 +109,7 @@ function outcome(res) {
 }
 
 /**
- * A text/event-stream reader: fed the stream's text in any pieces, it
+ * A text/event-stream reader: fed the stream's text in pieces of every size, it
  * calls `emit` with each event's name and data, by the stream's rules
  * (data lines joined by a newline, a blank line ends an event, one with no
  * data is dropped, comments and other fields are skipped).
@@ -299,7 +300,7 @@ export function relayOf(annex, fetch) {
  * Gives each `<tehas-plugin-view>` of the page that names its annex in
  * `data-annex` the relay of that annex, once the element is defined, so the
  * element's own field does not take the place of the relay set before.
- * @param {{ querySelectorAll: (selector: string) => Iterable<any> }} doc
+ * @param {{ querySelectorAll: (selector: string) => Iterable<{ getAttribute: (name: string) => string | null, relay: unknown }> }} doc
  * @param {{ fetch: Fetch, defined?: () => Promise<unknown> }} with_
  */
 export async function install(doc, with_) {

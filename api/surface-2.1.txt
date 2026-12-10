@@ -1185,6 +1185,8 @@ route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
 route GET /host/ticket/<n>
+route GET /relay/<annex>/<path>
+route GET /v/<part>/<view>
 route GET /wizard/serves
 route GET /wizard/who
 route POST /annex/obeya/f/<factory>/file
@@ -1203,6 +1205,7 @@ route POST /annex/obeya/f/<factory>/ticket/<n>/withdraw
 route POST /annex/obeya/signout
 route POST /annex/obeya/take
 route POST /api/<factory>/messages
+route POST /relay/<annex>/<path>
 route POST /wizard/change
 route POST /wizard/file
 route POST /wizard/take

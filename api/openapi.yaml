@@ -17,11 +17,13 @@ info:
     command, the view list is what an annex plant serves at its root, and
     the chat catalog is the a2ui vocabulary (docs/specs, UI layer 7.3).
     The contract decides public the senders' messages under /api/, the
-    routes under /host/, /annex/obeya/ and /wizard/, /health and
-    /auth/frame (docs/contract.md). Public means reachable from outside: the /api/
-    routes answer under a named sender's bearer key, and the wizard's and
+    routes under /host/, /annex/obeya/ and /wizard/, /health,
+    /auth/frame, the relay of an annex's framed views under /relay/ and
+    the page of a view opened as a page under /v/ (docs/contract.md). Public means reachable from outside: the /api/
+    routes answer under a named sender's bearer key, the wizard's and
     Obeya's routes under their service keys, as named in the security
-    schemes.
+    schemes, and the relay and the page under the person's session
+    cookie on the landing site.
 paths:
   /api/{factory}/messages:
     parameters:
@@ -139,6 +141,107 @@ paths:
           description: The redirect to the ticket's page in the shell, /f/<factory>/t/<n> on the landing site.
         "404":
           description: No sign-in is set up, the factory has no ticket pages, or the ticket is not an issue number.
+  /relay/{annex}/{path}:
+    parameters:
+      - name: annex
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: The call's path under the annex's own API root, one or
+          more segments, as the framed view gave it. It is decoded once and
+          refused with a dot or dot dot segment, an empty segment inside it,
+          a backslash, a colon, a percent or a control character.
+        schema:
+          type: string
+    get:
+      operationId: getRelayAnnexPath
+      summary: Relay a framed annex view's read or stream to the annex's own
+        door, as the signed-in person (docs/specs/2026-12-01-ui-layer.md,
+        section 7.4). The call comes from the landing site's own page with
+        the person's session cookie, and Sec-Fetch-Site same-origin or the
+        site's own Origin. It may name the framed version in
+        x-industry-framed. With Accept text/event-stream the answer is the
+        annex's event stream. The relay's own outcomes carry the word the
+        view's call ends with in x-industry-relay; any other answer is the
+        annex's own, passed on.
+      responses:
+        "200":
+          description: The annex's answer or its event stream.
+        "400":
+          description: A path, a version or a body the relay does not send. refused.
+        "401":
+          description: Sign in first. refused.
+        "403":
+          description: The call is not from the site itself. refused.
+        "404":
+          description: No annex served here by that name. refused.
+        "409":
+          description: The annex does not serve the framed version. reload.
+        "502":
+          description: The annex cannot be reached, down, or its answer is
+            too large, failed.
+        "503":
+          description: No session can be made for the person. down.
+        "504":
+          description: The annex did not answer in time. down.
+    post:
+      operationId: postRelayAnnexPath
+      summary: Relay a framed annex view's write to the annex's own door, as
+        the signed-in person. The write's method, POST, PUT, PATCH or
+        DELETE, is named in x-industry-method; the body, when there is one,
+        is JSON of at most 16777216 bytes. Otherwise as the read.
+      responses:
+        "200":
+          description: The annex's answer.
+        "400":
+          description: A method, path, version or body the relay does not send. refused.
+        "401":
+          description: Sign in first. refused.
+        "403":
+          description: The call is not from the site itself. refused.
+        "404":
+          description: No annex served here by that name. refused.
+        "409":
+          description: The annex does not serve the framed version. reload.
+        "413":
+          description: The call is too big. refused.
+        "502":
+          description: The annex cannot be reached, down, or its answer is
+            too large, failed.
+        "503":
+          description: No session can be made for the person. down.
+        "504":
+          description: The annex did not answer in time. down.
+  /v/{part}/{view}:
+    parameters:
+      - name: part
+        in: path
+        required: true
+        description: The annex whose embedded plugin gives the view.
+        schema:
+          type: string
+      - name: view
+        in: path
+        required: true
+        description: The view's id in the plugin's manifest.
+        schema:
+          type: string
+    get:
+      operationId: getVPartView
+      summary: The page of a view an annex's embedded plugin opens as a
+        page, one frame the size of the page (docs/specs/2026-12-01-ui-layer.md,
+        section 5). An optional factory query names the factory it is
+        opened for, which the view is told on ready. Signed out, the
+        sign-in's page.
+      responses:
+        "200":
+          description: The page.
+        "404":
+          description: No such page view here, or a factory the annex is not on for.
   /annex/obeya/f/{factory}/activity:
     parameters:
       - name: factory
