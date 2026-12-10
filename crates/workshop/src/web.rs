@@ -89,6 +89,12 @@ mod view_lists;
 /// fake sites and their expectations by them.
 pub use ticket_port::{page_ask, person_key, says};
 
+/// The header a person's frame session rides in: on the wizard's and an
+/// annex's calls of the door, on a framed ticket page's calls, and on the
+/// relay's calls of an annex. The wizard's client names it in a constant
+/// of its own crate, which this crate does not depend on.
+const SESSION_HEADER: &str = "x-industry-session";
+
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
@@ -3017,7 +3023,7 @@ impl App {
         }
         let session = req
             .headers()
-            .get("x-industry-session")
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok());
         let Some(person) = session.and_then(|s| auth.frame_person(Seat::Wizard, s, now())) else {
             return error(StatusCode::UNAUTHORIZED, "sign in first");
@@ -3101,7 +3107,7 @@ impl App {
         };
         let session = req
             .headers()
-            .get(settings::view::annex::SESSION_HEADER)
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         // The route asks the annex's grants next (epic #2155 item 5,
@@ -4704,7 +4710,7 @@ impl App {
         let auth = self.auth.get().ok_or_else(unknown)?;
         let session = req
             .headers()
-            .get("x-industry-session")
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(unknown)?;
         let person = auth

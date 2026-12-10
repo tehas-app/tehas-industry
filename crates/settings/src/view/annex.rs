@@ -406,13 +406,6 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
-/// The header the workshop's relayed call of an annex's framed view
-/// carries the person in (docs/specs/2026-12-01-ui-layer.md, section 7.4):
-/// a frame session of the person, the same header an annex's own calls of
-/// the workshop's door carry, so the annex reads who is calling from the
-/// host alone and never from the view.
-pub const SESSION_HEADER: &str = "x-industry-session";
-
 /// The header a relayed call carries the framed version in: the
 /// `/_v/<version>/` the view was loaded from, when it has one. An annex
 /// that does not serve that version answers with [RELAY_HEADER] `reload`.

@@ -1666,3 +1666,18 @@ fn shaping_is_building_not_public() {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
     }
 }
+
+/// The relay of an annex's framed views reads and sends three headers of
+/// its own (#2586): each is a `header` line of the surface, read from its
+/// owner's constant, so a rename trips the surface check.
+#[test]
+fn the_relays_headers_are_on_the_surface() {
+    let surface = xtask::surface::generate(&root()).expect("the surface reads");
+    for name in [
+        "header x-industry-relay",
+        "header x-industry-method",
+        "header x-industry-framed",
+    ] {
+        assert!(surface.names.iter().any(|n| n == name), "{name}");
+    }
+}

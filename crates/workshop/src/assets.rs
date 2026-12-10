@@ -74,7 +74,7 @@ pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
 /// `shell-relay.wire.js` as the pages name it.
-pub const SHELL_RELAY_WIRE_JS: &str = "/shell-relay.wire.3a94773b.js";
+pub const SHELL_RELAY_WIRE_JS: &str = "/shell-relay.wire.4a1ddd4a.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/solid.9bbcf36b.js";
 /// `state.js` as the pages name it.

@@ -293,6 +293,9 @@ const PROXY_LIMIT: &str = "crates/gateway/src/limit.rs";
 /// Public for the surface tests.
 pub const GATEWAY_SAMPLES: &str = "crates/gateway/tests/samples";
 const WEB: &str = "crates/workshop/src/web.rs";
+/// The relay of an annex's framed views, read for the request header its
+/// route reads (#2586).
+const RELAY: &str = "crates/workshop/src/web/relay.rs";
 const FRAGMENT: &str = "crates/workshop/src/fragment.rs";
 const OBEYA: &str = "crates/workshop-sync/src/obeya.rs";
 const TICKET: &str = "crates/queue/src/ticket.rs";
@@ -395,6 +398,7 @@ pub fn generate(root: &Path) -> Result<Surface, String> {
         PROXY_RELAY,
         PROXY_LIMIT,
         WEB,
+        RELAY,
         FRAGMENT,
         OBEYA,
         OBEYA_SAYS,
@@ -975,6 +979,16 @@ fn bridge(code: &Code, all: &mut BTreeSet<String>) -> Result<(), String> {
     for name in ["ANNEX_HEADER", "APIS_HEADER"] {
         all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
     }
+    // The relay of an annex's framed views (#2586): the framed version and
+    // the relay's word are the annex module's, as the door's other words
+    // are, and the method a write names is the relay route's own.
+    for name in ["FRAMED_HEADER", "RELAY_HEADER"] {
+        all.insert(format!("header {}", code.str_const(settings::ANNEX, name)?));
+    }
+    all.insert(format!(
+        "header {}",
+        code.str_const(RELAY, "METHOD_HEADER")?
+    ));
     Ok(())
 }
 

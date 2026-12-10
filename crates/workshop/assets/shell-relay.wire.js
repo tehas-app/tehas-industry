@@ -24,6 +24,8 @@ const ROUTE = "/relay/";
 export const RELAY_HEADER = "x-industry-relay";
 export const METHOD_HEADER = "x-industry-method";
 export const FRAMED_HEADER = "x-industry-framed";
+// The word the relay says in RELAY_HEADER on every call it sends.
+const CALL = "call";
 // The methods a view may send, by api/plugin-view-request.schema.json.
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 // An annex's name, as the registry and the view site take it.
@@ -88,12 +90,14 @@ export function checkedPath(path) {
 
 /**
  * The end a subscribe gets for an answer of the annex that is not its
- * stream: down for the annex failing, refused for every other refusal.
+ * stream: down for the annex failing, refused for a refusal, and failed
+ * for a success or a redirect that is no stream.
  * @param {number} status
  * @returns {string}
  */
 export function endOf(status) {
-  return status >= 500 ? "down" : "refused";
+  if (status >= 500) return "down";
+  return status >= 400 ? "refused" : "failed";
 }
 
 /**
@@ -167,8 +171,11 @@ export function relayOf(annex, fetch) {
    * @returns {Record<string, string> | null}
    */
   const headersOf = (accept, framed) => {
+    // The relay's own word on every call: a page of another site cannot
+    // send it without a preflight, and a plain http browser sends no
+    // Sec-Fetch-Site or Origin on a read, so the route knows the page by it.
     /** @type {Record<string, string>} */
-    const h = { accept };
+    const h = { accept, [RELAY_HEADER]: CALL };
     if (framed === null || framed === undefined) return h;
     if (typeof framed !== "string" || !FRAMED.test(framed)) return null;
     h[FRAMED_HEADER] = framed;
@@ -254,6 +261,8 @@ export function relayOf(annex, fetch) {
       Promise.resolve().then(() => end("refused"));
       return stop;
     }
+    // Departure from R11 (docs/architecture.md): the stream is read here,
+    // not with the kit's stream(), which reconnects and has no single end.
     (async () => {
       let res;
       try {

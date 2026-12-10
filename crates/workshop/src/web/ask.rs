@@ -206,7 +206,8 @@ pub(crate) async fn relay_door(
     body_max: usize,
     timeout: Duration,
 ) -> Relayed {
-    use settings::view::annex::{FRAMED_HEADER, RELAY_HEADER, SESSION_HEADER};
+    use super::SESSION_HEADER;
+    use settings::view::annex::{FRAMED_HEADER, RELAY_HEADER};
     let Some(door) = door else {
         return Relayed::Failed(Raw::NoDoor);
     };
