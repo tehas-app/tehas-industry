@@ -184,7 +184,7 @@ names and the names of building features.
 | `sends` | What industry posts to another service | The warehouse post of `crates/provision/src/analytics.rs` |
 | `obeya-sentence` | A sentence tehas-obeya matches in a refusal's `"title"` | The string consts of `crates/workshop-sync/src/obeya/says.rs`. See "Obeya's answers" |
 | `obeya-read` | A word tehas-obeya reads in an answer under `/annex/obeya/`: the status words of an ordinary answer, the fewer the event stream reads, the type prefix whose presence lets a title be read, and the four sentences it decides by exact text, each at its route | Obeya's industry adapter, `crates/adapters/src/industry/read.rs` of tehas-app/tehas-annex-obeya at its release v2.0.0-beta.1; the sentences from `crates/workshop-sync/src/obeya/says.rs` and, for the keyed comment's 409, the const of the workshop's web module, and the prefix from `site::problem_body`. See "Obeya's answers" |
-| `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED` and `OPTIONAL` of `factory-api` |
+| `feature-word` | A feature word industry reads in a factory's `tehas api --json` | `NEEDED`, `OPTIONAL` and `PLUGIN_WORDS`, the plugin words' own list, of `factory-api` |
 | `factory-api` | A public item of the `factory-api` crate: const, static, fn, type, struct, field, enum, variant, method | The crate's five modules (lib.rs, `disk`, `factory`, `mcp`, `settings_rules`): `pub` items, `pub` fields, variants and the `pub` methods of inherent `impl`s. A `pub mod` in a file the generator does not read, or a `pub use`, stops it |
 
 A placeholder is written `<like-this>`. `ANY` is a route that takes any
@@ -616,7 +616,8 @@ whatever uses it.
   `SSH_ORIGINAL_COMMAND` (`status --json`, `live --json`, `usage --json`,
   `factory drain|undrain|hold|api|status|disk|clean|history|order|plugin-skills|plugin-approve|answer|question`). The
   workshop calls them, and `industry upgrade` updates both sides together.
-  `factory plugin-approve` refuses while tehas-app/tehas-factory#3301 builds
+  `factory plugin-approve` refuses a factory whose `tehas api` lacks
+  `plugin-fleet`, and every other while tehas-app/tehas-factory#3301 builds
   the factory's approval command.
   The command `industry millwright-gate` and its flags are public. Decided,
   see "Borderline names".
@@ -727,7 +728,9 @@ generator's `NOT_PUBLIC` as building.
   `[[plugin]]` (`name`, `repo`, `commit`, `ceiling`) in industry.toml. The
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
-  value. A factory's
+  value. The push writes plugin lines only when the vendored kit's
+  feature words list `plugin-fleet`; the v2.1.0-beta.1 kit's do not, so it
+  writes none. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
   `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
   industry is to write them from the list and its record (#1760). The list stays building until the
