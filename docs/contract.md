@@ -748,7 +748,14 @@ generator's `NOT_PUBLIC` as building.
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
   core-only routes forward nothing yet: a request of theirs that passes
-  is answered `503` with `Tehas-Upstream-Error: not-served`. It serves
+  is answered `503` with `Tehas-Upstream-Error: not-served`. Each `400`
+  of its gate, a request not of the protocol's form, carries
+  `Tehas-Upstream-Error: protocol`; a supplier's `400` comes back without
+  it, and a `Tehas-Upstream-Error` a supplier sets never comes back.
+  `Tehas-Permissions` is one or more `name:level` pairs by single spaces,
+  each name of `a` to `z` and `_` and at most once, each level `read` or
+  `write`, at most 16 names; any other value, on any route that carries
+  it, is that `400`, before anything is minted or sent upstream. It serves
   one request per connection (keep alive is off) and refuses a request
   line with a raw `#`, or one too long or too slow, with `400`. It stays
   building, and may change, until the release that forwards every class
