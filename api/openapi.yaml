@@ -162,9 +162,10 @@ paths:
       summary: Relay a framed annex view's read or stream to the annex's own
         door, as the signed-in person (docs/specs/2026-12-01-ui-layer.md,
         section 7.4). The call comes from the landing site's own page with
-        the person's session cookie, and Sec-Fetch-Site same-origin or the
-        site's own Origin. It may name the framed version in
-        x-industry-framed. With Accept text/event-stream the answer is the
+        the person's session cookie and x-industry-relay call, and with no
+        Sec-Fetch-Site but same-origin, no Origin but the site's own and no
+        navigation. It goes to the annex's API root, /api/<path> on the
+        annex's site. It may name the framed version in x-industry-framed. With Accept text/event-stream the answer is the
         annex's event stream. The relay's own outcomes carry the word the
         view's call ends with in x-industry-relay; any other answer is the
         annex's own, passed on.
@@ -176,14 +177,14 @@ paths:
         "401":
           description: Sign in first. refused.
         "403":
-          description: The call is not from the site itself. refused.
+          description: Not the page's own call, from another site or a navigation. refused.
         "404":
           description: No annex served here by that name. refused.
         "409":
           description: The annex does not serve the framed version. reload.
         "502":
           description: The annex cannot be reached, down, or its answer is
-            too large, failed.
+            too large or of a type the relay does not pass on, failed.
         "503":
           description: No session can be made for the person. down.
         "504":
@@ -202,7 +203,7 @@ paths:
         "401":
           description: Sign in first. refused.
         "403":
-          description: The call is not from the site itself. refused.
+          description: Not the page's own call, from another site or a navigation. refused.
         "404":
           description: No annex served here by that name. refused.
         "409":
@@ -211,7 +212,7 @@ paths:
           description: The call is too big. refused.
         "502":
           description: The annex cannot be reached, down, or its answer is
-            too large, failed.
+            too large or of a type the relay does not pass on, failed.
         "503":
           description: No session can be made for the person. down.
         "504":

@@ -58,7 +58,10 @@ test("a request goes to the annex's relay route with no credential of its own, a
   assert.equal(c.method, "GET");
   assert.equal(c.credentials, "same-origin");
   assert.equal(c.redirect, "error");
-  assert.deepEqual(c.headers, { accept: "application/json", "x-industry-framed": "2.0.0" });
+  // The relay's own header goes on every call: a page of another site
+  // cannot send it without a preflight, and a plain http browser sends no
+  // Sec-Fetch-Site or Origin on a read.
+  assert.deepEqual(c.headers, { accept: "application/json", "x-industry-relay": "call", "x-industry-framed": "2.0.0" });
   assert.equal(c.body, undefined);
 });
 
@@ -159,7 +162,8 @@ test("a path the relay must refuse after one decode never reaches the network", 
 
 test("the path check holds for every string: what it takes decodes once to a plain relative path", () => {
   // A pinned, seeded generator over the characters that matter, so the
-  // run is the same on every machine.
+  // run is the same on every machine. Departure from R13
+  // (docs/architecture.md): 4000 cases on every run, no larger release run.
   let seed = 2586;
   const rnd = (n) => {
     seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -198,7 +202,7 @@ test("a subscribe opens the annex's stream and passes each event, then one end",
   assert.equal(c.url, "/relay/obeya/f/1/live");
   assert.equal(c.method, "GET");
   assert.equal(c.credentials, "same-origin");
-  assert.deepEqual(c.headers, { accept: "text/event-stream", "x-industry-framed": "2.0.0" });
+  assert.deepEqual(c.headers, { accept: "text/event-stream", "x-industry-relay": "call", "x-industry-framed": "2.0.0" });
   s0.send("event: board\ndata: {\"n\":1}\n\n: keep\n\nda");
   s0.send("ta: two\ndata: lines\n\nevent: x.y\r\ndata:\r\n\r\n");
   s0.close();
@@ -220,6 +224,10 @@ test("a subscribe ends by the relay's word, by the annex's refusal, and down whe
     [() => json(404, { title: "no" }), "refused"],
     [() => json(503, { title: "no" }), "down"],
     [() => json(200, { not: "a stream" }), "failed"],
+    // A success that is not 200, or a redirect, is no stream either.
+    [() => new Response(null, { status: 204 }), "failed"],
+    [() => json(299, {}), "failed"],
+    [() => new Response(null, { status: 304 }), "failed"],
     [async () => {
       throw new TypeError("network");
     }, "down"],
@@ -233,6 +241,8 @@ test("a subscribe ends by the relay's word, by the annex's refusal, and down whe
   }
   assert.equal(endOf(401), "refused");
   assert.equal(endOf(500), "down");
+  assert.equal(endOf(204), "failed");
+  assert.equal(endOf(302), "failed");
 });
 
 test("a stream that breaks is lost; a stop aborts the fetch and ends nothing more", async () => {
@@ -303,4 +313,5 @@ test("install hands each framed annex view a relay and nothing else: no session,
   for (const h of Object.keys(sent.headers)) {
     assert.ok(!/session|key|cookie|authorization/i.test(h), h);
   }
+  assert.equal(sent.headers["x-industry-relay"], "call");
 });

@@ -1,25 +1,28 @@
 //! The shell's relay of a framed annex view (docs/specs/2026-12-01-ui-layer.md,
 //! section 7.4): `/relay/<annex>/<path>` on the landing site. The shell
 //! page gives each `<tehas-plugin-view>` of an annex's embedded plugin a
-//! relay (`assets/shell-relay.wire.js`), which sends the view's `request` and
-//! `subscribe` here with the person's cookie. This route checks that the
-//! call comes from the landing site itself, that the person is signed in,
+//! relay (`assets/shell-relay.wire.js`), which sends the view's `request`
+//! and `subscribe` here with the person's cookie and its own header,
+//! `x-industry-relay: call`. This route checks that the call is the page's
+//! own on the landing site ([`own_call`]), that the person is signed in,
 //! that the annex is one this workshop serves now, with a release pinned
-//! and on for a factory, and that the path decodes once to a plain one
-//! under the annex's own root. Then it sends the call to the annex's own
-//! door, the bridge's, with the annex key and a frame session of the
-//! person, as the annex's own calls of the workshop carry them, through
-//! the one ask of the door ([`ask::relay_door`]). Nothing of the browser's
-//! request goes on but the method, the path, the framed version and the
-//! JSON body: no cookie, no origin, no other header.
+//! and on for a factory, and that the path decodes once to a plain one.
+//! Then it sends the call to the annex's API root, [`API_ROOT`], over the
+//! annex's own door, the bridge's, with the annex key and a frame session
+//! of the person, as the annex's own calls of the workshop carry them,
+//! through the one ask of the door ([`ask::relay_door`]). Nothing of the
+//! browser's request goes on but the method, the path, the framed version
+//! and the JSON body: no cookie, no origin, no other header.
 //!
 //! What the route says itself it says in [`RELAY_HEADER`], as the word the
-//! view's call ends with: `refused` (signed out, another site, an annex not
-//! served, a path, method, version or body the relay does not send),
-//! `down` (the annex cannot be reached in time), `reload` (the annex does
-//! not serve the framed version) or `failed` (an answer over the view's
-//! cap). Every other answer is the annex's own, its status, type and body
-//! passed on, or its event stream as it comes.
+//! view's call ends with: `refused` (signed out, not the page's own call,
+//! an annex not served, a path, method, version or body the relay does
+//! not send), `down` (the annex cannot be reached in time), `reload` (the
+//! annex does not serve the framed version) or `failed` (an answer over
+//! the view's cap, or of a type the relay does not pass on). Every other
+//! answer is the annex's own, its status and body passed on with JSON or
+//! text as the relay spells it, or its event stream as it comes. Every
+//! answer is sniff free and sandboxed ([`ANSWER_POLICY`]).
 
 use std::time::Duration;
 
@@ -45,6 +48,11 @@ pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long an annex has to answer the head of its stream; past the head
 /// a stream has no time limit, and it ends when the page stops it.
 pub(crate) const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// The annex's API root on its site, under which every relayed path goes:
+/// the annex serves its own API there, so a relayed call never reaches
+/// another path of the annex's site, the bridge fragment or the view list
+/// industry asks with the same key itself.
+pub(crate) const API_ROOT: &str = "/api/";
 /// The writes the page may name in [`METHOD_HEADER`].
 const WRITES: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 /// The longest path, with its query, as the request schema bounds a path.
@@ -76,7 +84,7 @@ fn said(said: Said, status: StatusCode, why: &str) -> Response<Out> {
     let mut r = error(status, why);
     r.headers_mut()
         .insert(RELAY_HEADER, HeaderValue::from_static(said.word()));
-    r
+    private(r)
 }
 
 /// The answer to a path the door's plain-path rule refuses under the
@@ -98,8 +106,8 @@ pub(crate) struct Kept {
     frames: Mutex<BTreeMap<String, String>>,
 }
 
-/// The path and query a call is sent to under the annex's own root, `/`
-/// and the path as it came, when the relay sends it: `rest`, the raw path
+/// The path and query a call is sent to under the annex's API root,
+/// [`API_ROOT`] and the path as it came, when the relay sends it: `rest`, the raw path
 /// after `/relay/<annex>/`, decoded once, holds no dot or dot dot segment
 /// (with a `;` parameter too), no empty segment inside it, no backslash,
 /// colon, percent or control character, and does not start with `/`; the
@@ -129,9 +137,9 @@ pub(crate) fn target(rest: &str, query: Option<&str>) -> Option<String> {
             if decode_once(q)?.chars().any(control) {
                 return None;
             }
-            Some(format!("/{rest}?{q}"))
+            Some(format!("{API_ROOT}{rest}?{q}"))
         }
-        None => Some(format!("/{rest}")),
+        None => Some(format!("{API_ROOT}{rest}")),
     }
 }
 
@@ -155,20 +163,49 @@ fn decode_once(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Whether a call comes from the landing site `landing` itself: a
-/// `Sec-Fetch-Site` that is there says `same-origin`, an `Origin` that is
-/// there is the landing site, and at least one of them is there. The
-/// session cookie is SameSite=Lax, so a link or a form of another site
-/// would carry it; these two headers tell them apart.
-pub(crate) fn same_site(headers: &HeaderMap, landing: &str) -> bool {
+/// The word the page's relay says in [`RELAY_HEADER`] on every call it
+/// sends.
+pub(crate) const CALL: &str = "call";
+
+/// Whether a call is the page's own on the landing site `landing`: it
+/// carries [`RELAY_HEADER`] `call`, which a page of another site cannot
+/// send without a preflight that industry never grants; a
+/// `Sec-Fetch-Site` that is there says `same-origin`; an `Origin` that is
+/// there is the landing site; and it is no navigation. The session cookie
+/// is SameSite=Lax, so a link or a form of another site would carry it.
+/// A plain http browser sends neither `Sec-Fetch-Site` nor `Origin` on a
+/// same-origin read, so the header is what lets that read in.
+pub(crate) fn own_call(headers: &HeaderMap, landing: &str) -> bool {
+    let named = headers
+        .get(RELAY_HEADER)
+        .is_some_and(|v| v.as_bytes() == CALL.as_bytes());
     let fetch_site = headers.get("sec-fetch-site").map(|v| v.to_str().ok());
     let origin = headers.get(header::ORIGIN).map(|v| v.to_str().ok());
-    if fetch_site.is_none() && origin.is_none() {
-        return false;
+    let navigates = headers
+        .get("sec-fetch-mode")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"navigate"));
+    named
+        && !navigates
+        && fetch_site.is_none_or(|v| v == Some("same-origin"))
+        && origin.is_none_or(|v| auth::same_origin(v, landing))
+}
+
+/// The media type an annex's answer is passed on with, from its
+/// `Content-Type`: one type, JSON, a problem in JSON or plain text, with
+/// parameters or none, and never a list. Sent in the relay's own spelling,
+/// never the annex's. None for anything else, a missing type among them.
+fn passed_type(kind: Option<&HeaderValue>) -> Option<&'static str> {
+    let kind = kind?.to_str().ok()?;
+    if kind.contains(',') {
+        return None;
     }
-    let site_ok = fetch_site.is_none_or(|v| v == Some("same-origin"));
-    let origin_ok = origin.is_none_or(|v| auth::same_origin(v, landing));
-    site_ok && origin_ok
+    let essence = kind.split(';').next()?.trim().to_ascii_lowercase();
+    match essence.as_str() {
+        "application/json" => Some("application/json"),
+        "application/problem+json" => Some("application/problem+json"),
+        "text/plain" => Some("text/plain; charset=utf-8"),
+        _ => None,
+    }
 }
 
 /// Whether `v` is a framed version, the element's `/_v/<version>/`.
@@ -185,17 +222,19 @@ fn framed_word(v: &str) -> bool {
 pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
     match relayed {
         Relayed::Answer { status, kind, body } => {
+            let passed = passed_type(kind.as_ref());
+            if passed.is_none() && !body.is_empty() {
+                return said(
+                    Said::Failed,
+                    StatusCode::BAD_GATEWAY,
+                    "the annex answered a type the relay does not pass on",
+                );
+            }
             let mut r = Response::new(Out::from(body));
             *r.status_mut() = status;
-            let passed = kind.filter(|k| {
-                k.to_str().is_ok_and(|k| {
-                    ["application/json", "application/problem+json", "text/plain"]
-                        .iter()
-                        .any(|t| k.starts_with(t))
-                })
-            });
             if let Some(k) = passed {
-                r.headers_mut().insert(header::CONTENT_TYPE, k);
+                r.headers_mut()
+                    .insert(header::CONTENT_TYPE, HeaderValue::from_static(k));
             }
             private(r)
         }
@@ -230,13 +269,22 @@ pub(crate) fn answer_of(relayed: Relayed) -> Response<Out> {
     }
 }
 
-/// `r` as no cache keeps and no browser reads as another type.
+/// The policy of every answer of the relay: nothing in it loads, runs or
+/// is drawn as a page of the landing site.
+const ANSWER_POLICY: &str = "default-src 'none'; sandbox";
+
+/// `r` as no cache keeps, no browser reads as another type, and no
+/// browser runs as a page.
 fn private(mut r: Response<Out>) -> Response<Out> {
     let h = r.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ANSWER_POLICY),
     );
     r
 }
@@ -254,7 +302,7 @@ impl App {
         let Some(auth) = self.auth.get().map(|a| &a.auth) else {
             return refused(StatusCode::NOT_FOUND, NOTHING_HERE);
         };
-        if !same_site(req.headers(), &auth.sites.site(false)) {
+        if !own_call(req.headers(), &auth.sites.site(false)) {
             return refused(StatusCode::FORBIDDEN, "call from the site itself");
         }
         let cookie = req
@@ -383,6 +431,8 @@ impl App {
             .frame_code(Seat::Obeya, person, &auth::challenge(&verifier), at)
             .ok()?;
         let id = auth.frame_take(Seat::Obeya, &code, &verifier, at)?;
+        // A session that ended, by sign-out or idle, leaves its entry.
+        frames.retain(|_, f| auth.frame_alive(Seat::Obeya, f, at));
         frames.insert(person.login.clone(), id.clone());
         Some(id)
     }
@@ -501,6 +551,7 @@ mod tests {
             .header(header::HOST, "industry.tehas")
             .header(header::COOKIE, r.cookie.as_str())
             .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call")
     }
 
     async fn ask(r: &Rig, req: hyper::http::request::Builder, body: Vec<u8>) -> Response<Out> {
@@ -553,7 +604,7 @@ mod tests {
         assert_eq!(heard.len(), 1);
         let (head, body) = &heard[0];
         assert!(
-            head.starts_with("GET /f/acme-web/board?since=3 HTTP/1.1\r\n"),
+            head.starts_with("GET /api/f/acme-web/board?since=3 HTTP/1.1\r\n"),
             "{head}"
         );
         assert_eq!(
@@ -570,7 +621,7 @@ mod tests {
         );
         // The person is a frame session of their own, never the page's
         // cookie, and nothing else of the browser's request goes on.
-        let session = header_in(head, settings::view::annex::SESSION_HEADER).unwrap();
+        let session = header_in(head, SESSION_HEADER).unwrap();
         let person = r.auth.frame_person(Seat::Obeya, &session, now()).unwrap();
         assert_eq!(person.login, "jules");
         assert!(!r.cookie.contains(&session));
@@ -587,10 +638,7 @@ mod tests {
         .await;
         assert_eq!(a.status(), StatusCode::OK);
         let heard = r.heard.lock().unwrap().clone();
-        assert_eq!(
-            header_in(&heard[1].0, settings::view::annex::SESSION_HEADER),
-            Some(session)
-        );
+        assert_eq!(header_in(&heard[1].0, SESSION_HEADER), Some(session));
     }
 
     #[tokio::test]
@@ -616,10 +664,10 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "POST /f/1/drafts HTTP/1.1",
-                "PUT /f/1/drafts HTTP/1.1",
-                "PATCH /f/1/drafts HTTP/1.1",
-                "DELETE /f/1/drafts HTTP/1.1",
+                "POST /api/f/1/drafts HTTP/1.1",
+                "PUT /api/f/1/drafts HTTP/1.1",
+                "PATCH /api/f/1/drafts HTTP/1.1",
+                "DELETE /api/f/1/drafts HTTP/1.1",
             ]
         );
         for (head, body) in &heard {
@@ -705,8 +753,14 @@ mod tests {
         assert!(r.heard.lock().unwrap().is_empty());
     }
 
+    /// The page's relay sends its own header, `x-industry-relay: call`, on
+    /// every call, which a page of another site cannot send without a
+    /// preflight industry never grants. A plain http browser sends neither
+    /// `Sec-Fetch-Site` nor `Origin` on a same-origin read, so the header
+    /// alone lets it in; a call without it is refused, and so is one whose
+    /// `Sec-Fetch-Site` or `Origin` names another site, and a navigation.
     #[tokio::test]
-    async fn a_call_from_another_site_or_no_site_is_refused() {
+    async fn a_call_is_the_pages_own_by_its_header_and_never_another_sites() {
         let r = rig(json_answer(200, "{}", "")).await;
         let bare = |path: &str| {
             Request::builder()
@@ -715,40 +769,180 @@ mod tests {
                 .header(header::COOKIE, r.cookie.as_str())
         };
         let path = "/relay/obeya/f/1/board";
-        refused(&r, bare(path), Vec::new(), StatusCode::FORBIDDEN).await;
-        refused(
-            &r,
-            bare(path).header("sec-fetch-site", "cross-site"),
-            Vec::new(),
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-        refused(
-            &r,
-            bare(path).header("sec-fetch-site", "same-site"),
-            Vec::new(),
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-        refused(
-            &r,
-            bare(path).header(header::ORIGIN, "http://chat.tehas"),
-            Vec::new(),
-            StatusCode::FORBIDDEN,
-        )
-        .await;
-        refused(
-            &r,
+        // Without the header, or with another word in it, nothing goes,
+        // whatever else the call says.
+        for req in [
+            bare(path),
+            bare(path).header("sec-fetch-site", "same-origin"),
+            bare(path).header(header::ORIGIN, LANDING),
             bare(path)
                 .header("sec-fetch-site", "same-origin")
+                .header(RELAY_HEADER, "reload"),
+        ] {
+            refused(&r, req, Vec::new(), StatusCode::FORBIDDEN).await;
+        }
+        // Another site's call with the header, and a navigation.
+        for req in [
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "cross-site"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-site"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header(header::ORIGIN, "http://chat.tehas"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-origin")
                 .header(header::ORIGIN, "https://evil.example"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-site", "same-origin")
+                .header("sec-fetch-mode", "navigate"),
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header("sec-fetch-mode", "navigate"),
+        ] {
+            refused(&r, req, Vec::new(), StatusCode::FORBIDDEN).await;
+        }
+        // The plain http browser's same-origin read: the header alone.
+        let a = ask(&r, bare(path).header(RELAY_HEADER, "call"), Vec::new()).await;
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(word(&a), None);
+        // The landing site's Origin with the header is the site itself.
+        let a = ask(
+            &r,
+            bare(path)
+                .header(RELAY_HEADER, "call")
+                .header(header::ORIGIN, LANDING),
             Vec::new(),
-            StatusCode::FORBIDDEN,
         )
         .await;
-        // The landing site's Origin alone is the site itself.
-        let a = ask(&r, bare(path).header(header::ORIGIN, LANDING), Vec::new()).await;
         assert_eq!(a.status(), StatusCode::OK);
+    }
+
+    /// The relay reaches the annex's API root alone, `/api/`: never a path
+    /// of the annex's site that industry asks with the same key itself,
+    /// its bridge fragment or its view list.
+    #[tokio::test]
+    async fn the_relay_reaches_the_annexs_api_root_alone() {
+        let r = rig(json_answer(200, "{}", "")).await;
+        for path in [
+            "/relay/obeya/bridge/acme-web.json",
+            "/relay/obeya/view-list",
+            "/relay/obeya/f/acme/chats",
+        ] {
+            let a = ask(&r, call(&r, Method::GET, path), Vec::new()).await;
+            assert_eq!(a.status(), StatusCode::OK, "{path}");
+        }
+        let heard: Vec<String> = r
+            .heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(h, _)| h.lines().next().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                "GET /api/bridge/acme-web.json HTTP/1.1",
+                "GET /api/view-list HTTP/1.1",
+                "GET /api/f/acme/chats HTTP/1.1",
+            ]
+        );
+    }
+
+    /// An answer's type passes only as one media type, JSON or text, with
+    /// parameters; a list, HTML or a look-alike ends the call `failed`, so
+    /// no annex can have the landing site draw its markup.
+    #[tokio::test]
+    async fn an_answer_of_another_type_ends_the_call_failed() {
+        for kind in [
+            "application/json, text/html",
+            "text/plain,text/html",
+            "text/html",
+            "application/jsonfoo",
+            "application/javascript",
+            "image/svg+xml",
+        ] {
+            let answer = format!(
+                "HTTP/1.1 200 X\r\nContent-Type: {kind}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let r = rig(answer.into_bytes()).await;
+            let a = ask(
+                &r,
+                call(&r, Method::GET, "/relay/obeya/f/1/board"),
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::BAD_GATEWAY, "{kind}");
+            assert_eq!(word(&a), Some("failed"), "{kind}");
+        }
+        for (kind, sent) in [
+            ("application/json; charset=utf-8", "application/json"),
+            ("Application/JSON", "application/json"),
+            ("text/plain; charset=utf-8", "text/plain; charset=utf-8"),
+            ("application/problem+json", "application/problem+json"),
+        ] {
+            let answer = format!(
+                "HTTP/1.1 200 X\r\nContent-Type: {kind}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            );
+            let r = rig(answer.into_bytes()).await;
+            let a = ask(
+                &r,
+                call(&r, Method::GET, "/relay/obeya/f/1/board"),
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(a.status(), StatusCode::OK, "{kind}");
+            assert_eq!(a.headers()[header::CONTENT_TYPE], sent, "{kind}");
+        }
+    }
+
+    /// Every answer of the relay, the annex's, its stream and the route's
+    /// own, is sniff free and sandboxed: no browser draws it as a page of
+    /// the landing site.
+    #[tokio::test]
+    async fn every_relayed_answer_is_sniff_free_and_sandboxed() {
+        let stream = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: 1\n\n".to_vec();
+        let r = rig(stream).await;
+        let streamed = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/live")
+                .header(header::ACCEPT, "text/event-stream"),
+            Vec::new(),
+        )
+        .await;
+        let r = rig(json_answer(200, "{}", "")).await;
+        let answered = ask(
+            &r,
+            call(&r, Method::GET, "/relay/obeya/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        let refusal = ask(
+            &r,
+            call(&r, Method::GET, "/relay/other/f/1/board"),
+            Vec::new(),
+        )
+        .await;
+        for (what, a) in [
+            ("stream", streamed),
+            ("answer", answered),
+            ("refusal", refusal),
+        ] {
+            assert_eq!(
+                a.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff",
+                "{what}"
+            );
+            assert_eq!(
+                a.headers()[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; sandbox",
+                "{what}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -757,12 +951,14 @@ mod tests {
         let req = Request::builder()
             .uri("/relay/obeya/f/1/board")
             .header(header::HOST, "industry.tehas")
-            .header("sec-fetch-site", "same-origin");
+            .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call");
         refused(&r, req, Vec::new(), StatusCode::UNAUTHORIZED).await;
         let req = Request::builder()
             .uri("/relay/obeya/f/1/board")
             .header(header::HOST, "industry.tehas")
             .header("sec-fetch-site", "same-origin")
+            .header(RELAY_HEADER, "call")
             .header(header::COOKIE, format!("{}=nope", auth::COOKIE));
         refused(&r, req, Vec::new(), StatusCode::UNAUTHORIZED).await;
     }
@@ -833,9 +1029,9 @@ mod tests {
         // A colon or an encoded slash in the query is the query's.
         assert_eq!(
             target("f/1/board", Some("at=10:30&p=a%2Fb")).as_deref(),
-            Some("/f/1/board?at=10:30&p=a%2Fb")
+            Some("/api/f/1/board?at=10:30&p=a%2Fb")
         );
-        assert_eq!(target("f/1/", None).as_deref(), Some("/f/1/"));
+        assert_eq!(target("f/1/", None).as_deref(), Some("/api/f/1/"));
         assert_eq!(target("f//1", None), None);
     }
 
@@ -949,21 +1145,38 @@ mod tests {
         assert_eq!(w(Raw::TooLarge), (502, "failed".to_owned()));
         let reload = answer_of(Relayed::Reload);
         assert_eq!(reload.headers()[RELAY_HEADER], "reload");
-        // An answer's type passes only when it is JSON or text.
-        let typed = |k: &'static str| {
-            answer_of(Relayed::Answer {
+        // An answer's type passes only when it is JSON or text, as the
+        // relay spells it; an empty answer needs none.
+        let typed = |k: Option<&'static str>, body: &'static [u8]| {
+            let a = answer_of(Relayed::Answer {
                 status: StatusCode::OK,
-                kind: Some(HeaderValue::from_static(k)),
-                body: Bytes::new(),
-            })
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .cloned()
+                kind: k.map(HeaderValue::from_static),
+                body: Bytes::from_static(body),
+            });
+            (
+                a.headers().get(RELAY_HEADER).cloned(),
+                a.headers().get(header::CONTENT_TYPE).cloned(),
+            )
         };
-        assert!(typed("application/json; charset=utf-8").is_some());
-        assert!(typed("text/plain").is_some());
-        assert!(typed("text/html").is_none());
-        assert!(typed("application/javascript").is_none());
+        assert_eq!(
+            typed(Some("application/json; charset=utf-8"), b"{}"),
+            (None, Some(HeaderValue::from_static("application/json")))
+        );
+        assert_eq!(
+            typed(Some("text/plain"), b"x"),
+            (
+                None,
+                Some(HeaderValue::from_static("text/plain; charset=utf-8"))
+            )
+        );
+        assert_eq!(typed(None, b""), (None, None));
+        for bad in [Some("text/html"), Some("application/javascript"), None] {
+            assert_eq!(
+                typed(bad, b"x").0,
+                Some(HeaderValue::from_static("failed")),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

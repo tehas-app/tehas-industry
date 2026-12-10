@@ -90,6 +90,10 @@ mod view_lists;
 /// fake sites and their expectations by them.
 pub use ticket_port::{page_ask, person_key, says};
 
+/// The header a person's frame session rides in: on an annex's calls of
+/// the door, and on the relay's calls of an annex.
+const SESSION_HEADER: &str = "x-industry-session";
+
 /// The largest request body taken: a message or a move is far smaller.
 pub const BODY_MAX: usize = 64 << 10;
 /// The longest text a sender may post (spec `2026-11-01-chat-messages.md`,
@@ -2951,7 +2955,7 @@ impl App {
         };
         let session = req
             .headers()
-            .get(settings::view::annex::SESSION_HEADER)
+            .get(SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         // The route asks the annex's grants next (epic #2155 item 5,
