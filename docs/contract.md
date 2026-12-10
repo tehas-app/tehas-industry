@@ -753,8 +753,9 @@ generator's `NOT_PUBLIC` as building.
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
   gzip or identity, gzip that does not inflate, a transfer coding other
-  than chunked, a body that did not come whole), and a request line too
-  long or too slow. A `400` the HTTP parser sends by itself for a broken
+  than chunked, a body that did not come whole), a request it cannot
+  build again toward the supplier's host, and a request line too long or
+  too slow. A `400` the HTTP parser sends by itself for a broken
   head carries no word. A supplier's `400` comes back without the word,
   and a `Tehas-Upstream-Error` a supplier sets never comes back.
   `Tehas-Permissions` is one or more `name:level` pairs by single spaces,
