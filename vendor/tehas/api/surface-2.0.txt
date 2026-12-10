@@ -1321,3 +1321,11 @@ field status.running[].title
 field console.continued
 field console.next
 flag console --after
+field adapter-routes.methods
+field adapter-routes.routes[].type
+field adapter-operations.corpus
+field adapter-operations.operations
+field adapter-operations.operations[].name
+field adapter-operations.operations[].sha256
+field adapter-operations.operations[].text
+field adapter-operations.operations[].type

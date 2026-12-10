@@ -93,6 +93,36 @@ pub enum Gated {
         issue: u64,
         by: String,
     },
+    /// The gate's `factory plugin-approve <p> <name> <commit>`: the
+    /// person's code approval for that commit goes to the factory with
+    /// the `dist/` hash and the account id of its code record, which the
+    /// record holds and the request never names (spec
+    /// `2026-12-07-plugin-page.md`, "What each factory runs"). The
+    /// factory's approval command is the factory's and is still being
+    /// built (tehas-factory#3301): the gate parses the word and refuses
+    /// to run it until the vendored kit carries the command.
+    PluginApprove {
+        name: String,
+        plugin: String,
+        commit: String,
+    },
+}
+
+/// Why the gate refuses `factory plugin-approve` to a factory whose
+/// `tehas api --json` read as `api`. A factory without
+/// [`factory_api::PLUGIN_FLEET`] is managed and takes no plugin approval
+/// (spec `2026-12-07-plugin-page.md`, "What industry reads from a
+/// factory"). One with it is refused all the same while the factory's
+/// approval command is still being built (tehas-factory#3301): the gate
+/// hands no approval over it cannot hand, and never passes one by.
+pub fn plugin_approve_refused(api: &factory_api::Api) -> String {
+    if !api.has(factory_api::PLUGIN_FLEET) {
+        return format!(
+            "the factory lacks {}, so it takes no plugin approval",
+            factory_api::PLUGIN_FLEET
+        );
+    }
+    "the factory's plugin approval command is still being built (tehas-factory#3301)".to_owned()
 }
 
 impl Gated {
@@ -116,7 +146,8 @@ impl Gated {
             | Gated::PluginSkills { name: n, .. }
             | Gated::Answer { name: n, .. }
             | Gated::Question { name: n, .. }
-            | Gated::AnswerWords { name: n, .. } => Some(n),
+            | Gated::AnswerWords { name: n, .. }
+            | Gated::PluginApprove { name: n, .. } => Some(n),
         }
     }
 
@@ -153,8 +184,9 @@ pub const LIVE_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 /// `factory clean <p> [--dry-run]`, `factory history <p>` (no options: tehas
 /// chooses the range from the cursor this command keeps), `factory status
 /// <p>`, `factory history <p> --issue <n>`, `factory order <p>`, `factory
-/// order <p> clear`, `factory order <p> --issues <list> --only` or `factory
-/// plugin-skills <p> --chat <c>` or `factory answer <p> <n> <choice> --by
+/// order <p> clear`, `factory order <p> --issues <list> --only`, `factory
+/// plugin-skills <p> --chat <c>` or `factory plugin-approve <p> <name>
+/// <commit>` or `factory answer <p> <n> <choice> --by
 /// <login>`, `factory answer <p> <n> --text - --by <login>` (the words on
 /// standard input), `factory question <p> <n>`, with `<c>` one of obeya, wizard and assistant, `<choice>` a
 /// word of `factory_api::factory::Choice`, `<n>` an issue number as the ticket pages take one: digits, no
@@ -223,6 +255,25 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })?;
             Ok(Gated::PluginSkills { name, chat })
         }
+        ["factory", "plugin-approve", p, plugin, commit] => {
+            let name = factory(p)?;
+            let refused = |what: &str| format!("refused {}: {what}", shown(command));
+            if !is_plugin_word(plugin) {
+                return Err(refused(&format!(
+                    "{plugin:?} is not a plugin name: a lower-case letter, then up to 11 lower-case letters or digits"
+                )));
+            }
+            if !is_commit_word(commit) {
+                return Err(refused(&format!(
+                    "{commit:?} is not a full commit, 40 lower-case hex digits"
+                )));
+            }
+            Ok(Gated::PluginApprove {
+                name,
+                plugin: (*plugin).to_owned(),
+                commit: (*commit).to_owned(),
+            })
+        }
         ["factory", "answer", p, n, choice, "--by", by] => {
             let name = factory(p)?;
             let refused = |what: &str| format!("refused {}: {what}", shown(command));
@@ -258,10 +309,29 @@ pub fn parse(command: &str, chat: &settings::Workshop) -> Result<Gated, String> 
             })
         }
         _ => Err(format!(
-            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat> answer <n> <choice> --by <login>, answer <n> --text - --by <login> or question <n> of a project",
+            "refused {}: only status --json, usage --json <project>, live --json, and factory drain, undrain, hold, api, disk [--full], clean [--dry-run], status, history, history --issue <n>, order, order clear, order --issues <list> --only, plugin-skills --chat <chat>, plugin-approve <name> <commit>, answer <n> <choice> --by <login>, answer <n> --text - --by <login> or question <n> of a project",
             shown(command)
         )),
     }
+}
+
+/// A plugin's name as the manifest takes one: a lower-case letter, then
+/// up to 11 lower-case letters or digits
+/// (`vendor/tehas/api/plugin-manifest.schema.json`).
+fn is_plugin_word(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=12).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// A full commit, as a plugin's pin is written: 40 lower-case hex digits,
+/// never a tag.
+fn is_commit_word(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// An issue number as the ticket pages take one: digits, no leading zero,

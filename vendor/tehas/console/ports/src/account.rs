@@ -11,8 +11,8 @@ use crate::{At, NotValid, ProjectName};
 
 /// Which role's supplier an account belongs to. Three at most in an
 /// allowed setup. Where a role's supplier is the code host, its accounts
-/// are `CodeHost`: where issues and tickets come from the code host, every
-/// account is `CodeHost`.
+/// are `code-host`: where issues and tickets come from the code host, every
+/// account is `code-host`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Realm {
     /// The code host's accounts.
@@ -25,7 +25,7 @@ pub enum Realm {
 
 opaque!(
     /// An account name, folded by the adapter: every spelling a site has for
-    /// one account becomes one `Login`, so no caller compares strings to find
+    /// one account becomes one `login`, so no caller compares strings to find
     /// its own bot.
     Login
 );
@@ -50,7 +50,7 @@ pub enum AccountKind {
 
 /// How the author of an item stands to the project, as the site records it
 /// with the item: what a caller's own rule reads, such as whose links an
-/// unapproved ticket's attachments may come from. Not a `Standing`, which
+/// unapproved ticket's attachments may come from. Not a `standing`, which
 /// is a question of its own per account; a caller maps neither into the
 /// other. On the wire each is its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -115,16 +115,17 @@ pub enum Actor {
     /// A short-lived token the caller hands in, by a key into its keyring:
     /// the factory's account, narrowed and minted elsewhere. Used as given
     /// and never minted, renewed or widened. Once past its `until`, or
-    /// refused by the site, every call answers `SignedOut`, past `until`
+    /// refused by the site, every call answers `signed-out`, past `until`
     /// with no request.
     Given(PersonKey),
     /// No credential: public reads alone, on the site's anonymous budget.
-    /// Its `Remote.with` is None; a write handle asked as `Anonymous` is
-    /// `Forbidden`, with no request. Every adapter answers it for the
-    /// public release reads: `CodeHost::releases`, `latest_release`,
-    /// `tags`, `resolve_tag`, `download` and `archive`. A private project
-    /// refuses them. An adapter may answer more reads; one that does not
-    /// answers any other call `Refused(Unsupported)`.
+    /// No credential goes with git; a write handle asked as `anonymous` is
+    /// `forbidden`, with no request. Every adapter answers it for the
+    /// public release reads of the code host: `releases`, its latest
+    /// release, `tags`, tag resolution, `download` and `archive`. A
+    /// private project refuses them. An adapter may answer more reads; one
+    /// that does not
+    /// answers any other call `refused` of `unsupported`.
     Anonymous,
 }
 
@@ -147,9 +148,9 @@ pub enum Scope {
     /// No mark, close, merge, tag or release: those are the factory's.
     /// Without the product's merge grant, a cycle's token is this one.
     Cycle,
-    /// A cycle's token with the product's merge grant: what `Cycle` may,
+    /// A cycle's token with the product's merge grant: what `cycle` may,
     /// and merge its own change. Still no tag or release. tehas mints it in
-    /// place of `Cycle` only when the product opts in to a cycle merging
+    /// place of `cycle` only when the product opts in to a cycle merging
     /// its own change; the grant is off by default.
     CycleMerge,
     /// A planning turn or a dev session: a cycle's reads and change writes,
@@ -161,7 +162,7 @@ pub enum Scope {
     /// Read files only (release reads, a settings pull).
     Files,
     /// An agent's token: write tickets, blueprints and changes, read
-    /// contents. No file write and no push, so an agent never gets `Full`.
+    /// contents. No file write and no push, so an agent never gets `full`.
     Agent,
     /// A scope this copy does not know.
     #[serde(other)]

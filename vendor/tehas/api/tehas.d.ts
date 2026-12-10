@@ -264,7 +264,7 @@ declare module 'tehas:plugin/types@2.0.0' {
     val: string,
   }
   /**
-   * The run's read, token or time budget is spent.
+   * The run's read, token or module budget is spent.
    */
   export interface ErrorBudget {
     tag: 'budget',
@@ -278,8 +278,12 @@ declare module 'tehas:plugin/types@2.0.0' {
     val: string,
   }
   /**
-   * The call ran past its own deadline (operator part 1, H2). The call
-   * is abandoned, and the run goes on or ends on its own limits.
+   * The call ran past its deadline, or the run had no time left when
+   * it started (operator part 1, H2): a call's deadline is its own,
+   * cut to what is left of the run. The run's time answers a host
+   * call with `timeout`, never `budget`. A call past its deadline is
+   * abandoned and a call that never started is not made; the run goes
+   * on or ends on its own limits.
    */
   export interface ErrorTimeout {
     tag: 'timeout',

@@ -499,8 +499,12 @@ impl CodeHost for Handle {
 
     /// A push needs an actor that may push: the factory's full, cycle or
     /// session scope, or a person of `Write` standing. An anonymous fetch
-    /// has no credential.
+    /// has no credential. A push is a write: a pinned handle confirms the
+    /// project's id first, as its writes do.
     fn remote(&mut self, access: Access) -> Got<Remote> {
+        if access == Access::Push {
+            self.confirm_pin()?;
+        }
         let actor = self.actor.clone();
         let scope = self.scope;
         let project = self.project();

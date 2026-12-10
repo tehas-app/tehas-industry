@@ -2,8 +2,8 @@
 # why and when it goes in the second column, tab between. A public name is
 # never removed within 2.x: when the table that made a name loses its row,
 # the line stays here until 3.0 takes the name out. These names do nothing
-# from 2.0 and a leftover one grants nothing. console/tests/surface.rs holds
-# each line to the surface list.
+# from 2.0, or from 2.1 where the line says so, and a leftover one grants
+# nothing. console/tests/surface.rs holds each line to the surface list.
 label tehas:pause	the control issue's pause label: tehas labels makes it no more and it does nothing from 2.0; the name goes in 3.0
 setting TEHAS_CONTROL_ISSUE	it named the issue the pause label sat on; the load warns once and drops a line of it; ignored from 2.0, the name goes in 3.0
 flag setup --control-issue	told setup which control issue to use; setup makes none from 2.0, the flag is parsed, warned of once and ignored, and it goes in 3.0
@@ -23,3 +23,4 @@ tool factory_status answer rukas.layerMoved	factory_status answers harness from 
 tool factory_status answer rukas.target	factory_status answers harness from 2.1 (#4241) and this no more; the name goes in 3.0
 tool factory_status answer rukas.targetVersion	factory_status answers harness from 2.1 (#4241) and this no more; the name goes in 3.0
 field status.versions.rukas.image	status names the program the cycles run in as versions.harness from 2.1 (#4241) and prints this no more; the name goes in 3.0
+command github writes	printed the gh shim's writes; from 2.1 it refuses with exit 1 and a plain words reason; the name goes in 3.0

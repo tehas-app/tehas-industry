@@ -59,6 +59,10 @@ pub use archive::{
     archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
 };
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+/// The vendored kit's feature words, which `cargo xtask config-check`'s
+/// push is held to as the install's is ([`create::plugin_push`]), never
+/// the live factory's `tehas api`.
+pub use factory_api::kit_words;
 pub use history::{
     KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
     lock as history_lock, no_answer, read as history_read,

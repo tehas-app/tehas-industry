@@ -349,10 +349,22 @@
 //! repository, its pin and its ceiling, the most it may be granted. A
 //! listed plugin reaches every factory off and ungranted. The load reads
 //! only the file and fetches nothing; a malformed entry is refused with its
-//! place in the list and the key, never a value. A factory's
-//! `instance.env` may not write `TEHAS_PLUGINS`,
-//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: industry
-//! writes them from the list and its record.
+//! place in the list and the key, never a value. Each entry holds the
+//! address and the name the factory's own `plugins` rule takes at its load,
+//! and none of the secret word names that rule refuses, so the check says
+//! what the factory's load would say before anything is pushed. That rule,
+//! like the `TEHAS_PLUGINS_MAX` one below at `plugins_max_value`, is held
+//! here in words, cited to the factory's own: the rows of the vendored
+//! kit's `api/settings-rules.json` carry a rule's name, its default and its
+//! reason only, with no address shape, no secret word list and no count
+//! grammar, so the shapes, the word list and the count rule stay in the
+//! library, and its tests read the vendored rows for the rule names and
+//! the default (#1760). A factory's
+//! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
+//! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
+//! industry's to write from the list and its record (#1760). A ceiling's
+//! words have a grant word's shape, so none can run or quote anything in
+//! the sourced `instance.env` they are to go into.
 //!
 //! ```toml
 //! [[plugin]]
@@ -376,6 +388,14 @@ pub mod bridge;
 mod checkout;
 mod edit;
 pub mod envfile;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the plugin page writes it and the push reads it, both later (#1759, #1760)"
+    )
+)]
+mod plugin_record;
 mod rewrite;
 pub mod secrets;
 pub mod view;
@@ -648,6 +668,11 @@ pub struct Settings {
     /// The repositories whose skills industry installs beside its release's,
     /// in the order `[[skills]]` names them.
     pub skills: Vec<SkillRepo>,
+    /// The plugins industry offers, in the order `[[plugin]]` names them;
+    /// [`plugin_list`] checked each at the load, and the push writes them
+    /// into each factory's `instance.env` from here and the record
+    /// ([`Settings::plugin_lines`]).
+    plugins: Vec<Plugin>,
     /// The disk guard's lines. Always there: what `[disk]` does not set is
     /// [`view::DiskSection::default`].
     pub disk: view::DiskSection,
@@ -4276,6 +4301,7 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             models: &models,
             catalog: gateway.as_ref().and_then(|g| g.catalog.as_ref()),
             github,
+            plugins: file.plugins.len(),
         };
         match factory(&name, &at, &path, &given) {
             Ok((f, ignored)) => {
@@ -4518,6 +4544,16 @@ pub fn load_each(root: &Path) -> Result<Settings, Problems> {
             fleet,
             developers,
             skills,
+            plugins: file
+                .plugins
+                .iter()
+                .map(|p| Plugin {
+                    name: p.name.clone(),
+                    repo: p.repo.clone(),
+                    commit: p.commit.clone(),
+                    ceiling: p.ceiling.clone(),
+                })
+                .collect(),
             disk,
             sandbox,
             front: file.front.map(|f| FrontSection {
@@ -4688,6 +4724,10 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
             problems.push(format!(
                 "{at}: name is not a plugin name: a lower-case letter, then up to 11 lower-case letters or digits"
             ));
+        } else if PLUGIN_SECRET_WORDS.contains(&f.name.as_str()) {
+            problems.push(format!(
+                "{at}: name is one of the words tehas-industry reads as a credential in a setting's name, so the factory would refuse the plugin's grants line; choose another name"
+            ));
         } else if files[..i].iter().any(|g| g.name == f.name) {
             problems.push(format!(
                 "{at}: name is an earlier entry's too; list each plugin once"
@@ -4711,14 +4751,52 @@ fn plugin_list(files: &[PluginFile], problems: &mut Vec<String>) {
     }
 }
 
+/// One plugin industry offers, `[[plugin]]` as the load checked it (spec
+/// `2026-12-07-plugin-page.md`, "The available list"): the plugin's name,
+/// its repository, the commit it is pinned to, and its ceiling, the grant
+/// words it may never be given more of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plugin {
+    /// A lower-case letter, then up to 11 lower-case letters or digits.
+    pub name: String,
+    /// `https://`, a host, and no user, password, query or fragment.
+    pub repo: String,
+    /// The full commit, 40 lower-case hex digits: a plugin is pinned to a
+    /// commit, never a tag.
+    pub commit: String,
+    /// Grant words parted by single spaces, none twice.
+    pub ceiling: String,
+}
+
+/// What one factory's plugins do, as the record hands it to the push:
+/// which plugins the factory turns on, and the grant words and the
+/// origins in force at each plugin's pin. `Records::plugin_state` builds
+/// it; the read of the record's store is the page's edge (#1759), and
+/// until it writes records the push gets the default: every listed plugin
+/// off, nothing granted (spec `2026-12-07-plugin-page.md`, "What each
+/// factory runs").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginState {
+    /// The plugins the factory turns on, by name.
+    pub on: std::collections::BTreeSet<String>,
+    /// The words of the grant record in force at each plugin's pin, by
+    /// name. A plugin with no grant record has no entry.
+    pub grants: std::collections::BTreeMap<String, Vec<String>>,
+    /// The origins of the origin record in force at each plugin's pin, by
+    /// name. A plugin with no origin record has no entry, and its line is
+    /// not written: the factory's own rule holds (plugin spec v2, 5.1).
+    pub origins: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 /// Whether `name`, set in a factory's `instance.env`, is one of the plugin
-/// lines industry writes from its list and the plugin record (spec
-/// `2026-12-07-plugin-page.md`, "What each factory runs"): `TEHAS_PLUGINS`,
-/// `TEHAS_PLUGIN_GRANTS_<NAME>` and `TEHAS_PLUGIN_ORIGINS_<NAME>`, as
-/// tehas's settings rules name them. A line written by hand has no record,
-/// so it is refused.
+/// lines that are industry's to write from its list and the plugin record
+/// (spec `2026-12-07-plugin-page.md`, "What each factory runs"):
+/// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, `TEHAS_PLUGIN_GRANTS_<NAME>` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, as tehas's settings rules name them. The
+/// push writes them (`Settings::plugin_lines`); a line written by hand has
+/// no record, so it is refused.
 fn is_plugin_line(name: &str) -> bool {
-    name == "TEHAS_PLUGINS"
+    ["TEHAS_PLUGINS", "TEHAS_PLUGINS_OFF"].contains(&name)
         || ["TEHAS_PLUGIN_GRANTS_", "TEHAS_PLUGIN_ORIGINS_"]
             .iter()
             .any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty()))
@@ -4735,16 +4813,53 @@ fn is_plugin_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// Whether `s` is a plugin's repository as the list takes it: `https://`,
-/// a host, and no user, password, query or fragment.
+/// The words a plugin may not be named after, the twelve the factory's
+/// `plugins` rule refuses at its load: the factory takes each for a secret
+/// in a setting's name, and a plugin's name is one part of its grants
+/// setting's name, which the push writes. This is the factory's list, not
+/// [`SECRET_WORDS`], which is industry's own uppercase one. Held here in
+/// words as [`plugins_max_value`] holds the `count` rule: the vendored
+/// kit's `plugins` row names the rule and gives its reason, and carries no
+/// word list (#1760, the factory's own list at tehas-app/tehas-factory
+/// f786af8f).
+const PLUGIN_SECRET_WORDS: [&str; 12] = [
+    "key",
+    "keys",
+    "token",
+    "tokens",
+    "secret",
+    "secrets",
+    "private",
+    "privates",
+    "password",
+    "passwords",
+    "passwd",
+    "passwds",
+];
+
+/// Whether `s` is a plugin's repository as the factory's `plugins` rule
+/// takes the address of an entry: `https://`, a host of letters, digits,
+/// `.` and `-` with an optional numeric port, then a path of letters,
+/// digits and `._~/-` and nothing else. No user, password, query or
+/// fragment. Held here in words as [`plugins_max_value`] holds the `count`
+/// rule: the vendored kit's `plugins` row names the rule and gives its
+/// reason, and carries no address shape (#1760, the factory's `is_url` at
+/// tehas-app/tehas-factory f786af8f).
 fn is_plugin_repo(s: &str) -> bool {
-    s.strip_prefix("https://").is_some_and(|rest| {
-        let host = rest.split('/').next().unwrap_or("");
-        !host.is_empty()
-            && rest
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !b"@?#".contains(&b))
-    })
+    let Some(rest) = s.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, ""));
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (port.is_empty() == !host.contains(':'))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
 /// Whether `s` is a ceiling as written: grant words parted by single
@@ -4753,13 +4868,58 @@ fn is_plugin_repo(s: &str) -> bool {
 fn is_ceiling(s: &str) -> bool {
     let words: Vec<&str> = s.split(' ').collect();
     !s.is_empty()
-        && words
-            .iter()
-            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_graphic()))
+        && words.iter().all(|w| is_grant_word(w))
         && words
             .iter()
             .enumerate()
             .all(|(i, w)| !words[..i].contains(w))
+}
+
+/// Whether `w` has a grant word's shape, as `tehas plugin review` prints
+/// one: a lower-case letter, then lower-case letters, digits and `:`, `.`,
+/// `,`, `@` or `-` (`view`, `model:2000000`, `hook:after:change.offered`,
+/// `clock:mon-fri@06:00,07:30`). The words go into a sourced
+/// `instance.env`, so no quote, `$`, `;` or other character the shell reads
+/// may pass. Whether the word is one tehas knows is the review's to say.
+fn is_grant_word(w: &str) -> bool {
+    w.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && w.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b":.,@-".contains(&b))
+}
+
+/// The bound `TEHAS_PLUGINS_MAX` gives, read as tehas's load reads it: the
+/// rule `count` takes digits and nothing else, no padding and no leading
+/// zero, at most nine (tehas-factory#4436), and a value that does not parse
+/// falls back to the row's default of 42. The reasons are the factory's
+/// own, so `settings check` says of the setting what the factory's load
+/// would say; the push path still asks the factory's console about the
+/// value itself.
+fn plugins_max_value(given: &str) -> Result<usize, String> {
+    // tehas's load parses the value and falls back to the default, so an
+    // empty line behaves as if the setting were not there.
+    if given.is_empty() {
+        return Ok(42);
+    }
+    if !given.bytes().all(|b| b.is_ascii_digit()) || given.starts_with('0') {
+        return Err("expected a positive whole number".to_owned());
+    }
+    if given.len() > 9 {
+        return Err("expected at most 9 digits".to_owned());
+    }
+    given
+        .parse()
+        .map_err(|_| "expected a positive whole number".to_owned())
+}
+
+/// Whether `s` is one word of the shape the shell takes inside a quoted
+/// value: printable, with no space, quote, backtick, `$` or backslash.
+/// The words of a plugin line go into a sourced `instance.env`, and
+/// tehas refuses each of those characters in its own checks
+/// (`vendor/tehas/api/settings-rules.json`, the token reason).
+fn is_env_word(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\"`$\\".contains(&b))
 }
 
 /// The people of `[[developer]]`, each checked. A name says one thing in a
@@ -4845,6 +5005,9 @@ struct Given<'a> {
     catalog: Option<&'a Models>,
     /// Industry's `[github]`.
     github: Option<Github>,
+    /// How many plugins `[[plugin]]` offers: the factory's
+    /// `TEHAS_PLUGINS_MAX` bounds the list its push may carry.
+    plugins: usize,
 }
 
 /// Factory `name`'s settings, with the notes of the keys its factory.toml
@@ -4936,7 +5099,34 @@ fn factory(
             .collect();
         for name in plugin_lines {
             problems.push(format!(
-                "{at}/instance.env: {name} is written by industry from industry.toml's [[plugin]] list and the plugin record; take it out"
+                "{at}/instance.env: {name} is industry's to write from industry.toml's [[plugin]] list and the plugin record; take it out"
+            ));
+        }
+        // The list is industry's, its size the factory's bound: tehas
+        // loads `TEHAS_PLUGINS` only up to its own `TEHAS_PLUGINS_MAX`,
+        // so the check refuses a longer list before anything is pushed
+        // and the cap comes as no surprise at the factory's load (spec
+        // `2026-12-07-plugin-page.md`, "What each factory runs"). The
+        // setting's shape is the factory's rule `count` as tehas's load
+        // checks it (tehas-factory#4436), and its default the row's own
+        // 42; a value the factory's load would refuse is refused here
+        // too, so a push never starts a factory that cannot load.
+        let bound = match env_value(env, "TEHAS_PLUGINS_MAX").as_deref() {
+            None => Some((42, ", its default")),
+            Some(given) => match plugins_max_value(given) {
+                Ok(n) => Some((n, "")),
+                Err(why) => {
+                    problems.push(format!("{at}/instance.env: TEHAS_PLUGINS_MAX: {why}"));
+                    None
+                }
+            },
+        };
+        if let Some((max, said)) = bound
+            && given.plugins > max
+        {
+            problems.push(format!(
+                "{at}/instance.env: industry's [[plugin]] list holds {} plugins, more than this factory's TEHAS_PLUGINS_MAX={max}{said}; take some out of the list or raise the setting",
+                given.plugins
             ));
         }
     }
@@ -5412,6 +5602,88 @@ impl Settings {
                 .ok_or_else(|| format!("{}: no models.json to find [models] in", f.name))?
         };
         roles.env(&catalog).map_err(|p| p.join("; "))
+    }
+
+    /// The `instance.env` lines industry adds for factory `f` from its
+    /// `[[plugin]]` list and the record ([`PluginState`]), as the push
+    /// writes them (spec `2026-12-07-plugin-page.md`, "What each factory
+    /// runs"): `TEHAS_PLUGINS` is the whole available list, each entry
+    /// `<name>=<url>@<commit>` one space apart (tehas's `plugins` rule);
+    /// `TEHAS_PLUGINS_OFF` names the list minus what this factory turns
+    /// on; then, for each plugin whose grants or origins the record holds
+    /// at its pin, the commit and the words, and the origins. With no
+    /// origin record the line is not written and the factory's own rule
+    /// holds (plugin spec v2, 5.1). The values reach a file the shell
+    /// sources, so a word that could run or quote something there is
+    /// refused here, before anything is written, as the ceiling's words
+    /// are at the load (#1760's build note).
+    pub fn plugin_lines(
+        &self,
+        f: &Factory,
+        state: &PluginState,
+    ) -> Result<Vec<(String, String)>, String> {
+        if self.plugins.is_empty() {
+            return Ok(Vec::new());
+        }
+        let at = format!("factory {}", f.name);
+        let mut entries = Vec::new();
+        let mut off = Vec::new();
+        let mut lines = Vec::new();
+        for p in &self.plugins {
+            for (what, v) in [("name", &p.name), ("repo", &p.repo), ("commit", &p.commit)] {
+                if !is_env_word(v) {
+                    return Err(format!(
+                        "{at}: plugin {}: its {what} cannot be written to the sourced instance.env",
+                        p.name
+                    ));
+                }
+            }
+            entries.push(format!("{}={}@{}", p.name, p.repo, p.commit));
+            if !state.on.contains(&p.name) {
+                off.push(p.name.clone());
+            }
+            if let Some(words) = state.grants.get(&p.name) {
+                for w in words {
+                    if !is_grant_word(w) {
+                        return Err(format!(
+                            "{at}: plugin {}: a granted word is not a grant word, so it cannot be written to the sourced instance.env",
+                            p.name
+                        ));
+                    }
+                }
+                let value = if words.is_empty() {
+                    p.commit.clone()
+                } else {
+                    format!("{} {}", p.commit, words.join(" "))
+                };
+                lines.push((
+                    format!("TEHAS_PLUGIN_GRANTS_{}", p.name.to_ascii_uppercase()),
+                    value,
+                ));
+            }
+            if let Some(origins) = state.origins.get(&p.name)
+                && !origins.is_empty()
+            {
+                for o in origins {
+                    if !is_env_word(o) {
+                        return Err(format!(
+                            "{at}: plugin {}: an origin is not one word of the shape the shell takes, so it cannot be written to the sourced instance.env",
+                            p.name
+                        ));
+                    }
+                }
+                lines.push((
+                    format!("TEHAS_PLUGIN_ORIGINS_{}", p.name.to_ascii_uppercase()),
+                    origins.join(" "),
+                ));
+            }
+        }
+        let mut out = vec![("TEHAS_PLUGINS".to_owned(), entries.join(" "))];
+        if !off.is_empty() {
+            out.push(("TEHAS_PLUGINS_OFF".to_owned(), off.join(" ")));
+        }
+        out.extend(lines);
+        Ok(out)
     }
 }
 

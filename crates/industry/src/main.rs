@@ -176,7 +176,8 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   undrain, hold, api, status, disk [--full], clean
                   [--dry-run], history, history --issue <n>, order, order
                   clear, order --issues <list> --only, plugin-skills
-                  --chat <obeya|wizard|assistant>, answer <n> <choice>
+                  --chat <obeya|wizard|assistant>, plugin-approve <name>
+                  <commit>, answer <n> <choice>
                   --by <login>, answer <n> --text - --by <login> or
                   question <n>, each of a
                   <project> that is a factory of [workshop], with
@@ -2102,6 +2103,32 @@ async fn gate(repo: &Path, state: Option<&Path>) -> ExitCode {
                 }
             };
             return gate_answer(&backend, name, &ask, &asked, record).await;
+        }
+        Gated::PluginApprove { name, .. } => {
+            // The word is the gate's, the command it runs is the
+            // factory's, and that command is still being built
+            // (tehas-factory#3301): nothing of a commit runs before its
+            // approval, so a gate that cannot hand one over refuses,
+            // never passes it by. A factory without the plugin fleet
+            // word takes no approval at all, and the refusal says so
+            // ([`industry::gate::plugin_approve_refused`]). The `dist/`
+            // hash and the account id come from the code record, never
+            // from the request (spec `2026-12-07-plugin-page.md`, "What
+            // each factory runs").
+            let factory = provision::Factory::new(&backend, name);
+            return match factory.api_read().await {
+                Ok(api) => {
+                    record(&format!(
+                        "{asked}: refused: {}",
+                        industry::gate::plugin_approve_refused(&api)
+                    ));
+                    ExitCode::from(industry::gate::REFUSED)
+                }
+                Err(e) => {
+                    record(&format!("{asked}: failed: {e}"));
+                    ExitCode::from(EX_FAILED)
+                }
+            };
         }
         Gated::Order(name) | Gated::OrderClear(name) | Gated::OrderSet { name, .. } => {
             // The gate's parse took only lists this builds arguments for.

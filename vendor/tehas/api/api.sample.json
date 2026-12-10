@@ -37,12 +37,15 @@
     "cycle-ids",
     "questions",
     "events",
-    "config-set"
+    "config-set",
+    "plugins",
+    "adapter"
   ],
   "flags": {
     "lean": false,
     "plugins": false,
-    "adapter": false,
+    "adapter": true,
+    "adapter-upstream": false,
     "work-orders": false,
     "remote-runner": false
   },

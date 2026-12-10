@@ -1849,6 +1849,7 @@ pub fn upgrade_files(
     millwright: Option<&str>,
     tokens: &str,
     models: &[(String, String)],
+    plugins: &[(String, String)],
 ) -> Result<UpgradeFiles, String> {
     let repo_env = f.dir.join("instance.env");
     let text =
@@ -1861,6 +1862,7 @@ pub fn upgrade_files(
             millwright,
             concurrency: size.concurrency,
             slice_containers: f.cycles,
+            plugins,
         },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -2964,6 +2966,29 @@ pub fn create<R: Runner>(
     )
 }
 
+/// The plugin lines the push writes into factory `f`'s `instance.env`
+/// ([`settings::Settings::plugin_lines`]), held to the feature words
+/// `words`. The install, the upgrade and `cargo xtask config-check` take
+/// them here alone, and each passes the vendored kit's words
+/// ([`factory_api::kit_words`]), never the live factory's `tehas api`:
+/// no factory gets a plugin line until industry vendors a kit whose words
+/// list [`factory_api::PLUGIN_FLEET`]. Without that word the factory is
+/// managed all the same and gets none (spec `2026-12-07-plugin-page.md`,
+/// "What industry reads from a factory"). The push writes the
+/// whole `instance.env`, so a plugin line an earlier push wrote is gone
+/// after it, as with an empty plugin list.
+pub fn plugin_push(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    state: &settings::PluginState,
+    words: &[&str],
+) -> Result<Vec<(String, String)>, String> {
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return Ok(Vec::new());
+    }
+    settings.plugin_lines(f, state)
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
@@ -3010,6 +3035,18 @@ pub fn install<R: Runner>(
     let repo_text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let model_lines = settings.model_lines(f)?;
+    // The record's store read joins the edge when the page (#1759)
+    // writes records: until then every listed plugin goes off and
+    // ungranted, as the spec says a listed plugin reaches every factory
+    // of the plugin fleet. The push is held to the vendored kit's words,
+    // as to its settings rules, not to the live factory's `tehas api`:
+    // while the kit's words lack the fleet word no factory gets a line.
+    let plugin_lines = plugin_push(
+        settings,
+        f,
+        &settings::PluginState::default(),
+        &factory_api::kit_words(),
+    )?;
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or
@@ -3083,6 +3120,7 @@ pub fn install<R: Runner>(
                     millwright: apps.millwright.as_deref(),
                     concurrency: size.concurrency,
                     slice_containers: f.cycles,
+                    plugins: &plugin_lines,
                 },
             ),
         )

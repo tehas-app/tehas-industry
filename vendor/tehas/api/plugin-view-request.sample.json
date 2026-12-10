@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "v": 1,
+  "id": "c1",
+  "method": "GET",
+  "path": "f/1/t/2"
+}

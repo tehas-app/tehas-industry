@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-event.schema.json",
+  "title": "The host's annex event",
+  "description": "One event of a stream an embedded UI plugin subscribed to on its own annex, with the name and the data the annex sent, byte for byte, and the id of the subscribe that opened the stream: for an embedded UI plugin only, a plugin read under an annex whose manifest names that annex in `requires.annex`. The host relayed the stream from that plugin's own annex alone, over the annex's bridge with the annex key; the view never holds the annex key or the person's credential, and the frame keeps `connect-src 'none'`. At most 1048576 bytes as JSON. A message from the host element to the view, on the load's port. Fields may be added in a later release: a view ignores a field it does not know, and reads a type or an error code it does not know as a refusal. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it.",
+  "type": "object",
+  "required": [
+    "type",
+    "v",
+    "id",
+    "name",
+    "data"
+  ],
+  "properties": {
+    "type": {
+      "const": "event"
+    },
+    "v": {
+      "const": 1,
+      "description": "The channel's version."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,32}$",
+      "description": "The id of the subscribe that opened this stream (plugin-view-subscribe.schema.json)."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$",
+      "description": "The event's name, as the annex sent it."
+    },
+    "data": {
+      "type": "string",
+      "description": "The event's data as the annex sent it, one string of text, byte for byte."
+    }
+  }
+}
