@@ -749,9 +749,14 @@ generator's `NOT_PUBLIC` as building.
   `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
   core-only routes forward nothing yet: a request of theirs that passes
   is answered `503` with `Tehas-Upstream-Error: not-served`. Each `400`
-  of its gate, a request not of the protocol's form, carries
-  `Tehas-Upstream-Error: protocol`; a supplier's `400` comes back without
-  it, and a `Tehas-Upstream-Error` a supplier sets never comes back.
+  the listener answers itself, a request not of the protocol's form,
+  carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
+  request body it does not take (over the cap, an encoding other than
+  gzip or identity, gzip that does not inflate, a transfer coding other
+  than chunked, a body that did not come whole), and a request line too
+  long or too slow. A `400` the HTTP parser sends by itself for a broken
+  head carries no word. A supplier's `400` comes back without the word,
+  and a `Tehas-Upstream-Error` a supplier sets never comes back.
   `Tehas-Permissions` is one or more `name:level` pairs by single spaces,
   each name of `a` to `z` and `_` and at most once, each level `read` or
   `write`, at most 16 names; any other value, on any route that carries
