@@ -190,15 +190,17 @@ pub(crate) fn annex_of(first: &str) -> Option<String> {
         .map(|a| (*a).to_owned())
 }
 
-/// The policy of every file the site serves: its own origin alone, and
-/// framed only by `ancestors`, the landing and factory sites, or by none.
+/// The policy of every file the site serves: its own origin alone, no
+/// connection at all (a view reaches nothing but its host, over its port),
+/// and framed only by `ancestors`, the landing and factory sites, or by
+/// none.
 pub(crate) fn policy(ancestors: &[String]) -> String {
     let framed = if ancestors.is_empty() {
         "'none'".to_owned()
     } else {
         ancestors.join(" ")
     };
-    format!("default-src 'self'; frame-ancestors {framed}")
+    format!("default-src 'self'; connect-src 'none'; frame-ancestors {framed}")
 }
 
 /// The answer to `method` on `path`, the raw path as it came, of the view
@@ -217,6 +219,14 @@ pub(crate) fn answer(
             if let Ok(p) = HeaderValue::from_str(&policy(ancestors)) {
                 r.headers_mut().insert(header::CONTENT_SECURITY_POLICY, p);
             }
+            // The shell frames a view opaque (`allow-scripts` alone), so
+            // its module scripts are CORS fetches from origin `null`, and
+            // without this none of them runs. The files are public bytes,
+            // served with no session; no credentials header goes with it.
+            r.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
             r
         }
         None => not_found(),
@@ -433,6 +443,13 @@ mod tests {
     async fn refused(r: Response<Out>, why: &str) {
         assert_eq!(r.status(), StatusCode::NOT_FOUND, "{why}");
         assert!(r.headers().get(header::SET_COOKIE).is_none(), "{why}");
+        // Only a served file is open to other origins.
+        assert!(
+            r.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "{why}"
+        );
         let want = body(not_found()).await;
         assert_eq!(body(r).await, want, "{why}: not the one body");
     }
@@ -447,12 +464,19 @@ mod tests {
         assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-        assert!(csp.starts_with("default-src 'self'"), "{csp}");
+        assert!(
+            csp.starts_with("default-src 'self'; connect-src 'none'"),
+            "{csp}"
+        );
         assert!(
             csp.contains("frame-ancestors http://industry.tehas http://acme-web.tehas"),
             "{csp}"
         );
         assert!(h.get(header::SET_COOKIE).is_none());
+        // An opaque frame loads the view's modules only with this, and
+        // never with credentials.
+        assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert!(h.get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS).is_none());
         assert_eq!(body(r).await, SCRIPT);
     }
 
@@ -690,7 +714,10 @@ mod tests {
         assert_eq!(annex_of("acme-view"), None);
         assert_eq!(annex_of(ANNEX), None);
         assert_eq!(annex_of(&format!("x{name}")), None);
-        assert_eq!(policy(&[]), "default-src 'self'; frame-ancestors 'none'");
+        assert_eq!(
+            policy(&[]),
+            "default-src 'self'; connect-src 'none'; frame-ancestors 'none'"
+        );
     }
 
     /// The view site through the whole door: its exact name picks its

@@ -773,8 +773,11 @@ generator's `NOT_PUBLIC` as building.
   settings clone pins <x>, not <tag>: its view site serves nothing until
   it pins <tag>" and stops with `1`; a clone whose `industry.toml` cannot
   be read or parsed serves nothing), with
-  `default-src 'self'`, `nosniff` and a `frame-ancestors` of the landing
-  and factory sites; no session is read there and no cookie set, and
+  `default-src 'self'`, `connect-src 'none'`, `nosniff`,
+  `Access-Control-Allow-Origin: *` (the shell frames a view opaque, so its
+  module scripts are CORS fetches; never with credentials, and never on a
+  refusal) and a `frame-ancestors` of the landing and factory sites; no
+  session is read there and no cookie set, and
   anything else is a `404`. `annex apply` takes the copy away before the
   settings load, from the workshop's container whether it runs or is
   stopped, and stops with `1` when it cannot, leaving the old copy, which
