@@ -7605,9 +7605,9 @@ fn a_malformed_plugin_entry_is_refused_by_place_and_key() {
 /// the secret word names, which would make the plugin's grants line a
 /// setting the factory refuses for a secret. The check says it before
 /// anything is pushed, naming the entry and the key and never a value
-/// (tehas-factory's `plugins` row and its secret word list at the commit
-/// the fixture names; the vendored rows replace them at the beta.1 re
-/// vendor, #1760).
+/// (the address shape and the secret word list the library holds in
+/// words, cited to the factory's own: the vendored kit's `plugins` row
+/// carries the rule's name and reason only, #1760).
 #[test]
 fn a_plugin_entry_the_factory_would_refuse_at_its_load_is_refused() {
     for (key, value, says) in [
@@ -8189,11 +8189,12 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
     assert_eq!(rule("TEHAS_PLUGINS").0, "plugins");
     assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
     assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
-    // The origins rule is the adapter-still-building placeholder (one
-    // word); the operator spec 5.1 makes the value a space-separated
-    // list of exact origins, which is what industry writes, and the
-    // signed beta.1 kit settles the row. The push writes exact origins,
-    // so both readings take it.
+    // The origins row is still the kit's placeholder: rule `one-word`,
+    // marked building in the signed beta.1 kit, which settles nothing
+    // here. The operator spec 5.1 makes the value a list of exact origins
+    // parted by single spaces, which is what industry writes; the two
+    // readings agree for one origin only, and the join stays open until
+    // the release candidate (#1760).
     assert_eq!(rule("TEHAS_PLUGIN_ORIGINS_<NAME>").0, "one-word");
     // The refusal test's 42 is the rule's own default, and its reason the
     // factory's count rule's; the row itself bounds nothing.

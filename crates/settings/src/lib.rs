@@ -353,9 +353,13 @@
 //! address and the name the factory's own `plugins` rule takes at its load,
 //! and none of the secret word names that rule refuses, so the check says
 //! what the factory's load would say before anything is pushed. That rule,
-//! like the `TEHAS_PLUGINS_MAX` one below at `plugins_max_value`, is kept
-//! here in words until the signed beta.1 re vendor brings the vendored
-//! rows, which will replace it (#1760). A factory's
+//! like the `TEHAS_PLUGINS_MAX` one below at `plugins_max_value`, is held
+//! here in words, cited to the factory's own: the rows of the vendored
+//! kit's `api/settings-rules.json` carry a rule's name, its default and its
+//! reason only, with no address shape, no secret word list and no count
+//! grammar, so the shapes, the word list and the count rule stay in the
+//! library, and its tests read the vendored rows for the rule names and
+//! the default (#1760). A factory's
 //! `instance.env` may not write `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
 //! `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`: they are
 //! industry's to write from the list and its record (#1760). A ceiling's
@@ -4814,9 +4818,10 @@ fn is_plugin_name(s: &str) -> bool {
 /// in a setting's name, and a plugin's name is one part of its grants
 /// setting's name, which the push writes. This is the factory's list, not
 /// [`SECRET_WORDS`], which is industry's own uppercase one. Held here in
-/// words as [`plugins_max_value`] holds the `count` rule; the vendored rows
-/// replace both at the signed beta.1 re vendor (#1760, the factory's own
-/// list at tehas-app/tehas-factory f786af8f).
+/// words as [`plugins_max_value`] holds the `count` rule: the vendored
+/// kit's `plugins` row names the rule and gives its reason, and carries no
+/// word list (#1760, the factory's own list at tehas-app/tehas-factory
+/// f786af8f).
 const PLUGIN_SECRET_WORDS: [&str; 12] = [
     "key",
     "keys",
@@ -4837,8 +4842,9 @@ const PLUGIN_SECRET_WORDS: [&str; 12] = [
 /// `.` and `-` with an optional numeric port, then a path of letters,
 /// digits and `._~/-` and nothing else. No user, password, query or
 /// fragment. Held here in words as [`plugins_max_value`] holds the `count`
-/// rule; the vendored rows replace both at the signed beta.1 re vendor
-/// (#1760, the factory's `is_url` at tehas-app/tehas-factory f786af8f).
+/// rule: the vendored kit's `plugins` row names the rule and gives its
+/// reason, and carries no address shape (#1760, the factory's `is_url` at
+/// tehas-app/tehas-factory f786af8f).
 fn is_plugin_repo(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else {
         return false;
