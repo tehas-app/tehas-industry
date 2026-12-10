@@ -4,6 +4,8 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The pages' UI oracle is set to disabled for this release (`prototype/oracle/enforcement`, tehas standard std4 R15): it may run and report, and it never fails a gate. Enforcement comes in a later release.
+
 ## v2.1.0-alpha.5 (2026-12-09)
 
 The fifth 2.1 alpha: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-alpha.5`), since `latest` never points at a pre-release. An alpha carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It carries everything on the v2.1 line since v2.1.0-alpha.4.
