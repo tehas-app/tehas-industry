@@ -8132,16 +8132,15 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
     }
 }
 
-/// The five plugin rows of the factory's `api/settings-rules.json` at
-/// tehas-app/tehas-factory main, held as a fixture because the vendored
-/// kit (tehas v2.1.0-alpha.3) predates them; the signed beta.1 re vendor
-/// replaces this file with `vendor/tehas/api/settings-rules.json` (#1760).
-/// The pushed lines must hold the shapes these rules check, since the
-/// factory loads the file industry writes.
+/// The plugin rows of the vendored kit's `api/settings-rules.json`: the
+/// signed tehas v2.1.0-beta.1 kit carries them, so the fixture the alpha
+/// kit needed is gone and this seam reads the kit's file (#1760). The
+/// pushed lines must hold the shapes these rules check, since the factory
+/// loads the file industry writes.
 fn factory_rules() -> Vec<(String, String, String, String)> {
     let doc: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/factory-plugin-rules.json"))
-            .expect("the factory's plugin rules fixture");
+        serde_json::from_str(include_str!("../../../../vendor/tehas/api/settings-rules.json"))
+            .expect("the kit's settings rules");
     doc["settings"]
         .as_array()
         .unwrap()
@@ -8184,7 +8183,7 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
             .iter()
             .find(|(n, _, _, _)| n == name)
             .map(|(_, r, d, _)| (r.clone(), d.clone()))
-            .unwrap_or_else(|| panic!("the fixture lost {name}"))
+            .unwrap_or_else(|| panic!("the kit lost {name}"))
     };
     assert_eq!(rule("TEHAS_PLUGINS").0, "plugins");
     assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
