@@ -9,6 +9,9 @@
 /// of that release lists in `tehas api --json`.
 const KIT_FEATURES: &str = include_str!("../../../../vendor/tehas/api/features.txt");
 
+/// The laws parse the kit's file here themselves, never through
+/// [`crate::kit_words`]: they must not trust the library's parser they
+/// hold the library to. Every other test reads the words through it.
 fn kit_words() -> Vec<&'static str> {
     KIT_FEATURES
         .lines()

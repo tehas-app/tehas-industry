@@ -369,12 +369,7 @@ fn gate_allows_the_plugin_approve_of_a_factory_of_workshop_only() {
 /// factory's approval command is still being built (#1760).
 #[test]
 fn the_plugin_approval_needs_the_plugin_fleet_word() {
-    const KIT: &str = include_str!("../../../../vendor/tehas/api/features.txt");
-    let mut words: Vec<&str> = KIT
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-        .collect();
+    let mut words = factory_api::kit_words();
     let api = |words: &[&str]| {
         factory_api::Api::parse(
             &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words}).to_string(),

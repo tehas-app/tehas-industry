@@ -258,12 +258,7 @@ async fn a_factory_without_the_refresh_features_is_never_asked() {
 /// `2026-12-07-plugin-page.md`, "What industry reads from a factory").
 #[tokio::test]
 async fn a_factory_of_the_kit_s_words_is_managed() {
-    const KIT: &str = include_str!("../../../../vendor/tehas/api/features.txt");
-    let words: Vec<&str> = KIT
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-        .collect();
+    let words = factory_api::kit_words();
     assert!(!words.contains(&"plugin-fleet"));
     let fake = Fake::new(&words);
     let mut m = Memory::default();

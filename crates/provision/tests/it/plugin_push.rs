@@ -1,20 +1,15 @@
 //! The plugin lines the push writes ([`provision::create::plugin_push`])
-//! are gated by the factory's `plugin-fleet` word alone (#1760, spec
-//! `2026-12-07-plugin-page.md`, "What industry reads from a factory"): a
-//! factory of the vendored kit's words is managed and gets none, and one
-//! that also lists the plugin words gets the lines as the settings write
-//! them. The kit's words are read from its `api/features.txt` itself.
+//! are gated by the `plugin-fleet` word alone (#1760, spec
+//! `2026-12-07-plugin-page.md`, "What industry reads from a factory"). The
+//! install, the upgrade and the config check hold the push to the vendored
+//! kit's words ([`factory_api::kit_words`]), not to the live factory's
+//! `tehas api`: with the kit's words the push writes no plugin line, and
+//! with the plugin words added it writes the lines as the settings write
+//! them.
 
-const KIT_FEATURES: &str = include_str!("../../../../vendor/tehas/api/features.txt");
+use factory_api::kit_words;
+
 const C1: &str = "0123456789abcdef0123456789abcdef01234567";
-
-fn kit_words() -> Vec<&'static str> {
-    KIT_FEATURES
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-        .collect()
-}
 
 /// The example tree with one plugin in its `[[plugin]]` list, loaded.
 fn with_a_plugin() -> (testing::TestDir, settings::Settings) {
@@ -51,9 +46,10 @@ fn a_factory_of_the_kit_s_words_gets_no_plugin_line() {
     .unwrap();
     api.check_manageable().unwrap();
     assert_eq!(push(&words), Vec::<(String, String)>::new());
-    // The installed release is the kit's: the install, the upgrade and the
-    // config check push for the kit's words.
-    assert_eq!(provision::kit_words(), words);
+    // The install, the upgrade and the config check push for the kit's
+    // words, and no vendored kit lists the fleet word yet: a kit that does
+    // turns this red, and every factory then gets the plugin lines.
+    assert!(!words.contains(&factory_api::PLUGIN_FLEET));
 }
 
 /// A factory that also lists the plugin words gets the lines as the
