@@ -641,6 +641,65 @@ mod tests {
         );
     }
 
+    /// The growth case: the pin moves to C2, which asks more, so no carry
+    /// and the admin's new grant at C2 answers the move. When the pin then
+    /// comes back to C1, the old grant there is stale for the push as it
+    /// is for `answer`, until a newer yes answers the return.
+    #[test]
+    fn a_grant_left_behind_by_a_move_answered_by_a_fresh_grant_is_stale_for_the_push() {
+        let mut records = Records::default();
+        records.add(grant(C1, &["view", "menu"])).unwrap();
+        records.add(grant(C2, &["view", "menu", "keep"])).unwrap();
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Grant, C1, C2)
+                .is_some()
+        );
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Grant, C2, C1)
+                .is_none()
+        );
+        let pins: std::collections::BTreeMap<String, String> =
+            [("review".to_owned(), C1.to_owned())].into_iter().collect();
+        let state = records.plugin_state("acme-web", &pins);
+        assert!(
+            !state.grants.contains_key("review"),
+            "stale grant yes for the push: {state:?}"
+        );
+        records.add(grant(C1, &["view"])).unwrap();
+        let state = records.plugin_state("acme-web", &pins);
+        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
+    }
+
+    /// The same for origins: a fresh origin record at C2 answers the move,
+    /// and the old origins at C1 are stale for the push when the pin comes
+    /// back, until a newer yes answers the return.
+    #[test]
+    fn origins_left_behind_by_a_move_answered_by_fresh_origins_are_stale_for_the_push() {
+        let mut records = Records::default();
+        records.add(origin(C1, &["https://a.example"])).unwrap();
+        records.add(origin(C2, &["https://b.example"])).unwrap();
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Origin, C2, C1)
+                .is_none()
+        );
+        let pins: std::collections::BTreeMap<String, String> =
+            [("review".to_owned(), C1.to_owned())].into_iter().collect();
+        let state = records.plugin_state("acme-web", &pins);
+        assert!(
+            !state.origins.contains_key("review"),
+            "stale origin yes for the push: {state:?}"
+        );
+        records.add(origin(C1, &["https://c.example"])).unwrap();
+        let state = records.plugin_state("acme-web", &pins);
+        assert_eq!(
+            state.origins.get("review"),
+            Some(&vec!["https://c.example".to_owned()])
+        );
+    }
+
     /// A word taken back while a move waits is written at both commits, the
     /// old one first, so the yes never brings it back when the lines move.
     #[test]
