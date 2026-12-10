@@ -592,6 +592,8 @@ feature-word host-message
 feature-word host-start
 feature-word limit
 feature-word mcp-dashboard-keys
+feature-word plugin-fleet
+feature-word plugin-list
 feature-word question
 feature-word refresh-pr
 feature-word settings-rules

@@ -1,0 +1,10 @@
+{
+  "type": "response",
+  "v": 1,
+  "id": "c1",
+  "status": 200,
+  "body": {
+    "title": "Weekly board",
+    "draft": "The board, as the view wrote it."
+  }
+}

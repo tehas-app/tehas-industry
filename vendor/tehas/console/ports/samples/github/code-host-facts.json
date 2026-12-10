@@ -8,6 +8,7 @@
     "fixture": "acme/widget is public, its tracker on, not archived, its default branch main.",
     "answer": {
       "Ok": {
+        "id": "7001",
         "name": "acme/widget",
         "public": true,
         "tracker_on": true,
@@ -25,6 +26,7 @@
     "fixture": "acme/vault is private, its tracker off, archived, its default branch trunk.",
     "answer": {
       "Ok": {
+        "id": "7007",
         "name": "acme/vault",
         "public": false,
         "tracker_on": false,

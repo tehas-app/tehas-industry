@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tehas-app/tehas-factory/api/adapter-operations.schema.json",
+  "title": "The GitHub adapter's persisted operations",
+  "description": "The GraphQL documents of the GitHub adapter (#3341), each a persisted operation that a graphql route of dist/routes.json names. The plugin renders the list, and its release carries it as dist/operations.json; the factory reads it only from the released package, by its vetted hash (#3345), and the vetted entry names each operation of a port method by name and sha256. The adapter sends an operation's name and its variables, never a document: the host sends the text it holds here. Every object is closed. The shape ships in 2.1, is frozen at 2.1.0 and is only added to after it. Its enums are closed and fail closed: a list with a new value needs a newer factory. tehas plugin check accepts it at dist/operations.json and nowhere else (console/core/src/plugin/dist.rs).",
+  "type": "object",
+  "required": ["corpus", "operations"],
+  "additionalProperties": false,
+  "properties": {
+    "corpus": {"const": 1},
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "type", "sha256", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The document's own operation name, which the graphql route that sends it names as its operation.",
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
+          "type": {"enum": ["query", "mutation"]},
+          "sha256": {
+            "description": "The sha256 of the text's UTF-8 bytes, in lowercase hex.",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "text": {
+            "description": "The document: exactly one operation, of this name and type.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

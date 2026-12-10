@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Outcome;
 
-/// A caller's name for the meter: `"dispatch.poll"`, `"cycle.report"`. A
-/// `&'static str`, so it is written out but never read back.
+/// A caller's name for the meter: `"dispatch.poll"`, `"cycle.report"`. It
+/// is written out but never read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct Caller(&'static str);

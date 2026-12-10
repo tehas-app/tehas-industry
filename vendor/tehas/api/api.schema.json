@@ -14,12 +14,13 @@
     "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}},
     "flags": {
       "type": "object",
-      "required": [],
+      "required": ["plugins", "adapter"],
       "additionalProperties": false,
       "properties": {
         "lean": {"type": "boolean"},
         "plugins": {"type": "boolean"},
         "adapter": {"type": "boolean"},
+        "adapter-upstream": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
         "remote-runner": {"type": "boolean"}
       }

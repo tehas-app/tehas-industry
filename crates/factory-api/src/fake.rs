@@ -253,6 +253,10 @@ impl World {
 
     fn api(&self) -> Output {
         let mut api: Value = serde_json::from_str(API_SAMPLE).unwrap_or_default();
+        // The vendored kit's own sample as it is: it names neither plugin
+        // word, so the fake stands for a factory of the kit's release,
+        // managed with no plugin lines. A test that needs a factory of the
+        // plugin fleet names the words itself (#1760).
         if self.sessions_word
             && let Some(features) = api["features"].as_array_mut()
         {

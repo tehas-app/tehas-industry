@@ -36,22 +36,33 @@ pub trait Site: Send + Sync {
     fn identity(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Identity + Send>>;
     /// The joined reads. A site that serves all three ports answers it with
     /// one question and owns its cost; a site that does not answers
-    /// `Refused(Unsupported)`.
+    /// `refused` of `unsupported`.
     fn board(&self, by: &Actor, caller: Caller) -> Got<Box<dyn Board + Send>>;
     /// Calls and points by caller, port and pool, since the site was made.
     fn meter(&self) -> Vec<MeterRow>;
     /// A mark as this site spells it, for terminal, log and MCP text: no
     /// handle and no request, so a caller never writes the site's word
-    /// itself. Every mark names a word but `Mark::Unknown`, and any word
+    /// itself. Every mark names a word but an unknown one, and any word
     /// this copy does not know, which name as `""`: they are never written.
-    /// In a body, `Cite::Mark` names it as the site shows it there.
+    /// In a body, a cite of a mark names it as the site shows it there.
     fn mark_name(&self, mark: &Mark) -> String;
     /// The text a person types to make a marker on this site, for
     /// terminal, log and MCP text: no handle and no request, so a caller
-    /// never writes the marker's syntax itself. Not quoted, unlike
-    /// `Cite::Marker` in a body. A marker that is not `Marker::writable`
-    /// names as `""`. The default names every marker `""`: an implementer
-    /// that writes no marker leaves it.
+    /// never writes the marker's syntax itself. Not quoted, unlike a cite
+    /// of a marker in a body. An unknown, unreadable or bare marker, or one
+    /// the adapter's table cannot write, names as `""`, and is never asked.
+    /// The table cannot write: a `question` of an unknown kind; a number
+    /// over 9 digits as a question's blueprint or turn, a ticket a block
+    /// names, or the blueprint of a `park`, `finish`, `millwright` or
+    /// `link`; a `declined` question id other than `0` that is not 1 to 19
+    /// ASCII digits with no leading zero; a block of other than 1 to 20
+    /// tickets named by number; a `ticket-of` or block that names a
+    /// ticket of another project; or a project's own marker, which keeps
+    /// the port's rule but which the table has no row for: it names as
+    /// `""`, and a component without a text for it answers a write of one
+    /// `refused` of `unsupported`. A `ticket-of` takes any ticket key of
+    /// this project. A component that writes no marker
+    /// answers an empty text for each.
     fn marker_text(&self, marker: &Marker) -> String {
         let _ = marker;
         String::new()
@@ -112,7 +123,7 @@ impl<T: Site + ?Sized> Site for Arc<T> {
     }
 }
 
-/// One line of the meter. `Serialize` only: `Caller` is a `&'static str`.
+/// One line of the meter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct MeterRow {

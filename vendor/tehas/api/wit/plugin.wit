@@ -21,12 +21,16 @@ interface types {
     refused(string),
     /// No such file, commit, module or export.
     missing(string),
-    /// The run's read, token or time budget is spent.
+    /// The run's read, token or module budget is spent.
     budget(string),
     /// An answer or a write over its cap.
     too-large(string),
-    /// The call ran past its own deadline (operator part 1, H2). The call
-    /// is abandoned, and the run goes on or ends on its own limits.
+    /// The call ran past its deadline, or the run had no time left when
+    /// it started (operator part 1, H2): a call's deadline is its own,
+    /// cut to what is left of the run. The run's time answers a host
+    /// call with `timeout`, never `budget`. A call past its deadline is
+    /// abandoned and a call that never started is not made; the run goes
+    /// on or ends on its own limits.
     timeout(string),
     /// The host could not serve the call for a reason of its own, not the
     /// plugin's, such as a model service that is down. The plugin may

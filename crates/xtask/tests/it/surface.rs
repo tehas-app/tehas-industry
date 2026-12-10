@@ -1661,3 +1661,30 @@ fn shaping_is_building_not_public() {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
     }
 }
+
+/// The plugin words' own list and the kit's words are building with the
+/// plugins (#1760): their names leave the surface, and the words'
+/// feature-word lines stay.
+#[test]
+fn the_plugin_words_are_building_not_public() {
+    let surface = names(&listed());
+    for line in [
+        "factory-api const PLUGIN_FLEET",
+        "factory-api const PLUGIN_LIST",
+        "factory-api const PLUGIN_WORDS",
+        "factory-api fn kit_words",
+    ] {
+        assert!(!surface.contains(line), "{line} is on the surface");
+    }
+    for line in ["feature-word plugin-fleet", "feature-word plugin-list"] {
+        assert!(surface.contains(line), "{line} is not on the surface");
+    }
+    let plugin: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| p.contains("PLUGIN_") || p.contains("kit_words"))
+        .collect();
+    assert_eq!(plugin.len(), 4, "plugin words NOT_PUBLIC entries");
+    for (p, why) in plugin {
+        assert_eq!(*why, Why::Building, "{p} is not marked building");
+    }
+}

@@ -1,0 +1,5 @@
+# The blessed list of this release (operator spec 2.0.0, part 4): one
+# immutable repository id per line, of the first-party plugins the
+# release blesses. The host takes a vetted entry's blessed mark only
+# for a repository named here, by its immutable id. An absent or empty
+# file blesses nobody.

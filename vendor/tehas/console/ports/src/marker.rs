@@ -39,7 +39,8 @@ pub enum MarkerKind {
     Finish,
     /// A block: an open line, the text it encloses, a close line.
     LastAttempt,
-    /// The millwright's marker on its comment. Once named `Fixer`.
+    /// The millwright's marker on its comment. An earlier name for it was
+    /// the fixer's marker.
     Millwright,
     /// The line back from a blueprint to its ticket, for people. New in 2.0.
     TicketOf,
@@ -114,12 +115,12 @@ fn sha256_ok(s: &str) -> bool {
 /// One marker, as the adapter reads it from a comment or a body, with a
 /// typed payload per kind. The comment's author and last editor are the
 /// comment's own fields. A text's markers are in the order they stand in
-/// it, the first first. Read through serde, it is [`Marker::checked`], and
-/// a known tag whose content does not read, such as a word of a newer
-/// `MillwrightAction`, is `Unreadable` of that tag's kind, as the text's
-/// reading has it. The tags `Project`, `Unreadable` and `Bare` name no one
-/// kind: theirs is `Unreadable` of `MarkerKind::Unknown`. A tag this copy
-/// does not know is `Unknown`.
+/// it, the first first. A known tag whose content does not read, such as
+/// a word of a newer millwright action, is the marker `unreadable` of that
+/// tag's kind, as the text's reading has it. The tags of a project's own
+/// marker, of unreadable content and of a bare marker name no one kind:
+/// theirs is the marker `unreadable` of marker kind `unknown`. A tag this
+/// copy does not know is the marker `unknown`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 // `remote = "Self"` makes the derives inherent functions, so the trait impls
 // below can check what is read.
@@ -191,7 +192,7 @@ pub enum Marker {
     },
     /// This kind's words and its first field without our wrapper, outside a
     /// quote and outside code. No marker to obey, and not absent: it holds
-    /// as `Unreadable` does. Its words stay in the body, as prose: the
+    /// as `unreadable` does. Its words stay in the body, as prose: the
     /// adapter reports them here as well, and never writes one.
     Bare {
         /// The kind it names.
@@ -334,10 +335,10 @@ new!(MillwrightMarker {
 });
 
 /// What the millwright decides. A word outside this set does not read: it
-/// is `Unreadable { kind: Millwright }`, a millwright's marker and no
-/// decision. Not `#[non_exhaustive]`: a new word is a new row and a new
-/// variant at a tag, and an older copy reads it as `Unreadable`, which
-/// holds.
+/// is the marker `unreadable` of kind `millwright`, a millwright's marker
+/// and no decision. The set has no unknown case of its own: a new word is a
+/// new row and a new variant at a tag, and an older copy reads it as
+/// `unreadable`, which holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MillwrightAction {
     /// Start it again, the same way.
@@ -377,7 +378,7 @@ new!(
 );
 
 /// What came of a finish. A word outside this set does not read, as for
-/// `MillwrightAction`.
+/// `millwright-action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FinishResult {
     /// The draft change is open; its link is in the comment's text.
@@ -450,14 +451,19 @@ impl Marker {
         }
     }
 
-    /// True for a marker a write may set: one that keeps the port's limits,
-    /// that the vendored table can write, and that is not `Unreadable`,
-    /// `Bare` or `Unknown`. A `Question` of `QuestionKind::Unknown` is not
-    /// written. The table writes a number of at most 9 digits, and a
-    /// `Declined` question id of 1 to 19 ASCII digits with no leading zero.
-    /// A `TicketOf` or `Blocked` names only a ticket of this realm and
-    /// project: a ticket `Elsewhere` is not written as a marker. A
-    /// `Blocked` names ticket numbers alone.
+    /// True for a marker the port's rule lets a write set: one that keeps
+    /// the port's limits, that is not `Unreadable`, `Bare` or `Unknown`,
+    /// and that the vendored table can write unless it is a `Project`
+    /// marker. Not writable: a `Question` of
+    /// `QuestionKind::Unknown`; a number over 9 digits as a question's
+    /// blueprint or turn, a ticket a block names, or the blueprint of a
+    /// `Park`, `Finish`, `Millwright` or `Link`; a `Declined` question id
+    /// other than `0` that is not 1 to 19 ASCII digits with no leading
+    /// zero; a `Blocked` of other than 1 to 20 tickets named by number; or
+    /// a `TicketOf` or `Blocked` that names a ticket `Elsewhere`. A
+    /// `TicketOf` takes any ticket key of this project. A `Project` marker
+    /// is writable, though the table has no row for it: its text is the
+    /// consumer's, so `marker_text` and a cite name it as `""`.
     pub fn writable(&self) -> bool {
         !matches!(
             self,
@@ -507,9 +513,10 @@ impl Marker {
 /// How an edit changes the markers of what it edits. A marker in `set`
 /// replaces the one of the same kind and key, or is added; one named in
 /// `drop` is taken off; every other marker is kept where it stands, an
-/// `Unreadable` one included, and a block whole, from its open line to its
-/// close line. The default changes none. A `set` that holds a marker that
-/// is not [`Marker::writable`] is `Refused(Invalid)` before any request.
+/// `unreadable` one included, and a block whole, from its open line to its
+/// close line. An edit that holds neither list changes none. A `set` that
+/// holds a marker that cannot be written is `refused` of `invalid` before any
+/// request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MarkerEdit {
     /// The markers to set.
@@ -786,6 +793,205 @@ mod tests {
             };
             assert_eq!(edit.check(), Err(Outcome::Refused(Refusal::Invalid)));
         }
+    }
+
+    /// One row per clause of the rule `Cite::Marker` and `Site::marker_text`
+    /// state: a marker the clause lets through, and one it stops.
+    #[test]
+    fn the_cite_rule_is_what_a_write_takes() {
+        const MAX: u64 = 999_999_999;
+        let question = |kind, blueprint: u64, turn: u64| Marker::Question {
+            kind,
+            blueprint: no(blueprint),
+            turn: NonZeroU32::new(u32::try_from(turn).unwrap()).unwrap(),
+        };
+        let park = |n| {
+            Marker::Park(ParkMarker {
+                blueprint: no(n),
+                step: MarkerWord::new("").unwrap(),
+                kind: MarkerWord::new("").unwrap(),
+                provider: false,
+                sig: sha('a'),
+            })
+        };
+        let finish = |n| {
+            Marker::Finish(FinishMarker {
+                blueprint: no(n),
+                result: FinishResult::Opened,
+                by_poll: false,
+            })
+        };
+        let millwright = |n| {
+            Marker::Millwright(MillwrightMarker {
+                blueprint: no(n),
+                action: MillwrightAction::Retry,
+            })
+        };
+        let link = |n| Marker::Link {
+            blueprint: no(n),
+            remove: false,
+        };
+        let declined = |id: &str| Marker::Declined {
+            question: CommentId::new(id),
+        };
+        let blocked = |by: Vec<Ref<TicketKey>>| Marker::Blocked { by };
+        let key = Ref::Here(TicketKey::Key(crate::KeyText::new("ABC-1").unwrap()));
+        let rows: Vec<(&str, Marker, Marker)> = vec![
+            ("unknown", Marker::HoldCleared, Marker::Unknown),
+            (
+                "unreadable",
+                Marker::HoldCleared,
+                Marker::Unreadable {
+                    kind: MarkerKind::Park,
+                },
+            ),
+            (
+                "bare",
+                Marker::HoldCleared,
+                Marker::Bare {
+                    kind: MarkerKind::HoldCleared,
+                    read: Some(Box::new(Marker::HoldCleared)),
+                },
+            ),
+            (
+                "question of an unknown kind",
+                question(QuestionKind::Plan, 7, 1),
+                question(QuestionKind::Unknown, 7, 1),
+            ),
+            (
+                "question's blueprint over 9 digits",
+                question(QuestionKind::Park, MAX, 1),
+                question(QuestionKind::Park, MAX + 1, 1),
+            ),
+            (
+                "question's turn over 9 digits",
+                question(QuestionKind::Plan, 7, MAX),
+                question(QuestionKind::Plan, 7, MAX + 1),
+            ),
+            (
+                "a ticket a block names over 9 digits",
+                blocked(vec![ticket(MAX)]),
+                blocked(vec![ticket(1), ticket(MAX + 1)]),
+            ),
+            ("park's blueprint over 9 digits", park(MAX), park(MAX + 1)),
+            (
+                "finish's blueprint over 9 digits",
+                finish(MAX),
+                finish(MAX + 1),
+            ),
+            (
+                "millwright's blueprint over 9 digits",
+                millwright(MAX),
+                millwright(MAX + 1),
+            ),
+            ("link's blueprint over 9 digits", link(MAX), link(MAX + 1)),
+            ("declined id 0", declined("0"), declined("00")),
+            (
+                "declined id of 1 to 19 digits",
+                declined(&"9".repeat(19)),
+                declined(&"1".repeat(20)),
+            ),
+            (
+                "declined id with no leading zero",
+                declined("10"),
+                declined("010"),
+            ),
+            (
+                "declined id of ASCII digits",
+                declined("12"),
+                declined("12a"),
+            ),
+            ("declined id not empty", declined("1"), declined("")),
+            (
+                "block of 1 to 20 tickets",
+                blocked((1..=20).map(ticket).collect()),
+                blocked((1..=21).map(ticket).collect()),
+            ),
+            (
+                "block of at least 1 ticket",
+                blocked(vec![ticket(1)]),
+                blocked(vec![]),
+            ),
+            (
+                "block names tickets by number",
+                blocked(vec![ticket(1)]),
+                blocked(vec![key.clone()]),
+            ),
+            (
+                "block of this project",
+                blocked(vec![ticket(1)]),
+                blocked(vec![ticket(1), elsewhere()]),
+            ),
+            (
+                "ticket-of any ticket key of this project",
+                Marker::TicketOf(key.clone()),
+                Marker::TicketOf(elsewhere()),
+            ),
+            (
+                "ticket-of a number past 9 digits",
+                Marker::TicketOf(ticket(MAX + 1)),
+                Marker::TicketOf(elsewhere()),
+            ),
+        ];
+        for (clause, ok, bad) in rows {
+            assert!(ok.writable(), "{clause}: {ok:?}");
+            assert!(!bad.writable(), "{clause}: {bad:?}");
+        }
+        // Every kind, by a match with no catch-all: a new kind does not
+        // build here until it has a row. Each row is a sample of the kind,
+        // what the rule says of its writing, and the kind after it.
+        let row = |kind: &MarkerKind| -> (Marker, bool, Option<MarkerKind>) {
+            match kind {
+                MarkerKind::Question => (
+                    question(QuestionKind::Plan, 7, 1),
+                    true,
+                    Some(MarkerKind::Blocked),
+                ),
+                MarkerKind::Blocked => (
+                    blocked(vec![ticket(1)]),
+                    true,
+                    Some(MarkerKind::HoldCleared),
+                ),
+                MarkerKind::HoldCleared => (Marker::HoldCleared, true, Some(MarkerKind::Park)),
+                MarkerKind::Park => (park(7), true, Some(MarkerKind::Finish)),
+                MarkerKind::Finish => (finish(7), true, Some(MarkerKind::LastAttempt)),
+                MarkerKind::LastAttempt => (
+                    Marker::LastAttempt(LastAttemptMarker::new(sha('b'))),
+                    true,
+                    Some(MarkerKind::Millwright),
+                ),
+                MarkerKind::Millwright => (millwright(7), true, Some(MarkerKind::TicketOf)),
+                MarkerKind::TicketOf => (Marker::TicketOf(ticket(7)), true, Some(MarkerKind::Link)),
+                MarkerKind::Link => (link(7), true, Some(MarkerKind::Declined)),
+                MarkerKind::Declined => (
+                    declined("4001"),
+                    true,
+                    Some(MarkerKind::Project(MarkName::new("spike").unwrap())),
+                ),
+                // Writable, though the table has no row for it: its text is
+                // the consumer's, and a cite of it is `""`.
+                MarkerKind::Project(name) => (
+                    Marker::Project {
+                        name: name.clone(),
+                        key: None,
+                        fields: vec![],
+                    },
+                    true,
+                    Some(MarkerKind::Unknown),
+                ),
+                MarkerKind::Unknown => (Marker::Unknown, false, None),
+            }
+        };
+        let mut kinds = 0;
+        let mut kind = Some(MarkerKind::Question);
+        while let Some(k) = kind {
+            let (sample, writable, next) = row(&k);
+            assert_eq!(sample.kind(), k);
+            assert_eq!(sample.writable(), writable, "{k:?}");
+            kinds += 1;
+            kind = next;
+        }
+        assert_eq!(kinds, 12);
     }
 
     #[test]

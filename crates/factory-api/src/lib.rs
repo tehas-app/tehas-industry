@@ -62,6 +62,8 @@ pub const LOWEST: &str = "v2.0.0-rc.1";
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
 // thing where it is used, and a factory without it goes on without that.
+// [`PLUGIN_WORDS`] are the plugin fleet's words, in a list of their own:
+// neither needed nor optional, as no vendored kit names them yet.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
@@ -129,8 +131,26 @@ pub const ANSWER: &str = "answer";
 /// 2.0's, and [`NEEDED`]: the workshop answers through them alone.
 pub const QUESTION: &str = "question";
 
+/// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
+/// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
+/// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push of the
+/// plugin lines needs it in the vendored kit's words ([`kit_words`]), and
+/// the gate's approval word needs it in the live factory's `tehas api`. A
+/// factory without it is managed all the same, and gets no plugin lines
+/// and no approval (spec `2026-12-07-plugin-page.md`, "What industry
+/// reads from a factory").
+pub const PLUGIN_FLEET: &str = "plugin-fleet";
+
+/// `tehas plugin` takes a signed plugins list through its accept path
+/// (plugin spec v2, 4.1): the gate's `factory plugin-list` word hands the
+/// accepted list to it, and industry is a carrier, never a trust anchor.
+/// A factory without it is managed and is handed no list.
+pub const PLUGIN_LIST: &str = "plugin-list";
+
 /// What industry needs a factory to have before it manages it. Every tehas
-/// from [`LOWEST`] lists each of them.
+/// from [`LOWEST`] lists them all, and the vendored kit's
+/// `api/features.txt` names each (the law
+/// `every_needed_word_is_in_the_vendored_features_list` reads that file).
 pub const NEEDED: [&str; 16] = [
     STATUS,
     LIMIT,
@@ -154,6 +174,32 @@ pub const NEEDED: [&str; 16] = [
 /// 2.0's beta takes its cost and its views out, so industry does not hold
 /// a factory to it.
 pub const OPTIONAL: [&str; 1] = [ANALYTICS];
+
+/// The words of the plugin fleet release, which no released factory sends
+/// yet: [`PLUGIN_FLEET`] gates the push of the plugin lines and the gate's
+/// approval word, [`PLUGIN_LIST`] the hand over of the accepted list, which
+/// industry does not build yet. They
+/// are not [`OPTIONAL`]: every word of that list is one the vendored kit
+/// names, and the vendored list is held to it.
+pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
+
+/// The vendored kit's `api/features.txt`, the words of the kit's release.
+/// A factory's own tag may differ from the kit's, so these are not the
+/// live factory's `tehas api` words.
+const KIT_FEATURES: &str = include_str!("../../../vendor/tehas/api/features.txt");
+
+/// The words of [`KIT_FEATURES`], in its order. The push (the install, the
+/// upgrade and the config check) is held to these, as to the kit's
+/// settings rules, and never reads the live factory's `tehas api`: no
+/// factory gets a plugin line until industry vendors a kit whose words
+/// list [`PLUGIN_FLEET`]. The gate's approval word reads the live api.
+pub fn kit_words() -> Vec<&'static str> {
+    KIT_FEATURES
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect()
+}
 
 #[derive(Debug)]
 pub enum Error {

@@ -1,0 +1,17 @@
+{
+  "corpus": 1,
+  "operations": [
+    {
+      "name": "TicketExtras",
+      "type": "query",
+      "sha256": "d46092d1888a185064b65fcff690e3b3c54da79ae0a7c321f9c48205228cf726",
+      "text": "query TicketExtras($owner: String!, $name: String!, $number: Int!) {\n  repository(owner: $owner, name: $name) {\n    issue(number: $number) {\n      id\n      title\n    }\n  }\n}\n"
+    },
+    {
+      "name": "LabelAdd",
+      "type": "mutation",
+      "sha256": "9cee6422c51abbd7b2325519d41bd87b9c2ae53aed08933299fb0b893bcffb72",
+      "text": "mutation LabelAdd($labelable: ID!, $labels: [ID!]!) {\n  addLabelsToLabelable(input: {labelableId: $labelable, labelIds: $labels}) {\n    clientMutationId\n  }\n}\n"
+    }
+  ]
+}

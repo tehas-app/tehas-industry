@@ -322,7 +322,74 @@ fn gate_refuses_an_issue_that_is_not_a_number() {
 /// A request for each arm of the gate's `parse`, and the form `industry
 /// millwright-gate`'s help gives it. Two arms can share a form, as `disk` and
 /// `disk --full` do. The arms' patterns are read from `gate.rs` by [`arms`].
-const FORMS: [(&str, &str); 21] = [
+const C_FULL: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// The gate's one write word for the plugin page: a person's code approval
+/// for a commit goes to the factory as `factory plugin-approve <project>
+/// <name> <commit>` (spec `2026-12-07-plugin-page.md`, "What each factory
+/// runs"): the words name only the factory, the plugin and the commit, and
+/// the `dist/` hash and the account id of the code record come from the
+/// record, never from the request.
+#[test]
+fn gate_allows_the_plugin_approve_of_a_factory_of_workshop_only() {
+    let c = chat();
+    assert_eq!(
+        parse(
+            &format!("factory plugin-approve acme-web review {C_FULL}"),
+            &c
+        ),
+        Ok(Gated::PluginApprove {
+            name: "acme-web".to_owned(),
+            plugin: "review".to_owned(),
+            commit: C_FULL.to_owned(),
+        })
+    );
+    for bad in [
+        format!("factory plugin-approve other review {C_FULL}"),
+        format!("factory plugin-approve acme-web Review {C_FULL}"),
+        format!("factory plugin-approve acme-web pluginname123 {C_FULL}"),
+        format!("factory plugin-approve acme-web 9review {C_FULL}"),
+        "factory plugin-approve acme-web review 0123456789abcdef0123456789abcdef012345".to_owned(),
+        "factory plugin-approve acme-web review 0123456789ABCDEF0123456789abcdef01234567"
+            .to_owned(),
+        "factory plugin-approve acme-web review v1.0.0".to_owned(),
+        "factory plugin-approve acme-web review".to_owned(),
+        "factory plugin-approve acme-web".to_owned(),
+        format!("factory plugin-approve acme-web review {C_FULL} extra"),
+        format!("factory plugin-approve acme-web review {C_FULL} --by 42"),
+        format!("factory plugin-approve acme-web --chat obeya review {C_FULL}"),
+    ] {
+        assert!(parse(&bad, &c).is_err(), "{bad:?} was taken");
+    }
+}
+
+/// The approval word is gated by the factory's `plugin-fleet` word: a
+/// factory listing exactly the vendored kit's words is managed and is
+/// refused for lacking it, one that lists it is refused only because the
+/// factory's approval command is still being built (#1760).
+#[test]
+fn the_plugin_approval_needs_the_plugin_fleet_word() {
+    let mut words = factory_api::kit_words();
+    let api = |words: &[&str]| {
+        factory_api::Api::parse(
+            &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words}).to_string(),
+        )
+        .unwrap()
+    };
+    let kit = api(&words);
+    kit.check_manageable().unwrap();
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&kit),
+        "the factory lacks plugin-fleet, so it takes no plugin approval"
+    );
+    words.extend(factory_api::PLUGIN_WORDS);
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&api(&words)),
+        "the factory's plugin approval command is still being built (tehas-factory#3301)"
+    );
+}
+
+const FORMS: [(&str, &str); 22] = [
     ("status --json", "status --json"),
     ("usage --json acme-web", "usage --json <project>"),
     ("live --json", "live --json"),
@@ -346,6 +413,10 @@ const FORMS: [(&str, &str); 21] = [
     (
         "factory plugin-skills acme-web --chat obeya",
         "plugin-skills --chat <obeya|wizard|assistant>",
+    ),
+    (
+        "factory plugin-approve acme-web review 0123456789abcdef0123456789abcdef01234567",
+        "plugin-approve <name> <commit>",
     ),
     (
         "factory answer acme-web 12 retry --by jules",

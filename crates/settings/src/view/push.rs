@@ -181,6 +181,12 @@ pub struct Pushed<'a> {
     /// The factory's own `cycles`, when it names them: its
     /// `TEHAS_SLICE_CONTAINERS`, so each sandbox gets its `cycle_memory`.
     pub slice_containers: Option<u32>,
+    /// The plugin lines from industry's list and the factory's record
+    /// ([`Settings::plugin_lines`](crate::Settings::plugin_lines)):
+    /// `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`, and a grants and origins
+    /// line per plugin the record holds. Each value is one word or more,
+    /// so the block writes them quoted: tehas reads the file as shell.
+    pub plugins: &'a [(String, String)],
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
@@ -213,6 +219,16 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
             "# Set by industry from the factory's cycles.\n{}={n}\n",
             crate::SLICE_CONTAINERS
         ));
+    }
+    // The plugin lines come next and the size's line stays the last, so
+    // the order of the file is the order of the blocks above. The values
+    // hold words parted by single spaces, so each is quoted: tehas
+    // sources the file as shell.
+    if !add.plugins.is_empty() {
+        out.push_str("# Set by industry from its plugin list and the record.\n");
+        for (name, value) in add.plugins {
+            out.push_str(&format!("{name}=\"{value}\"\n"));
+        }
     }
     out.push_str(&format!(
         "# Set by industry from the factory's size.\n{MAX_CYCLES}={}\n",
