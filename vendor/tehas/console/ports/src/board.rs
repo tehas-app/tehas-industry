@@ -16,19 +16,19 @@ use crate::{
     Window,
 };
 
-/// What a joined read asks for, so a cheap poll asks less. A caller builds
-/// it with `new` and sets the rest by name, so a field added later breaks
-/// no caller.
+/// What a joined read asks for, so a cheap poll asks less. A caller fills
+/// every field the ask names.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BoardAsk {
-    /// How much of each ticket, its notes and its blueprints to read. It
-    /// gives each ticket's history too (`Depth::history`).
+    /// How much of each ticket, its notes and its blueprints to read. Its
+    /// depth also gives each ticket's history window: none at cut, the
+    /// newest n events at last of n, every one at all.
     pub depth: Depth,
     /// Each ticket's history in place of the depth's, read with the ticket
-    /// in one read. A poll that must not miss an approval asks
-    /// `Window::Whole`; a queue read may ask `Window::Last` with
-    /// `Depth::Last`, and reads a `more` as possibly cut.
+    /// in one read. A poll that must not miss an approval asks the
+    /// window whole; a queue read may ask the last n with depth last,
+    /// and reads a `more` as possibly cut.
     pub history: Option<Window>,
     /// A window of each ticket's history for each kind named, so a busy
     /// kind cannot cut another out: a poll asks its marks whole beside the
@@ -37,17 +37,17 @@ pub struct BoardAsk {
     /// kind's own window, merged oldest first; a kind not named is not
     /// read, and `history` and the depth's window give no history. `more`
     /// is set when any window held more. Empty, the history is as
-    /// `history` says. Missing, it reads as empty.
+    /// `history` says.
     #[serde(default)]
     pub history_by_kind: Vec<(HappenedKind, Window)>,
     /// The changes that close each item's blueprints: the states taken and
-    /// how many, in the order `Board` gives. None reads none.
+    /// how many, in the order the board read gives. None reads none.
     pub changes: Option<(ChangeStates, Window)>,
     /// Which tickets.
     pub filter: Filter,
     /// The control ticket, read whole with its history beside the rest,
     /// whatever the ask's depth and history say. Kept for the 2.0 port
-    /// freeze, unused by core: the control issue is gone and the factory
+    /// freeze, no host asks it: the control issue is gone and the factory
     /// asks for none.
     pub control: Option<TicketKey>,
     /// Marks the ask reads no events of: a page whose timeline names none
@@ -78,12 +78,12 @@ pub struct WorkItem {
     /// The ticket.
     pub ticket: Ticket,
     /// Notes on the ticket itself; empty where ticket and blueprint are one.
-    /// As deep as `BoardAsk.depth`, with `more`.
+    /// As deep as the ask's `depth`, with `more`.
     pub notes: Took<Comment>,
     /// The blueprints linked to it.
     pub blueprints: Vec<Blueprint>,
-    /// The changes that close those blueprints, in the order `Board` gives,
-    /// with `more`.
+    /// The changes that close those blueprints, in the order the board read
+    /// gives, with `more`.
     pub changes: Took<ChangeDigest>,
 }
 
@@ -104,7 +104,7 @@ impl WorkItem {
 }
 
 /// The list of open tickets is whole; each item has its own answer, so one
-/// ticket past a bound, or unread, is `Unread` for that item alone and
+/// ticket past a bound, or unread, is `unread` for that item alone and
 /// fails closed alone. The others are still answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -113,7 +113,7 @@ pub struct OpenWork {
     pub items: Whole<(TicketKey, Got<WorkItem>)>,
     /// The control ticket with its own answer, if it was asked for. Its
     /// failure fails it alone, not the list. Kept for the 2.0 port freeze,
-    /// unused by core: core never asks, so it is always `None`.
+    /// no host asks it, so a component answers none.
     pub control: Option<Got<Ticket>>,
 }
 
@@ -130,11 +130,11 @@ pub struct ChangeAsk {
     pub closing: bool,
     /// The open changes that close the same blueprints, whole up to this
     /// bound per change, the change itself counted where it is open. One
-    /// the site shows that a `ChangeDigest` cannot carry, of another
-    /// project or with no base, refuses the read `Refused(Unsupported)`:
-    /// never left out (Decided 125).
+    /// the site shows that a `change-digest` cannot carry, of another
+    /// project or with no base, answers the read `refused` of `unsupported`:
+    /// never dropped (Decided 125).
     pub siblings: Option<Bound>,
-    /// Each change's events: a stale read asks `Window::Last(50)`.
+    /// Each change's events: a stale read asks the last 50.
     pub activity: Option<Window>,
 }
 
@@ -148,7 +148,7 @@ pub struct ChangeItem {
     pub files: Option<Whole<ChangedFile>>,
     /// The blueprints of this project it closes, each with its linked
     /// ticket, if asked. A blueprint of another project, or one not found,
-    /// is left out.
+    /// is not listed.
     pub closing: Vec<(Blueprint, Option<TicketDigest>)>,
     /// The other open changes that close the same blueprints, if asked.
     pub siblings: Vec<ChangeDigest>,
@@ -173,28 +173,29 @@ new!(
 /// oldest filed first, ties broken by key. An item's changes come open
 /// first, in the code host's order, then the rest newest first by the time
 /// each was merged or closed, ties broken by the higher number. Asked with
-/// `Window::Last(n)`, the open changes past n make the item `Unread(Cut)`;
+/// window last of n, the open changes past n make the item `unread` of
+/// `cut`;
 /// the merged and closed ones are the newest that fit in n, with `more`.
 pub trait Board: Reports {
     /// The open tickets the filter takes, each with its own answer, and the
     /// control ticket with its own. Open tickets alone, whatever the
     /// filter's `open` says. Each ticket's parts and blockers are whole at
-    /// every `Depth`, as `Ticket.parts` says: past a bound that item is
-    /// `Unread(Cut)`, never a short list.
+    /// every depth, as the ticket's `parts` field says: past a bound that item
+    /// is `unread` of `cut`, never a short list.
     fn open_work(&mut self, ask: &BoardAsk, bound: Bound) -> Got<OpenWork>;
     /// One ticket whole, as the ask names: its parts and blockers whole at
-    /// every `Depth`, or the item `Unread(Cut)`.
+    /// every depth, or the item `unread` of `cut`.
     fn work_item(&mut self, key: &TicketKey, ask: &BoardAsk) -> Got<WorkItem>;
-    /// The tickets closed since a time. Per item, as `OpenWork.items`. The
-    /// ask's filter is not applied: every ticket closed since then.
+    /// The tickets closed since a time. Per item, as the `items` of open-work.
+    /// The ask's filter is not applied: every ticket closed since then.
     fn closed_work(
         &mut self,
         ask: &BoardAsk,
         since: At,
         bound: Bound,
     ) -> Got<Whole<(TicketKey, Got<WorkItem>)>>;
-    /// The tickets of a target. Per item, as `OpenWork.items`. The ask's
-    /// filter is not applied: every ticket of the target.
+    /// The tickets of a target. Per item, as the `items` of open-work. The
+    /// ask's filter is not applied: every ticket of the target.
     fn target_work(
         &mut self,
         ask: &BoardAsk,
@@ -207,11 +208,11 @@ pub trait Board: Reports {
     fn open_changes(&mut self, ask: &ChangeAsk, bound: Bound) -> Got<Whole<ChangeItem>>;
     /// The items these numbers name, each as a blocker: a ticket or a
     /// change with its state, one answer per number in the order asked.
-    /// A number that names neither is `NotFound`, alone. What a person's
+    /// A number that names neither is `not-found`, alone. What a person's
     /// own hold names, where the site's links are not it (Decided 122).
-    /// Provided: each `Refused(Unsupported)`; a board that can ask both
-    /// tickets and changes answers it, in one question where the site
-    /// allows.
+    /// A board that cannot ask both tickets and changes answers each
+    /// number `refused` of `unsupported`; one that can answers the read itself,
+    /// in one question where the site allows.
     fn as_blockers(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Blocker>)> {
         let no = Outcome::Refused(crate::Refusal::Unsupported);
         numbers.iter().map(|&n| (n, Err(no.clone()))).collect()

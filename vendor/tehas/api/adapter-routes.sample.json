@@ -1,0 +1,98 @@
+{
+  "mapping": 1,
+  "origins": [
+    {
+      "id": "api",
+      "host": "api.example.com",
+      "credential": "factory"
+    },
+    {
+      "id": "assets",
+      "host": "objects.example.com",
+      "credential": "none"
+    }
+  ],
+  "routes": [
+    {
+      "operation": "issues.get",
+      "kind": "rest",
+      "method": "GET",
+      "path": "/items/{owner}/{number}",
+      "origin": "api",
+      "keys": [
+        [
+          "number",
+          "number"
+        ]
+      ],
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "accept": "application/json",
+      "expect_size": "small",
+      "limit": "one page",
+      "when": {
+        "after": "issues.list",
+        "status": 304
+      },
+      "variables": [
+        {
+          "name": "owner",
+          "ty": "login",
+          "source": "instance"
+        }
+      ]
+    },
+    {
+      "operation": "events.post",
+      "kind": "sink",
+      "origin": "api",
+      "pools": [
+        "priced",
+        "calls"
+      ],
+      "credential": "person"
+    },
+    {
+      "operation": "TicketExtras",
+      "kind": "graphql",
+      "type": "query",
+      "method": "POST",
+      "path": "/graphql",
+      "origin": "api",
+      "pools": [
+        "calls"
+      ],
+      "credential": "factory",
+      "variables": [
+        {
+          "name": "number",
+          "ty": "number?",
+          "source": "argument"
+        }
+      ]
+    }
+  ],
+  "methods": {
+    "tickets.extras": {
+      "credential": "factory",
+      "writes": 0,
+      "operations": [
+        "issues.get",
+        "TicketExtras"
+      ]
+    },
+    "code-host-writes.mark_change": {
+      "credential": "person",
+      "writes": 2,
+      "operations": [
+        "events.post"
+      ],
+      "intent": {
+        "change": "number",
+        "mark": "label"
+      }
+    }
+  }
+}

@@ -24,9 +24,6 @@
     "TEHAS_PLUGIN_GRANTS_FLOORPLAN=\"89abcdef0123456789abcdef0123456789abcdef\""
   ],
   "left": [
-    "that the engine parses each JavaScript file, and the plugin's tests, which need the engine",
-    "each vendor library against its upstream, which needs a fetch",
-    "each WebAssembly module's audit of part 1.1: its imports, features and name section",
-    "each import of solid-js and @solidjs/web against the kit's exports"
+    "that the plugin's tests pass, which run in tehas plugin test"
   ]
 }

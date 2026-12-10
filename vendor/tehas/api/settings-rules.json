@@ -169,24 +169,35 @@
         "1",
         "0"
       ],
-      "reason": "expected on or off",
-      "building": true
+      "reason": "expected on or off"
     },
     {
       "name": "TEHAS_PLUGINS",
       "rule": "plugins",
       "when": "given",
       "default": "",
-      "reason": "expected <name>=<url>@<commit> entries separated by single spaces",
-      "building": true
+      "reason": "expected <name>=<url>@<commit> entries separated by single spaces"
+    },
+    {
+      "name": "TEHAS_PLUGINS_MAX",
+      "rule": "count",
+      "when": "always",
+      "default": "42",
+      "reason": "expected a positive whole number"
+    },
+    {
+      "name": "TEHAS_PLUGINS_OFF",
+      "rule": "plugin-off",
+      "when": "given",
+      "default": "",
+      "reason": "\"Floorplan\" is no plugin name: 1 to 12 characters of a-z and 0-9, a letter first"
     },
     {
       "name": "TEHAS_PLUGIN_GRANTS_<NAME>",
       "rule": "plugin-grants",
       "when": "given",
       "default": null,
-      "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces",
-      "building": true
+      "reason": "expected the plugin's whole commit, 40 lower-case hex digits, then its grants separated by single spaces"
     },
     {
       "name": "TEHAS_PLUGIN_ACCESS",
@@ -200,16 +211,14 @@
         "maintain",
         "admin"
       ],
-      "reason": "expected read, triage, write, maintain or admin",
-      "building": true
+      "reason": "expected read, triage, write, maintain or admin"
     },
     {
       "name": "TEHAS_PLUGIN_GATE_ADDR",
       "rule": "gate-address",
       "when": "always",
       "default": null,
-      "reason": "expected a private address and a port other than the dashboard's 8080 and the router's 8081, as 127.0.0.1:8095, an IPv6 address in brackets, as [::1]:8095",
-      "building": true
+      "reason": "expected a private address and a port other than the dashboard's 8080 and the router's 8081, as 127.0.0.1:8095, an IPv6 address in brackets, as [::1]:8095"
     },
     {
       "name": "TEHAS_WORKSTREAMS",
@@ -363,17 +372,10 @@
     },
     {
       "name": "TEHAS_ADAPTER",
-      "rule": "one-of",
-      "when": "always",
-      "default": "0",
-      "words": [
-        "on",
-        "off",
-        "1",
-        "0"
-      ],
-      "reason": "expected on or off",
-      "building": true
+      "rule": "selector",
+      "when": "given",
+      "default": null,
+      "reason": "expected no value: this release takes none yet; take the line out to run the default this release names"
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM",

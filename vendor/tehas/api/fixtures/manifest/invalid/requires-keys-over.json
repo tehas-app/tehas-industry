@@ -1,0 +1,14 @@
+{
+  "plugin": 2,
+  "spec": "2.0.0-r13",
+  "name": "floorplan",
+  "label": "Floorplan",
+  "requires": {
+    "tehas": "2.1",
+    "industry": "2.1",
+    "obeya": "1.1",
+    "bodyshop": "0.4",
+    "yokoten": "1.0"
+  },
+  "asks": []
+}

@@ -36,3 +36,5 @@ cycle-ids
 questions
 events
 config-set
+plugins
+adapter

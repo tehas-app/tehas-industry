@@ -1,0 +1,33 @@
+{
+  "api": 1,
+  "plugins": [
+    {
+      "name": "floorplan",
+      "url": "https://github.com/tehas-app/tehas-plugin-floorplan",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "grants": [
+        "view",
+        "product",
+        "model:2000000",
+        "action:refresh",
+        "hook:after:change.offered"
+      ],
+      "state": "off",
+      "refusal": "named in TEHAS_PLUGINS_OFF",
+      "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "package_sha256": null,
+      "vetted_serial": null,
+      "standing": "none",
+      "standing_why": "installed on its own: only a plugin an annex package delivered stands embedded",
+      "last_run": {
+        "kind": "refresh",
+        "trigger": "timer",
+        "start": 1763700000,
+        "end": 1763700600,
+        "result": "done",
+        "tokens": 120000
+      },
+      "tokens_today": 120000
+    }
+  ]
+}

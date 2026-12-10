@@ -33,15 +33,51 @@
       "description": "The plugin's own version line, <major>.<minor>.<patch>; no (#4145, the owner's decision of 2026-12-02, spec 2.2 revision 13). Unrelated to the tehas, industry or Obeya numbers. A release is a tag v<major>.<minor>.<patch> on the plugin's repository, and it must match this field; the vetted list names version and commit together, so a moved tag is refused; a new grant asked for is at least a minor bump. Those three are checked where a pin and a tag are compared (#3301, #3302), not by this schema. Each number is a whole number of at most 9 digits with no leading zero, so a version is written one way only and fits 32 bits; a pre-release or build suffix is not taken yet (adding one later is an addition)."
     },
     "requires": {
-      "type": "object",
-      "additionalProperties": false,
-      "not": {"const": {}},
-      "properties": {
-        "tehas": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The tehas version the plugin needs, <major>.<minor>."},
-        "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."},
-        "obeya": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The Obeya annex version the plugin needs, <major>.<minor>."}
-      },
-      "description": "Part to <major>.<minor>: the versions of the core and the annexes the plugin needs, by name; no (#4145; spec 2.2 revision 13). A plugin names only what it uses, so an empty object is refused: leave the field out. The parts are a closed list, the reader's PARTS: tehas, industry, and each annex industry runs (obeya today); a part named here that tehas does not know is refused, and a new annex is an addition. The check of a need fails closed where it runs: tehas checks its own version, and industry checks its own and each annex's; an unmet need leaves the plugin off, with the reason said. The tehas-plugins list's needs is read from this field, one source."
+      "description": "Part to <major>.<minor>: the versions of the core and the annexes the plugin needs, by name; no (#4145; spec 2.2 revision 13; #4495). A plugin names only what it uses, so an empty object is refused: leave the field out. The field has two shapes, held by anyOf as a pair: the plain one, for a manifest outside an annex package, and one with the embedded plugin's annex claim of the standard's §11, for a manifest inside an annex package. A manifest outside a package that names the claim is refused at the read (std4 §4), so the plain shape keeps the reserved word out and the claimed shape lets it in as the one key that is not a part. At most 4 keys in either shape (#4495): the two fixed parts, one need of an annex by name, and the claim. The fixed parts are the reader's PARTS: tehas and industry; any other part names an annex, by the annex name grammar of the plugin standard (std4 §11): 1 to 64 characters of lowercase letters, digits and single hyphens, a letter first and no hyphen last (obeya today). The word annex is reserved: it names no part, and the claim's own key keeps to the grammar too. A key outside these is refused. tehas holds no list of annexes: whether the named annex is on the host is checked where the need runs, in industry. The check of a need fails closed where it runs: tehas checks its own version, and industry checks its own and each annex's; an unmet need leaves the plugin off, with the reason said. The tehas-plugins list's needs is read from this field, one source.",
+      "anyOf": [
+        {
+          "type": "object",
+          "not": {"const": {}},
+          "maxProperties": 4,
+          "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}},
+          "properties": {
+            "tehas": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The tehas version the plugin needs, <major>.<minor>."},
+            "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."}
+          },
+          "additionalProperties": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The version of the named annex the plugin needs, <major>.<minor>, written exactly as a fixed part's need (#4479)."}
+        },
+        {
+          "type": "object",
+          "not": {"const": {}},
+          "maxProperties": 4,
+          "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64},
+          "properties": {
+            "tehas": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The tehas version the plugin needs, <major>.<minor>."},
+            "industry": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The industry version the plugin needs, <major>.<minor>."},
+            "annex": {
+              "type": "object",
+              "not": {"const": {}},
+              "maxProperties": 1,
+              "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 64, "not": {"const": "annex"}},
+              "additionalProperties": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "That annex's release version, <major>.<minor>, such as \"1.1\"."},
+              "description": "The annex claim of an embedded annex plugin (plugin standard std4 §4, §11; #4479): exactly one key, the annex's own name by the grammar, such as \"obeya\", to that annex's release version, such as \"1.1\". The annex's release workflow writes it into the plugin's manifest inside the annex package. The plain shape refuses this key, and the read of a manifest outside an annex package refuses the whole manifest that names it (std4 §4). The read under an annex wants the key to name that annex and the value to equal that annex's release version, and refuses every other shape (console/core/src/plugin/manifest.rs). It is a claim: the host derives no standing from it, and the vouching party's vouched set decides standing (std4 §11)."
+            }
+          },
+          "additionalProperties": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,8})\\.(0|[1-9][0-9]{0,8})$", "description": "The version of the named annex the plugin needs, <major>.<minor>, written exactly as a fixed part's need (#4479)."}
+        }
+      ]
+    },
+    "repo_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "not": { "pattern": "[\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]" },
+      "description": "The immutable id of the repository the plugin was built from: one line of 1 to 64 characters, such as an immutable repository id GitHub answers, \"R_kgDOH3xk7c\". One line is the reader's rule too, which the pattern says: no control character and no line or paragraph separator. Optional in the schema, and present in an embedded annex plugin's manifest inside the annex package, written there by the annex's release workflow (plugin standard std4 §4; #4479). A manifest outside an annex package that names it is refused at the read (std4 §4). A claim, shape checked and carried, never trusted: the vouched set and the package path decide standing (std4 §11)."
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The commit the plugin was built from, 40 lowercase hex digits. Optional in the schema, and present in an embedded annex plugin's manifest inside the annex package beside repo_id, written there by the annex's release workflow (plugin standard std4 §4; #4479). A manifest outside an annex package that names it is refused at the read (std4 §4). A claim, never trusted (std4 §11)."
     },
     "kind": {
       "enum": ["plugin", "adapter"],

@@ -15,6 +15,10 @@
       "state": "ready",
       "refusal": null,
       "manifest_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "package_sha256": null,
+      "vetted_serial": null,
+      "standing": "none",
+      "standing_why": "installed on its own: only a plugin an annex package delivered stands embedded",
       "last_run": {
         "kind": "refresh",
         "trigger": "timer",

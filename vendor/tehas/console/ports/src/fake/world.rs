@@ -381,6 +381,19 @@ impl World {
         self
     }
 
+    /// A site whose count cannot express `Filter::carrying_any` and says
+    /// `Unavailable` instead of refusing: what the plugin answers until
+    /// tehas-app/tehas-factory#4539 lands the host's persisted operation
+    /// gate.
+    pub fn count_unavailable_for_carrying_any(self) -> Self {
+        {
+            let mut s = self.lock();
+            s.count_any_on = false;
+            s.count_any_unavailable = true;
+        }
+        self
+    }
+
     /// A site whose checks keep only the newest run of each name across
     /// Apps, against Decided 115: a broken site for the laws to catch.
     pub fn checks_collapsing_apps(self) -> Self {

@@ -247,6 +247,11 @@ pub(crate) struct State {
     /// `Tickets::count` can express `Filter::carrying_any`: false for a
     /// site whose count cannot say "at least one of".
     pub count_any_on: bool,
+    /// The site whose count cannot express `Filter::carrying_any` says
+    /// `Unavailable` instead of `Refused(Unsupported)`: what the plugin
+    /// answers until tehas-app/tehas-factory#4539 lands the host's
+    /// persisted operation gate.
+    pub count_any_unavailable: bool,
     /// `CodeHost::checks` keeps the newest run of each name, whatever its
     /// App: true for a site that collapses runs across Apps.
     pub checks_collapse_apps: bool,
@@ -489,6 +494,7 @@ impl State {
             sign_ins: Vec::new(),
             sign_in_on: true,
             count_any_on: true,
+            count_any_unavailable: false,
             checks_collapse_apps: false,
             grant: GrantId::new("grant-1"),
             grant_projects: Vec::new(),
