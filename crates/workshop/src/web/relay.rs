@@ -1,7 +1,7 @@
 //! The shell's relay of a framed annex view (docs/specs/2026-12-01-ui-layer.md,
 //! section 7.4): `/relay/<annex>/<path>` on the landing site. The shell
 //! page gives each `<tehas-plugin-view>` of an annex's embedded plugin a
-//! relay (`assets/shell-relay.js`), which sends the view's `request` and
+//! relay (`assets/shell-relay.wire.js`), which sends the view's `request` and
 //! `subscribe` here with the person's cookie. This route checks that the
 //! call comes from the landing site itself, that the person is signed in,
 //! that the annex is one this workshop serves now, with a release pinned
@@ -30,7 +30,7 @@ use super::*;
 pub(crate) const SEGMENT: &str = "relay";
 /// The header the route says its own outcome in, the word a view's call
 /// ends with. An answer without it is the annex's.
-pub(crate) const RELAY_HEADER: &str = "x-industry-relay";
+pub(crate) use settings::view::annex::RELAY_HEADER;
 /// The header a write names its method in: the page sends every write as
 /// a `POST`, so the route's methods are `GET` and `POST` alone.
 pub(crate) const METHOD_HEADER: &str = "x-industry-method";
@@ -397,7 +397,7 @@ mod tests {
     use workshop_sync::obeya::ObeyaAccess;
 
     const LANDING: &str = "http://industry.tehas";
-    const PLANT: &str = "https://obeya.example.org";
+    const PLANT: &str = "https://plant.example.org";
     const KEY: &str = "annex-key-not-real";
     const PINNED: &str = "v2.0.0";
 
@@ -558,7 +558,7 @@ mod tests {
         );
         assert_eq!(
             header_in(head, "host").as_deref(),
-            Some("obeya.example.org")
+            Some("plant.example.org")
         );
         assert_eq!(
             header_in(head, settings::view::annex::ANNEX_KEY_HEADER).as_deref(),
@@ -675,7 +675,7 @@ mod tests {
         let r = rig(json_answer(
             409,
             "{}",
-            &format!("{}: 2.0.0\r\n", settings::view::annex::RELOAD_HEADER),
+            &format!("{RELAY_HEADER}: reload\r\n"),
         ))
         .await;
         for accept in ["application/json", "text/event-stream"] {
@@ -974,5 +974,24 @@ mod tests {
         for bad in ["", ".1", "../1", "1/2", "1 2", &"1".repeat(65)] {
             assert!(!framed_word(bad), "{bad}");
         }
+    }
+
+    /// The page's relay names the route's headers as their owners do: it
+    /// cannot import a Rust constant, so this holds its copies equal.
+    #[test]
+    fn the_pages_relay_names_the_routes_headers_as_their_owners() {
+        let wire = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/shell-relay.wire.js"),
+        )
+        .unwrap();
+        for (name, value) in [
+            ("RELAY_HEADER", RELAY_HEADER),
+            ("METHOD_HEADER", METHOD_HEADER),
+            ("FRAMED_HEADER", settings::view::annex::FRAMED_HEADER),
+        ] {
+            let line = format!("export const {name} = \"{value}\";");
+            assert!(wire.contains(&line), "{line}");
+        }
+        assert!(wire.contains(&format!("const ROUTE = \"/{SEGMENT}/\";")));
     }
 }

@@ -74,6 +74,7 @@ mod fragments;
 mod obeya;
 mod reader;
 mod relay;
+mod view_page;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -694,10 +695,15 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
 /// as the element takes them, so none can carry a space or a `;` into
 /// the header.
 fn shell_policy(shell: &pages::Shell) -> String {
-    let paths: BTreeSet<String> = shell
-        .entries
-        .iter()
-        .filter_map(|e| e.view.as_ref())
+    framing_policy(shell.entries.iter().filter_map(|e| e.view.as_ref()))
+}
+
+/// [`POLICY`] with a `frame-src` naming the plugin path of each of
+/// `frames`, as [`shell_policy`] says, for a page that frames views
+/// beside its bar's.
+fn framing_policy<'f>(frames: impl IntoIterator<Item = &'f pages::PluginFrame>) -> String {
+    let paths: BTreeSet<String> = frames
+        .into_iter()
         .map(|v| annex_view::scope(&v.origin, &v.version, &v.name))
         .collect();
     if paths.is_empty() {
@@ -1110,6 +1116,9 @@ const P_CHAT_TAIL: &str = "/chat/{name}";
 /// A factory's ticket page inside the shell (#2098, spec 5's table): the
 /// factory's name, then the issue's number.
 const P_SHELL_TICKET: &str = "/f/{name}/t/{n}";
+/// A view an annex's embedded plugin opens as a page (#2587, spec 5's
+/// table): the annex, then the view's id.
+const P_VIEW_PAGE: &str = "/v/{part}/{view}";
 
 /// The `{name}` that `path` binds where it has the shape `pattern`, and
 /// `None` where it has another: the raw segments as `site::segments`
@@ -1512,6 +1521,8 @@ fn shell_entries<'a>(
                 origin: p.origin.clone(),
                 version: p.version.clone(),
                 src: src.clone(),
+                annex: p.annex.clone(),
+                view: p.id.clone(),
             };
             // The plugin's name is in the key before the view's id, so two
             // plugins of one annex that name a view alike keep one order
@@ -1601,6 +1612,7 @@ fn landing_asked_of_table(method: &Method, path: &str) -> bool {
             P_CHAT,
             P_CHAT_TAIL,
             P_SHELL_TICKET,
+            P_VIEW_PAGE,
         ]
         .iter()
         .any(|shape| landing_shape(path, shape).is_some())
@@ -1681,6 +1693,7 @@ fn landing_router() -> Router<Arc<App>> {
         .route(P_RELEASES, get(h_releases_page))
         .route(P_RELEASES_JSON, get(h_releases_json))
         .route(P_SHELL_TICKET, get(h_shell_ticket))
+        .route(P_VIEW_PAGE, get(h_view_page))
         .fallback(|| async { not_found() })
 }
 
@@ -2094,6 +2107,16 @@ async fn h_shell_signin(State(app): State<Arc<App>>, req: AxumRequest) -> Respon
         &shell_policy(&shell),
         pages::signin("/auth/signin", Some(&shell)),
     )
+}
+
+/// A view an annex's embedded plugin opens as a page (#2587). The handler
+/// reads the raw path again, as the factory's page does.
+async fn h_view_page(State(app): State<Arc<App>>, req: AxumRequest) -> Response<Out> {
+    let Some(b) = landing_binds(req.uri().path(), P_VIEW_PAGE) else {
+        return not_found();
+    };
+    let query = req.uri().query().unwrap_or("");
+    app.view_page(b[0], b[1], query, app.login(&req).as_deref())
 }
 
 /// The room's stub (#2098): the answer spec 7.2's list names plain and not
@@ -2928,7 +2951,7 @@ impl App {
         };
         let session = req
             .headers()
-            .get("x-industry-session")
+            .get(settings::view::annex::SESSION_HEADER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         // The route asks the annex's grants next (epic #2155 item 5,
@@ -7686,6 +7709,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "room".to_owned(),
                     }),
                 }
             })
@@ -7709,6 +7734,8 @@ mod tests {
                         origin: (*o).to_owned(),
                         version: V.to_owned(),
                         src,
+                        annex: "plant-a".to_owned(),
+                        view: "main".to_owned(),
                     }),
                 }
             })
@@ -7936,6 +7963,7 @@ mod tests {
             order,
             origin: "http://plant-a-view.tehas".to_owned(),
             version: V.to_owned(),
+            page: true,
         }
     }
 
@@ -7971,6 +7999,8 @@ mod tests {
                 src:
                     "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
                         .to_owned(),
+                annex: "plant-a".to_owned(),
+                view: "room".to_owned(),
             })
         );
         // The vouched view sits between the factories' 400 and the room's 500.
@@ -8032,10 +8062,14 @@ mod tests {
     fn the_shell_bar_draws_the_element_with_its_script_and_no_driver() {
         let page = pages::room(Some(&framing(&["http://obeya-view.tehas"])));
         assert!(
-            page.contains(
+            page.contains(&format!(
                 "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
-            ),
+                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" \
+                 data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+                 aria-label=\"Room\"></tehas-plugin-view>",
+                pages::VIEW_THEME,
+                pages::VIEW_LOCALE
+            )),
             "{page}"
         );
         let script = format!(
@@ -8046,5 +8080,41 @@ mod tests {
         assert!(!page.contains("driver"), "{page}");
         let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
         assert!(!plain.contains("plugin-view"), "{plain}");
+    }
+
+    /// The bar tells each framed view the annex its relay names, its view,
+    /// the theme and the locale, and no factory, as the bar is no
+    /// factory's; it loads the relay with the element, and hands the
+    /// element nothing of the person (#2586, #2587).
+    #[test]
+    fn the_shell_bar_tells_each_framed_view_its_context_and_gives_it_the_relay() {
+        let plugins = [vouched_view("room", 450)];
+        let entries = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
+        let page = pages::room(Some(&pages::Shell::bar(Some("jules"), entries)));
+        let element = format!(
+            "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
+             src=\"http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html\" \
+             data-annex=\"plant-a\" view=\"room\" theme=\"{}\" locale=\"{}\" \
+             aria-label=\"Room\"></tehas-plugin-view>",
+            pages::VIEW_THEME,
+            pages::VIEW_LOCALE
+        );
+        assert!(page.contains(&element), "{page}");
+        let relay = format!(
+            "<script type=\"module\" src=\"{}\"></script>",
+            crate::assets::SHELL_RELAY_WIRE_JS
+        );
+        assert_eq!(page.matches(&relay).count(), 1, "{page}");
+        assert!(!page.contains(" part="), "{page}");
+        let plain = pages::room(Some(&pages::Shell::bar(Some("jules"), Vec::new())));
+        assert!(
+            !plain.contains(crate::assets::SHELL_RELAY_WIRE_JS),
+            "{plain}"
+        );
+        // The theme is the one the pages load, by its file's name.
+        assert_eq!(
+            format!("theme-{}.css", pages::VIEW_THEME),
+            site::theme::THEME_NAME
+        );
     }
 }

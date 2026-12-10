@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { checkedPath, endOf, install, relayOf, sseReader } from "../assets/shell-relay.js";
+import { checkedPath, endOf, install, relayOf, sseReader } from "../assets/shell-relay.wire.js";
 
 // A stand-in for the landing site: each call is kept, and `answer` gives
 // the Response for it.
@@ -157,7 +157,7 @@ test("a path the relay must refuse after one decode never reaches the network", 
   assert.equal(f.calls.length, 0);
 });
 
-test("the path check holds for any string: what it takes decodes once to a plain relative path", () => {
+test("the path check holds for every string: what it takes decodes once to a plain relative path", () => {
   // A pinned, seeded generator over the characters that matter, so the
   // run is the same on every machine.
   let seed = 2586;

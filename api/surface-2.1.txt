@@ -1181,6 +1181,8 @@ route GET /health
 route GET /host/bridge.json
 route GET /host/obeya/ticket/<n>
 route GET /host/ticket/<n>
+route GET /relay/<annex>/<path>
+route GET /v/<part>/<view>
 route POST /annex/obeya/f/<factory>/file
 route POST /annex/obeya/f/<factory>/queue
 route POST /annex/obeya/f/<factory>/releases/apply
@@ -1197,6 +1199,7 @@ route POST /annex/obeya/f/<factory>/ticket/<n>/withdraw
 route POST /annex/obeya/signout
 route POST /annex/obeya/take
 route POST /api/<factory>/messages
+route POST /relay/<annex>/<path>
 secret INDUSTRY_ANNEX_OBEYA_KEY
 secret INDUSTRY_FACTORY_APP_KEY
 secret INDUSTRY_GATEWAY_KEY_<NAME>

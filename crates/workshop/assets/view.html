@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ frame_label }} · tehas industry</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="{{ crate::assets::THEME_BEESKNEES26_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::PAGES_CSS }}">
+<link rel="stylesheet" href="{{ crate::assets::THEME_INDUSTRY_CSS }}">
+</head>
+<body>
+{# A view an annex's embedded plugin opens as a page (#2587, spec section 5):
+   one frame the size of the page, told its annex for the page's relay, its
+   view, the theme, the locale and the factory it was opened for when there is one,
+   and nothing of the person. The element's script and the relay load here
+   when the bar does not load them already. #}
+{% include "shell-bar.html" %}
+<main class="plugin-page">
+<tehas-plugin-view class="plugin-page-view" name="{{ frame.name }}" src="{{ frame.src }}" data-annex="{{ frame.annex }}" view="{{ frame.view }}" theme="{{ crate::pages::VIEW_THEME }}" locale="{{ crate::pages::VIEW_LOCALE }}"{% if let Some(f) = part %} part="{{ f }}"{% endif %} aria-label="{{ frame_label }}"></tehas-plugin-view>
+</main>
+{%- if scripts %}
+<script type="module" src="{{ crate::assets::PLUGIN_VIEW_JS }}"></script>
+<script type="module" src="{{ crate::assets::SHELL_RELAY_WIRE_JS }}"></script>
+{%- endif %}
+{% include "shell-foot.html" %}
+</body>
+</html>
