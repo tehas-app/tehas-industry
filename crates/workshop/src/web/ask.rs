@@ -1,19 +1,22 @@
 //! The ask of Obeya the polls share. The bridge-fragment poll
 //! ([`super::fragments`]) and the view-list poll ([`super::view_lists`])
-//! ask the same door the same way, so the door guard, the `Host` header,
-//! the body cap, the timeout and the by-kind fault log have one owner
-//! here. Each poll keeps its own answer and its own reading of the body:
-//! this only asks, says how the ask itself went, and logs a fault by its
-//! kind once.
+//! ask the same door the same way, and the relay of an annex's framed
+//! views ([`super::relay`]) calls it the same way too, so the door guard,
+//! the `Host` header, the key's header, the body cap, the timeout and the
+//! by-kind fault log have one owner here. Each poll keeps its own answer
+//! and its own reading of the body: this only asks, says how the ask
+//! itself went, and logs a fault by its kind once.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::header;
-use hyper::{Request, StatusCode};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, StatusCode};
 use hyper_util::client::legacy::Client;
 use workshop_sync::obeya::ObeyaAccess;
 
@@ -87,7 +90,7 @@ pub(crate) async fn ask_obeya(
 /// in the key header; the view list sends none.
 pub(crate) async fn ask_door(
     client: &Asker,
-    door: Option<std::net::SocketAddr>,
+    door: Option<SocketAddr>,
     authority: &str,
     key: Option<&str>,
     path: &str,
@@ -98,11 +101,8 @@ pub(crate) async fn ask_door(
     let Some(door) = door else {
         return Raw::NoDoor;
     };
-    let mut builder = Request::get(format!("http://{door}{path}")).header(header::HOST, authority);
-    if let Some(key) = key {
-        builder = builder.header(OBEYA_KEY_HEADER, key);
-    }
-    let Ok(req) = builder.body(Full::new(Bytes::new())) else {
+    let Ok(req) = to_door(door, authority, Method::GET, path, key).body(Full::new(Bytes::new()))
+    else {
         return Raw::CannotAsk;
     };
     let answer = async {
@@ -110,11 +110,9 @@ pub(crate) async fn ask_door(
             return Err(Raw::Refused);
         };
         let status = resp.status();
-        match Limited::new(resp.into_body(), body_max).collect().await {
-            Ok(body) => Ok((status, body.to_bytes())),
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(Raw::TooLarge),
-            Err(_) => Err(Raw::BrokenBody),
-        }
+        collect(resp.into_body(), body_max)
+            .await
+            .map(|body| (status, body))
     };
     match tokio::time::timeout(timeout, answer).await {
         Err(_) => Raw::Timeout,
@@ -122,6 +120,135 @@ pub(crate) async fn ask_door(
         Ok(Ok((StatusCode::OK, body))) => Raw::Ok(body),
         Ok(Ok((StatusCode::NOT_FOUND, _))) => Raw::NotFound,
         Ok(Ok((status, _))) => Raw::Status(status.as_u16()),
+    }
+}
+
+/// A request to the bridge's `door` for `target`, a path with its query,
+/// under the `Host` `authority`, with `key` in the key header when one is
+/// given: the start every ask of a door shares, so the door, the `Host`
+/// and the key's header have one owner.
+fn to_door(
+    door: SocketAddr,
+    authority: &str,
+    method: Method,
+    target: &str,
+    key: Option<&str>,
+) -> hyper::http::request::Builder {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("http://{door}{target}"))
+        .header(header::HOST, authority);
+    if let Some(key) = key {
+        builder = builder.header(OBEYA_KEY_HEADER, key);
+    }
+    builder
+}
+
+/// The whole of `body`, at most `max` bytes: past it [`Raw::TooLarge`],
+/// and a body that breaks [`Raw::BrokenBody`].
+async fn collect(body: Incoming, max: usize) -> Result<Bytes, Raw> {
+    match Limited::new(body, max).collect().await {
+        Ok(body) => Ok(body.to_bytes()),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => Err(Raw::TooLarge),
+        Err(_) => Err(Raw::BrokenBody),
+    }
+}
+
+/// A call of an annex's framed view, relayed to the annex's own door
+/// (docs/specs/2026-12-01-ui-layer.md, section 7.4): the method, the path
+/// with its query under the annex's own root, checked already, the annex
+/// key, the person's frame session, the framed version when the view has
+/// one, whether the view asks for the annex's event stream, and the body,
+/// JSON, when there is one. Nothing of the browser's request goes with it.
+pub(crate) struct Relay<'a> {
+    pub(crate) method: Method,
+    pub(crate) target: &'a str,
+    pub(crate) key: &'a str,
+    pub(crate) session: &'a str,
+    pub(crate) framed: Option<&'a str>,
+    pub(crate) stream: bool,
+    pub(crate) body: Option<Bytes>,
+}
+
+/// How a relayed call went: the annex's answer, its stream, its word that
+/// it does not serve the framed version, or the ask failing by its kind.
+#[derive(Debug)]
+pub(crate) enum Relayed {
+    /// The annex's answer, whole within the cap: its status, its content
+    /// type when it names one, and its body.
+    Answer {
+        status: StatusCode,
+        kind: Option<HeaderValue>,
+        body: Bytes,
+    },
+    /// The annex's event stream, asked for and answered 200 as
+    /// `text/event-stream`: its body as it comes, with no time limit past
+    /// its head.
+    Stream(Incoming),
+    /// The annex answered with its reload header: it does not serve the
+    /// framed version.
+    Reload,
+    /// The ask failed: [`Raw::NoDoor`], [`Raw::CannotAsk`],
+    /// [`Raw::Refused`], [`Raw::Timeout`], [`Raw::TooLarge`] or
+    /// [`Raw::BrokenBody`].
+    Failed(Raw),
+}
+
+/// Relays `call` to the bridge's `door` under the `Host` `authority`, the
+/// annex's site, as [`ask_door`] asks it: the annex answers within
+/// `timeout`, its head for a stream and its whole answer otherwise, and an
+/// answer is at most `body_max` bytes.
+pub(crate) async fn relay_door(
+    client: &Asker,
+    door: Option<SocketAddr>,
+    authority: &str,
+    call: Relay<'_>,
+    body_max: usize,
+    timeout: Duration,
+) -> Relayed {
+    use settings::view::annex::{FRAMED_HEADER, RELOAD_HEADER, SESSION_HEADER};
+    let Some(door) = door else {
+        return Relayed::Failed(Raw::NoDoor);
+    };
+    let accept = if call.stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let mut builder = to_door(door, authority, call.method, call.target, Some(call.key))
+        .header(SESSION_HEADER, call.session)
+        .header(header::ACCEPT, accept);
+    if let Some(framed) = call.framed {
+        builder = builder.header(FRAMED_HEADER, framed);
+    }
+    if call.body.is_some() {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+    }
+    let Ok(req) = builder.body(Full::new(call.body.unwrap_or_default())) else {
+        return Relayed::Failed(Raw::CannotAsk);
+    };
+    let by = tokio::time::Instant::now() + timeout;
+    let resp = match tokio::time::timeout_at(by, client.request(req)).await {
+        Err(_) => return Relayed::Failed(Raw::Timeout),
+        Ok(Err(_)) => return Relayed::Failed(Raw::Refused),
+        Ok(Ok(resp)) => resp,
+    };
+    if resp.headers().contains_key(RELOAD_HEADER) {
+        return Relayed::Reload;
+    }
+    let status = resp.status();
+    let kind = resp.headers().get(header::CONTENT_TYPE).cloned();
+    let streamed = kind
+        .as_ref()
+        .and_then(|k| k.to_str().ok())
+        .is_some_and(|k| k.starts_with("text/event-stream"));
+    if call.stream && status == StatusCode::OK && streamed {
+        return Relayed::Stream(resp.into_body());
+    }
+    match tokio::time::timeout_at(by, collect(resp.into_body(), body_max)).await {
+        Err(_) => Relayed::Failed(Raw::Timeout),
+        Ok(Err(raw)) => Relayed::Failed(raw),
+        Ok(Ok(body)) => Relayed::Answer { status, kind, body },
     }
 }
 

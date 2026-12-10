@@ -73,6 +73,8 @@ pub const PLUGIN_VIEW_JS: &str = "/plugin-view.83d1cb33.js";
 pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
+/// `shell-relay.js` as the pages name it.
+pub const SHELL_RELAY_JS: &str = "/shell-relay.7c2569bf.js";
 /// `solid.js` as the pages name it.
 pub const SOLID_JS: &str = "/solid.9bbcf36b.js";
 /// `state.js` as the pages name it.
@@ -91,7 +93,7 @@ pub const TICKET_CSS: &str = "/ticket.5ee00acc.css";
 pub const TICKET_JS: &str = "/ticket.06b6d93f.js";
 
 /// Every file above, for the server.
-pub const FILES: [Asset; 38] = [
+pub const FILES: [Asset; 39] = [
     Asset {
         path: CHAT_CSS,
         kind: CSS,
@@ -241,6 +243,11 @@ pub const FILES: [Asset; 38] = [
         path: REQUEST_JS,
         kind: JS,
         bytes: include_bytes!("../../../vendor/tehas/host/fun/kit/request.js"),
+    },
+    Asset {
+        path: SHELL_RELAY_JS,
+        kind: JS,
+        bytes: include_bytes!("../assets/shell-relay.js"),
     },
     Asset {
         path: SOLID_JS,

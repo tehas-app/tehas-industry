@@ -406,6 +406,23 @@ pub const ANNEX_KEY_HEADER: &str = "x-industry-annex-key";
 /// routes; a name the workshop's door is not serving is refused alike.
 pub const ANNEX_HEADER: &str = "x-industry-annex";
 
+/// The header the workshop's relayed call of an annex's framed view
+/// carries the person in (docs/specs/2026-12-01-ui-layer.md, section 7.4):
+/// a frame session of the person, the same header an annex's own calls of
+/// the workshop's door carry, so the annex reads who is calling from the
+/// host alone and never from the view.
+pub const SESSION_HEADER: &str = "x-industry-session";
+
+/// The header a relayed call carries the framed version in: the
+/// `/_v/<version>/` the view was loaded from, when it has one. An annex
+/// that does not serve that version answers with [RELOAD_HEADER].
+pub const FRAMED_HEADER: &str = "x-industry-framed";
+
+/// The header an annex's answer to a relayed call carries when it does not
+/// serve the framed version: the relay ends the call with `reload`,
+/// whatever the status, and the view's element offers the person a reload.
+pub const RELOAD_HEADER: &str = "x-industry-reload";
+
 /// The header each answer of the workshop's annex door carries, refusals
 /// too: the served APIs and their versions, `obeya=2.0,view-list=2.0,...`
 /// (docs/specs/2026-12-01-ui-layer.md, section 11.3, #2226), so an annex
