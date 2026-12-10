@@ -8138,9 +8138,10 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
 /// pushed lines must hold the shapes these rules check, since the factory
 /// loads the file industry writes.
 fn factory_rules() -> Vec<(String, String, String, String)> {
-    let doc: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../vendor/tehas/api/settings-rules.json"))
-            .expect("the kit's settings rules");
+    let doc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../vendor/tehas/api/settings-rules.json"
+    ))
+    .expect("the kit's settings rules");
     doc["settings"]
         .as_array()
         .unwrap()
