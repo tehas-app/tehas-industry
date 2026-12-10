@@ -62,8 +62,8 @@ pub const LOWEST: &str = "v2.0.0-rc.1";
 // Every feature of `tehas api --json` industry reads, in one table. A factory
 // that lacks one of [`NEEDED`] is not managed. [`OPTIONAL`] turns on one
 // thing where it is used, and a factory without it goes on without that.
-// [`PLUGIN_WORDS`] do the same for the plugin fleet, a release no vendored
-// kit is of yet.
+// [`PLUGIN_WORDS`] are the plugin fleet's words, in a list of their own:
+// neither needed nor optional, as no vendored kit names them yet.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
@@ -134,9 +134,11 @@ pub const QUESTION: &str = "question";
 /// `tehas plugin` reads `TEHAS_PLUGINS_MAX`, `TEHAS_PLUGINS_OFF` and
 /// `TEHAS_PLUGIN_ORIGINS_<NAME>`, reports `off` and `runs`, and takes
 /// approvals (plugin spec v2, parts 1, 3 and 4). Industry's push of the
-/// plugin lines and the gate's approval word need it: a factory without it
-/// is managed all the same, and gets no plugin lines and no approval (spec
-/// `2026-12-07-plugin-page.md`, "What industry reads from a factory").
+/// plugin lines needs it in the vendored kit's words ([`kit_words`]), and
+/// the gate's approval word needs it in the live factory's `tehas api`. A
+/// factory without it is managed all the same, and gets no plugin lines
+/// and no approval (spec `2026-12-07-plugin-page.md`, "What industry
+/// reads from a factory").
 pub const PLUGIN_FLEET: &str = "plugin-fleet";
 
 /// `tehas plugin` takes a signed plugins list through its accept path
@@ -181,13 +183,16 @@ pub const OPTIONAL: [&str; 1] = [ANALYTICS];
 /// names, and the vendored list is held to it.
 pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 
-/// The vendored kit's `api/features.txt`: the words a factory of the
-/// release industry installs lists in `tehas api --json`.
+/// The vendored kit's `api/features.txt`, the words of the kit's release.
+/// A factory's own tag may differ from the kit's, so these are not the
+/// live factory's `tehas api` words.
 const KIT_FEATURES: &str = include_str!("../../../vendor/tehas/api/features.txt");
 
-/// The words of [`KIT_FEATURES`], in its order: what the install, the
-/// upgrade and the config check hold the factory they push to as having,
-/// as they hold it to the kit's settings rules.
+/// The words of [`KIT_FEATURES`], in its order. The push (the install, the
+/// upgrade and the config check) is held to these, as to the kit's
+/// settings rules, and never reads the live factory's `tehas api`: no
+/// factory gets a plugin line until industry vendors a kit whose words
+/// list [`PLUGIN_FLEET`]. The gate's approval word reads the live api.
 pub fn kit_words() -> Vec<&'static str> {
     KIT_FEATURES
         .lines()

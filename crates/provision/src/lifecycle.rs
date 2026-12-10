@@ -923,6 +923,8 @@ async fn move_at<R: Runner, B: Backend>(
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // The record's store read joins the edge with the page (#1759).
+            // Held to the vendored kit's words, not the live factory's
+            // `tehas api`, as the install is (`create::plugin_push`).
             let plugins = create::plugin_push(
                 settings,
                 f,

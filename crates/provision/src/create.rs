@@ -2967,12 +2967,14 @@ pub fn create<R: Runner>(
 }
 
 /// The plugin lines the push writes into factory `f`'s `instance.env`
-/// ([`settings::Settings::plugin_lines`]), for a factory whose `tehas
-/// api` lists `words`. The install, the upgrade and `cargo xtask
-/// config-check` take them here alone. A factory without
-/// [`factory_api::PLUGIN_FLEET`] is managed all the same and gets none
-/// (spec `2026-12-07-plugin-page.md`, "What industry reads from a
-/// factory"): its release reads no plugin line. The push writes the
+/// ([`settings::Settings::plugin_lines`]), held to the feature words
+/// `words`. The install, the upgrade and `cargo xtask config-check` take
+/// them here alone, and each passes the vendored kit's words
+/// ([`factory_api::kit_words`]), never the live factory's `tehas api`:
+/// no factory gets a plugin line until industry vendors a kit whose words
+/// list [`factory_api::PLUGIN_FLEET`]. Without that word the factory is
+/// managed all the same and gets none (spec `2026-12-07-plugin-page.md`,
+/// "What industry reads from a factory"). The push writes the
 /// whole `instance.env`, so a plugin line an earlier push wrote is gone
 /// after it, as with an empty plugin list.
 pub fn plugin_push(
@@ -3036,8 +3038,9 @@ pub fn install<R: Runner>(
     // The record's store read joins the edge when the page (#1759)
     // writes records: until then every listed plugin goes off and
     // ungranted, as the spec says a listed plugin reaches every factory
-    // of the plugin fleet. The factory is held to the kit's words, as to
-    // its settings rules: a release without the fleet word gets no line.
+    // of the plugin fleet. The push is held to the vendored kit's words,
+    // as to its settings rules, not to the live factory's `tehas api`:
+    // while the kit's words lack the fleet word no factory gets a line.
     let plugin_lines = plugin_push(
         settings,
         f,

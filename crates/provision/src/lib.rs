@@ -59,9 +59,9 @@ pub use archive::{
     archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
 };
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
-/// The words a factory of the vendored kit's release lists, for
-/// `cargo xtask config-check`'s push as for the install's
-/// ([`create::plugin_push`]).
+/// The vendored kit's feature words, which `cargo xtask config-check`'s
+/// push is held to as the install's is ([`create::plugin_push`]), never
+/// the live factory's `tehas api`.
 pub use factory_api::kit_words;
 pub use history::{
     KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
