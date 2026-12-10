@@ -59,6 +59,10 @@ pub use archive::{
     archive, check_dir, cursor_path, cycles_dir, history_dir, lock as archive_lock,
 };
 pub use bounds::{APT_BOUND, SETUP_BOUND, STEP_BOUND, guest_limit};
+/// The words a factory of the vendored kit's release lists, for
+/// `cargo xtask config-check`'s push as for the install's
+/// ([`create::plugin_push`]).
+pub use factory_api::kit_words;
 pub use history::{
     KEEP, Kept, Read, answer_of as history_answer_of, lines_cursor_path, lines_path,
     lock as history_lock, no_answer, read as history_read,
@@ -73,10 +77,6 @@ pub use hold::{
 /// service-containers and this crate's own modules.
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
-/// The words a factory of the vendored kit's release lists, for
-/// `cargo xtask config-check`'s push as for the install's
-/// ([`create::plugin_push`]).
-pub use factory_api::kit_words;
 
 pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
 pub use incus::transport::{How, Local, Transport};

@@ -109,11 +109,19 @@ pub enum Gated {
 }
 
 /// Why the gate refuses `factory plugin-approve` to a factory whose
-/// `tehas api --json` read as `api`. The factory's approval command is
-/// still being built (tehas-factory#3301), so the gate hands no approval
-/// over and refuses, never passes it by.
+/// `tehas api --json` read as `api`. A factory without
+/// [`factory_api::PLUGIN_FLEET`] is managed and takes no plugin approval
+/// (spec `2026-12-07-plugin-page.md`, "What industry reads from a
+/// factory"). One with it is refused all the same while the factory's
+/// approval command is still being built (tehas-factory#3301): the gate
+/// hands no approval over it cannot hand, and never passes one by.
 pub fn plugin_approve_refused(api: &factory_api::Api) -> String {
-    let _ = api;
+    if !api.has(factory_api::PLUGIN_FLEET) {
+        return format!(
+            "the factory lacks {}, so it takes no plugin approval",
+            factory_api::PLUGIN_FLEET
+        );
+    }
     "the factory's plugin approval command is still being built (tehas-factory#3301)".to_owned()
 }
 

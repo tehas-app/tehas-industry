@@ -2969,14 +2969,21 @@ pub fn create<R: Runner>(
 /// The plugin lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::Settings::plugin_lines`]), for a factory whose `tehas
 /// api` lists `words`. The install, the upgrade and `cargo xtask
-/// config-check` take them here alone.
+/// config-check` take them here alone. A factory without
+/// [`factory_api::PLUGIN_FLEET`] is managed all the same and gets none
+/// (spec `2026-12-07-plugin-page.md`, "What industry reads from a
+/// factory"): its release reads no plugin line. The push writes the
+/// whole `instance.env`, so a plugin line an earlier push wrote is gone
+/// after it, as with an empty plugin list.
 pub fn plugin_push(
     settings: &settings::Settings,
     f: &settings::Factory,
     state: &settings::PluginState,
     words: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
-    let _ = words;
+    if !words.contains(&factory_api::PLUGIN_FLEET) {
+        return Ok(Vec::new());
+    }
     settings.plugin_lines(f, state)
 }
 
@@ -3028,7 +3035,9 @@ pub fn install<R: Runner>(
     let model_lines = settings.model_lines(f)?;
     // The record's store read joins the edge when the page (#1759)
     // writes records: until then every listed plugin goes off and
-    // ungranted, as the spec says a listed plugin reaches every factory.
+    // ungranted, as the spec says a listed plugin reaches every factory
+    // of the plugin fleet. The factory is held to the kit's words, as to
+    // its settings rules: a release without the fleet word gets no line.
     let plugin_lines = plugin_push(
         settings,
         f,

@@ -377,8 +377,7 @@ fn the_plugin_approval_needs_the_plugin_fleet_word() {
         .collect();
     let api = |words: &[&str]| {
         factory_api::Api::parse(
-            &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words})
-                .to_string(),
+            &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words}).to_string(),
         )
         .unwrap()
     };
