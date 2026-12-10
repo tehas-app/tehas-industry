@@ -280,7 +280,7 @@ async fn a_refusal_answers_its_status_and_is_recorded() {
     .await
     .unwrap();
     assert!(got.starts_with("HTTP/1.1 400 "), "{got}");
-    assert!(!got.to_ascii_lowercase().contains("tehas-upstream-error"));
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
     let lines = lines(&run.records, 1).await;
     let (l, text) = &lines[0];
     assert_eq!(l.status, 400);
@@ -2069,4 +2069,180 @@ async fn an_empty_request_body_marked_gzip_goes_on_as_it_came() {
     let seen = sup.got.lock().unwrap();
     assert_eq!(seen[0].header("content-encoding"), Some(&b"gzip"[..]));
     assert!(seen[0].body.is_empty());
+}
+
+// The gateway's own refusal word and the `Tehas-Permissions` grammar
+// (#1773 part c).
+
+/// A gate refusal on the wire, one of each route kind, is a `400` with
+/// `Tehas-Upstream-Error: protocol`, and nothing reaches the supplier.
+#[tokio::test]
+async fn a_gate_refusal_of_each_route_kind_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let core = |method: &str, target: &str, extra: &str| {
+        format!(
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
+             Tehas-Deadline: {FAR}\r\n{extra}Connection: close\r\n\r\n"
+        )
+    };
+    for text in [
+        // none, person and adapter.
+        request(
+            "GET",
+            "none",
+            "files.supplier.test/items",
+            "Cookie: a=b\r\n",
+            "",
+            FAR,
+        ),
+        request("GET", "person", "supplier.test/items", "", "", FAR),
+        request("GET", "adapter", "supplier.test/items", "", "", FAR),
+        // An unknown class and a path the rules refuse.
+        request("GET", "other", "supplier.test/items", "", "", FAR),
+        none_get("files.supplier.test/a//b"),
+        // The core-only routes.
+        core(
+            "GET",
+            "/v1/mint/cycle",
+            "Tehas-Permissions: contents:write\r\n",
+        ),
+        core("POST", "/v1/signin/exchange", ""),
+        core(
+            "PUT",
+            &format!("/v1/fetch/git:supplier.test/acme/web@{sha}"),
+            "",
+        ),
+    ] {
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 400, "{text}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("protocol"),
+            "{text}: {got}"
+        );
+    }
+    assert!(sup.got.lock().unwrap().is_empty());
+}
+
+/// A supplier's own `400` comes back without the gateway's word, and a
+/// `Tehas-Upstream-Error` the supplier sets is never passed back, so a
+/// supplier cannot pass its answer off as the gateway's own refusal.
+#[tokio::test]
+async fn a_suppliers_400_comes_back_without_the_protocol_word() {
+    for (status, word) in [(400, "protocol"), (400, "destination"), (503, "busy")] {
+        let sup = fake(
+            "supplier",
+            Script::Answer(
+                status,
+                vec![
+                    ("content-type", "application/json".into()),
+                    ("tehas-upstream-error", word.into()),
+                ],
+                b"{\"message\":\"Bad\"}".to_vec(),
+            ),
+        )
+        .await;
+        let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+        for text in [
+            none_get("files.supplier.test/items"),
+            person_get("supplier.test/items"),
+        ] {
+            let got = send_a(&run, &text).await;
+            assert_eq!(status_of(&got), status, "{got}");
+            assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{word}: {got}");
+            assert_eq!(body_of(&got), "{\"message\":\"Bad\"}");
+        }
+        assert_eq!(sup.got.lock().unwrap().len(), 2, "both reached it");
+    }
+}
+
+/// Sixteen `name:level` pairs, `a_perm` to `p_perm`, or more.
+fn wire_pairs(n: u8) -> String {
+    (b'a'..b'a' + n)
+        .map(|c| format!("{}_perm:read", c as char))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The three requests that carry `value` in `Tehas-Permissions`: an
+/// `adapter` request to a host listed with the credential, a mint, and a
+/// `none` request to a host the factory may reach.
+fn permissions_requests(value: &str) -> Vec<String> {
+    let line = format!("Tehas-Permissions: {value}\r\n");
+    vec![
+        request("GET", "adapter", "supplier.test/items", &line, "", FAR),
+        format!(
+            "POST /v1/mint/cycle HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
+             Tehas-Deadline: {FAR}\r\n{line}Connection: close\r\n\r\n"
+        ),
+        request("GET", "none", "files.supplier.test/items", &line, "", FAR),
+    ]
+}
+
+/// A `Tehas-Permissions` of the grammar passes the gate: `adapter` and
+/// the mint reach their not served `503`, and `none` its supplier.
+#[tokio::test]
+async fn permissions_of_the_grammar_pass_on_the_wire() {
+    for value in [
+        "issues:read".to_owned(),
+        "pull_requests:write issues:read _:read".to_owned(),
+        wire_pairs(16),
+    ] {
+        let sup = fake("supplier", ok_json()).await;
+        let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+        let texts = permissions_requests(&value);
+        for (text, status) in texts.iter().zip([503, 503, 200]) {
+            let got = send_a(&run, text).await;
+            assert_eq!(status_of(&got), status, "{value:?}: {got}");
+        }
+        assert_eq!(sup.got.lock().unwrap().len(), 1, "{value:?}: none alone");
+    }
+}
+
+/// A `Tehas-Permissions` outside the grammar is a `400` with the protocol
+/// word on every route that carries it: nothing is minted (the mint is
+/// refused, never answered) and nothing reaches the supplier, and each
+/// refusal leaves its line. Leading and trailing spaces are the HTTP
+/// parser's to drop before the gate reads the value; the gate's own laws
+/// hold them.
+#[tokio::test]
+async fn permissions_outside_the_grammar_are_a_protocol_400_on_the_wire() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let refused = [
+        wire_pairs(17),
+        "issues:read issues:write".into(),
+        "issues:admin".into(),
+        "issues:Read".into(),
+        String::new(),
+        "issues:read  pulls:read".into(),
+        "issues:read\tpulls:read".into(),
+        "issues:read,pulls:read".into(),
+        "issues2:read".into(),
+        "is-sues:read".into(),
+        "is.sues:read".into(),
+        "issues".into(),
+        "issues:read:write".into(),
+        "issues:r\u{e9}ad".into(),
+    ];
+    for value in &refused {
+        for text in permissions_requests(value) {
+            let got = send_a(&run, &text).await;
+            assert_eq!(status_of(&got), 400, "{value:?}: {got}");
+            assert_eq!(
+                header_of(&got, UPSTREAM_ERROR),
+                Some("protocol"),
+                "{value:?}: {got}"
+            );
+        }
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let n = refused.len() * 3;
+    let lines = lines(&run.records, n).await;
+    assert_eq!(lines.len(), n);
+    for (l, _) in &lines {
+        assert_eq!(l.status, 400, "no mint answered, nothing forwarded");
+    }
 }

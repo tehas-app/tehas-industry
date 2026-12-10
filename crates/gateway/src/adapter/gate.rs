@@ -14,7 +14,11 @@
 //!   host the rules refuse, a header the protocol refuses, a header it
 //!   needs missing or malformed, or `Authorization` twice. The request is
 //!   wrong whatever the upstream's state, so it is the factory's to fix.
-//!   The forward adds a request body it does not take.
+//!   Each refusal of the gate's carries `Tehas-Upstream-Error: protocol`,
+//!   so the factory tells it from a supplier's own `400`, which never
+//!   carries the word (#1773). A `Tehas-Permissions` outside its grammar
+//!   ([`Permissions`]) is one of them. The forward adds a request body it
+//!   does not take.
 //! - `503` with `Tehas-Upstream-Error` for what is the upstream's own here:
 //!   a deadline already passed (`deadline`, the upstream doesn't send what
 //!   it can't finish by then).
@@ -91,10 +95,58 @@ pub(crate) struct Passed {
     pub(crate) request_id: String,
     /// `Tehas-Deadline`, still ahead when the gate read it.
     pub(crate) deadline: DateTime<Utc>,
+    /// `Tehas-Permissions` as parsed, when it came: what reads it reads
+    /// this, never the header.
+    pub(crate) permissions: Option<Permissions>,
+}
+
+/// The level of one `Tehas-Permissions` pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Level {
+    Read,
+    Write,
+}
+
+/// `Tehas-Permissions`, parsed: one or more `name:level` pairs by single
+/// spaces, in the order sent. A name is one or more of `a` to `z` and `_`,
+/// a level `read` or `write`; each name comes once, and at most
+/// [`PERMISSIONS_MAX`] come. Anything else is refused (#1773).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Permissions(Vec<(String, Level)>);
+
+/// The most names one `Tehas-Permissions` holds.
+const PERMISSIONS_MAX: usize = 16;
+
+impl Permissions {
+    /// The pairs of `value`, or None when it is not of the grammar.
+    fn parse(value: &[u8]) -> Option<Permissions> {
+        let mut pairs: Vec<(String, Level)> = Vec::new();
+        for pair in value.split(|b| *b == b' ') {
+            let mut parts = pair.split(|b| *b == b':');
+            let (Some(name), Some(level), None) = (parts.next(), parts.next(), parts.next()) else {
+                return None;
+            };
+            if name.is_empty() || !name.iter().all(|b| b.is_ascii_lowercase() || *b == b'_') {
+                return None;
+            }
+            let level = match level {
+                b"read" => Level::Read,
+                b"write" => Level::Write,
+                _ => return None,
+            };
+            let name = String::from_utf8(name.to_vec()).ok()?;
+            if pairs.len() == PERMISSIONS_MAX || pairs.iter().any(|(n, _)| *n == name) {
+                return None;
+            }
+            pairs.push((name, level));
+        }
+        Some(Permissions(pairs))
+    }
 }
 
 /// A request the gate refuses: the status, the `Tehas-Upstream-Error` word
-/// for a status of the upstream's own, and the reason, a fixed phrase that
+/// ([`PROTOCOL`] for a `400`, or the word of a status of the upstream's
+/// own), and the reason, a fixed phrase that
 /// never holds a value of the request. What of the request was read before
 /// the refusal, for its record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,10 +189,14 @@ pub(crate) const ORIGIN_METHODS: [Method; 6] = [
 /// credential, and the core-only routes.
 pub(crate) const NOT_SERVED: &str = "not-served";
 
+/// The word of every `400` the gate answers: the request is not of the
+/// protocol's form. A supplier's `400` never carries it.
+pub(crate) const PROTOCOL: &str = "protocol";
+
 fn bad(why: &'static str) -> Refused {
     Refused {
         status: StatusCode::BAD_REQUEST,
-        upstream_error: None,
+        upstream_error: Some(PROTOCOL),
         why,
         route: None,
         request_id: None,
@@ -187,6 +243,7 @@ pub(crate) fn gate(
         return Err(keep(bad("the method is not taken"), Some(&route)));
     }
     headers_allowed(headers, class).map_err(|r| keep(r, Some(&route)))?;
+    let permissions = permissions(headers).map_err(|r| keep(r, Some(&route)))?;
     let request_id = id.map_err(|why| keep(bad(why), Some(&route)))?;
     let deadline = deadline(headers, now).map_err(|r| keep(r, Some(&route)))?;
     // A core-only route refuses what its own rules refuse before it is
@@ -198,7 +255,19 @@ pub(crate) fn gate(
         route,
         request_id,
         deadline,
+        permissions,
     })
+}
+
+/// `Tehas-Permissions` by its grammar, wherever it comes: parsed, or None
+/// without it. A second one is already refused.
+fn permissions(headers: &HeaderMap) -> Result<Option<Permissions>, Refused> {
+    let Some(v) = headers.get(PERMISSIONS) else {
+        return Ok(None);
+    };
+    Permissions::parse(v.as_bytes())
+        .map(Some)
+        .ok_or_else(|| bad("Tehas-Permissions is not of its grammar"))
 }
 
 /// What the rules of the core-only routes say, all of 10.4 (part 3 brings
@@ -634,6 +703,9 @@ mod tests {
             Err(r) => {
                 assert_eq!(r.status.as_u16(), status, "{target}: {r:?}");
                 assert_eq!(r.why, why, "{target}");
+                if status == 400 {
+                    assert_eq!(r.upstream_error, Some("protocol"), "{target}: {why}");
+                }
             }
         }
     }
@@ -1235,5 +1307,400 @@ mod tests {
     fn the_built_url_is_checked_again() {
         assert!(built_again("api.example.com", "/x", Some("a=1")).is_ok());
         assert!(built_again("api.example.com", "/x", None).is_ok());
+    }
+
+    /// Every reason the gate refuses a request with is a `400` of the
+    /// gateway's own, and carries `Tehas-Upstream-Error: protocol`, so the
+    /// factory tells it from a supplier's `400` (#1773).
+    #[test]
+    fn every_refusal_reason_of_the_gate_carries_the_protocol_word() {
+        let with = |class: &str, change: &dyn Fn(&mut HeaderMap)| {
+            let mut h = good(class);
+            change(&mut h);
+            h
+        };
+        let mint_with = |change: &dyn Fn(&mut HeaderMap)| {
+            let mut h = mint_headers();
+            change(&mut h);
+            h
+        };
+        let origin = "/v1/none/api.example.com/x";
+        let git = format!("/v1/fetch/git:github.com/acme/web@{SHA}");
+        let cases: Vec<(Method, String, HeaderMap, &str)> = vec![
+            (
+                Method::CONNECT,
+                "api.example.com:443".into(),
+                good("none"),
+                "CONNECT is not taken",
+            ),
+            (
+                Method::GET,
+                "https://api.example.com/x".into(),
+                good("none"),
+                "a full target URL is not taken",
+            ),
+            (
+                Method::GET,
+                "/v2/none/api.example.com/x".into(),
+                good("none"),
+                "not a /v1/ path",
+            ),
+            (Method::GET, "/v1/adapter".into(), good("none"), "no class"),
+            (
+                Method::GET,
+                "/v1/other/api.example.com/x".into(),
+                good("none"),
+                "an unknown class",
+            ),
+            (
+                Method::GET,
+                "/v1/none/api.example.com".into(),
+                good("none"),
+                "no path after the host",
+            ),
+            (
+                Method::GET,
+                "/v1/none/localhost/x".into(),
+                good("none"),
+                "not a host name",
+            ),
+            (
+                Method::GET,
+                "/v1/none/api.example.com/a//b".into(),
+                good("none"),
+                "the path breaks the path rules",
+            ),
+            (
+                Method::OPTIONS,
+                origin.into(),
+                good("none"),
+                "the method is not taken",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(
+                        HeaderName::from_static("tehas-other"),
+                        HeaderValue::from_static("1"),
+                    );
+                }),
+                "a Tehas- header the protocol does not have",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.append(DEADLINE, HeaderValue::from_static(LATER));
+                }),
+                "a Tehas- header twice",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(COOKIE, HeaderValue::from_static("a=b"));
+                }),
+                "Cookie is not taken",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(UPGRADE, HeaderValue::from_static("h2c"));
+                }),
+                "an upgrade is not taken",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(IDEMPOTENCY_KEY, HeaderValue::from_static("k"));
+                }),
+                "Idempotency-Key is reserved",
+            ),
+            (
+                Method::GET,
+                "/v1/person/api.example.com/x".into(),
+                with("person", &|h| {
+                    h.remove(AUTHORIZATION);
+                }),
+                "person needs Authorization",
+            ),
+            (
+                Method::GET,
+                "/v1/person/api.example.com/x".into(),
+                with("person", &|h| {
+                    h.append(AUTHORIZATION, HeaderValue::from_static("Bearer b"));
+                }),
+                "Authorization twice",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(AUTHORIZATION, HeaderValue::from_static("Bearer x"));
+                }),
+                "Authorization is taken in person alone",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(PORT_METHOD, HeaderValue::from_bytes(b"a\tb").unwrap());
+                }),
+                "a Tehas- header is not visible ASCII",
+            ),
+            (
+                Method::GET,
+                "/v1/adapter/api.example.com/x".into(),
+                with("adapter", &|h| {
+                    h.remove(PERMISSIONS);
+                }),
+                "adapter needs Tehas-Permissions",
+            ),
+            (
+                Method::GET,
+                "/v1/adapter/api.example.com/x".into(),
+                with("adapter", &|h| {
+                    h.insert(PERMISSIONS, HeaderValue::from_static("issues:admin"));
+                }),
+                "Tehas-Permissions is not of its grammar",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.remove(REQUEST_ID);
+                }),
+                "one Tehas-Request-Id is needed",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(REQUEST_ID, HeaderValue::from_static("two words"));
+                }),
+                "Tehas-Request-Id is not a token",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.remove(DEADLINE);
+                }),
+                "one Tehas-Deadline is needed",
+            ),
+            (
+                Method::GET,
+                origin.into(),
+                with("none", &|h| {
+                    h.insert(DEADLINE, HeaderValue::from_static("tomorrow"));
+                }),
+                "Tehas-Deadline is not RFC 3339 UTC",
+            ),
+            (
+                Method::GET,
+                "/v1/mint/cycle".into(),
+                mint_headers(),
+                "mint/cycle is taken as POST alone",
+            ),
+            (
+                Method::POST,
+                "/v1/mint/cycle".into(),
+                mint_with(&|h| {
+                    h.insert(CONTENT_LENGTH, HeaderValue::from_static("1"));
+                }),
+                "mint/cycle takes no body",
+            ),
+            (
+                Method::POST,
+                "/v1/mint/cycle".into(),
+                good("none"),
+                "mint/cycle needs Tehas-Permissions",
+            ),
+            (
+                Method::GET,
+                "/v1/signin/exchange".into(),
+                signin_headers(),
+                "signin/exchange is taken as POST alone",
+            ),
+            (
+                Method::POST,
+                "/v1/signin/exchange".into(),
+                good("none"),
+                "signin/exchange needs a body",
+            ),
+            (
+                Method::PUT,
+                git.clone(),
+                good("none"),
+                "fetch is taken as GET or POST",
+            ),
+            (
+                Method::POST,
+                "/v1/fetch/npm:left-pad@1.3.0".into(),
+                good("none"),
+                "npm fetch is taken as GET alone",
+            ),
+            (
+                Method::GET,
+                "/v1/fetch/other".into(),
+                good("none"),
+                "the fetch form is not one of the two",
+            ),
+        ];
+        let mut whys = std::collections::BTreeSet::new();
+        for (method, target, h, why) in &cases {
+            let r = run(method.clone(), target, h).unwrap_err();
+            assert_eq!(r.why, *why, "{target}");
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{target}: {why}");
+            assert_eq!(r.upstream_error, Some("protocol"), "{target}: {why}");
+            whys.insert(*why);
+        }
+        assert_eq!(whys.len(), cases.len(), "one case per reason");
+        // A raw `#` the parsed target no longer shows, and the URL built
+        // again, each a refusal of the same kind.
+        let uri: Uri = origin.parse().unwrap();
+        let r = gate(&Method::GET, &uri, true, &good("none"), now()).unwrap_err();
+        assert_eq!(
+            (r.status, r.upstream_error),
+            (StatusCode::BAD_REQUEST, Some("protocol"))
+        );
+        let r = built_again("api.example.com", "x", None).unwrap_err();
+        assert_eq!(
+            (r.status, r.upstream_error),
+            (StatusCode::BAD_REQUEST, Some("protocol"))
+        );
+        // The upstream's own words stay their own: a passed deadline is a
+        // `503` named `deadline`.
+        let h = with("none", &|h| {
+            h.insert(DEADLINE, HeaderValue::from_static(NOW));
+        });
+        let r = run(Method::GET, origin, &h).unwrap_err();
+        assert_eq!(
+            (r.status, r.upstream_error),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("deadline"))
+        );
+    }
+
+    /// Sixteen names, `a_` to `p_`, each with a level, as one value.
+    fn pairs(n: u8) -> String {
+        (b'a'..b'a' + n)
+            .map(|c| {
+                format!(
+                    "{}_perm:{}",
+                    c as char,
+                    if c % 2 == 0 { "read" } else { "write" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The routes that read `Tehas-Permissions` (`adapter` and
+    /// `mint/cycle`) and one that carries it beside (`none`), each with
+    /// `value` in it.
+    fn with_permissions(value: &[u8]) -> Vec<(Method, &'static str, HeaderMap)> {
+        let v = HeaderValue::from_bytes(value).unwrap();
+        let mut adapter = good("adapter");
+        adapter.insert(PERMISSIONS, v.clone());
+        let mut mint = mint_headers();
+        mint.insert(PERMISSIONS, v.clone());
+        let mut none = good("none");
+        none.insert(PERMISSIONS, v);
+        vec![
+            (Method::GET, "/v1/adapter/api.example.com/x", adapter),
+            (Method::POST, "/v1/mint/cycle", mint),
+            (Method::GET, "/v1/none/api.example.com/x", none),
+        ]
+    }
+
+    #[test]
+    fn permissions_of_the_grammar_pass() {
+        for value in [
+            "issues:read".to_owned(),
+            "contents:write".to_owned(),
+            "pull_requests:write issues:read".to_owned(),
+            "_:read".to_owned(),
+            "a_b_:write".to_owned(),
+            pairs(16),
+        ] {
+            for (method, target, h) in with_permissions(value.as_bytes()) {
+                if let Err(r) = run(method, target, &h) {
+                    panic!("{target} {value:?}: refused as {r:?}");
+                }
+            }
+        }
+        // The pairs are kept typed, in the order sent.
+        let (method, target, h) =
+            with_permissions(b"pull_requests:write issues:read").swap_remove(0);
+        let p = run(method, target, &h).unwrap();
+        assert_eq!(
+            p.permissions,
+            Some(Permissions(vec![
+                ("pull_requests".into(), Level::Write),
+                ("issues".into(), Level::Read),
+            ]))
+        );
+        let p = run(Method::GET, "/v1/none/api.example.com/x", &good("none")).unwrap();
+        assert_eq!(p.permissions, None);
+        assert_eq!(
+            Permissions::parse(pairs(16).as_bytes()).map(|p| p.0.len()),
+            Some(16)
+        );
+        assert_eq!(Permissions::parse(pairs(17).as_bytes()), None);
+    }
+
+    /// What is not one or more `name:level` pairs by single spaces, names
+    /// of `a` to `z` and `_`, levels `read` or `write`, each name once, at
+    /// most sixteen, is a `400` of the protocol before anything else is
+    /// done with it (#1773).
+    #[test]
+    fn permissions_outside_the_grammar_are_a_protocol_400() {
+        let seventeen = pairs(17);
+        let refused: Vec<&[u8]> = vec![
+            seventeen.as_bytes(),
+            b"issues:read issues:write",
+            b"issues:read issues:read",
+            b"issues:admin",
+            b"issues:Read",
+            b"Issues:read",
+            b"issues:READ",
+            b"",
+            b"issues:read  pulls:read",
+            b" issues:read",
+            b"issues:read ",
+            b"issues:read\tpulls:read",
+            b"issues:read,pulls:read",
+            b"issues:read, pulls:read",
+            b"issues2:read",
+            b"is-sues:read",
+            b"is.sues:read",
+            b"issues",
+            b"issues read",
+            b"issues:read:write",
+            b"issues::read",
+            b":read",
+            b"issues:",
+            b"issues:read ",
+            "issues:r\u{e9}ad".as_bytes(),
+            "iss\u{fc}es:read".as_bytes(),
+        ];
+        for value in refused {
+            for (method, target, h) in with_permissions(value) {
+                match run(method, target, &h) {
+                    Ok(p) => panic!("{target} {value:?}: passed as {p:?}"),
+                    Err(r) => {
+                        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{target} {value:?}");
+                        assert_eq!(
+                            r.upstream_error,
+                            Some("protocol"),
+                            "{target} {value:?}: {r:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
