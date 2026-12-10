@@ -73,6 +73,7 @@ mod debug_output;
 mod fragments;
 mod obeya;
 mod reader;
+mod relay;
 // The 409 a held comment key answers, said by the tests through its owner
 // rather than a copy of the words.
 pub use obeya::KEY_ON_WAY;
@@ -423,6 +424,9 @@ pub struct App {
     /// Without those, every view site answers 404.
     view_dir: OnceLock<std::path::PathBuf>,
     view_annexes: OnceLock<(BTreeSet<String>, annex_view::Pins)>,
+    /// What the relay of the annexes' framed views keeps: its client and
+    /// each person's frame session for it.
+    relay: relay::Kept,
     /// The ticket pages, once `serve` sets them.
     tickets: OnceLock<Tickets>,
     /// The site a person signs in through on each web origin that starts a
@@ -2216,6 +2220,7 @@ impl App {
             view_lists: view_lists::Kept::default(),
             view_dir: OnceLock::new(),
             view_annexes: OnceLock::new(),
+            relay: relay::Kept::default(),
             tickets: OnceLock::new(),
             sign_in_sites: OnceLock::new(),
             issue_fresh: AtomicI64::new(ISSUE_FRESH),
@@ -3068,8 +3073,10 @@ impl App {
             return None;
         }
         let parts = site::segments(path);
-        // Obeya's service holds its own gate.
-        if site == Site::Industry && obeya_door(path) {
+        // Obeya's service holds its own gate, and so does the relay of the
+        // annexes' framed views, which answers a call with no session in
+        // its own words.
+        if site == Site::Industry && (obeya_door(path) || relay_route(path)) {
             return None;
         }
         // Health and the files both sites load, and a host site's ticket
@@ -3677,6 +3684,10 @@ impl App {
             if site == Site::Industry && obeya_door(&path) {
                 return says_served_apis(refused);
             }
+            // Under the relay it ends the view's call as refused.
+            if site == Site::Industry && relay_route(&path) {
+                return relay::refused_path();
+            }
             return refused;
         }
         let query = req.uri().query().unwrap_or("").to_owned();
@@ -3726,6 +3737,16 @@ impl App {
                     self.press_milestone(&name, req).await
                 }
                 ["factory", name, "usage.json"] if get => self.factory_usage(name),
+                // The relay of the annexes' framed views: a read, a
+                // stream, or a write that names its method (spec 7.4).
+                ["relay", annex, p @ ..] if get => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
+                ["relay", annex, p @ ..] if post => {
+                    let (annex, rest) = ((*annex).to_owned(), p.join("/"));
+                    self.relay(&annex, &rest, req).await
+                }
                 // The shell's ticket page reads and presses through the
                 // same answers as the chat site's, under the same path
                 // (#2098).
@@ -6698,6 +6719,14 @@ fn says_served_apis(mut answer: Response<Out>) -> Response<Out> {
 fn obeya_door(path: &str) -> bool {
     path.strip_prefix("/annex/")
         .and_then(|rest| rest.strip_prefix(settings::view::annex::NAME))
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Whether `path` is under the relay of the annexes' framed views,
+/// `/relay/` (docs/specs/2026-12-01-ui-layer.md, section 7.4).
+fn relay_route(path: &str) -> bool {
+    path.strip_prefix('/')
+        .and_then(|p| p.strip_prefix(relay::SEGMENT))
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
