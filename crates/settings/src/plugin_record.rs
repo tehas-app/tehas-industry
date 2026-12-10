@@ -262,9 +262,11 @@ impl Records {
     /// maps a listed plugin's name to the commit its entry holds; the
     /// records are asked only at those commits, so a line traces to a
     /// record at the commit it names (spec, "What each factory runs").
-    /// The move rule of [`Records::answer`] holds: a record left at a
-    /// commit the pin moved away from is stale and counts for nothing when
-    /// the pin comes back, until a newer yes answers the return.
+    /// The move rule of [`Records::answer`] holds, asked of `answer`
+    /// itself ([`Records::at_pin`]): a record left at a commit the pin
+    /// moved away from is stale and counts for nothing when the pin comes
+    /// back, whether a carry or a fresh yes answered the move, until a
+    /// newer yes answers the return.
     pub(crate) fn plugin_state(
         &self,
         factory: &str,
@@ -275,33 +277,33 @@ impl Records {
             if self.is_on(factory, name) {
                 state.on.insert(name.clone());
             }
-            if let Some(r) = self.in_force(factory, name, commit, Set::Grant)
-                && !self.moved_after(factory, name, commit, Set::Grant, r.id)
-            {
+            if let Some(r) = self.at_pin(factory, name, commit, Set::Grant) {
                 state.grants.insert(name.clone(), r.new.words.clone());
             }
-            if let Some(r) = self.in_force(factory, name, commit, Set::Origin)
-                && !self.moved_after(factory, name, commit, Set::Origin, r.id)
-            {
+            if let Some(r) = self.at_pin(factory, name, commit, Set::Origin) {
                 state.origins.insert(name.clone(), r.new.words.clone());
             }
         }
         state
     }
 
-    /// Whether the pin moved away from `commit` after record `id` was
-    /// written: a carry of `set` to another commit holds a newer id, so the
-    /// record is one the pin left behind, stale for its return as
-    /// [`Records::answer`] says of a move.
-    fn moved_after(&self, factory: &str, plugin: &str, commit: &str, set: Set, id: u64) -> bool {
-        self.all.iter().any(|r| {
-            r.new.kind == Kind::Carry
-                && r.new.factory == factory
+    /// The record of `set` in force for the push at the pin `commit`, by
+    /// the move rule of [`Records::answer`] itself: the newest record of
+    /// the set at another commit, a grant, an origin or a carry alike,
+    /// marks the commit the pin moved from last, and only a record that
+    /// answers the move from there counts. With no record at another
+    /// commit the pin never moved, and the record in force there holds.
+    fn at_pin(&self, factory: &str, plugin: &str, commit: &str, set: Set) -> Option<&Record> {
+        let left = self.all.iter().rev().find(|r| {
+            r.new.factory == factory
                 && r.new.plugin == plugin
                 && r.new.commit != commit
-                && r.id > id
                 && self.set_of(r) == Some(set)
-        })
+        });
+        match left {
+            Some(l) => self.answer(factory, plugin, set, &l.new.commit, commit),
+            None => self.in_force(factory, plugin, commit, set),
+        }
     }
 
     /// The code approval for `factory`'s `plugin` at exactly `commit` and
@@ -621,6 +623,15 @@ mod tests {
         let state = records.plugin_state("acme-web", &pins);
         assert!(!state.grants.contains_key("review"), "{state:?}");
         assert!(!state.origins.contains_key("review"), "{state:?}");
+        // A pin that stays where the carry left it keeps its carried set.
+        let at_c2: std::collections::BTreeMap<String, String> =
+            [("review".to_owned(), C2.to_owned())].into_iter().collect();
+        let state = records.plugin_state("acme-web", &at_c2);
+        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
+        assert_eq!(
+            state.origins.get("review"),
+            Some(&vec!["https://a.example".to_owned()])
+        );
         // The admin's new yes at the pin answers the return.
         records.add(grant(C1, &["view"])).unwrap();
         records.add(origin(C1, &["https://b.example"])).unwrap();
@@ -630,14 +641,15 @@ mod tests {
             state.origins.get("review"),
             Some(&vec!["https://b.example".to_owned()])
         );
-        // A pin that stays where a carry left it keeps its carried set.
-        let at_c2: std::collections::BTreeMap<String, String> =
-            [("review".to_owned(), C2.to_owned())].into_iter().collect();
+        // Once the return is answered at C1, the carried set at C2 is one
+        // the pin moved away from in its turn: stale, as `answer` says.
         let state = records.plugin_state("acme-web", &at_c2);
-        assert_eq!(state.grants.get("review"), Some(&vec!["view".to_owned()]));
-        assert_eq!(
-            state.origins.get("review"),
-            Some(&vec!["https://a.example".to_owned()])
+        assert!(!state.grants.contains_key("review"), "{state:?}");
+        assert!(!state.origins.contains_key("review"), "{state:?}");
+        assert!(
+            records
+                .answer("acme-web", "review", Set::Grant, C1, C2)
+                .is_none()
         );
     }
 
