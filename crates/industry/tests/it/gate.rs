@@ -363,6 +363,38 @@ fn gate_allows_the_plugin_approve_of_a_factory_of_workshop_only() {
     }
 }
 
+/// The approval word is gated by the factory's `plugin-fleet` word: a
+/// factory listing exactly the vendored kit's words is managed and is
+/// refused for lacking it, one that lists it is refused only because the
+/// factory's approval command is still being built (#1760).
+#[test]
+fn the_plugin_approval_needs_the_plugin_fleet_word() {
+    const KIT: &str = include_str!("../../../../vendor/tehas/api/features.txt");
+    let mut words: Vec<&str> = KIT
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect();
+    let api = |words: &[&str]| {
+        factory_api::Api::parse(
+            &serde_json::json!({"api": 1, "repo": "acme/acme-web", "features": words})
+                .to_string(),
+        )
+        .unwrap()
+    };
+    let kit = api(&words);
+    kit.check_manageable().unwrap();
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&kit),
+        "the factory lacks plugin-fleet, so it takes no plugin approval"
+    );
+    words.extend(factory_api::PLUGIN_WORDS);
+    assert_eq!(
+        industry::gate::plugin_approve_refused(&api(&words)),
+        "the factory's plugin approval command is still being built (tehas-factory#3301)"
+    );
+}
+
 const FORMS: [(&str, &str); 22] = [
     ("status --json", "status --json"),
     ("usage --json acme-web", "usage --json <project>"),

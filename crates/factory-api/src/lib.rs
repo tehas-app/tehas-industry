@@ -181,6 +181,21 @@ pub const OPTIONAL: [&str; 1] = [ANALYTICS];
 /// names, and the vendored list is held to it.
 pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 
+/// The vendored kit's `api/features.txt`: the words a factory of the
+/// release industry installs lists in `tehas api --json`.
+const KIT_FEATURES: &str = include_str!("../../../vendor/tehas/api/features.txt");
+
+/// The words of [`KIT_FEATURES`], in its order: what the install, the
+/// upgrade and the config check hold the factory they push to as having,
+/// as they hold it to the kit's settings rules.
+pub fn kit_words() -> Vec<&'static str> {
+    KIT_FEATURES
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .collect()
+}
+
 #[derive(Debug)]
 pub enum Error {
     Json(serde_json::Error),

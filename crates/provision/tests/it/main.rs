@@ -17,6 +17,7 @@ mod journal;
 mod lifecycle;
 mod machine_acts;
 mod machine_laws;
+mod plugin_push;
 mod release;
 mod root_settings;
 mod supported_release;

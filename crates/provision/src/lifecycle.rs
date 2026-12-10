@@ -923,9 +923,13 @@ async fn move_at<R: Runner, B: Backend>(
             let app = &apps.app;
             let models = settings.model_lines(f).map_err(|e| format!("{e}{stays}"))?;
             // The record's store read joins the edge with the page (#1759).
-            let plugins = settings
-                .plugin_lines(f, &settings::PluginState::default())
-                .map_err(|e| format!("{e}{stays}"))?;
+            let plugins = create::plugin_push(
+                settings,
+                f,
+                &settings::PluginState::default(),
+                &factory_api::kit_words(),
+            )
+            .map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
                 size,

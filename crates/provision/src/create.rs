@@ -2966,6 +2966,20 @@ pub fn create<R: Runner>(
     )
 }
 
+/// The plugin lines the push writes into factory `f`'s `instance.env`
+/// ([`settings::Settings::plugin_lines`]), for a factory whose `tehas
+/// api` lists `words`. The install, the upgrade and `cargo xtask
+/// config-check` take them here alone.
+pub fn plugin_push(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    state: &settings::PluginState,
+    words: &[&str],
+) -> Result<Vec<(String, String)>, String> {
+    let _ = words;
+    settings.plugin_lines(f, state)
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
@@ -3015,7 +3029,12 @@ pub fn install<R: Runner>(
     // The record's store read joins the edge when the page (#1759)
     // writes records: until then every listed plugin goes off and
     // ungranted, as the spec says a listed plugin reaches every factory.
-    let plugin_lines = settings.plugin_lines(f, &settings::PluginState::default())?;
+    let plugin_lines = plugin_push(
+        settings,
+        f,
+        &settings::PluginState::default(),
+        &factory_api::kit_words(),
+    )?;
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or

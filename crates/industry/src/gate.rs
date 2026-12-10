@@ -108,6 +108,15 @@ pub enum Gated {
     },
 }
 
+/// Why the gate refuses `factory plugin-approve` to a factory whose
+/// `tehas api --json` read as `api`. The factory's approval command is
+/// still being built (tehas-factory#3301), so the gate hands no approval
+/// over and refuses, never passes it by.
+pub fn plugin_approve_refused(api: &factory_api::Api) -> String {
+    let _ = api;
+    "the factory's plugin approval command is still being built (tehas-factory#3301)".to_owned()
+}
+
 impl Gated {
     /// The factory the request names, None for one of the whole industry.
     pub fn factory(&self) -> Option<&str> {

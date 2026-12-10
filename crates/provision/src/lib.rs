@@ -73,6 +73,10 @@ pub use hold::{
 /// service-containers and this crate's own modules.
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
+/// The words a factory of the vendored kit's release lists, for
+/// `cargo xtask config-check`'s push as for the install's
+/// ([`create::plugin_push`]).
+pub use factory_api::kit_words;
 
 pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
 pub use incus::transport::{How, Local, Transport};
