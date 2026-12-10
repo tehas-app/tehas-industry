@@ -445,7 +445,9 @@ mod tests {
         assert!(r.headers().get(header::SET_COOKIE).is_none(), "{why}");
         // Only a served file is open to other origins.
         assert!(
-            r.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none(),
+            r.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
             "{why}"
         );
         let want = body(not_found()).await;
@@ -462,7 +464,10 @@ mod tests {
         assert_eq!(h[header::CONTENT_TYPE], "text/javascript; charset=utf-8");
         assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-        assert!(csp.starts_with("default-src 'self'; connect-src 'none'"), "{csp}");
+        assert!(
+            csp.starts_with("default-src 'self'; connect-src 'none'"),
+            "{csp}"
+        );
         assert!(
             csp.contains("frame-ancestors http://industry.tehas http://acme-web.tehas"),
             "{csp}"
