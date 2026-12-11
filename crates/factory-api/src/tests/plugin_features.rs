@@ -70,3 +70,18 @@ fn every_word_of_needed_is_named_once() {
         assert!(!seen[..i].contains(w), "{w} is in NEEDED twice");
     }
 }
+
+/// The vendored kit's factory does not take the adapter upstream yet
+/// (#1773): its words do not list [`crate::ADAPTER_UPSTREAM`], so the push
+/// writes no `TEHAS_ADAPTER_UPSTREAM*` line, and the word is in no list of
+/// industry's, as a factory without it is managed on the App key path. A
+/// kit that lists it turns this red, and the push then writes the pair.
+#[test]
+fn the_adapter_upstream_word_is_closed_on_the_kit_and_in_no_list() {
+    assert_eq!(crate::ADAPTER_UPSTREAM, "adapter-upstream");
+    assert!(!kit_words().contains(&crate::ADAPTER_UPSTREAM));
+    assert!(!kit_factory().has(crate::ADAPTER_UPSTREAM));
+    assert!(!crate::NEEDED.contains(&crate::ADAPTER_UPSTREAM));
+    assert!(!crate::OPTIONAL.contains(&crate::ADAPTER_UPSTREAM));
+    assert!(!crate::PLUGIN_WORDS.contains(&crate::ADAPTER_UPSTREAM));
+}

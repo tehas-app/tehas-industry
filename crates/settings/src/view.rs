@@ -28,15 +28,15 @@ pub use disk::{Line, Section as DiskSection};
 pub use fleet::{Fleet, Industry, NO_FLEET};
 pub use names::{ObeyaNames, Sites, WizardNames, WorkshopNames};
 pub use obeya::{Gateway, Memory, Obeya, Section as ObeyaSection, Workshop};
-pub(crate) use push::apps_in_env;
 pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
     models, providers, redacted, relay_models, secret_names, with_lines,
 };
+pub(crate) use push::{apps_in_env, own_refused};
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub(crate) use upstream::is_host_name;
-pub(crate) use upstream::{Names as ServerNames, server_cert};
+pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 use upstream::{is_pins, is_upstream, pins_value, upstream_value};
