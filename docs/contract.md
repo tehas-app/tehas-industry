@@ -768,14 +768,29 @@ generator's `NOT_PUBLIC` as building.
   sent upstream and GitHub's request id on the record.
   `adapter` goes to GitHub's API alone, with that token as its
   `Authorization`, and only on a path that is the factory's repository or
-  under it, read percent decoded once and compared in any case, or as
-  `POST /graphql`, GitHub's GraphQL endpoint, written exactly so, which
-  the operator spec fences like the routes and whose reach the token
-  bounds to the one repository; every other path (another repository, a
-  repository by its id, an organisation's, a person's, GitHub's own, any
-  other method on `/graphql`, an escaped spelling of it or a word after
-  it, a path that still holds an escape once decoded) is `403` with
-  `repository`. A token is kept per
+  under it, read percent decoded once and compared in any case, or on one
+  of two routes off a repository. `POST /graphql`, GitHub's GraphQL
+  endpoint, written exactly so with no query string, is forwarded with
+  the minted token, narrowed to the one repository and the named
+  permissions: GitHub refuses a write and any private repository other
+  than the factory's own, but a GraphQL document can still read public
+  repositories and public organisation data as industry's App, on its
+  rate limit, which the REST fence refuses; nothing parses the document.
+  `GET` of GitHub's issue search is forwarded only when its `q`, with `+`
+  as a space and percent decoded once, starts with `repo:<owner>/<repo>`
+  of the factory's own repository, compared in any case, and holds
+  nothing else but `is:` and `in:` qualifiers and words in quotes with no
+  colon, as the factory's blueprint search sends it, and its other keys
+  are `page`, `per_page`, `sort` and `order` alone. Every other path (another
+  repository, a repository by its id, an organisation's, a person's,
+  GitHub's own, any other method on `/graphql` or the issue search, an
+  escaped spelling of either or a word after it, a query string on
+  `/graphql`, any other search, a path that still holds an escape once
+  decoded) and every other `q` (another or a second `repo`, `org`, `user`
+  or `owner` qualifier in any case, quoted, negated, in a group or after
+  other white space, a boolean word, a second `q`, or one that does not
+  read) is `403` with `repository`, with nothing minted or forwarded. A
+  token is kept per
   factory and exact permission set until ten minutes before it expires.
   `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
   `Content-Type: application/json`, `Cache-Control: no-store` and
@@ -784,8 +799,9 @@ generator's `NOT_PUBLIC` as building.
   more is `403` with `permissions`), and never keeps the token; its
   record names the class `mint` and GitHub's request id.
   `signin/exchange` takes `application/json` of exactly `code` and
-  `redirect_uri` (an `https` URL with no port or a port from 1 to
-  65535), and any other body is that `400`. A
+  `redirect_uri` (an `https` URL, its scheme in lower case, with no
+  port or a port from 1 to 65535 and no fragment), and any other body is
+  that `400`. A
   body of the form is exchanged with the App's sign-in client
   (`INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET` in
   industry's secrets, beside the App's key) at GitHub's web root alone,
@@ -794,14 +810,19 @@ generator's `NOT_PUBLIC` as building.
   token and its expiry, `Content-Type: application/json` and
   `Cache-Control: no-store`. A code GitHub refuses, by its word for a
   code wrong, past its time or used, `bad_verification_code`, in an
-  answer of success, is `502` with `code`. Every other failure is `502`
+  answer of success, is `502` with `code`. A deadline that cuts the
+  exchange is `504` with `deadline`, or `503` with `deadline` when no
+  time is left to make it, and the upstream's own bound `504` with
+  `timeout`. Every other failure is `502`
   with `signin`: a status not of success, read before any error word;
   GitHub's refusal of the gateway's own client
   (`incorrect_client_credentials`), of the redirect URI
   (`redirect_uri_mismatch`) or any other error word; an answer that does
   not read; and a token that never expires. The record of each exchange,
   good, refused or failed, names the class `signin` and GitHub's request
-  id beside `Tehas-Request-Id`. The client secret never appears in an
+  id, of 1 to 128 visible bytes as on the other routes, beside
+  `Tehas-Request-Id`; the record of an exchange cut before GitHub
+  answered has no request id. The client secret never appears in an
   answer, and neither the secret, the code nor the token in a record.
   The fetch route, `adapter` to any host but GitHub's API, `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
