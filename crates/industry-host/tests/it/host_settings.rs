@@ -903,7 +903,7 @@ fn gateway_stale_after(l: &Layout, secrets: &str, given: &[&str]) -> bool {
     h.answer("systemd-creds decrypt", 0, secrets);
     let mut p = Script::default();
     p.hidden.extend(given.iter().map(|g| (*g).to_owned()));
-    run(&h, &l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    run(&h, l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
     assert!(h.ran("systemd-creds encrypt"), "the secrets were written");
     l.gateway_stale().exists()
 }
