@@ -1,26 +1,59 @@
 //! deploy/README.md, "Obeya from 2.0" (#2335): the guide walks a host
 //! that runs Obeya from industry 2.0 to 2.1, and every command and name
-//! it writes must be one this program has. The checks take each command
-//! form from the section itself, its fenced lines and inline spans
-//! among them, and hold it word for word to the CLI's own usage text,
-//! with the commands of the program's own surface records serving the
-//! forms 2.0's steps run; the forms each step must run come from the
-//! usage lines that name them. 2.0's tables, the `[workshop]` obeya key
-//! and 2.0's key variable come from the departures file lines tagged
-//! #2263, the annex names and key from the settings' own annex module,
-//! the annex tables, the list key and the workshop table from the
-//! settings' fixture for the state after step 4, and the previous shared
-//! layer from the layout's own credstore and the shared layer's own
-//! name. The one literal this test copies is the `.previous` suffix:
-//! industry-host builds it inside its private keep_previous, no public
-//! item of industry-host gives it, and a new public one would raise the
+//! it writes must be one this program has. The checks take each name and
+//! each command where it stands, not as a search for the name somewhere.
+//! Every `industry` command of the section, a fenced line of either fence
+//! kind, an inline span or plain prose, with a backslash continuation
+//! joined onto its line, must stand on a line of the CLI's own usage text
+//! token by token: the guide's tokens meet the line's literal words and
+//! flags in order, a value slot takes a token that is not a flag and
+//! takes the rest of the guide's tokens when only optional parts of the
+//! line follow it, no flag of the line is left between two tokens the
+//! guide wrote, no flag outside the line's own, and no flag written with
+//! `=`, which the CLI matches whole. A command written as its words alone
+//! names the command, and the line may run on past it, as the host knows
+//! a flag's default. The section's commands of 2.0 are right when the
+//! program's own records departed them. Each bracketed table `[...]`,
+//! each backticked key, single word, table-with-key span and assignment,
+//! each INDUSTRY_ word and each /etc or /var path of the section is
+//! checked where it stands against the program's sources: the settings'
+//! annex module for the annex name, its key and its entry, the settings'
+//! fixture for the state after step 4 for the annex tables, the keys of
+//! the entry and its plant table, the workshop table, the list key and
+//! the state names read from the fixture folder,
+//! the departures file for what the #2263 move retired (2.0's tables,
+//! keys, the key variable and the command), the layout for the host's
+//! paths, the containers module for the workshop's secrets folder, and
+//! the registry's spec for the plant's state folder. The annexes list
+//! value must be the registry's annex, `[]` for a factory aside. The
+//! section is found by its heading line, read from the settings' own
+//! refusal sentence for 2.0's names, and it ends at the next heading of
+//! level one, two or three or a setext underline that stands outside
+//! fenced code; fences of backticks and of tildes are each closed by
+//! their own kind, so a `#` line or an underline within a check block
+//! stays part of the section. The body the checks read excludes the
+//! heading line, and the checks bound what they are given, so the red
+//! tests hand over an edited body once and nothing further is cut. The
+//! second test edits a copy of the section in memory and shows each
+//! changed name, each invented command, each renamed secret, table, key,
+//! list value and path, each command split over two lines, each form
+//! hidden in a tilde fence or in plain prose and each step hidden behind
+//! an inserted heading is caught, one edit of one place at a time; a
+//! `#` line inside a tilde fence must not cut the section.
+//!
+//! The literals this test copies, each itself held: the NEEDS commands
+//! and flags, which need_form reads from the usage line that holds them
+//! and panics when the usage text names them not; the words of the apply
+//! rule, which are NEEDS's own; the words `industry`, `sudo` and `-u`
+//! that begin a command; the two fence strings; the `INDUSTRY_` prefix
+//! and the `/etc/` and `/var/` prefixes that tell which words of the
+//! guide name a secret or a host path; the two TOML boolean words,
+//! spelled as Rust spells a bool; the `.previous` suffix, which
+//! industry-host builds inside its private keep_previous, no public item
+//! of industry-host gives it, and a new public one would raise the
 //! architecture's public item count, so the suffix stands as the one
-//! copy while the name it follows comes from the layout and the layer.
-//! The section ends at the next heading of level one, two or three that
-//! stands outside fenced code, since a `#` line within a fence is a
-//! check block's own comment. The second test edits a copy of the
-//! section in memory and shows each changed name, each invented command
-//! and each step hidden behind an inserted heading is caught.
+//! copy while the name it follows comes from the layout and the layer;
+//! and 2.0's release folder, which 2.1 keeps no record of anywhere.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,38 +63,127 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The guide's `### Obeya from 2.0` section: its heading to the next
-/// heading of level one, two or three that stands outside fenced code,
-/// or the file's end. The body's own first line is that heading.
+/// The two words of a TOML boolean, as Rust itself spells them.
+fn bool_words() -> [String; 2] {
+    [true.to_string(), false.to_string()]
+}
+
+/// 2.0 kept its own Obeya releases here, which is where a host that
+/// goes back to 2.0 finds them again. 2.1 keeps nothing of the folder
+/// and names it nowhere, so the guide's path for it is the one the test
+/// copies; every other /etc or /var path is built from the program.
+const KEEP_2_0_RELEASES: &str = "/var/lib/industry/obeya";
+
+/// The heading line that opens the section. The settings' own refusal of
+/// 2.0's names ends with the heading a 2.0 host is sent to, so the test
+/// reads it from there rather than copying it: a rename of the guide or
+/// of the refusal sentence is seen, and the copied part is only the
+/// shape of the heading and the quote marks around the name.
+fn guide_heading() -> String {
+    let text = format!("[{}]\n", settings::view::annex::NAME);
+    let why = settings::view::annex::pins(&text)
+        .expect_err("2.0's section must be refused by the pins reader");
+    let close = why
+        .rfind('"')
+        .expect("the refusal quotes the guide heading");
+    let open = why[..close]
+        .rfind('"')
+        .expect("the refusal quotes the guide heading");
+    let name = &why[open + 1..close];
+    assert!(
+        name.split_whitespace().count() >= 2,
+        "the refusal quotes no heading: {why}"
+    );
+    format!("### {name}")
+}
+
+/// The guide's `### Obeya from 2.0` section: the lines past its heading
+/// to the next heading of level one, two or three, or a setext underline,
+/// that stands outside fenced code, or the file's end. The heading is
+/// found as a whole line, so a demoted heading or a passing mention of
+/// the words is not the section. The body excludes the heading line.
 fn guide_section() -> String {
     let readme = std::fs::read_to_string(root().join("deploy/README.md")).unwrap();
-    let at = readme
-        .find("### Obeya from 2.0")
-        .expect("the guide has no Obeya from 2.0 heading");
-    let body = bounded(&readme[at..]);
+    let heading = guide_heading();
+    let lines: Vec<&str> = readme.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == heading)
+        .expect("the guide has no Obeya from 2.0 heading on a line of its own");
+    let body = bounded(&lines[at + 1..].join("\n"));
     assert!(!body.trim().is_empty(), "the section is empty");
     body
 }
 
-/// The section body cut where it ends: from the heading line on, up to
-/// the first heading of level one, two or three that stands outside
-/// fenced code, or the text's end. A `#` line within a fence is a check
-/// block's own comment, not a heading, so the fenced `# expect 401
-/// without the key` stays part of the section.
+/// Whether a trimmed line is an ATX heading of level one, two or three.
+fn is_atx(trim: &str) -> bool {
+    let hashes = trim.bytes().take_while(|b| *b == b'#').count();
+    (1..=3).contains(&hashes) && matches!(trim.as_bytes().get(hashes), None | Some(b' '))
+}
+
+/// Whether a trimmed line is a setext underline: a line of nothing but
+/// `=` or nothing but `-`.
+fn is_underline(trim: &str) -> bool {
+    !trim.is_empty() && (trim.chars().all(|c| c == '=') || trim.chars().all(|c| c == '-'))
+}
+
+/// The section body cut where it ends: up to the first heading of level
+/// one, two or three, or a setext underline, that stands outside fenced
+/// code, or the text's end. A fence opens with three backticks or three
+/// tildes, with any info string, and closes only with its own kind, so a
+/// `#` line or an underline within a check block stays part of the
+/// section. The cut is idempotent: bounding an already bounded body cuts
+/// nothing, for it holds no heading line of its own.
 fn bounded(body: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
-    let mut fenced = false;
-    for line in body.lines().skip(1) {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced
-            && (line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### "))
-        {
-            break;
+    let mut fence: Option<&str> = None;
+    for line in body.lines() {
+        let trim = line.trim_start();
+        match fence {
+            None => {
+                if trim.starts_with("```") {
+                    fence = Some("```");
+                } else if trim.starts_with("~~~") {
+                    fence = Some("~~~");
+                } else if is_atx(trim) {
+                    break;
+                } else if is_underline(trim) && kept.last().is_some_and(|p| !p.trim().is_empty()) {
+                    // The heading's text is the line the underline marks:
+                    // the section ends before both.
+                    kept.pop();
+                    break;
+                }
+                kept.push(line);
+            }
+            Some(kind) => {
+                if trim.starts_with(kind) {
+                    fence = None;
+                }
+                kept.push(line);
+            }
         }
-        kept.push(line);
     }
     kept.join("\n")
+}
+
+/// The section's lines with each backslash continuation joined onto the
+/// line before it, so a command the author wrapped still reads as one.
+fn joined(section: &str) -> Vec<String> {
+    let raw: Vec<&str> = section.lines().collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        let mut line = raw[i].to_owned();
+        while line.ends_with('\\') && i + 1 < raw.len() {
+            line.pop();
+            i += 1;
+            line.push(' ');
+            line.push_str(raw[i].trim());
+        }
+        lines.push(line);
+        i += 1;
+    }
+    lines
 }
 
 /// The text on one line: the usage comes out of the binary filled to a
@@ -150,7 +272,7 @@ fn command_word(t: &str) -> bool {
 }
 
 /// The CLI's usage text as command lines, each a sequence of tokens:
-/// the binary's filled text and the host's table, read from the flat
+/// the binary's filled text and the host's, read from the flat
 /// text so a line the fill wrapped still reads as one. A command line
 /// begins at each `industry` token; words before the first such token,
 /// the `usage:` word among them, begin none.
@@ -236,55 +358,166 @@ fn code_spans(text: &str) -> Vec<String> {
     spans
 }
 
-/// The command lines the section writes: each line of its fenced blocks
-/// and each inline code span whose program is industry, with a `sudo`
-/// and a `sudo -u USER` prefix off, the words taken to the last token
-/// that reads as a command word. A line whose program is another's,
-/// `git` and `incus` and `rm` and `systemctl` among them, names nothing
-/// here, and neither does a token of another program's command that
-/// reads as the word industry.
-fn command_forms(section: &str) -> Vec<Vec<String>> {
-    let mut forms: Vec<Vec<String>> = Vec::new();
-    {
-        let mut add = |candidate: String| {
-            let mut words: Vec<&str> = candidate.split_whitespace().collect();
-            if words.first().copied() == Some("sudo") {
-                words.remove(0);
-                if words.first().copied() == Some("-u") {
-                    words.drain(..2.min(words.len()));
+/// The section's text outside fenced code of either kind: the fence
+/// lines and what they hold are left out, so a span is read where the
+/// guide holds it between backticks and a bare command is read where the
+/// prose holds it in the clear.
+fn prose_text(section: &str) -> String {
+    let mut prose = String::new();
+    let mut fence: Option<&str> = None;
+    for line in joined(section) {
+        let trim = line.trim_start();
+        match fence {
+            None => {
+                if trim.starts_with("```") {
+                    fence = Some("```");
+                } else if trim.starts_with("~~~") {
+                    fence = Some("~~~");
+                } else {
+                    prose.push_str(&line);
+                    prose.push('\n');
                 }
             }
-            if words.first().copied() != Some("industry") {
-                return;
-            }
-            let form: Vec<String> = words
-                .into_iter()
-                .take_while(|t| command_word(t))
-                .map(str::to_owned)
-                .collect();
-            if form.len() > 1 {
-                forms.push(form);
-            }
-        };
-        let mut fenced = false;
-        let mut prose = String::new();
-        for line in section.lines() {
-            if line.trim_start().starts_with("```") {
-                fenced = !fenced;
-                continue;
-            }
-            if fenced {
-                add(line.to_owned());
-            } else {
-                prose.push_str(line);
-                prose.push('\n');
+            Some(kind) => {
+                if trim.starts_with(kind) {
+                    fence = None;
+                }
             }
         }
-        for span in code_spans(&prose) {
-            add(span);
+    }
+    prose
+}
+
+/// One candidate command line into the forms: the `sudo` and `sudo -u
+/// USER` prefixes off, and the words kept only when the program is
+/// industry's. A line whose program is another's, `git` and `incus` and
+/// `rm` and `systemctl` among them, names nothing here, and neither does
+/// a token of another program's command that reads as the word industry.
+fn add_form(candidate: &str, forms: &mut Vec<Vec<String>>) {
+    let mut words: Vec<&str> = candidate.split_whitespace().collect();
+    if words.first().copied() == Some("sudo") {
+        words.remove(0);
+        if words.first().copied() == Some("-u") {
+            words.drain(..2.min(words.len()));
+        }
+    }
+    if words.first().copied() != Some("industry") || words.len() < 2 {
+        return;
+    }
+    forms.push(words.iter().map(|t| (*t).to_string()).collect());
+}
+
+/// The command lines the section writes, each as the tokens the guide
+/// holds: every line of its fenced blocks of either kind, every inline
+/// code span whose program is industry's, and every command of the plain
+/// prose that begins at `sudo` or at the program's own word, its run of
+/// command words taken to the first token that reads as a value.
+fn command_forms(section: &str) -> Vec<Vec<String>> {
+    let mut forms: Vec<Vec<String>> = Vec::new();
+    let mut fence: Option<&str> = None;
+    for line in joined(section) {
+        let trim = line.trim_start();
+        match fence {
+            None => {
+                if trim.starts_with("```") {
+                    fence = Some("```");
+                } else if trim.starts_with("~~~") {
+                    fence = Some("~~~");
+                }
+            }
+            Some(kind) => {
+                if trim.starts_with(kind) {
+                    fence = None;
+                } else {
+                    add_form(&line, &mut forms);
+                }
+            }
+        }
+    }
+    let prose = prose_text(section);
+    for span in code_spans(&prose) {
+        add_form(&span, &mut forms);
+    }
+    // A command in the plain prose is told from the noun: it is brought
+    // as `sudo` brings the host's commands, or it reads as a command,
+    // two command words after the program's own word or a flag among
+    // them. "the release this industry names" is the second case's
+    // silence, a step written in the clear the first.
+    let toks: Vec<&str> = prose.split_whitespace().collect();
+    let mut k = 0;
+    while k < toks.len() {
+        let mut j = k;
+        let brought = toks[j] == "sudo";
+        if brought {
+            j += 1;
+        }
+        if j < toks.len() && toks[j] == "industry" {
+            let mut form = vec!["industry".to_owned()];
+            let mut m = j + 1;
+            while m < toks.len() && command_word(toks[m]) {
+                form.push(toks[m].to_owned());
+                m += 1;
+            }
+            if form.len() > 2 || (brought && form.len() > 1) {
+                forms.push(form);
+            }
+            k = m;
+        } else {
+            k += 1;
         }
     }
     forms
+}
+
+/// Whether the form stands on this usage line token by token: the line's
+/// literal words and flags, and its slots filled by tokens that are not
+/// flags, meet the guide's tokens in order, an optional part of the line
+/// may go unwritten while the host knows its default, and a required
+/// word may not be skipped where the guide wrote on. The last slot of a
+/// line takes the rest of the guide's tokens when only optional parts
+/// follow it, for the guide's `<your clone>` holds two words. A line may
+/// run on past the form only where the form ends: words of the line the
+/// guide gave no token for are the host's defaults, a token of the guide
+/// the line has no place for is not. A flag written with `=` is refused,
+/// as the CLI matches its flags whole.
+fn matches_line(form: &[String], line: &[String]) -> bool {
+    if form.iter().any(|t| t.starts_with('-') && t.contains('=')) {
+        return false;
+    }
+    let mut i = 0;
+    for (n, t) in line.iter().enumerate() {
+        if i == form.len() {
+            break;
+        }
+        if norm(t).is_empty() {
+            // An alternative bar of the usage text: no guide step writes
+            // a choice, so it asks no token.
+            continue;
+        }
+        let optional = t.contains('[') || t.contains(']');
+        if fills_slot(t) {
+            if form[i].starts_with('-') {
+                return false;
+            }
+            i += 1;
+            let tail_all_optional = line[n + 1..]
+                .iter()
+                .all(|rest| rest.contains('[') || rest.contains(']') || norm(rest).is_empty());
+            if !optional && tail_all_optional {
+                while i < form.len() {
+                    if form[i].starts_with('-') {
+                        return false;
+                    }
+                    i += 1;
+                }
+            }
+        } else if norm(t) == form[i] {
+            i += 1;
+        } else if !optional {
+            return false;
+        }
+    }
+    i == form.len()
 }
 
 /// The lines of the program's own record of what 2.1 departed from 2.0,
@@ -341,29 +574,156 @@ fn workshop_table(fixture: &str) -> String {
     panic!("the fixture writes no list naming the registry's annex");
 }
 
+/// The entry header of the registry's annex, and the headers of its
+/// tables, as the fixture writes them: the names the guide's brackets
+/// must be among.
+fn annex_tables() -> Vec<String> {
+    let entry = settings::view::annex::section(settings::view::annex::NAME, None);
+    let prefix = format!("{}.", entry.trim_end_matches(']'));
+    let mut tables: Vec<String> = Vec::new();
+    for line in fixture().lines() {
+        let line = line.trim();
+        if line == entry || (line.starts_with(&prefix) && line.ends_with(']')) {
+            tables.push(line.to_owned());
+        }
+    }
+    assert!(
+        tables.len() > 1,
+        "the fixture writes no annex table beside the entry"
+    );
+    tables
+}
+
+/// The keys of the annex's entry and its plant's table, as the fixture
+/// writes them: the names a backticked key of the guide must be among.
+fn annex_keys() -> Vec<String> {
+    let entry = settings::view::annex::section(settings::view::annex::NAME, None);
+    let prefix = format!("{}.", entry.trim_end_matches(']'));
+    let mut table = String::new();
+    let mut keys: Vec<String> = Vec::new();
+    for line in fixture().lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
+            table = line.to_owned();
+        } else if (table == entry || table.starts_with(&prefix))
+            && let Some((key, _)) = line.split_once('=')
+        {
+            keys.push(key.trim().to_owned());
+        }
+    }
+    assert!(
+        keys.len() > 4,
+        "the fixture's annex entry and plant table write too few keys"
+    );
+    keys
+}
+
+/// The names of the states the settings' fixtures hold for this move,
+/// read from the fixture folder itself: the words the guide quotes for
+/// the states beside its steps.
+fn state_names() -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(root().join("crates/settings/tests/fixtures/obeya-from-2.0"))
+            .expect("the settings hold no fixtures for this move")
+            .map(|e| {
+                e.expect("a state of the fixtures")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+    names.sort();
+    assert!(names.len() >= 4, "the fixtures hold no states");
+    names
+}
+
+/// The name a guide span may write bare: one lowercase word, a key, the
+/// annex's name or a boolean, each of which the program holds.
+fn bare_word(t: &str) -> bool {
+    let mut chars = t.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Every bracketed table of the text, in brackets as written: a bracket
+/// whose inside is a table's name. A list of words is quoted, brackets
+/// about a quoted word are the list's own, and brackets about an
+/// alternative or a placeholder are the usage text's, not the guide's.
+fn bracket_tables(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '[' {
+            i += 1;
+            continue;
+        }
+        let end = (i + 1..chars.len()).find(|&j| chars[j] == ']' || chars[j] == '[');
+        let Some(end) = end else { break };
+        if chars[end] == ']' {
+            let inner: String = chars[i + 1..end].iter().collect();
+            if !inner.is_empty()
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            {
+                out.push(format!("[{inner}]"));
+            }
+        }
+        i = end + 1;
+    }
+    out
+}
+
+/// Every word of the text that names an industry secret: a maximal run
+/// of capitals and underscores that begins with the prefix the key names
+/// share. The prefix itself is the copied tell of the rule.
+fn secret_words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut run = String::new();
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_uppercase() || c == '_' {
+            run.push(c);
+        } else {
+            if run.len() > "INDUSTRY_".len() && run.starts_with("INDUSTRY_") {
+                out.push(run.clone());
+            }
+            run.clear();
+        }
+    }
+    out
+}
+
+/// Every path of the text under /etc or /var: a whitespace-bounded token
+/// that begins there, with the sentence's marks and the backticks about
+/// it off. The two prefixes are the copied tell of the rule.
+fn host_paths(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|t| t.trim_matches(['`', '.', ',', ';', ':', '(', ')']))
+        .filter(|t| t.starts_with("/etc/") || t.starts_with("/var/"))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Each name the guide writes that the program does not have, one
 /// sentence each. Empty says guide and program agree.
 fn gaps(guide_text: &str) -> Vec<String> {
-    let guide = plain(guide_text);
+    let section = bounded(guide_text);
+    let guide = plain(&section);
     let usage = usage_forms(&usage());
     let mut gaps: Vec<String> = Vec::new();
+    let name = settings::view::annex::NAME;
 
     // The command forms the section writes, each against the CLI's own
-    // usage text: the guide's words must stand on a usage line's tokens
-    // word for word, a slot taking the value the guide's line brings. A
-    // 2.0 step's command is right when the program's own records
-    // departed it, for the section runs one on 2.0.
-    let forms = command_forms(guide_text);
+    // usage text: the guide's tokens must stand on a usage line's tokens
+    // token for token, no value slot filled by a flag, no extra flag, no
+    // flag written with `=`. A 2.0 step's command is right when the
+    // program's own records departed it, for the section runs one on 2.0.
+    let forms = command_forms(&section);
     assert!(!forms.is_empty(), "the section writes no industry command");
     let commands = departed("command");
     for form in &forms {
-        let on_a_line = usage.iter().any(|line| {
-            line.len() >= form.len()
-                && line
-                    .iter()
-                    .zip(form.iter())
-                    .all(|(u, g)| norm(u) == norm(g) || fills_slot(u))
-        });
+        let on_a_line = usage.iter().any(|line| matches_line(form, line));
         let departed = commands.iter().any(|c| c == form);
         if !(on_a_line || departed) {
             gaps.push(format!(
@@ -371,10 +731,24 @@ fn gaps(guide_text: &str) -> Vec<String> {
                 form.join(" ")
             ));
         }
+        // The apply form names the registry's own annex, once and only.
+        if form.len() > 3
+            && form[0] == "industry"
+            && form[1] == NEEDS[0].0[0]
+            && form[2] == NEEDS[0].0[1]
+            && form[3] != name
+        {
+            gaps.push(format!(
+                "the guide's industry {} {} names {}, not the registry's {name}",
+                NEEDS[0].0[0], NEEDS[0].0[1], form[3]
+            ));
+        }
     }
 
     // The forms the steps need, each read from the usage line that
-    // names it, and each one the guide must run.
+    // names it, and each one the guide must run. The occurrence rule
+    // above holds each written form to its line, so a step that drops a
+    // flag while another step keeps it is caught there.
     for (words, flag) in NEEDS {
         let form = need_form(&usage, words, flag);
         if !guide.contains(&form) {
@@ -382,7 +756,7 @@ fn gaps(guide_text: &str) -> Vec<String> {
         }
     }
     // The apply form names the registry's own annex.
-    let apply = format!("industry annex apply {}", settings::view::annex::NAME);
+    let apply = format!("industry annex apply {name}");
     if !guide.contains(&apply) {
         gaps.push(format!("the guide uses no {apply}"));
     }
@@ -404,9 +778,9 @@ fn gaps(guide_text: &str) -> Vec<String> {
         !secrets.is_empty(),
         "the record of the #2263 move departs no secret"
     );
-    for name in secrets {
-        if !has_word(&guide, &name) {
-            gaps.push(format!("the guide uses no departed secret {name}"));
+    for secret in &secrets {
+        if !has_word(&guide, secret) {
+            gaps.push(format!("the guide uses no departed secret {secret}"));
         }
     }
 
@@ -414,16 +788,16 @@ fn gaps(guide_text: &str) -> Vec<String> {
     // what the #2263 move departed: the tables of the settings, and the
     // key under the workshop's own table, which the guide's step 2
     // takes out and step 4 writes again in 2.1's names.
-    let tables: Vec<String> = departed("section")
+    let tables_2_0: Vec<String> = departed("section")
         .into_iter()
         .map(|w| w[w.len() - 1].clone())
         .collect();
     assert!(
-        tables.len() >= 3,
+        tables_2_0.len() >= 3,
         "the record of the #2263 move names fewer than 2.0's three tables"
     );
-    for table in tables {
-        if !guide.contains(&table) {
+    for table in &tables_2_0 {
+        if !guide.contains(table) {
             gaps.push(format!("the guide uses no departed table {table}"));
         }
     }
@@ -431,11 +805,20 @@ fn gaps(guide_text: &str) -> Vec<String> {
     if !guide.contains(&workshop) {
         gaps.push(format!("the guide uses no settings table {workshop}"));
     }
-    for words in departed("setting") {
-        if words.len() < 2 || words[1] != workshop {
-            continue;
-        }
-        let key = words[words.len() - 1].clone();
+    let setting_keys: Vec<String> = departed("setting")
+        .into_iter()
+        .map(|w| w[w.len() - 1].clone())
+        .collect();
+    let workshop_key: Vec<String> = departed("setting")
+        .into_iter()
+        .filter(|w| w.len() >= 2 && w[1] == workshop)
+        .map(|w| w[w.len() - 1].clone())
+        .collect();
+    assert!(
+        !workshop_key.is_empty(),
+        "the record of the #2263 move departs no key of the workshop's table"
+    );
+    for key in &workshop_key {
         if !has_phrase(&guide, &[workshop.as_str(), key.as_str()]) {
             gaps.push(format!("the guide uses no key {workshop} {key}"));
         }
@@ -445,13 +828,13 @@ fn gaps(guide_text: &str) -> Vec<String> {
     // names: the entry header from the settings' own builder, and the
     // rest from the fixture the settings' tests and the gate's hop run
     // hold the state after step 4 to.
-    let entry = settings::view::annex::section(settings::view::annex::NAME, None);
+    let entry = settings::view::annex::section(name, None);
     if !guide.contains(&entry) {
         gaps.push(format!("the guide uses no {entry}"));
     }
-    let fixture = fixture();
+    let fixture_text = fixture();
     let mut tables = 0;
-    for line in fixture.lines() {
+    for line in fixture_text.lines() {
         let line = line.trim();
         if line == entry || line.starts_with(&format!("{}.", entry.trim_end_matches(']'))) {
             tables += 1;
@@ -461,8 +844,8 @@ fn gaps(guide_text: &str) -> Vec<String> {
         }
     }
     assert!(tables > 0, "the fixture writes no annex table");
-    let quoted = format!("[\"{}\"]", settings::view::annex::NAME);
-    let list_key = fixture
+    let quoted = format!("[\"{name}\"]");
+    let list_key = fixture_text
         .lines()
         .map(str::trim)
         .find_map(|l| {
@@ -477,11 +860,100 @@ fn gaps(guide_text: &str) -> Vec<String> {
     // The previous copy of the shared layer, built from the layout's
     // own credstore and the shared layer's own name, with the one
     // copied suffix, the `.previous` industry-host keeps private.
-    let previous = provision::layout::Layout::system()
+    let layout = provision::layout::Layout::system();
+    let previous = layout
         .credstore()
         .join(format!("{}.previous", provision::create::SHARED));
     if !guide.contains(&previous.display().to_string()) {
         gaps.push(format!("the guide names no {}", previous.display()));
+    }
+
+    // Each name where the guide writes it, against the program's own
+    // names. The tables the guide brackets must each be one the program
+    // has: 2.0's three, the annex's entry and tables, and the workshop's.
+    let mut known_tables = tables_2_0.clone();
+    known_tables.extend(annex_tables());
+    known_tables.push(workshop.clone());
+    for table in bracket_tables(&section) {
+        if !known_tables.contains(&table) {
+            gaps.push(format!(
+                "the guide brackets {table}, which is no table the program has"
+            ));
+        }
+    }
+
+    // The keys the guide may write bare or under a table: the annex
+    // entry's and its plant's, read from the fixture, the list key, the
+    // annex's own name, 2.0's departed keys, and the two booleans.
+    let mut known_names = annex_keys();
+    known_names.push(list_key.clone());
+    known_names.push(name.to_owned());
+    known_names.extend(setting_keys.clone());
+    known_names.extend(bool_words());
+    known_names.extend(state_names());
+    for word in secret_words(&section) {
+        let known = word == settings::view::annex::ANNEX_OBEYA_KEY || secrets.contains(&word);
+        if !known {
+            gaps.push(format!(
+                "the guide names {word}, which is no secret the program has"
+            ));
+        }
+    }
+    let mut known_paths = vec![
+        layout.settings().display().to_string(),
+        layout.credstore().display().to_string(),
+        layout.annex_releases(name).display().to_string(),
+        previous.display().to_string(),
+        Path::new(service_containers::workshop::SECRETS)
+            .join(secrets[0].as_str())
+            .display()
+            .to_string(),
+        KEEP_2_0_RELEASES.to_owned(),
+    ];
+    known_paths.push(
+        settings::view::annex::spec(name)
+            .expect("the registry knows its own annex")
+            .state
+            .to_owned(),
+    );
+    for path in host_paths(&section) {
+        if !known_paths.contains(&path) {
+            gaps.push(format!(
+                "the guide names the path {path}, which is no path of the program's"
+            ));
+        }
+    }
+    let expected_list = format!("[{name:?}]");
+    for span in code_spans(&prose_text(&section)) {
+        let span = span.trim();
+        if let Some((key, value)) = span.split_once('=') {
+            let key = key.trim();
+            if bare_word(key) && !known_names.contains(&key.to_owned()) {
+                gaps.push(format!(
+                    "the guide sets a key {key}, which is no key the program has"
+                ));
+            }
+            let value = value.trim();
+            if value.starts_with('[') && value != "[]" && value != expected_list {
+                gaps.push(format!(
+                    "the guide's list {value} is neither {expected_list} nor empty"
+                ));
+            }
+        } else if bare_word(span) {
+            if !known_names.contains(&span.to_owned()) {
+                gaps.push(format!(
+                    "the guide writes {span} as a name, which the program does not have"
+                ));
+            }
+        } else if let Some((_, word)) = span.rsplit_once(']') {
+            // A table with its key within one span, as step 2 writes it.
+            let word = word.trim();
+            if bare_word(word) && !known_names.contains(&word.to_owned()) {
+                gaps.push(format!(
+                    "the guide writes the key {word} under a table, and the program has no such key"
+                ));
+            }
+        }
     }
     gaps
 }
@@ -500,6 +972,9 @@ fn obeya_from_2_0_names_only_names_the_program_has() {
 /// The red proof, in memory: each scratch edit changes one name or one
 /// command of the section, hides one step behind an inserted heading, or
 /// drops one flag to a longer one, and each such change must be caught.
+/// Each edit stands for one place of the section, so a name that is
+/// written twice and changed in one place is caught as much as one that
+/// is written once.
 #[test]
 fn a_changed_name_in_the_guide_is_caught() {
     let guide = guide_section();
@@ -617,6 +1092,53 @@ fn a_changed_name_in_the_guide_is_caught() {
             "8. Unset".to_owned(),
             "### Later still\n\n8. Unset".to_owned(),
         ),
+        // One site of a name that stands twice: the occurrence, not the
+        // name somewhere, must answer for it.
+        (
+            "the plant key pool, one place",
+            "`pool`".to_owned(),
+            "`pools`".to_owned(),
+        ),
+        (
+            "the entry key url, one place",
+            "`url`".to_owned(),
+            "`uri`".to_owned(),
+        ),
+        (
+            "the annexes list value",
+            "annexes = [\"obeya\"]".to_owned(),
+            "annexes = [\"obeya-annex\"]".to_owned(),
+        ),
+        (
+            "the factory's empty list key",
+            "annexes = []".to_owned(),
+            "annex = []".to_owned(),
+        ),
+        (
+            "a flag in the unset slot",
+            format!("sudo industry secrets unset {secret}"),
+            format!("sudo industry secrets unset --force {secret}"),
+        ),
+        (
+            "a flag in the repo slot, both",
+            "industry settings check --repo <your clone>".to_owned(),
+            "industry settings check --repo --strict <your clone>".to_owned(),
+        ),
+        (
+            "the version flag with =",
+            "sudo industry upgrade --version v2.1.0".to_owned(),
+            "sudo industry upgrade --version=v2.1.0".to_owned(),
+        ),
+        (
+            "step 2's key, one place",
+            "and the `obeya` line under".to_owned(),
+            "and the `obeyah` line under".to_owned(),
+        ),
+        (
+            "step 4's workshop table, one place",
+            "Under `[workshop]`, write".to_owned(),
+            "Under `[workshops]`, write".to_owned(),
+        ),
     ];
     for (what, from, to) in edits {
         assert!(
@@ -624,7 +1146,7 @@ fn a_changed_name_in_the_guide_is_caught() {
             "the edit of {what} finds nothing: {from}"
         );
         let edited = guide.replace(&from, &to);
-        let found = gaps(&bounded(&edited));
+        let found = gaps(&edited);
         assert!(!found.is_empty(), "the edit of {what} was not caught");
     }
     // The 2.0 key under the workshop's table, where the guide writes
@@ -644,12 +1166,122 @@ fn a_changed_name_in_the_guide_is_caught() {
             guide.contains(&line),
             "the edit of the 2.0 key under the workshop table finds nothing: {line}"
         );
-        let found = gaps(&bounded(
-            &guide.replace(&line, &format!("`{workshop} {key}X`")),
-        ));
+        let found = gaps(&guide.replace(&line, &format!("`{workshop} {key}X`")));
         assert!(
             !found.is_empty(),
             "the edit of the 2.0 key under the workshop table was not caught"
         );
     }
+}
+
+/// The panel's adversarial list of round two, each edit in the section
+/// as written: every one of them must be caught, and the `#` line within
+/// a tilde fence must leave the section whole.
+#[test]
+fn the_panel_adversarial_edits_are_caught() {
+    let guide = guide_section();
+    let s4 = "   To go back to 2.0 after this step";
+    let edits: Vec<(&str, String, String)> = vec![
+        (
+            "r1 settings check form",
+            "industry settings check".into(),
+            "industry settings verify".into(),
+        ),
+        (
+            "r1 secrets unset form",
+            "industry secrets unset".into(),
+            "industry secrets remove".into(),
+        ),
+        ("r1 [workshop]", "[workshop]".into(), "[workshops]".into()),
+        (
+            "r1 2.0 limits table",
+            "`[obeya.limits]`".into(),
+            "`[obeya.limit]`".into(),
+        ),
+        (
+            "r1 2.0 release table",
+            "`[obeya.release]`".into(),
+            "`[obeya.releases]`".into(),
+        ),
+        (
+            "r1 2.0 table",
+            "Delete `[obeya]`".into(),
+            "Delete `[obeyah]`".into(),
+        ),
+        (
+            "r1 ### before step 8",
+            "8. Unset".into(),
+            "### After the move\n\n8. Unset".into(),
+        ),
+        (
+            "r1 --versions",
+            "upgrade --version v2".into(),
+            "upgrade --versions v2".into(),
+        ),
+        (
+            "A step 4 drops --repo (step 2 keeps it)",
+            format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
+            format!("   industry settings check <your clone>\n   ```\n\n{s4}"),
+        ),
+        (
+            "B step 8 command's key renamed (prose keeps it)",
+            "sudo industry secrets unset INDUSTRY_OBEYA_KEY\n".into(),
+            "sudo industry secrets unset INDUSTRY_OBEYA_KEYS\n".into(),
+        ),
+        (
+            "C ~~~ fence hides --versions",
+            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
+            "   ~~~\n   sudo industry upgrade --versions v2.1.0\n   ~~~".into(),
+        ),
+        (
+            "D ``` fence with an info string and --versions",
+            "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
+            "   ```sh\n   sudo industry upgrade --versions v2.1.0\n   ```".into(),
+        ),
+        (
+            "E inline span with wrong form",
+            "by 2.1's command,".into(),
+            "by 2.1's command `industry annex deploy obeya`,".into(),
+        ),
+        (
+            "F form only in prose",
+            "by 2.1's command,".into(),
+            "by 2.1's command, sudo industry annex deploy obeya,".into(),
+        ),
+        (
+            "G step 4 check split over two lines, wrong flag",
+            format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
+            format!("   industry settings check \\\n     --repos <your clone>\n   ```\n\n{s4}"),
+        ),
+        (
+            "H setext heading before step 8",
+            "8. Unset".into(),
+            "After the move\n--------------\n\n8. Unset".into(),
+        ),
+        (
+            "J step 7 apply names another annex in a 2nd span",
+            "by 2.1's command,".into(),
+            "by 2.1's command `industry annex apply obeyah`,".into(),
+        ),
+    ];
+    for (what, from, to) in edits {
+        assert!(
+            guide.contains(&from),
+            "the edit {what} finds nothing: {from}"
+        );
+        let edited = guide.replace(&from, &to);
+        let found = gaps(&edited);
+        assert!(!found.is_empty(), "the edit {what} was not caught");
+    }
+    // The same `#` line within a tilde fence is a check block's own
+    // comment: the fence must be tracked, and the section must not be
+    // cut where the fence holds the line.
+    let from = "8. Unset".to_owned();
+    let to = "~~~\n### not a heading\n~~~\n\n8. Unset".to_owned();
+    assert!(guide.contains(&from), "the edit I finds nothing: {from}");
+    let edited = guide.replace(&from, &to);
+    let kept = bounded(&edited);
+    assert!(kept.contains("8. Unset"), "the tilde fence cut the section");
+    let found = gaps(&edited);
+    assert!(found.is_empty(), "the edit I was caught: {found:#?}");
 }
