@@ -42,6 +42,7 @@ fn acme() -> Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
         origins: listed(),
+        own_app: false,
     }
 }
 
@@ -76,6 +77,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
                 factory: (*factory).into(),
                 repo: format!("{factory}/web"),
                 origins: listed(),
+                own_app: false,
             },
         );
     }
@@ -84,6 +86,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -385,6 +388,7 @@ async fn early_data_is_never_taken() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins: Pins::new(),
+        app: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -429,6 +433,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         cert: fixture(cert),
         key: fixture(key),
         pins: Pins::new(),
+        app: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -867,6 +872,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -980,7 +986,13 @@ enum Script {
     Slow(Duration),
     /// The connection closed once the request came, with nothing answered.
     Close,
+    /// The answer a function of the request gives, after the delay it
+    /// names: the fake GitHub of the minting laws ([`mint_laws`]).
+    Route(Arc<Routed>),
 }
+
+/// A routed answer: the status, headers, body and delay of a request.
+type Routed = dyn Fn(&Got) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) + Send + Sync;
 
 fn ok_json() -> Script {
     Script::Answer(
@@ -1042,7 +1054,7 @@ async fn fake(cert: &str, script: Script) -> Fake {
                     async move {
                         let (head, body) = req.into_parts();
                         let body = body.collect().await.unwrap().to_bytes().to_vec();
-                        seen.lock().unwrap().push(Got {
+                        let got = Got {
                             method: head.method.to_string(),
                             target: head.uri.to_string(),
                             headers: head
@@ -1051,12 +1063,18 @@ async fn fake(cert: &str, script: Script) -> Fake {
                                 .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
                                 .collect(),
                             body,
-                        });
+                        };
+                        seen.lock().unwrap().push(got.clone());
                         let (status, headers, body) = match script {
                             Script::Answer(s, h, b) => (s, h, b),
                             Script::Slow(d) => {
                                 tokio::time::sleep(d).await;
                                 (200, Vec::new(), b"late".to_vec())
+                            }
+                            Script::Route(route) => {
+                                let (s, h, b, d) = route(&got);
+                                tokio::time::sleep(d).await;
+                                (s, h, b)
                             }
                             Script::Close => unreachable!(),
                         };
@@ -1116,6 +1134,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
             factory: "acme-web".into(),
             repo: "acme/web".into(),
             origins: origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect(),
+            own_app: false,
         },
     );
     let setup = Setup {
@@ -1123,6 +1142,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -2395,3 +2415,5 @@ async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 0, "{text}");
 }
+
+mod mint_laws;

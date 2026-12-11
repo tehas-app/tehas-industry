@@ -53,6 +53,7 @@ mod addr;
 mod first_line;
 mod forward;
 mod gate;
+mod mint;
 mod tls;
 
 use std::collections::{BTreeMap, HashMap};
@@ -108,6 +109,7 @@ pub(crate) struct Setup {
     cert: PathBuf,
     key: PathBuf,
     pins: Pins,
+    app: Option<github_client::App>,
 }
 
 impl Setup {
@@ -128,6 +130,7 @@ impl Setup {
                         factory: f.name.clone(),
                         repo: f.repo.clone(),
                         origins: f.adapter_origins.clone(),
+                        own_app: f.app.is_some(),
                     },
                 );
             }
@@ -137,6 +140,7 @@ impl Setup {
             cert,
             key,
             pins,
+            app: None,
         })
     }
 
@@ -166,6 +170,7 @@ impl Setup {
             pins,
             records,
             supplier: Arc::new(supplier),
+            minter: Arc::new(mint::Minter::new(None, "")),
         })
     }
 }
@@ -177,6 +182,7 @@ pub(crate) struct Ready {
     pins: Arc<Pins>,
     records: PathBuf,
     supplier: Arc<Supplier>,
+    minter: Arc<mint::Minter>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is

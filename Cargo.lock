@@ -819,6 +819,7 @@ dependencies = [
  "chrono",
  "decision",
  "flate2",
+ "github-client",
  "http-body",
  "http-body-util",
  "hyper",
