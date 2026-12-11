@@ -36,13 +36,19 @@
 //! repository permissions, a permission the installation does not grant,
 //! or a level above its own, is `403` with `permissions`, and GitHub's
 //! refusal or failure of a mint, an answer that does not say it is narrow
-//! among them, is `502` with `mint`: nothing is forwarded without a token. `signin/exchange` checks its body's form
-//! ([`signin`]); the exchange itself, and the fetch route, are not served
-//! yet. With no App in the settings, or to a host that is not GitHub's API,
-//! a request that needs a mint is answered `503` and `not-served`, and a
-//! factory that acts as an App of its own (`[github]` in its factory.toml),
-//! whose key the listener does not read, is answered `503` and `own-app`
-//! on all three routes.
+//! among them, is `502` with `mint`: nothing is forwarded without a token.
+//!
+//! `signin/exchange` ([`signin`]) checks its body's form, then makes the
+//! person's code exchange with the App's sign-in client, whose id and
+//! secret the listener reads from industry's secrets beside the App's key,
+//! at GitHub's web root alone, and answers the person's token and its
+//! expiry; a code GitHub refuses is `502` with `code`, an exchange it fails
+//! `502` with `signin`. The fetch route is not served yet. With no App in
+//! the settings, or to a host that is not GitHub's API, a request that
+//! needs a mint is answered `503` and `not-served`, and so is a sign-in
+//! with no sign-in client; a factory that acts as an App of its own
+//! (`[github]` in its factory.toml), whose key the listener does not read,
+//! is answered `503` and `own-app` on all three routes.
 //!
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
@@ -132,16 +138,20 @@ pub(crate) struct Setup {
     key: PathBuf,
     pins: Pins,
     app: Option<github_client::App>,
+    client: Option<signin::Client>,
 }
 
 impl Setup {
     /// The adapter listener `settings` set up, with industry's App when
     /// `[github]` names it and `secret`, industry's secrets, holds its key
-    /// ([`settings::GITHUB_APP_KEY`]); or None without `[gateway]
-    /// adapter_listen`. The settings check has refused an address without
-    /// its certificate and key, and a pin two factories share. A key that
-    /// is there and is not an App's key is an error; with no key, or no
-    /// `[github]`, nothing is minted.
+    /// ([`settings::GITHUB_APP_KEY`]), and the App's sign-in client when
+    /// they hold its id and secret ([`client_of`]); or None without
+    /// `[gateway] adapter_listen`. The settings check has refused an
+    /// address without its certificate and key, and a pin two factories
+    /// share. A key that is there and is not an App's key is an error, and
+    /// so is a client's id without its secret or a secret without its id;
+    /// with no key, or no `[github]`, nothing is minted, and with no client
+    /// no sign-in is made.
     pub(crate) fn of(
         settings: &settings::Settings,
         secret: impl Fn(&str) -> Option<String>,
@@ -149,8 +159,12 @@ impl Setup {
         let g = settings.gateway.as_ref()?;
         let listen = g.adapter_listen?;
         let (cert, key) = (g.adapter_cert.clone()?, g.adapter_cert_key.clone()?);
-        let app = match app_of(settings.github, secret) {
+        let app = match app_of(settings.github, &secret) {
             Ok(app) => app,
+            Err(e) => return Some(Err(e)),
+        };
+        let client = match client_of(settings.github, &secret) {
+            Ok(client) => client,
             Err(e) => return Some(Err(e)),
         };
         let mut pins = Pins::new();
@@ -173,6 +187,7 @@ impl Setup {
             key,
             pins,
             app,
+            client,
         }))
     }
 
@@ -203,6 +218,7 @@ impl Setup {
             records,
             supplier: Arc::new(supplier),
             minter: Arc::new(Minter::new(self.app, api_host())),
+            signin: Arc::new(signin::Exchanger::new(self.client, GITHUB_WEB)),
         })
     }
 }
@@ -223,6 +239,42 @@ fn app_of(
     }
 }
 
+/// The App's sign-in client, its id and its secret, from `secret`,
+/// industry's secrets, beside the App's key and read the same way
+/// ([`settings::GITHUB_CLIENT_ID`], [`settings::GITHUB_CLIENT_SECRET`]), when
+/// `[github]` names the App: None without `[github]` or without either; an
+/// error, said by the missing secret's name and never a value, with one and
+/// not the other.
+fn client_of(
+    github: Option<settings::Github>,
+    secret: impl Fn(&str) -> Option<String>,
+) -> Result<Option<signin::Client>, String> {
+    let read = |name: &str| secret(name).filter(|v| !v.trim().is_empty());
+    let id = read(settings::GITHUB_CLIENT_ID);
+    let client_secret = read(settings::GITHUB_CLIENT_SECRET);
+    match (github, id, client_secret) {
+        (None, ..) | (_, None, None) => Ok(None),
+        (Some(_), Some(id), Some(client_secret)) => Ok(Some(signin::Client::new(
+            id.trim().to_owned(),
+            client_secret.trim().to_owned(),
+        ))),
+        (Some(_), None, Some(_)) => Err(format!(
+            "{}: missing, beside {}",
+            settings::GITHUB_CLIENT_ID,
+            settings::GITHUB_CLIENT_SECRET
+        )),
+        (Some(_), Some(_), None) => Err(format!(
+            "{}: missing, beside {}",
+            settings::GITHUB_CLIENT_SECRET,
+            settings::GITHUB_CLIENT_ID
+        )),
+    }
+}
+
+/// GitHub's web root, where its web flow trades a sign-in's code: the one
+/// host `signin/exchange` reaches.
+const GITHUB_WEB: &str = "https://github.com";
+
 /// The host of GitHub's API, as github-client names its root.
 fn api_host() -> &'static str {
     github_client::API
@@ -238,6 +290,7 @@ pub(crate) struct Ready {
     records: PathBuf,
     supplier: Arc<Supplier>,
     minter: Arc<Minter>,
+    signin: Arc<signin::Exchanger>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -286,6 +339,7 @@ async fn serve_with(
         let reach = Reach {
             supplier: Arc::clone(&ready.supplier),
             minter: Arc::clone(&ready.minter),
+            signin: Arc::clone(&ready.signin),
         };
         tokio::spawn(
             async move { connection(acceptor, &pins, &limits, all, queue, reach, tcp).await },
@@ -293,12 +347,13 @@ async fn serve_with(
     }
 }
 
-/// How a request reaches beyond the listener: the suppliers, and GitHub's
-/// API through the minter.
+/// How a request reaches beyond the listener: the suppliers, GitHub's API
+/// through the minter, and GitHub's web flow through the sign-in.
 #[derive(Clone)]
 struct Reach {
     supplier: Arc<Supplier>,
     minter: Arc<Minter>,
+    signin: Arc<signin::Exchanger>,
 }
 
 /// The listener's caps on open connections (#2487): the whole and one
@@ -535,7 +590,10 @@ async fn handle(
         }
         Work::Signin(deadline) => {
             let (head, body) = req.into_parts();
-            signin::exchange(&head.headers, body, deadline, now).await
+            reach
+                .signin
+                .exchange(&head.headers, body, deadline, now)
+                .await
         }
     };
     held.send(reply.status().as_u16());
@@ -632,7 +690,7 @@ enum Work {
     Adapter(Outgoing, Permissions),
     /// `mint/cycle`: mint, and answer the token.
     Cycle(Permissions, DateTime<Utc>),
-    /// `signin/exchange`: check the body's form.
+    /// `signin/exchange`: check the body's form, then make the exchange.
     Signin(DateTime<Utc>),
 }
 

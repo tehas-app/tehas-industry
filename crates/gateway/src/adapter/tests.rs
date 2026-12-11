@@ -87,6 +87,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         key: fixture("server.key"),
         pins,
         app: None,
+        client: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -389,6 +390,7 @@ async fn early_data_is_never_taken() {
         key: fixture("server.key"),
         pins: Pins::new(),
         app: None,
+        client: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -434,6 +436,7 @@ fn ready_names_the_setting_that_cannot_be_read() {
         key: fixture(key),
         pins: Pins::new(),
         app: None,
+        client: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -502,6 +505,39 @@ fn the_app_is_industrys_with_its_key_from_the_secrets() {
     let e = app_of(github, with("bm90IGEga2V5")).unwrap_err();
     assert!(e.starts_with("INDUSTRY_GITHUB_APP_KEY: "), "{e}");
     assert!(!e.contains("bm90IGEga2V5"), "the value said: {e}");
+}
+
+#[test]
+fn the_signin_client_is_read_from_the_secrets_beside_the_app_key() {
+    let github = Some(settings::Github { app_id: 4242 });
+    let both = |name: &str| match name {
+        settings::GITHUB_CLIENT_ID => Some("Iv1.id".to_owned()),
+        settings::GITHUB_CLIENT_SECRET => Some("s3cret".to_owned()),
+        _ => None,
+    };
+    assert!(client_of(github, both).unwrap().is_some());
+    assert!(client_of(None, both).unwrap().is_none(), "no [github]");
+    assert!(
+        client_of(github, |_: &str| None).unwrap().is_none(),
+        "neither"
+    );
+    for (missing, given, value) in [
+        (
+            settings::GITHUB_CLIENT_SECRET,
+            settings::GITHUB_CLIENT_ID,
+            "Iv1.id",
+        ),
+        (
+            settings::GITHUB_CLIENT_ID,
+            settings::GITHUB_CLIENT_SECRET,
+            "s3cret",
+        ),
+    ] {
+        let one = |name: &str| (name == given).then(|| value.to_owned());
+        let e = client_of(github, one).unwrap_err();
+        assert!(e.starts_with(&format!("{missing}: ")), "{e}");
+        assert!(!e.contains(value), "the value said: {e}");
+    }
 }
 
 #[test]
@@ -922,6 +958,7 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         key: fixture("server.key"),
         pins,
         app: None,
+        client: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -1192,6 +1229,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         key: fixture("server.key"),
         pins,
         app: None,
+        client: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);

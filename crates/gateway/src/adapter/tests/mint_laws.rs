@@ -262,6 +262,26 @@ fn bound(factory: &str, repo: &str, own_app: bool) -> Bound {
 /// `app` at the fake at `addr`, which answers as GitHub's API at [`API`]
 /// and as every supplier.
 async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
+    start_reaching(addr, app, None).await
+}
+
+/// The sign-in client of the laws, as github-client's fake knows it.
+const CLIENT_ID: &str = "client-id";
+const CLIENT_SECRET: &str = "client-secret";
+
+/// A listener as [`start_minting`]'s with no App, whose sign-in exchange
+/// goes to GitHub's web root `web` as the client `client`, when given.
+async fn start_signing(web: &str, client: Option<(&str, &str)>) -> Running {
+    let unused: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let client = client.map(|(id, secret)| signin::Client::new(id.into(), secret.into()));
+    start_reaching(unused, None, Some(signin::Exchanger::new(client, web))).await
+}
+
+async fn start_reaching(
+    addr: SocketAddr,
+    app: Option<App>,
+    signin: Option<signin::Exchanger>,
+) -> Running {
     let dir = testing::TestDir::new("gateway-adapter-mint");
     let mut pins = Pins::new();
     pins.insert(pin_of("a"), bound("acme-web", "acme/web", false));
@@ -273,10 +293,14 @@ async fn start_minting(addr: SocketAddr, app: Option<App>) -> Running {
         key: fixture("server.key"),
         pins,
         app: None,
+        client: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(addr));
     ready.minter = Arc::new(mint::Minter::new(app, API));
+    if let Some(signin) = signin {
+        ready.signin = Arc::new(signin);
+    }
     let records = ready.records.clone();
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let local = listener.local_addr().unwrap();
@@ -841,6 +865,7 @@ async fn an_unknown_pin_mints_nothing() {
         key: fixture("server.key"),
         pins,
         app: None,
+        client: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier_at(sup.addr));
@@ -955,8 +980,8 @@ async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
         assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{body}");
     }
     assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
-    // The spec's form passes the form check; the exchange itself is not
-    // served until github-client names its path.
+    // The spec's form passes the form check; with no sign-in client in the
+    // settings the exchange is not served.
     let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
     assert_eq!(status_of(&got), 503, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("not-served"));
@@ -970,4 +995,203 @@ async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
         !written(&run).contains("c0de"),
         "the code is never recorded"
     );
+}
+
+/// A sign-in body of `code` coming back to `redirect`.
+fn signin_of(code: &str, redirect: &str) -> String {
+    json!({"code": code, "redirect_uri": redirect}).to_string()
+}
+
+/// The bytes no answer, record or log line of a sign-in may hold: the
+/// client's secret, the code and the person's token.
+#[track_caller]
+fn holds_no_signin_secret(what: &str, text: &str, code: &str) {
+    assert!(!text.contains(CLIENT_SECRET), "{what} holds the secret");
+    assert!(!text.contains(code), "{what} holds the code");
+    assert!(
+        !text.contains(github_client::fake::USER_TOKEN),
+        "{what} holds the person's token"
+    );
+}
+
+#[tokio::test]
+async fn signin_exchanges_the_code_with_the_client_secret_and_answers_the_token_and_its_expiry() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    let run = start_signing(&gh.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+    let before = Utc::now();
+    let redirect = "https://a.test/cb?x=1";
+    let got = send_a(
+        &run,
+        &signin("application/json", &signin_of("c0de", redirect)),
+    )
+    .await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(header_of(&got, "content-type"), Some("application/json"));
+    assert_eq!(header_of(&got, "cache-control"), Some("no-store"));
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None);
+    assert!(!got.contains(CLIENT_SECRET), "the answer holds the secret");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
+    let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["expires_at", "token"],
+        "the token and its expiry, and nothing else"
+    );
+    assert_eq!(answer["token"], github_client::fake::USER_TOKEN);
+    let expires: DateTime<Utc> = answer["expires_at"].as_str().unwrap().parse().unwrap();
+    // The fake grants eight hours.
+    let hours = (expires - before).num_minutes();
+    assert!((479..=481).contains(&hours), "{expires}");
+    // One exchange, with the client and the code and the redirect URI as
+    // given, in its body alone.
+    let calls = gh.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let (method, _, auth, body) = &calls[0];
+    assert_eq!(method, "POST");
+    assert_eq!(auth, "");
+    assert_eq!(
+        body,
+        &json!({
+            "client_id": CLIENT_ID,
+            "client_secret": CLIENT_SECRET,
+            "code": "c0de",
+            "redirect_uri": redirect,
+        })
+    );
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!(l.class.as_deref(), Some("signin"));
+    assert_eq!(l.request_id.as_deref(), Some("req-s"));
+    assert_eq!(l.status, 200);
+    holds_no_signin_secret("the record", text, "c0de");
+    holds_no_signin_secret("the records' folder", &written(&run), "c0de");
+}
+
+#[tokio::test]
+async fn a_code_github_refuses_is_a_named_refusal_and_nothing_else() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    let run = start_signing(&gh.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+    let got = send_a(
+        &run,
+        &signin("application/json", &signin_of("bad", "https://a.test/cb")),
+    )
+    .await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("code"));
+    // Nothing of GitHub's answer passes back.
+    assert!(!got.contains("bad_verification_code"), "{got}");
+    holds_no_signin_secret("the answer", &got, "bad");
+    // A client GitHub does not take is the same refusal.
+    let other = start_signing(&gh.url, Some((CLIENT_ID, "another-secret"))).await;
+    let got = send_a(
+        &other,
+        &signin("application/json", &signin_of("c0de", "https://a.test/cb")),
+    )
+    .await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("code"));
+    assert!(!got.contains("another-secret"), "{got}");
+    // A token with no expiry is no short lived token: GitHub's answer is
+    // no sign-in, by a word of its own.
+    let got = send_a(
+        &run,
+        &signin(
+            "application/json",
+            &signin_of("forever", "https://a.test/cb"),
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("signin"));
+    holds_no_signin_secret("the answer", &got, "forever");
+    let lines = lines(&run.records, 2).await;
+    for (l, text) in &lines {
+        assert_eq!(l.class.as_deref(), Some("signin"));
+        assert_eq!(l.status, 502);
+        holds_no_signin_secret("the record", text, "bad");
+        holds_no_signin_secret("the record", text, "forever");
+    }
+    holds_no_signin_secret("the records' folder", &written(&run), "bad");
+    holds_no_signin_secret("the records' folder", &written(&run), "forever");
+}
+
+#[tokio::test]
+async fn a_signin_exchange_past_the_deadline_is_cut() {
+    // A web root that takes the connection and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = format!("http://{}", silent.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((tcp, _)) = silent.accept().await {
+            held.push(tcp);
+        }
+    });
+    let run = start_signing(&web, Some((CLIENT_ID, CLIENT_SECRET))).await;
+    let started = std::time::Instant::now();
+    let got = send_a(
+        &run,
+        &signin_by(
+            "application/json",
+            &signin_of("c0de", "https://a.test/cb"),
+            &soon(3),
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&got), 504, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("deadline"));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "cut at the deadline"
+    );
+}
+
+#[tokio::test]
+async fn the_redirect_uri_is_passed_as_given_and_never_reached() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    // A host the redirect URI names, which must never be reached.
+    let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = elsewhere.local_addr().unwrap().port();
+    let reached = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&reached);
+    tokio::spawn(async move {
+        while elsewhere.accept().await.is_ok() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let run = start_signing(&gh.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+    for redirect in [
+        format!("https://127.0.0.1:{port}/cb"),
+        format!("https://localhost:{port}/cb?next=https://other.test/"),
+    ] {
+        let got = send_a(
+            &run,
+            &signin("application/json", &signin_of("c0de", &redirect)),
+        )
+        .await;
+        assert_eq!(status_of(&got), 200, "{got}");
+        let calls = gh.calls();
+        assert_eq!(calls.last().unwrap().3["redirect_uri"], redirect.as_str());
+    }
+    assert_eq!(gh.calls().len(), 2, "GitHub's web root alone was asked");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        reached.load(Ordering::SeqCst),
+        0,
+        "the redirect URI was reached"
+    );
+}
+
+#[tokio::test]
+async fn without_a_signin_client_the_exchange_is_not_served() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    let run = start_signing(&gh.url, None).await;
+    let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
+    assert_eq!(status_of(&got), 503, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("not-served"));
+    // A body not of the form is still the protocol's 400.
+    let got = send_a(&run, &signin("application/json", "{}")).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"));
+    assert!(gh.calls().is_empty(), "nothing sent");
 }

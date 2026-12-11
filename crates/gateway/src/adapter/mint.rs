@@ -1,10 +1,10 @@
 //! The installation tokens the adapter listener mints (#1773 part c), as
 //! "What an upstream must do, version 1" (tehas-factory's operator spec,
-//! revision 14, part 10.4) asks: for the `adapter` class, "narrowed to the certificate's
-//! one repository" and "no wider than `Tehas-Permissions`", and for the
-//! cycle's push credential, `POST /v1/mint/cycle`, "a token for the
-//! certificate's repository, no wider than the bound, with its expiry, or
-//! refuses".
+//! revision 14, part 10.4) asks: for the `adapter` class, "narrowed to the
+//! certificate's one repository" and "no wider than `Tehas-Permissions`",
+//! and for the cycle's push credential, `POST /v1/mint/cycle`, "a token
+//! for the certificate's repository, no wider than the bound, with its
+//! expiry, or refuses".
 //!
 //! `Tehas-Permissions` names GitHub's repository permissions alone
 //! ([`REPOSITORY_PERMISSIONS`]): an organisation's or an account's is

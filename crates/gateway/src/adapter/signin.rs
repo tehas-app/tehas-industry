@@ -1,39 +1,100 @@
-//! The sign-in route, `POST /v1/signin/exchange` (#1773 part c): "takes the
-//! person's authorisation code and the redirect URI, makes the code
-//! exchange with the client secret the upstream holds, and answers the
-//! person's short-lived token and its expiry" (tehas-factory's operator
-//! spec, part 10.4, "What an upstream must do, version 1").
+//! The sign-in route, `POST /v1/signin/exchange` (#1773 part c), as
+//! tehas-factory's operator spec (revision 14, part 10.4, "What an
+//! upstream must do, version 1") asks it:
 //!
-//! The body's form is checked here: `application/json`, in `identity`, at
+//! > the sign-in route, `POST <upstream>/v1/signin/exchange`, which takes
+//! > the person's authorisation code and the redirect URI, makes the code
+//! > exchange with the client secret the upstream holds, and answers the
+//! > person's short-lived token and its expiry. The factory keeps the
+//! > token in core's keyring (10.2) and never sees the secret;
+//!
+//! The body's form is checked first: `application/json`, in `identity`, at
 //! most [`BODY_MAX`] bytes, one object of exactly `code` and
 //! `redirect_uri`, each once, the code a word of letters, digits, `_` and
 //! `-` (as github-client takes one) and the URI an absolute `https` URL
 //! with a host and no user. Anything else is a `400` with
-//! `Tehas-Upstream-Error: protocol`. A body of the form is answered `503`
-//! with `not-served`: the exchange itself waits for github-client to name
-//! GitHub's exchange path, which no crate but it may write. Nothing of the
-//! body is recorded or sent anywhere.
+//! `Tehas-Upstream-Error: protocol`.
+//!
+//! A body of the form is exchanged by github-client
+//! ([`app::sign_in_exchange`]) with the App's sign-in client, its id and
+//! secret, which the gateway reads from industry's secrets beside the App's
+//! key: one request to GitHub's web root alone, the code and the redirect
+//! URI as given, by `Tehas-Deadline` (a `504` with `deadline` past it). The
+//! answer is `200` with `{"token": ..., "expires_at": ...}`,
+//! `Content-Type: application/json` and `Cache-Control: no-store`. A code
+//! GitHub refuses is a `502` with [`CODE`], and nothing of GitHub's answer
+//! goes back; an exchange GitHub fails, or answers with no short-lived
+//! token, is a `502` with [`SIGNIN`]. With no sign-in client in the
+//! settings a body of the form is a `503` with `not-served`. The secret,
+//! the code and the token are never recorded, logged or put in an error;
+//! the token is in the answer alone.
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http_body_util::Full;
-use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap};
+use hyper::header::{CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue};
 use hyper::{Response, StatusCode, Uri};
 use serde::Deserialize;
 
+use github_client::app;
+
 use super::forward::{self, Failure};
 use super::gate::{NOT_SERVED, PROTOCOL};
+use super::mint::AGENT;
 
 /// The most bytes of a sign-in body: a code and a URI.
 const BODY_MAX: usize = 4 << 10;
 /// The longest code taken.
 const CODE_MAX: usize = 256;
 
-const NOT_YET: Failure = Failure::of(
+/// The word of a code GitHub refused.
+const CODE: &str = "code";
+/// The word of an exchange GitHub failed.
+const SIGNIN: &str = "signin";
+
+const NO_CLIENT: Failure = Failure::of(
     StatusCode::SERVICE_UNAVAILABLE,
     NOT_SERVED,
-    "not served: the sign-in exchange is not made yet",
+    "not served: the gateway holds no sign-in client",
 );
+const REFUSED: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    CODE,
+    "GitHub refused the sign-in's code",
+);
+const FAILED: Failure = Failure::of(
+    StatusCode::BAD_GATEWAY,
+    SIGNIN,
+    "GitHub failed the sign-in's code exchange or gave no short-lived token",
+);
+
+/// The App's sign-in client: its id and its secret, which its `Debug`
+/// leaves out.
+pub(crate) struct Client {
+    id: String,
+    secret: String,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    pub(crate) fn new(id: String, secret: String) -> Client {
+        Client { id, secret }
+    }
+}
+
+/// What makes the exchange: the App's sign-in client, when the settings
+/// give it, and GitHub's web root.
+pub(crate) struct Exchanger {
+    client: Option<Client>,
+    web: String,
+}
 
 fn bad(why: &'static str) -> Failure {
     Failure::of(StatusCode::BAD_REQUEST, PROTOCOL, why)
@@ -47,22 +108,80 @@ struct Exchange {
     redirect_uri: String,
 }
 
-/// The answer to a sign-in exchange of `headers` and `body` at `now`, by
-/// `deadline`.
-pub(crate) async fn exchange<B>(
-    headers: &HeaderMap,
-    body: B,
-    deadline: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Response<Full<Bytes>>
-where
-    B: hyper::body::Body<Data = Bytes> + Send,
-    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-{
-    match checked(headers, body, deadline, now).await {
-        Ok(()) => NOT_YET.response(),
-        Err(f) => f.response(),
+impl Exchanger {
+    /// The exchanger of `client` at GitHub's web root `web`. With no client
+    /// it makes no exchange, and a body of the form is not served.
+    pub(crate) fn new(client: Option<Client>, web: &str) -> Exchanger {
+        Exchanger {
+            client,
+            web: web.to_owned(),
+        }
     }
+
+    /// The answer to a sign-in exchange of `headers` and `body` at `now`,
+    /// by `deadline`.
+    pub(crate) async fn exchange<B>(
+        &self,
+        headers: &HeaderMap,
+        body: B,
+        deadline: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Response<Full<Bytes>>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let form = match checked(headers, body, deadline, now).await {
+            Ok(form) => form,
+            Err(f) => return f.response(),
+        };
+        let Some(client) = &self.client else {
+            return NO_CLIENT.response();
+        };
+        match forward::bounded(deadline, Utc::now(), self.made(client, &form)).await {
+            Ok((token, until)) => answer(&token, until),
+            Err(f) => f.response(),
+        }
+    }
+
+    /// The exchange of `form` as `client`: the person's token and its
+    /// expiry, in seconds since the epoch. github-client's reason for a
+    /// failure is dropped here, unsaid: only the word goes back.
+    async fn made(&self, client: &Client, form: &Exchange) -> Result<(String, u64), Failure> {
+        let exchanged = app::sign_in_exchange(
+            &self.web,
+            AGENT,
+            (&client.id, &client.secret),
+            &form.code,
+            &form.redirect_uri,
+        )
+        .await;
+        match exchanged {
+            Ok(Some(token)) => Ok(token),
+            Ok(None) => Err(REFUSED),
+            Err(_) => Err(FAILED),
+        }
+    }
+}
+
+/// The answer of a sign-in: the person's token and its expiry, as JSON,
+/// never to be kept by a cache.
+fn answer(token: &str, until: u64) -> Response<Full<Bytes>> {
+    let Some(expires_at) = i64::try_from(until)
+        .ok()
+        .and_then(|s| DateTime::<Utc>::from_timestamp(s, 0))
+    else {
+        return FAILED.response();
+    };
+    let body = serde_json::json!({
+        "token": token,
+        "expires_at": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    });
+    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn checked<B>(
@@ -70,7 +189,7 @@ async fn checked<B>(
     body: B,
     deadline: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> Result<(), Failure>
+) -> Result<Exchange, Failure>
 where
     B: hyper::body::Body<Data = Bytes> + Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -99,7 +218,7 @@ where
     if !is_redirect(&form.redirect_uri) {
         return Err(bad("the redirect URI is not an https URL"));
     }
-    Ok(())
+    Ok(form)
 }
 
 /// One `Content-Type`, `application/json`, with no parameter but a UTF 8

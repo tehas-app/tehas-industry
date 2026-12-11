@@ -45,6 +45,9 @@ site = { path = "../site" }
 
 [dev-dependencies]
 decision = { path = "../decision" }
+# github-client's fake GitHub, whose web flow the sign-in exchange's laws
+# reach (#1773).
+github-client = { path = "../github-client", features = ["fake"] }
 testing = { path = "../testing" }
 # A paused clock for routes.rs's `start_paused` test.
 tokio = { workspace = true, features = ["test-util"] }
