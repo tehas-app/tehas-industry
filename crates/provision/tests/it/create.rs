@@ -5897,6 +5897,26 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_t
     );
     let setup = setup_line(&fake);
     assert!(!setup.contains("--app-"), "{setup}");
+    // The root step of this create: the release's installer, given the
+    // four options of the four lines before the user, byte for byte as
+    // the values of the pushed lines, as the upstream_open() laws hold.
+    let values = upstream_values(&env);
+    let install = format!("{RELEASE_DIR}/install");
+    let ran = argv_of(&fake, &install);
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    let mut want: Vec<String> = [
+        "sh",
+        install.as_str(),
+        "--version",
+        PAST_THE_KIT,
+        "--from",
+        RELEASE_DIR,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    want.extend(upstream_options(&values));
+    want.push("tehas".to_owned());
+    assert_eq!(ran[0], want, "the installer ran with the four options");
 }
 
 /// With the vendored kit's own words and no upstream to give, a create

@@ -157,9 +157,12 @@ pub const NOT_PUBLIC: [(&str, Why); 64] = [
     ("factory-api const PLUGIN_WORDS", Why::Building),
     ("factory-api fn kit_words", Why::Building),
     // The word the push of a factory's adapter upstream is held to
-    // (#1773): the upstream is building until a vendored kit lists it
-    // (docs/contract.md, "What is building"). It is in no list of words,
-    // so it has no feature-word line.
+    // (#1773). The vendored kit lists it now, so the push writes the
+    // four lines for a factory on a release at or past the kit's tag;
+    // the name stays building all the same, as the upstream may change
+    // or go until the release that ships it (docs/contract.md, "What is
+    // building"). It is in no list of words, so it has no feature-word
+    // line.
     ("factory-api const ADAPTER_UPSTREAM", Why::Building),
     // The sandbox, a person's own session on a factory's line (epic
     // #1843): its settings come first, and nothing reads them until the

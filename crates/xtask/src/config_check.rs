@@ -493,6 +493,14 @@ mod tests {
         assert_eq!(named.factories["acme-web"].tag, "v2.0.0-rc.1");
         assert_eq!(env(&named, &open()).unwrap(), plain);
         named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        // The closed kit renders the on-path factory plain: a named
+        // listener and no client files change nothing the render writes,
+        // no refusal and no line.
+        assert_eq!(
+            env(&named, &closed()).unwrap(),
+            plain,
+            "the closed kit renders plain"
+        );
         // On the path the render reads the factory's client files as the
         // install does, and refuses where it refuses.
         client(&dir, named.factories.get_mut("acme-web").unwrap());
