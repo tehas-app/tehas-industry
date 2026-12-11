@@ -352,7 +352,8 @@ async fn a_tag_with_a_hidden_character_does_not_read() {
         let text = industry_loop::status::render(&view, view.at, None);
         for (what, out) in [("status.json", &json), ("industry status", &text)] {
             assert!(
-                !out.chars().any(|c| c != '\n' && wire::view_list::hides_char(c)),
+                !out.chars()
+                    .any(|c| c != '\n' && wire::view_list::hides_char(c)),
                 "{tag:?} reached {what}: {out:?}"
             );
         }
