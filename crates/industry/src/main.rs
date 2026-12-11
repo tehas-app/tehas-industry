@@ -97,7 +97,9 @@ const USAGE: &str = "usage: industry loop --repo DIR --state DIR [--secrets DIR]
                   for a release only, skips the drain, the undrain and the
                   install: just the archive, tehas update --to and the tag
                   check, any limit left as it is. Instance or token changes
-                  then need factory create
+                  then need factory create. While the vendored kit's words
+                  list adapter-upstream, --no-drain exits 64 before the
+                  machine is asked: run the upgrade without it
   factory adopt   move a standalone tehas factory into the machine create
                   made: stop the machine's timers and paths (a running
                   cycle is not stopped), then pipe tehas state pack on the
