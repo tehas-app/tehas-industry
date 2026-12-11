@@ -198,9 +198,15 @@ jobs:
             put "$f" "$TAG/$(basename "$f")"
             echo "copied $(basename "$f")"
           done
-          # Each file reads back with no credential, byte for byte.
+          # Each file reads back with no credential, byte for byte. It reads
+          # into a file, so a connection dropped part way is read again
+          # whole (tehas-industry#2600); a retry into a pipe would add the
+          # whole body after the part already sent. The file goes first, so
+          # a read that fails can never leave an earlier one to compare.
           for f in "$DIST"/*; do
-            curl -fsS "$RELEASES_ROOT/$TAG/$(basename "$f")" | cmp - "$f"
+            rm -f "$RUNNER_TEMP/readback"
+            curl -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/readback" "$RELEASES_ROOT/$TAG/$(basename "$f")"
+            cmp "$RUNNER_TEMP/readback" "$f"
           done
           if [ "$MAKE_LATEST" = true ]; then
             code=$(curl -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
@@ -220,7 +226,9 @@ jobs:
           if [ "$MAKE_LATEST" = true ]; then
             printf '%s\n' "$TAG" >"$RUNNER_TEMP/latest"
             put "$RUNNER_TEMP/latest" latest
-            [ "$(curl -fsS "$RELEASES_ROOT/latest")" = "$TAG" ]
+            rm -f "$RUNNER_TEMP/latest.back"
+            curl -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/latest.back" "$RELEASES_ROOT/latest"
+            cmp "$RUNNER_TEMP/latest.back" "$RUNNER_TEMP/latest"
             echo "latest is $TAG"
           fi
       - name: publish the release
