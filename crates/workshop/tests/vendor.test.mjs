@@ -1,8 +1,7 @@
 // Tests that the libraries under this folder's vendor directory are the
-// ones its VERSIONS file names, file by file: each file's sha256, taken from
-// the package's npm tarball, and no file beside the pinned ones. fast-check
-// must also say it is the version VERSIONS names. Run by
-// crates/workshop/tests/it/islands.rs, or with:
+// ones its VERSIONS file names, file by file: each file's sha256, and no
+// file beside the pinned ones. fast-check must also say it is the version
+// VERSIONS names. Run by crates/workshop/tests/it/islands.rs, or with:
 //   node --test crates/workshop/tests/vendor.test.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -14,8 +13,9 @@ import fc from "./fast_check.mjs";
 
 const VENDOR = new URL("./vendor/", import.meta.url);
 
-// The copies are taken byte equal from tehas-app/tehas-factory, where the
-// same libraries sit under its test/vendor at commit 4d39749c.
+// The pins are the sha256 of these very files, which are copies taken
+// byte equal from tehas-app/tehas-factory, where the same libraries sit
+// under its test/vendor (tehas-app/tehas-factory#4390).
 const PINS = {
   "VERSIONS": "734de21d876e08dfc64f7a21b7435f1abe06445019c0bae430314c9c14185f74",
   "fast-check/LICENSE": "b2bd24f5c975f659433271170b17e0a769b12ef8065bbca6dcd5511d57e94ce0",
