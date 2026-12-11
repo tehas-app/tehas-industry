@@ -192,6 +192,132 @@ pub struct Annex {
     pub plugins_fault: Option<String>,
 }
 
+/// What the loop last read of a factory's adapter (#2506), from the
+/// top-level `adapter` row of `tehas plugin --json`. `read` says how the
+/// last ask ended; the rest are the row's own fields, written always and
+/// null where that read has none, so a reader tells a field not known
+/// from a shape that lacks it, as it does across the view. The shape is
+/// closed, as the annex row's. Building until the tehas release that
+/// ships the row (`api/status.schema.json`, docs/contract.md, "What is
+/// building").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRow {
+    /// How the last ask of the factory's plugin read ended.
+    pub read: AdapterRead,
+    /// The release tag of the adapter, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub tag: Option<String>,
+    /// The commit the adapter stands at, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub commit: Option<String>,
+    /// The sha256 of the adapter's asset, while the factory named one.
+    #[serde(deserialize_with = "crate::present")]
+    pub asset_sha256: Option<String>,
+    /// The sha256 of the adapter's component, while the factory named
+    /// one.
+    #[serde(deserialize_with = "crate::present")]
+    pub component_sha256: Option<String>,
+    /// `ready` or `refused`, as the factory says; null while it named no
+    /// row. An answer with another word does not read.
+    #[serde(deserialize_with = "crate::present")]
+    pub state: Option<AdapterState>,
+    /// Why the row did not read, while it did not; null otherwise.
+    #[serde(deserialize_with = "crate::present")]
+    pub why: Option<String>,
+}
+
+/// Whether the factory's adapter may run or was refused, as it reported
+/// (#2506). The two words tehas prints; a row with another state does not
+/// read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterState {
+    Ready,
+    Refused,
+}
+
+impl AdapterState {
+    /// The word the view keeps for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            AdapterState::Ready => "ready",
+            AdapterState::Refused => "refused",
+        }
+    }
+}
+
+impl From<factory_api::AdapterState> for AdapterState {
+    fn from(s: factory_api::AdapterState) -> AdapterState {
+        match s {
+            factory_api::AdapterState::Ready => AdapterState::Ready,
+            factory_api::AdapterState::Refused => AdapterState::Refused,
+        }
+    }
+}
+
+/// How the loop's last ask of a factory's adapter row ended (#2506).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterRead {
+    /// The factory named its adapter.
+    Row,
+    /// The factory answered the read and said it has no adapter row.
+    None,
+    /// The read did not answer, or the answer did not read: why, in
+    /// `why`.
+    Unreadable,
+    /// The loop has never asked this factory: what a snapshot written
+    /// before the field keeps, and what a factory not yet asked keeps.
+    #[default]
+    #[serde(rename = "not_asked")]
+    NotAsked,
+}
+
+impl AdapterRow {
+    /// The row as the factory named it.
+    pub fn row(
+        tag: String,
+        commit: String,
+        asset_sha256: String,
+        component_sha256: String,
+        state: AdapterState,
+    ) -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::Row,
+            tag: Some(tag),
+            commit: Some(commit),
+            asset_sha256: Some(asset_sha256),
+            component_sha256: Some(component_sha256),
+            state: Some(state),
+            why: None,
+        }
+    }
+
+    /// The factory answered the read and said it has no adapter row.
+    pub fn no_row() -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::None,
+            ..Default::default()
+        }
+    }
+
+    /// The read did not answer, or the answer did not read: why, as the
+    /// reader said it.
+    pub fn unreadable(why: String) -> AdapterRow {
+        AdapterRow {
+            read: AdapterRead::Unreadable,
+            why: Some(why),
+            ..Default::default()
+        }
+    }
+
+    /// Whether the loop has never asked this factory.
+    pub fn is_not_asked(&self) -> bool {
+        self.read == AdapterRead::NotAsked
+    }
+}
+
 /// The events list, read and written one envelope at a time: an envelope
 /// that does not read, or names an event this copy does not know, is
 /// dropped, so one bad item never refuses the whole view, and an unknown one
@@ -402,6 +528,14 @@ pub struct Factory {
     /// Default: see [`Snapshot`].
     #[serde(default)]
     pub refreshes: crate::refreshes::Refreshes,
+    /// What the loop last read of this factory's adapter from
+    /// `tehas plugin --json` (#2506): the row the factory named, none
+    /// when it named none, the reason when the read did not answer, and
+    /// not asked when the loop never asked. Building with the plugins,
+    /// until the tehas release that ships the row. Default: see
+    /// [`Snapshot`].
+    #[serde(default)]
+    pub adapter: AdapterRow,
 }
 
 impl Snapshot {

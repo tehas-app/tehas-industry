@@ -288,6 +288,117 @@ fn the_records_bytes_read_up_to_a_snapshot() {
     assert_eq!(serde_json::to_value(&snapshot).unwrap(), kept);
 }
 
+/// One adapter row as the factory of the sample would name it: the four
+/// reads the view can carry (#2506), each with every field written.
+fn adapter_json(read: &str, state: Option<&str>, why: Option<&str>) -> Value {
+    serde_json::json!({
+        "read": read,
+        "tag": (read == "row").then_some("v0.9.0"),
+        "commit": (read == "row").then_some("0123456789abcdef0123456789abcdef01234567"),
+        "asset_sha256": (read == "row").then_some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        "component_sha256": (read == "row").then_some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"),
+        "state": state,
+        "why": why,
+    })
+}
+
+/// The text status names each factory's adapter row (#2506): the row with
+/// its tag, pin and state; no row, said as none; and a read that failed,
+/// with the reason. A factory not asked yet says nothing, as an old
+/// snapshot does: the status never guesses a row.
+#[test]
+fn the_text_status_names_each_factory_s_adapter_row() {
+    let at = json(SAMPLE)["at"]
+        .as_i64()
+        .expect("the sample says its turn");
+
+    let mut v = json(SAMPLE);
+    v["pools"][0]["factories"][0]["adapter"] = adapter_json("row", Some("ready"), None);
+    v["pools"][0]["factories"][1]["adapter"] = adapter_json("none", None, None);
+    let view: View = serde_json::from_value(v).expect("the view reads");
+    let text = industry_loop::status::render(&view, at, None);
+    for line in ["adapter v0.9.0 at 0123456789ab, ready", "no adapter row"] {
+        assert!(
+            text.lines().any(|l| l.trim() == line),
+            "{line:?} not in:\n{text}"
+        );
+    }
+
+    let mut v = json(SAMPLE);
+    v["pools"][0]["factories"][0]["adapter"] =
+        adapter_json("unreadable", None, Some("tehas plugin: exit 78"));
+    let view: View = serde_json::from_value(v).expect("the view reads");
+    let text = industry_loop::status::render(&view, at, None);
+    assert!(
+        text.lines()
+            .any(|l| l.trim() == "adapter not read: tehas plugin: exit 78"),
+        "the refused read said nothing:\n{text}"
+    );
+
+    // Not asked, and an old snapshot that holds no field at all: nothing
+    // is said of an adapter.
+    for what in ["not_asked", "missing"] {
+        let mut v = json(SAMPLE);
+        for f in v["pools"][0]["factories"].as_array_mut().unwrap() {
+            if what == "not_asked" {
+                f["adapter"] = adapter_json("not_asked", None, None);
+            } else {
+                f.as_object_mut().unwrap().remove("adapter");
+            }
+        }
+        let view: View = serde_json::from_value(v).expect("the view reads");
+        let text = industry_loop::status::render(&view, at, None);
+        assert!(
+            !text.contains("adapter"),
+            "{what} spoke of an adapter:\n{text}"
+        );
+    }
+}
+
+/// The adapter row of the factory's view is closed as the annex row's: a
+/// field of its own, a field left out, a read of no word and a state the
+/// two are not are each refused, by the schema and by the reader alike
+/// (#2506).
+#[test]
+fn the_schema_refuses_an_adapter_row_with_an_unknown_field() {
+    let schema = json(SCHEMA);
+    let cases = [
+        ("an extra field", {
+            let mut row = adapter_json("row", Some("ready"), None);
+            row["enabled"] = Value::Bool(true);
+            row
+        }),
+        ("a field left out", {
+            let mut row = adapter_json("row", Some("ready"), None);
+            row.as_object_mut().unwrap().remove("why");
+            row
+        }),
+        ("an unknown read", {
+            let mut row = adapter_json("row", Some("ready"), None);
+            row["read"] = "maybe".into();
+            row
+        }),
+        (
+            "an unknown state",
+            adapter_json("row", Some("booting"), None),
+        ),
+    ];
+    for (what, row) in cases {
+        let mut v = json(SAMPLE);
+        v["pools"][0]["factories"][0]["adapter"] = row.clone();
+        assert!(!check(&schema, &v).is_empty(), "{what} passed the schema");
+        assert!(
+            serde_json::from_value::<View>(v).is_err(),
+            "the reader took {what}"
+        );
+    }
+    // The row that is the shape reads through both.
+    let mut v = json(SAMPLE);
+    v["pools"][0]["factories"][0]["adapter"] = adapter_json("row", Some("refused"), None);
+    valid(&v);
+    assert!(serde_json::from_value::<View>(v).is_ok());
+}
+
 /// The text status prints each annex's embedded plugins after its release
 /// (#2527 A3): the names the kept set gave, in its order, each marked
 /// when it has been delivered. An annex with none says no plugins words:

@@ -131,6 +131,13 @@ pub struct Memory {
     /// the snapshot. None for one that did not answer, answered stale or
     /// runs a tehas that does not say: unknown, never a guess.
     pub versions: BTreeMap<String, factory_api::Versions>,
+    /// What each factory last said of its adapter row, from
+    /// `tehas plugin --json`, asked beside the api question on the same
+    /// cadence (#2506). Absent for a factory never asked, which the
+    /// snapshot says as not asked. A factory that refuses the read or
+    /// prints no row keeps what it said: the read changes nothing on the
+    /// factory and its failure is no fault of the loop.
+    pub adapter: BTreeMap<String, wire::AdapterRow>,
     /// Whether the disk guard holds every factory, as this turn read its
     /// finding. None when the loop has no `--state` to find it beside.
     pub disk: Option<Hold>,
@@ -372,6 +379,15 @@ pub async fn tick<B: Backend + Sync>(
         })
         .collect();
     let api = join_all(due_api.iter().map(|n| ask_api(backend, n))).await;
+    // The adapter row each factory runs is asked beside the api question,
+    // on the same cadence (#2506). The ask reads nothing and writes
+    // nothing on the factory, and a factory that refuses it says so until
+    // the tehas release that answers it: not the loop's fault, and no
+    // problem to say.
+    let adapter = join_all(due_api.iter().map(|n| ask_adapter(backend, n))).await;
+    for (name, row) in due_api.iter().zip(adapter) {
+        memory.adapter.insert((*name).to_owned(), row);
+    }
     // A factory this turn could not be read is not answering again yet.
     let mut unreadable = BTreeSet::new();
     for (name, answer) in due_api.iter().zip(api) {
@@ -1542,6 +1558,36 @@ async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed>
     api.check_manageable()
         .map_err(|e| AskFailed::Lacks(e.to_string()))?;
     Ok(runs)
+}
+
+/// Run `tehas plugin --json` and say what the factory reports of its
+/// adapter row (#2506). The reader names the command and the way it
+/// failed; a report whose tag is not fit to keep is kept out here, as the
+/// api tag is, so nothing unusable reaches `status.json`, `industry
+/// status` or a page.
+async fn ask_adapter<B: Backend>(backend: &B, name: &str) -> wire::AdapterRow {
+    match Factory::new(backend, name).plugin_read().await {
+        Ok(Some(row)) => {
+            if !usable_tag(&row.tag) {
+                return wire::AdapterRow::unreadable(
+                    "tehas plugin: the adapter reports a tag industry cannot use".to_owned(),
+                );
+            }
+            wire::AdapterRow::row(
+                row.tag,
+                row.commit,
+                row.asset_sha256,
+                row.component_sha256,
+                row.state.into(),
+            )
+        }
+        // The factory answered, and said it has no adapter row.
+        Ok(None) => wire::AdapterRow::no_row(),
+        // It refused the command, printed no answer this reads, or did
+        // not run: the true answer until the tehas release that ships the
+        // row, with its reason.
+        Err(e) => wire::AdapterRow::unreadable(e.to_string()),
+    }
 }
 
 /// Whether the factory last reported running something other than the tag
