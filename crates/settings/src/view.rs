@@ -39,7 +39,7 @@ pub(crate) use upstream::is_host_name;
 pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
-use upstream::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
+pub(crate) use upstream::{client_files_as, open_client_file, open_client_under, open_under};
 #[cfg(test)]
-pub(crate) use upstream::{open_client_file, open_client_under, open_under};
+use upstream::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
 pub use workshop::{Endpoint, endpoints};

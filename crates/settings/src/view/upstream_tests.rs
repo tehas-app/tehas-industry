@@ -6,8 +6,8 @@
 //! refuses. Copy the rows again when the factory's list changes.
 
 use super::{
-    is_path, is_pins, is_upstream, open_client_file, open_client_under, open_under,
-    open_unfollowed, pins_value, upstream_value,
+    client_files_as, is_path, is_pins, is_upstream, open_client_file, open_client_under,
+    open_under, open_unfollowed, pins_value, upstream_value,
 };
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
@@ -886,6 +886,110 @@ fn client_file_refusal(start: &std::path::Path, owner: u32, path: &str) -> Strin
         std::path::Path::new(path),
     )
     .unwrap_err()
+}
+
+// The order inside the read of the two client files (round 10, finding
+// 2): a non-root law drives the root branch of the read end to end
+// through `client_files_as` with root true, exactly as `client_files`
+// calls it when the effective uid is 0, and asks for a path outside
+// the factory's folder under the fixture's start. The folder rule must
+// answer before any look at the path, so these laws assert the rule's
+// own words, the expected folder named, and not "does not read" or "is
+// not a regular file", which are the words of a look that came first.
+
+/// A factory on the upstream path with its `adapter_client_cert` at
+/// `cert` and no key set: the read answers on the certificate's
+/// setting alone, where these laws place the outside path.
+fn factory_with_cert(cert: std::path::PathBuf) -> crate::Factory {
+    crate::Factory {
+        name: "acme-web".to_owned(),
+        dir: std::path::PathBuf::from("/"),
+        tag: String::new(),
+        pool: String::new(),
+        size: String::new(),
+        limits: crate::Size {
+            cpus: 0,
+            memory_gib: 0,
+            concurrency: 0,
+        },
+        cycles: None,
+        priority: decision::Priority::Normal,
+        wip: None,
+        public: false,
+        machine: crate::FactoryMachine::default(),
+        budget: crate::Budget::default(),
+        tickets: None,
+        wizard: None,
+        annexes: None,
+        milestones: None,
+        release: None,
+        alerts: crate::Alerts::default(),
+        repo: "acme/acme-web".to_owned(),
+        domain: None,
+        remanufacture: crate::Remanufacture::default(),
+        models: crate::RoleModels::default(),
+        app: None,
+        om_outbox: None,
+        sandbox: None,
+        adapter_spki: Vec::new(),
+        adapter_client_cert: Some(cert),
+        adapter_client_key: None,
+        adapter_origins: Default::default(),
+    }
+}
+
+/// Root's read of that factory, its certificate's path outside the
+/// folder: the refusal sentence of the root branch.
+fn root_branch_read(path: &std::path::Path) -> String {
+    client_files_as(&factory_with_cert(path.to_path_buf()), true).unwrap_err()
+}
+
+/// The root branch refuses a missing path outside the folder with the
+/// folder rule's words, naming the expected folder: nothing stands at
+/// the path, and a look before the rule would answer that it does not
+/// read, where the rule's own words must come.
+#[test]
+fn roots_branch_refuses_a_missing_outside_path_by_the_rule() {
+    let (dir, _owner) = walk_fixture("settings-root-branch-missing");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = dir.path().join("locked/live/priv.pem");
+    let why = root_branch_read(&path);
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} is not under /etc/industry/upstream/acme-web/: as root the client files are taken only from this factory's folder",
+            path.display()
+        )
+    );
+    assert!(!why.contains("does not read"), "{why}");
+    assert!(!why.contains("is not a regular file"), "{why}");
+}
+
+/// The root branch refuses a link outside the folder with the same
+/// sentence: a look before the rule would answer "is not a regular
+/// file" for a link, and the refusal would tell what stands at the
+/// path, which the rule alone must not. It quotes no byte the link
+/// points at.
+#[test]
+fn roots_branch_refuses_a_link_outside_the_folder_by_the_rule() {
+    let (dir, _owner) = walk_fixture("settings-root-branch-link");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let other = factory_folder(dir.path(), "other-factory");
+    let other_key = held_file(&other, "client.key", "OTHERS-KEY\n", 0o600);
+    let out = dir.path().join("etc/live-cert.pem");
+    std::os::unix::fs::symlink(&other_key, &out).unwrap();
+    let why = root_branch_read(&out);
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} is not under /etc/industry/upstream/acme-web/: as root the client files are taken only from this factory's folder",
+            out.display()
+        )
+    );
+    assert!(!why.contains("is not a regular file"), "{why}");
+    assert!(!why.contains("OTHERS-KEY"), "{why}");
 }
 
 /// A refusal from the start `/` names the path as it is walked, with no

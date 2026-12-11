@@ -168,6 +168,21 @@ pub fn adapter_upstream(
 /// exactly as they are: the walk is root's rule alone, and so is the
 /// folder rule.
 fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
+    // A process whose effective uid cannot be read takes the root rule
+    // too, the stricter answer ([`effective_uid`]).
+    client_files_as(f, effective_uid().is_none_or(|uid| uid == 0))
+}
+
+/// The read of [`client_files`] with the root decision made its own
+/// argument: `root` says whether this process reads as root, which is
+/// what [`effective_uid`] answers in [`client_files`]. The laws of the
+/// order drive the root branch end to end from a non-root process by
+/// passing `true` with a path outside the folder: the folder rule must
+/// answer before any look at the path, so a missing path and a link
+/// outside the folder are refused with the rule's own words naming the
+/// expected folder, never with "does not read" or "is not a regular
+/// file", which are the words of a look that came first.
+pub(crate) fn client_files_as(f: &Factory, root: bool) -> Result<[Vec<u8>; 2], String> {
     let at = format!("factories/{}/factory.toml", f.name);
     let read = |key: &str,
                 path: Option<&Path>,
@@ -182,13 +197,13 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         let unread = |e: std::io::Error| format!("{at}: {key} {p} does not read: {}", e.kind());
         // Root opens the file only through root's folders, and only under
         // this factory's own one ([`open_client_file`],
-        // [`open_client_under`], [`open_under`], [`effective_uid`]); a
-        // process that cannot read its effective uid takes that stricter
-        // rule too. The folder rule answers from the setting's parts
-        // before any filesystem call, so the refusal of a path outside
-        // the folder does not depend on what stands there. Any other
-        // process keeps today's open exactly as it was.
-        let mut file = if effective_uid().is_none_or(|uid| uid == 0) {
+        // [`open_client_under`], [`open_under`]); the caller has said
+        // whether this process reads as root ([`client_files_as`],
+        // [`effective_uid`]). The folder rule answers from the setting's
+        // parts before any filesystem call, so the refusal of a path
+        // outside the folder does not depend on what stands there. Any
+        // other process keeps today's open exactly as it was.
+        let mut file = if root {
             open_client_file(Path::new("/"), 0, &f.name, &at, key, path)?
         } else {
             let meta = std::fs::symlink_metadata(path).map_err(unread)?;
