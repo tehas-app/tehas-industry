@@ -314,6 +314,21 @@ fn secrets<R: Runner, P: Prompt>(
             asked.extend(servers.iter().filter_map(|v| v.token_env.clone()));
             gateway_reads.extend(servers.iter().filter_map(|v| v.token_env.clone()));
         }
+        // The adapter listener mints as the App and makes the sign-in's
+        // code exchange: with `[github]` set it reads the App's key and the
+        // sign-in client at the gateway's start, so a change to any of the
+        // three leaves the running gateway on the old value until it starts
+        // again.
+        if g.adapter_listen.is_some() && s.github.is_some() {
+            gateway_reads.extend(
+                [
+                    settings::GITHUB_APP_KEY,
+                    settings::GITHUB_CLIENT_ID,
+                    settings::GITHUB_CLIENT_SECRET,
+                ]
+                .map(str::to_owned),
+            );
+        }
     }
     let mut generated: Vec<String> = s
         .factories
