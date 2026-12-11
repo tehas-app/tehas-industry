@@ -2094,6 +2094,12 @@ sudo -u industry git -C /var/lib/industry/settings log -1 --oneline
    go back to step 2. If 2.1 fails its check after the swap, 2.0 is put
    back, and the settings of step 2 are ones 2.0 reads.
 
+   Going back to 2.0 after this step or step 4 leaves Obeya off: industry
+   2.0 still asks Obeya's releases of the name the repository had before
+   it moved, and GitHub answers that name with a redirect alone, so 2.0
+   downloads no Obeya. Obeya stays off on 2.0 until the host moves to
+   2.1 again, or the operator places a release's files by hand.
+
 4. Write Obeya's settings in 2.1's names, from the lines of step 2 ("Obeya"
    above lists each name's place): `[annex.obeya]` with `url`,
    `listen` and the `grants` shown there, which 2.0 did not have;
