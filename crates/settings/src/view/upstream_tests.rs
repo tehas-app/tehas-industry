@@ -529,12 +529,12 @@ fn factory_folder(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
     held_folder(&upstream, name)
 }
 
-/// The folder rule, run as non-root on the walk's seam: these pass their
-/// fresh folder under TMPDIR as the start and their own euid as the
-/// expected owner (production passes `/`, `0` and the factory's name),
-/// and [`walk_fixture`] has said that euid is not 0. What they do not
-/// prove is what the walk's laws do not prove: that `/` and the real
-/// folders of a host are root's and written by root alone.
+// The folder rule, run as non-root on the walk's seam: these laws pass
+// their fresh folder under TMPDIR as the start and their own euid as the
+// expected owner (production passes `/`, `0` and the factory's name),
+// and `walk_fixture` has said that euid is not 0. What they do not prove
+// is what the walk's laws do not prove: that `/` and the real folders of
+// a host are root's and written by root alone.
 
 /// As root the two files are taken from this factory's own folder
 /// `/etc/industry/upstream/acme-web/`, the guide's layout, read through
