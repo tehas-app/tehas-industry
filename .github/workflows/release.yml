@@ -198,9 +198,13 @@ jobs:
             put "$f" "$TAG/$(basename "$f")"
             echo "copied $(basename "$f")"
           done
-          # Each file reads back with no credential, byte for byte.
+          # Each file reads back with no credential, byte for byte. It reads
+          # into a file, so a connection dropped part way is read again
+          # whole (tehas-industry#2600): curl cannot retry a body it has
+          # already written to a pipe.
           for f in "$DIST"/*; do
-            curl -fsS "$RELEASES_ROOT/$TAG/$(basename "$f")" | cmp - "$f"
+            curl -fsS --retry 3 --retry-all-errors -o "$RUNNER_TEMP/readback" "$RELEASES_ROOT/$TAG/$(basename "$f")"
+            cmp "$RUNNER_TEMP/readback" "$f"
           done
           if [ "$MAKE_LATEST" = true ]; then
             code=$(curl -sS -o "$RUNNER_TEMP/latest.now" -w '%{http_code}' "$RELEASES_ROOT/latest")
@@ -220,7 +224,7 @@ jobs:
           if [ "$MAKE_LATEST" = true ]; then
             printf '%s\n' "$TAG" >"$RUNNER_TEMP/latest"
             put "$RUNNER_TEMP/latest" latest
-            [ "$(curl -fsS "$RELEASES_ROOT/latest")" = "$TAG" ]
+            [ "$(curl -fsS --retry 3 --retry-all-errors "$RELEASES_ROOT/latest")" = "$TAG" ]
             echo "latest is $TAG"
           fi
       - name: publish the release
