@@ -772,6 +772,27 @@ generator's `NOT_PUBLIC` as building.
   line with a raw `#`, or one too long or too slow, with `400`. It stays
   building, and may change, until the release that forwards every class
   (the generator's `NOT_PUBLIC`).
+- The upstream a factory is given for the adapter listener (#1773):
+  `[gateway]` `adapter_name` in industry.toml, the host name factories
+  reach the listener by, and `adapter_cert_next`, the absolute path of the
+  certificate the listener moves to at its next rotation, which is read
+  for its pin alone while the listener serves `adapter_cert`. The name is
+  checked at load to the factory's shape (lower case labels of letters,
+  digits and inner hyphens, 1 to 253 bytes, never an IP address in any
+  spelling) and is set only with `adapter_listen`, whose port may not be
+  `0`; `adapter_cert_next` is set only with the name. `adapter_cert`, and
+  `adapter_cert_next` when set, must hold the name as a subject
+  alternative name, exactly and with no wildcard over it, and the next
+  must be of another key; each refusal stops the command with `78` at
+  load. From them industry gives a factory two instance.env lines,
+  `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with `:<port>` of
+  `adapter_listen` unless it is `443`, and
+  `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>` or `<current> <next>`, the
+  sha256 of each certificate's subject public key in 64 lower case hex
+  digits, in the shapes tehas-app/tehas-factory#4665 takes. `industry
+  settings check` says both lines once the name is set; nothing writes
+  them to a factory yet. It stays building, and may change, with the
+  listener (the generator's `NOT_PUBLIC`).
 
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
