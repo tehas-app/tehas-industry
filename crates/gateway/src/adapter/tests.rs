@@ -280,7 +280,7 @@ async fn a_refusal_answers_its_status_and_is_recorded() {
     .await
     .unwrap();
     assert!(got.starts_with("HTTP/1.1 400 "), "{got}");
-    assert!(!got.to_ascii_lowercase().contains("tehas-upstream-error"));
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
     let lines = lines(&run.records, 1).await;
     let (l, text) = &lines[0];
     assert_eq!(l.status, 400);
@@ -2022,7 +2022,7 @@ async fn a_request_with_a_transfer_coding_other_than_chunked_is_a_400() {
         let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
         let got = send_bytes(&run, &head(te), &body).await;
         assert_eq!(status_of(&got), 400, "{te}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{te}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{te}");
         assert!(sup.got.lock().unwrap().is_empty(), "{te}: sent on");
     }
     // Plain chunked is taken off whole, and the body goes on.
@@ -2069,4 +2069,329 @@ async fn an_empty_request_body_marked_gzip_goes_on_as_it_came() {
     let seen = sup.got.lock().unwrap();
     assert_eq!(seen[0].header("content-encoding"), Some(&b"gzip"[..]));
     assert!(seen[0].body.is_empty());
+}
+
+// The gateway's own refusal word and the `Tehas-Permissions` grammar
+// (#1773 part c).
+
+/// A gate refusal on the wire, one of each route kind, is a `400` with
+/// `Tehas-Upstream-Error: protocol`, and nothing reaches the supplier.
+#[tokio::test]
+async fn a_gate_refusal_of_each_route_kind_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let core = |method: &str, target: &str, extra: &str| {
+        format!(
+            "{method} {target} HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
+             Tehas-Deadline: {FAR}\r\n{extra}Connection: close\r\n\r\n"
+        )
+    };
+    for text in [
+        // none, person and adapter.
+        request(
+            "GET",
+            "none",
+            "files.supplier.test/items",
+            "Cookie: a=b\r\n",
+            "",
+            FAR,
+        ),
+        request("GET", "person", "supplier.test/items", "", "", FAR),
+        request("GET", "adapter", "supplier.test/items", "", "", FAR),
+        // An unknown class and a path the rules refuse.
+        request("GET", "other", "supplier.test/items", "", "", FAR),
+        none_get("files.supplier.test/a//b"),
+        // The core-only routes.
+        core(
+            "GET",
+            "/v1/mint/cycle",
+            "Tehas-Permissions: contents:write\r\n",
+        ),
+        core("POST", "/v1/signin/exchange", ""),
+        core(
+            "PUT",
+            &format!("/v1/fetch/git:supplier.test/acme/web@{sha}"),
+            "",
+        ),
+    ] {
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 400, "{text}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("protocol"),
+            "{text}: {got}"
+        );
+    }
+    assert!(sup.got.lock().unwrap().is_empty());
+}
+
+/// A supplier's own `400` comes back without the gateway's word, and a
+/// `Tehas-Upstream-Error` the supplier sets is never passed back, so a
+/// supplier cannot pass its answer off as the gateway's own refusal.
+#[tokio::test]
+async fn a_suppliers_400_comes_back_without_the_protocol_word() {
+    for (status, word) in [(400, "protocol"), (400, "destination"), (503, "busy")] {
+        let sup = fake(
+            "supplier",
+            Script::Answer(
+                status,
+                vec![
+                    ("content-type", "application/json".into()),
+                    ("tehas-upstream-error", word.into()),
+                ],
+                b"{\"message\":\"Bad\"}".to_vec(),
+            ),
+        )
+        .await;
+        let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+        for text in [
+            none_get("files.supplier.test/items"),
+            person_get("supplier.test/items"),
+        ] {
+            let got = send_a(&run, &text).await;
+            assert_eq!(status_of(&got), status, "{got}");
+            assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{word}: {got}");
+            assert_eq!(body_of(&got), "{\"message\":\"Bad\"}");
+        }
+        assert_eq!(sup.got.lock().unwrap().len(), 2, "both reached it");
+    }
+}
+
+/// Sixteen `name:level` pairs, `a_perm` to `p_perm`, or more.
+fn wire_pairs(n: u8) -> String {
+    (b'a'..b'a' + n)
+        .map(|c| format!("{}_perm:read", c as char))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The three requests that carry `value` in `Tehas-Permissions`: an
+/// `adapter` request to a host listed with the credential, a mint, and a
+/// `none` request to a host the factory may reach.
+fn permissions_requests(value: &str) -> Vec<String> {
+    let line = format!("Tehas-Permissions: {value}\r\n");
+    vec![
+        request("GET", "adapter", "supplier.test/items", &line, "", FAR),
+        format!(
+            "POST /v1/mint/cycle HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
+             Tehas-Deadline: {FAR}\r\n{line}Connection: close\r\n\r\n"
+        ),
+        request("GET", "none", "files.supplier.test/items", &line, "", FAR),
+    ]
+}
+
+/// A `Tehas-Permissions` of the grammar passes the gate: `adapter` and
+/// the mint reach their not served `503`, and `none` its supplier.
+#[tokio::test]
+async fn permissions_of_the_grammar_pass_on_the_wire() {
+    for value in [
+        "issues:read".to_owned(),
+        "pull_requests:write issues:read _:read".to_owned(),
+        wire_pairs(16),
+    ] {
+        let sup = fake("supplier", ok_json()).await;
+        let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+        let texts = permissions_requests(&value);
+        for (text, status) in texts.iter().zip([503, 503, 200]) {
+            let got = send_a(&run, text).await;
+            assert_eq!(status_of(&got), status, "{value:?}: {got}");
+        }
+        assert_eq!(sup.got.lock().unwrap().len(), 1, "{value:?}: none alone");
+    }
+}
+
+/// A `Tehas-Permissions` outside the grammar is a `400` with the protocol
+/// word on every route that carries it: nothing is minted (the mint is
+/// refused, never answered) and nothing reaches the supplier, and each
+/// refusal leaves its line. Leading and trailing spaces are the HTTP
+/// parser's to drop before the gate reads the value; the gate's own laws
+/// hold them.
+#[tokio::test]
+async fn permissions_outside_the_grammar_are_a_protocol_400_on_the_wire() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let refused = [
+        wire_pairs(17),
+        "issues:read issues:write".into(),
+        "issues:admin".into(),
+        "issues:Read".into(),
+        String::new(),
+        "issues:read  pulls:read".into(),
+        "issues:read\tpulls:read".into(),
+        "issues:read,pulls:read".into(),
+        "issues2:read".into(),
+        "is-sues:read".into(),
+        "is.sues:read".into(),
+        "issues".into(),
+        "issues:read:write".into(),
+        "issues:r\u{e9}ad".into(),
+    ];
+    for value in &refused {
+        for text in permissions_requests(value) {
+            let got = send_a(&run, &text).await;
+            assert_eq!(status_of(&got), 400, "{value:?}: {got}");
+            assert_eq!(
+                header_of(&got, UPSTREAM_ERROR),
+                Some("protocol"),
+                "{value:?}: {got}"
+            );
+        }
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let n = refused.len() * 3;
+    let lines = lines(&run.records, n).await;
+    assert_eq!(lines.len(), n);
+    for (l, _) in &lines {
+        assert_eq!(l.status, 400, "no mint answered, nothing forwarded");
+    }
+}
+
+/// Each request body the upstream does not take is a `400` of the
+/// gateway's own, so it carries the protocol word as a refusal of the gate
+/// does: over the cap, as it came or once inflated, an encoding other than
+/// gzip or identity, gzip that does not inflate, a transfer coding other
+/// than chunked, and a body that did not come whole. Nothing reaches the
+/// supplier, and each refusal leaves its line with the route it named.
+#[tokio::test]
+async fn each_request_body_refusal_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let head = |class: &str, host: &str, extra: &str| {
+        let auth = if class == "person" {
+            format!("Authorization: {PERSON_TOKEN}\r\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "POST /v1/{class}/{host}/items HTTP/1.1\r\nHost: localhost\r\n\
+             Tehas-Request-Id: req-9\r\nTehas-Deadline: {FAR}\r\n\
+             Tehas-Port-Method: issues.list\r\n{auth}{extra}Connection: close\r\n\r\n"
+        )
+    };
+    let length = |n: usize| format!("Content-Length: {n}\r\n");
+    let big = vec![b'x'; CAP + 1];
+    let bomb = gz(&vec![b'a'; CAP * 4]);
+    let cases: Vec<(&str, String, Vec<u8>)> = vec![
+        ("over the cap", length(big.len()), big.clone()),
+        (
+            "over the cap once inflated",
+            format!("Content-Encoding: gzip\r\n{}", length(bomb.len())),
+            bomb.clone(),
+        ),
+        (
+            "not gzip or identity",
+            format!("Content-Encoding: br\r\n{}", length(1)),
+            b"x".to_vec(),
+        ),
+        (
+            "does not inflate",
+            format!("Content-Encoding: gzip\r\n{}", length(8)),
+            b"not gzip".to_vec(),
+        ),
+        (
+            "a transfer coding other than chunked",
+            "Transfer-Encoding: gzip, chunked\r\n".into(),
+            chunked(&gz(b"x")),
+        ),
+        (
+            "did not come whole",
+            "Transfer-Encoding: chunked\r\n".into(),
+            b"zz\r\nx\r\n0\r\n\r\n".to_vec(),
+        ),
+    ];
+    let mut n = 0;
+    for (class, host) in [("none", "files.supplier.test"), ("person", "supplier.test")] {
+        for (what, extra, body) in &cases {
+            let got = send_bytes(&run, &head(class, host, extra), body).await;
+            assert_eq!(status_of(&got), 400, "{class} {what}: {got:.300}");
+            assert_eq!(
+                header_of(&got, UPSTREAM_ERROR),
+                Some("protocol"),
+                "{class} {what}: {got:.300}"
+            );
+            n += 1;
+            let lines = lines(&run.records, n).await;
+            let (l, text) = &lines[n - 1];
+            assert_eq!(l.status, 400, "{class} {what}: {text}");
+            assert_eq!(l.factory, "acme-web", "{text}");
+            assert_eq!(l.class.as_deref(), Some(class), "{text}");
+            assert_eq!(l.host.as_deref(), Some(host), "{text}");
+            assert_eq!(l.path.as_deref(), Some("/items"), "{text}");
+            assert_eq!(l.request_id.as_deref(), Some("req-9"), "{text}");
+        }
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+}
+
+/// A first line too long is a `400` of the gateway's own, read before the
+/// HTTP parser reads anything, so it carries the protocol word; nothing
+/// reaches the supplier, and it leaves its line.
+#[tokio::test]
+async fn an_over_long_first_line_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    let mut line = b"GET /v1/none/files.supplier.test/".to_vec();
+    line.resize(FIRST_LINE_MAX + 1, b'a');
+    tls.write_all(&line).await.unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(10)).await;
+    assert_eq!(status_of(&got), 400, "{got:.200}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
+    assert!(closed, "the connection stayed open");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!(
+        (&l.class, &l.host, &l.path),
+        (&None, &None, &None),
+        "{text}"
+    );
+}
+
+/// A first line not complete in time is the same `400` with the same word.
+#[tokio::test]
+async fn a_late_first_line_carries_the_protocol_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(b"GET /v1/none/files.supplier.test/a")
+        .await
+        .unwrap();
+    let (got, closed) = read_for(&mut tls, Duration::from_secs(8)).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{got}");
+    assert!(closed, "the connection stayed open");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    let lines = lines(&run.records, 1).await;
+    let (l, text) = &lines[0];
+    assert_eq!((l.factory.as_str(), l.status), ("acme-web", 400), "{text}");
+    assert_eq!(
+        (&l.class, &l.host, &l.path),
+        (&None, &None, &None),
+        "{text}"
+    );
+}
+
+/// A head the HTTP parser cannot read is answered `400` by the parser
+/// itself, before the gate sees a request: it carries no word and leaves
+/// no line, and nothing reaches the supplier.
+#[tokio::test]
+async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
+    let sup = fake("supplier", ok_json()).await;
+    let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
+    let mut tls = connect(run.addr).await;
+    tls.write_all(
+        b"GET /v1/none/files.supplier.test/a HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let (got, _) = read_for(&mut tls, Duration::from_secs(10)).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None, "{got}");
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing went upstream");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let text = std::fs::read_to_string(&run.records).unwrap_or_default();
+    assert_eq!(text.lines().count(), 0, "{text}");
 }
