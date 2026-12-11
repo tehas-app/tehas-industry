@@ -3,8 +3,10 @@
 //! lines are by theirs. The install, the upgrade and the config check hold
 //! the push to the vendored kit's words ([`factory_api::kit_words`]): with
 //! them it writes nothing and the factory keeps the App key path, and with
-//! the word added it writes the pair `adapter_upstream` makes, or stops
-//! with why there is none to give. It never gives half the pair.
+//! the word added it writes the pair `adapter_upstream` makes for a
+//! release at or past the kit's tag, none for an older one, or stops with
+//! why there is none to give, whatever the release. It never gives half
+//! the pair.
 
 use factory_api::{ADAPTER_UPSTREAM, kit_words};
 
@@ -40,9 +42,20 @@ fn open() -> Vec<&'static str> {
     words
 }
 
+/// A release past the vendored kit's (v2.1.0-beta.1).
+const PAST_THE_KIT: &str = "v2.31.0";
+
 fn push(s: &settings::Settings, words: &[&str]) -> Result<Option<[String; 2]>, String> {
+    push_for(s, words, PAST_THE_KIT)
+}
+
+fn push_for(
+    s: &settings::Settings,
+    words: &[&str],
+    release: &str,
+) -> Result<Option<[String; 2]>, String> {
     let f = s.factories.values().next().unwrap();
-    provision::create::upstream_push(s, f, words)
+    provision::create::upstream_push(s, f, words, release)
 }
 
 /// Every way the settings can stand: a named listener, and the three that
@@ -99,5 +112,41 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
         let why = settings::view::adapter_upstream(&s).unwrap_err();
         let name = &s.factories.values().next().unwrap().name;
         assert_eq!(push(&s, &open()), Err(format!("{name}: {why}")));
+    }
+}
+
+/// With the word, the pair goes only to a release at or past the vendored
+/// kit's tag, its own prereleases ordered before it: an older release
+/// would stop on it, and keeps the App key path. A tag that is no release
+/// opens nothing. Without an upstream to give, the push stops whatever the
+/// release.
+#[test]
+fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
+    let [named, none, ..] = every_gateway();
+    let pair = settings::view::adapter_upstream(&named).unwrap();
+    for release in [
+        "v2.1.0-beta.1",
+        "v2.1.0-rc.1",
+        "v2.1.0",
+        "v2.31.0",
+        "v3.0.0",
+    ] {
+        assert_eq!(
+            push_for(&named, &open(), release),
+            Ok(Some(pair.clone())),
+            "{release}"
+        );
+    }
+    for release in [
+        "v2.0.0-rc.1",
+        "v2.0.0",
+        "v2.0.9",
+        "v2.1.0-alpha.3",
+        "main",
+        "",
+    ] {
+        assert_eq!(push_for(&named, &open(), release), Ok(None), "{release}");
+        assert!(push_for(&none, &open(), release).is_err(), "{release}");
+        assert_eq!(push_for(&named, &kit_words(), release), Ok(None));
     }
 }

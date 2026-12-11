@@ -270,7 +270,7 @@ fn pushed_form(
         .map_err(at)?;
     // With the word open and no upstream to give, the render fails as the
     // install stops: the reason names the factory already.
-    let upstream = provision::create::upstream_push(s, f, words)?;
+    let upstream = provision::create::upstream_push(s, f, words, &f.tag)?;
     let app_id = settings::view::acting_app_id(s, f).map_err(at)?;
     let size = &f.limits;
     let env = settings::view::instance_env(
@@ -451,16 +451,22 @@ mod tests {
     }
 
     /// With the kit's words a named listener changes nothing the render
-    /// writes, and with the word open the render writes the pair the
-    /// install pushes, between the app's line and the size's, and nothing
-    /// else changes (the render law `the_render_writes_what_provision_pushes`
-    /// with the word closed and open).
+    /// writes, nor with the word open for a factory whose tag is before the
+    /// vendored kit's. With the word open and the tag at or past the kit's
+    /// the render writes the pair the install pushes, between the app's
+    /// line and the size's, and nothing else changes (the render law
+    /// `the_render_writes_what_provision_pushes` with the word closed and
+    /// open).
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
         let (_dir, s) = acme();
         let plain = env(&s, &provision::kit_words()).unwrap();
         assert!(!plain.contains("TEHAS_ADAPTER_UPSTREAM"), "{plain}");
-        let named = listener(s, Some("gw.example.org"));
+        let mut named = listener(s, Some("gw.example.org"));
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), plain);
+        assert_eq!(named.factories["acme-web"].tag, "v2.0.0-rc.1");
+        assert_eq!(env(&named, &open()).unwrap(), plain);
+        named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
         assert_eq!(env(&named, &provision::kit_words()).unwrap(), plain);
         let size = "# Set by industry from the factory's size.\n";
         let block = format!(

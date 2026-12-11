@@ -1851,13 +1851,14 @@ pub struct UpgradeFiles {
 /// the upgrade here, as it does before `create` touches a machine.
 pub fn upgrade_files(
     f: &settings::Factory,
-    size: &settings::Size,
     app_id: u64,
     millwright: Option<&str>,
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
+    upstream: Option<&[String; 2]>,
 ) -> Result<UpgradeFiles, String> {
+    let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -1871,11 +1872,11 @@ pub fn upgrade_files(
             slice_containers: f.cycles,
             plugins,
             // The push before `tehas update` reaches the release the
-            // factory runs before the move, which loads the upstream's
-            // settings first and stops on them: a 2.1 setting is added
-            // after the update (tehas-factory's operator spec, revision
-            // 14). The pair is written by the install after it alone.
-            upstream: None,
+            // factory runs before the move: the caller gives the pair only
+            // when that release takes it ([`upstream_push`] for its tag),
+            // since an older one loads the upstream's settings first and
+            // stops on them (tehas-factory's operator spec, revision 14).
+            upstream,
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -3005,26 +3006,46 @@ pub fn plugin_push(
 
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
-/// `words` as [`plugin_push`] is. None while they lack
+/// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
+/// that reads the pushed file. None while the words lack
 /// [`factory_api::ADAPTER_UPSTREAM`], as every vendored kit's do so far:
-/// the factory keeps the App key path. With the word, the pair, or `Err`
-/// naming the factory and why there is none to give, and the create or
-/// the upgrade stops on it before anything is pushed: never half the pair,
-/// and never a fall back to the App key while the word is open. The
-/// install, the upgrade and `cargo xtask config-check` take the lines here
-/// alone. The push before `tehas update` writes none (the upgrade's
-/// [`upgrade_files`]).
+/// the factory keeps the App key path. With the word, `Err` naming the
+/// factory and why there is no pair to give, whatever the release, and the
+/// create or the upgrade stops on it before anything is pushed: never half
+/// the pair, and never a fall back to the App key while the word is open.
+/// Then the pair only when `release` is at or past the vendored kit's tag
+/// ([`takes_upstream`]), and None for an older release, which would stop
+/// on it and keeps the App key path. The install, the upgrade and `cargo
+/// xtask config-check` take the lines here alone: the install and the
+/// render for the factory's tag, the push before `tehas update` for the
+/// tag the factory runs ([`upgrade_files`]).
 pub fn upstream_push(
     settings: &settings::Settings,
     f: &settings::Factory,
     words: &[&str],
+    release: &str,
 ) -> Result<Option<[String; 2]>, String> {
     if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
         return Ok(None);
     }
-    settings::view::adapter_upstream(settings)
-        .map(Some)
-        .map_err(|why| format!("{}: {why}", f.name))
+    let pair =
+        settings::view::adapter_upstream(settings).map_err(|why| format!("{}: {why}", f.name))?;
+    Ok(takes_upstream(release).then_some(pair))
+}
+
+/// Whether tehas `release` takes what the vendored kit's words open: it is
+/// at or past the kit's tag. The words are the kit's, not the live
+/// factory's `tehas api`, so an older release is taken not to, and a tag
+/// that is no release (a branch of a checkout), or a kit pinned by a
+/// commit, opens nothing: such a factory keeps the App key path.
+fn takes_upstream(release: &str) -> bool {
+    match (
+        queue::milestone::Tag::parse(release),
+        queue::milestone::Tag::parse(crate::lifecycle::PULLED.trim()),
+    ) {
+        (Some(release), Some(kit)) => release >= kit,
+        _ => false,
+    }
 }
 
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
@@ -3083,9 +3104,10 @@ pub fn install<R: Runner>(
     let plugin_lines = plugin_push(settings, f, &settings::PluginState::default(), &words)?;
     // The upstream, held to the same words: with the word open and no
     // upstream to give, the create stops here, before anything is asked or
-    // touched (AGENTS.md rule 2). With the pair the factory reaches the
-    // gateway, which holds the App key, so the factory is given none.
-    let upstream = upstream_push(settings, f, &words)?;
+    // touched (AGENTS.md rule 2). The pair goes only to a factory whose tag
+    // takes it. With the pair the factory reaches the gateway, which holds
+    // the App key, so the factory is given none.
+    let upstream = upstream_push(settings, f, &words, &f.tag)?;
     let gives_key = upstream.is_none();
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;

@@ -1486,6 +1486,7 @@ async fn factory(
                                 s,
                                 f,
                                 &provision::create::Runner::kit_words(&runner),
+                                &f.tag,
                             )
                         })
                         .map(drop)

@@ -575,7 +575,7 @@ pub fn unsupported(s: &settings::Settings) -> Vec<String> {
 /// the file says which settings an instance has to set, and the console of
 /// the factory's own release checks each value when `factory create` runs.
 const PULLED_RULES: &str = include_str!("../../../vendor/tehas/api/settings-rules.json");
-const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
+pub(crate) const PULLED: &str = include_str!("../../../vendor/tehas/PIN");
 
 /// What `industry settings check` says of each factory whose `instance.env`,
 /// with the lines `[models]` adds, leaves out a setting the pulled release's
@@ -677,11 +677,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if !unset.is_empty() {
         return Err(Stop::Settings(unset.join("\n")));
     }
-    // The install after `tehas update` writes the upstream: with the word
-    // open and no upstream to give, the upgrade stops here, before anything
-    // is asked, drained or pushed, rather than after the move. The push
-    // before the update writes none (`create::upgrade_files`).
-    create::upstream_push(settings, f, &runner.kit_words()).map_err(Stop::Settings)?;
+    // The pushes write the upstream: with the word open and no upstream to
+    // give, the upgrade stops here, before anything is asked, drained or
+    // pushed, rather than after the move. Which push carries the pair is
+    // the tag's of the release that reads it (`create::upstream_push`).
+    create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).
@@ -937,14 +937,22 @@ async fn move_at<R: Runner, B: Backend>(
                 &runner.kit_words(),
             )
             .map_err(|e| format!("{e}{stays}"))?;
+            // The pair only when the release the factory runs before the
+            // move takes it: one already on the upstream path keeps it
+            // through `tehas update`, and an older release gets none.
+            let upstream = match from.as_deref() {
+                Some(running) => create::upstream_push(settings, f, &runner.kit_words(), running)
+                    .map_err(|e| format!("{e}{stays}"))?,
+                None => None,
+            };
             create::upgrade_files(
                 f,
-                size,
                 app.id,
                 apps.millwright.as_deref(),
                 tokens,
                 &models,
                 &plugins,
+                upstream.as_ref(),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

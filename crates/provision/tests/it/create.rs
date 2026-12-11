@@ -764,13 +764,8 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
-    let size = settings::Size {
-        cpus: 4,
-        memory_gib: 8,
-        concurrency: 3,
-    };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &models, &[]).unwrap();
+    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -828,7 +823,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[])
+    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -887,14 +882,9 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
-    let size = settings::Size {
-        cpus: 4,
-        memory_gib: 8,
-        concurrency: 3,
-    };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]).expect("the plain case");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -903,7 +893,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -919,13 +909,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]).expect("a here document");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -938,7 +928,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
     // value, before the copy reaches the machine (#1773).
     for (name, value) in UPSTREAM_LINES {
         std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
-        let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
             Ok(_) => panic!("{name} set by the factory is refused"),
             Err(e) => e,
         };
@@ -5370,11 +5360,16 @@ fn named_listener() -> settings::Gateway {
     )
 }
 
-/// The release settings of `d`, the factory with its own models.json,
-/// beside industry's gateway `g`.
+/// A release past the vendored kit's, which takes what the kit's words
+/// open.
+const PAST_THE_KIT: &str = "v2.31.0";
+
+/// The release settings of `d`, the factory with its own models.json at
+/// [`PAST_THE_KIT`], beside industry's gateway `g`.
 fn beside(d: &Dirs, g: settings::Gateway) -> settings::Settings {
     let mut s = d.release();
     s.gateway = Some(g);
+    s.factories.get_mut("acme-web").unwrap().tag = PAST_THE_KIT.to_owned();
     s
 }
 
@@ -5393,6 +5388,11 @@ fn create_held_to(
     words: Option<Vec<&'static str>>,
 ) -> (Fake, Result<Vec<String>, String>) {
     let fake = fresh_release_machine();
+    // The factory's own tag is published beside the fixture's.
+    let tag = &s.factories["acme-web"].tag;
+    let files = release_files(tag);
+    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
+    let _ = fake.code.world.clone().release(tag, &files);
     *fake.words.borrow_mut() = words;
     let r = run_create(&fake, d, s);
     (fake, r)
@@ -5483,6 +5483,32 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
     assert!(
         !paths.iter().any(|p| p.contains("github-app.pem")),
         "{paths:#?}"
+    );
+}
+
+/// With the word open, a create of a factory whose tag is before the
+/// vendored kit's keeps the App key path, byte for byte as with the word
+/// closed: the release it puts the factory on would stop on the pair, and
+/// needs the key.
+#[test]
+fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() {
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    let (closed, r) = create_held_to(&d, &s, None);
+    r.unwrap();
+    let (open, r) = create_held_to(&d, &s, Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&open);
+    assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+    assert_eq!(env, Dirs::instance_env_pushed(&closed));
+    assert_eq!(setup_line(&open), setup_line(&closed));
+    assert!(
+        setup_line(&open).ends_with(
+            "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        ),
+        "{}",
+        setup_line(&open)
     );
 }
 

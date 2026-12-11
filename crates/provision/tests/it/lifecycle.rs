@@ -3255,22 +3255,33 @@ fn upstream_open() -> Vec<&'static str> {
     words
 }
 
-/// With the word open, the push before `tehas update` carries no upstream
-/// line: the release the factory runs before the move would stop on it,
-/// and a 2.1 setting is added after the update (tehas-factory's operator
-/// spec, revision 14). The push after the update carries the pair, and
-/// setup is given no App key.
-#[tokio::test]
-async fn with_the_upstream_word_open_only_the_push_after_the_update_carries_the_pair() {
-    let mut d = Dirs::release("v2.31.0");
+/// The block the push writes beside [`beside_a_listener`], and the size's
+/// line after it.
+fn upstream_block() -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener and its pins.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
+        "11".repeat(32),
+        "22".repeat(32)
+    )
+}
+
+/// An upgrade from `from` to `to` with the word open beside a named
+/// listener: the instance.env it pushed before and after `tehas update`,
+/// and every call.
+async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+    let mut d = Dirs::release(to);
     beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.31.0");
+    let f = upgradable(from, to);
     *f.words.lock().unwrap() = Some(upstream_open());
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
-    let up = update_cmd("v2.31.0");
+    let up = update_cmd(to);
+    let calls = f.calls();
     in_order(
-        &f.calls(),
+        &calls,
         &[
             "instance/instance.env",
             up.as_str(),
@@ -3280,30 +3291,60 @@ async fn with_the_upstream_word_open_only_the_push_after_the_update_carries_the_
     );
     let envs = pushed_envs(&f);
     assert_eq!(envs.len(), 2, "{envs:#?}");
-    assert!(!envs[0].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[0]);
-    assert!(
-        envs[1].ends_with(&format!(
-            "# Set by industry: the gateway's adapter listener and its pins.\n\
-             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
-             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
-             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
-            "11".repeat(32),
-            "22".repeat(32)
-        )),
-        "{}",
-        envs[1]
-    );
     for env in &envs {
         assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
     }
-    let calls = f.calls();
-    let setup = calls
+    (envs, calls)
+}
+
+/// The line that ran `tehas setup`.
+fn setup_of(calls: &[String]) -> &str {
+    calls
         .iter()
         .find(|c| c.contains("/bin/tehas setup "))
-        .unwrap();
-    assert!(!setup.contains("--app-"), "{setup}");
+        .unwrap()
+}
+
+/// With the word open, from a release before the vendored kit's to one at
+/// or past it: the push before `tehas update` carries no upstream line,
+/// since the release the factory runs before the move would stop on it
+/// (tehas-factory's operator spec, revision 14). The push after the update
+/// carries the pair, and setup is given no App key.
+#[tokio::test]
+async fn from_a_release_before_the_kit_only_the_push_after_the_update_carries_the_pair() {
+    let (envs, calls) = upgrade_open("v2.0.0", "v2.31.0").await;
+    assert!(!envs[0].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[0]);
+    assert!(envs[1].ends_with(&upstream_block()), "{}", envs[1]);
+    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
     assert!(
-        !calls.iter().any(|c| c.contains("github-app.pem")),
+        !calls.iter().any(|c| c.contains("github-app.pem.setup")),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open, from a release at or past the vendored kit's: the
+/// release the factory runs takes the pair already, so the push before
+/// `tehas update` keeps it, and the update runs with the upstream it had.
+#[tokio::test]
+async fn from_a_release_that_takes_the_upstream_both_pushes_carry_the_pair() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    for env in &envs {
+        assert!(env.ends_with(&upstream_block()), "{env}");
+    }
+    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
+}
+
+/// With the word open, to a release before the vendored kit's (a rollback):
+/// the push before `tehas update` keeps the pair the running release
+/// takes, and the push after it writes none, since the release it moves
+/// to would stop on it. Setup is given the App key again.
+#[tokio::test]
+async fn to_a_release_before_the_kit_the_push_after_the_update_writes_no_pair() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.0.0").await;
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+    assert!(!envs[1].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[1]);
+    assert!(
+        setup_of(&calls).ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
         "{calls:#?}"
     );
 }
