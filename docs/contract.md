@@ -795,8 +795,13 @@ generator's `NOT_PUBLIC` as building.
   is written uncompressed, or Ed25519. The load checks what the
   certificate shows, the key type, the curve, the RSA modulus size and
   the exponent; it cannot see how an RSA key was made, so a key the
-  listener still refuses, such as one of more than two primes, is found
-  only when the gateway starts. Each refusal stops the command with
+  listener still refuses, such as one of more than two primes, is taken.
+  For `adapter_cert` such a key is found when the gateway starts. The
+  gateway does not load the key of `adapter_cert_next` until it is moved
+  onto it as `adapter_cert`, so for the next certificate such a key is
+  found only then, after factories already hold its pin. Make the next
+  key the way the current one was made, of two primes if it is RSA,
+  since the load cannot check it. Each refusal stops the command with
   `78` at load. From them industry gives a factory two instance.env
   lines, `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with
   `:<port>` of `adapter_listen` unless it is `443`, and
