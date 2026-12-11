@@ -359,6 +359,21 @@ async fn a_tag_with_a_hidden_character_does_not_read() {
     }
 }
 
+/// A tag of whitespace alone names nothing, as an empty tag does: the row
+/// does not read.
+#[tokio::test]
+async fn a_tag_of_whitespace_does_not_read() {
+    for tag in [" ", "   "] {
+        let (fake, s, mut m) = one();
+        fake.adapter("a", changed_row(|r| r["tag"] = tag.into()));
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        let snap = industry_loop::status::snapshot(&s, &m, T);
+        let a = &snap.pools[0].factories[0].adapter;
+        assert_eq!(a.read, AdapterRead::Unreadable, "{tag:?}: {a:?}");
+        assert_eq!(a.tag, None, "{tag:?}");
+    }
+}
+
 /// A factory that leaves the settings leaves no adapter row behind, as it
 /// leaves nothing else the loop keeps of it.
 #[tokio::test]

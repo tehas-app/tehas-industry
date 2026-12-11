@@ -224,3 +224,15 @@ fn an_adapter_row_with_an_empty_tag_does_not_read() {
         .to_string();
     assert!(why.contains("tag"), "{why}");
 }
+
+#[test]
+fn an_adapter_row_with_a_tag_of_whitespace_does_not_read() {
+    for tag in [" ", "   ", "\t"] {
+        let mut v: Value = serde_json::from_str(&row()).unwrap();
+        v["tag"] = json!(tag);
+        let why = AdapterRow::parse(&answer(Some(&v.to_string())))
+            .expect_err("a tag of whitespace read")
+            .to_string();
+        assert!(why.contains("names no tag"), "{tag:?}: {why}");
+    }
+}

@@ -1400,8 +1400,9 @@ impl AdapterRow {
     /// `tehas plugin --json` read for its adapter row: Some for the row,
     /// None when the factory reports none, and the words that say what
     /// does not read. A row of another kind, of an unknown state, with an
-    /// empty tag, with a pin or a digest that is no lower hex, or with a
-    /// field the closed type does not know, is a row that does not read.
+    /// empty tag or one of whitespace alone, with a pin or a digest that
+    /// is no lower hex, or with a field the closed type does not know, is
+    /// a row that does not read.
     /// The exit is the handle's to say: see
     /// [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
@@ -1412,7 +1413,7 @@ impl AdapterRow {
         let Some(row) = adapter else {
             return Ok(None);
         };
-        if row.tag.is_empty() {
+        if row.tag.trim().is_empty() {
             return Err(does_not_read("the adapter row names no tag"));
         }
         if row.kind != "adapter" {
