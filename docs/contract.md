@@ -3600,9 +3600,10 @@ its program alone" is history: it required the tarball to hold exactly one
 entry, the program. From 2.1 the unpack of `annex apply` takes the program
 once, as a regular file at the path `tehas-obeya` of at most 256 MiB, and
 besides it only regular files and folders under `plugin/`, within their caps
-(at most 1024 entries and 64 MiB of bytes there), and nothing else; every
-folder there is a plugin folder with its manifest and its index, the index
-naming every other file of the folder with the digest of its bytes (#2531).
+(at most 1024 entries and 64 MiB of bytes there in all), and nothing else;
+each folder directly under `plugin/` is a plugin folder with its manifest
+and its index, the index naming every other file of the folder with the
+digest of its bytes (#2531).
 Obeya ships its room plugin there from its `v2.0.0-rc.3`, and `annex apply`
 keeps the vouched set the checked package earns beside the release; the
 deploy guide's "Obeya" says the same, and a trimmed copy of the rc.4
