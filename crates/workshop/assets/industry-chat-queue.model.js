@@ -68,8 +68,13 @@ export function epicState(epic) {
   if (planning) return { text: "blueprint #" + planning.issue, kind: "run" };
   const stuck = parts.find((p) => p.state && p.state.Stuck);
   if (stuck) return stuckPill(stuck.state.Stuck);
-  const phase = parts.find((p) => p.state && typeof p.state.Phase === "string");
+  const phase = parts.find((p) => p.state && typeof p.state.Phase === "string" && p.state.Phase);
   if (phase) return { text: phase.state.Phase + " #" + phase.issue, kind: "run" };
+  // A part whose Phase is the empty string is a state this page does not
+  // know, as stateOf says: it reads by its key name, never as a run pill
+  // with no word on it.
+  const nameless = parts.find((p) => p.state && p.state.Phase === "");
+  if (nameless) return { text: "Phase #" + nameless.issue, kind: "quiet" };
   if (parts.some((p) => p.state === "CanStart")) return { text: "can start", kind: "go" };
   if (parts.some((p) => p.state === "NeedsApproval")) return { text: "needs approval", kind: "ask" };
   if (parts.some((p) => p.state === "Unreadable" || (p.state && (p.state.Waits || p.state.Unnamed)))) {

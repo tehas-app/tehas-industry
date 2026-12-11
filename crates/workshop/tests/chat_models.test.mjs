@@ -227,8 +227,12 @@ test("a plugin's phase and a state the page does not know show by their names", 
   assert.deepEqual(stateOf("SomethingNew"), { text: "SomethingNew", kind: "quiet" });
   assert.equal(stateOf({ AnotherNew: 3 }).text, "AnotherNew");
   // A phase with no name says nothing: it is shown as a state the page
-  // does not know, never as a pill with no word on it.
+  // does not know, never as a pill with no word on it. An epic part of
+  // that state reads the same way, by its key name, and a named phase
+  // on another part still wins.
   assert.deepEqual(stateOf({ Phase: "" }), { text: "Phase", kind: "quiet" });
+  assert.deepEqual(epicState({ epic: 1, parts: [item(5, "x", { Phase: "" })] }), { text: "Phase #5", kind: "quiet" });
+  assert.equal(epicState({ epic: 1, parts: [item(5, "x", { Phase: "" }), item(6, "y", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #6");
   // The name of an unknown state is the first key that says something.
   assert.deepEqual(stateOf({ "": false }), { text: "unknown", kind: "quiet" });
 });
