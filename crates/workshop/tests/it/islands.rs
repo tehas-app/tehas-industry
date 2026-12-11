@@ -675,17 +675,14 @@ fn the_island_models_pass_their_node_tests() {
     );
 }
 
-/// The name the property files of the models end with. The release step
-/// the property run asks for runs `node --test` over exactly this: every
-/// `tests/` file of the two sites whose name ends with it, the one list
-/// both sides read. A gate file that runs another set fails here.
+/// The name the property files of the models end with. A property run
+/// takes every `tests/` file of the two sites whose name ends with it;
+/// the test below holds the one list of those files.
 const PROPS_SUFFIX: &str = "_props.test.mjs";
 
-/// The property files are the ones the release step will run, and every
+/// The property files beside the models are that list, in full, and every
 /// one of them is also a Node test file, so [`the_island_models_pass_their_
-/// node_tests`] runs them on every pull request. The release step itself is
-/// a gate file the lead holds: asserting it names this suffix arrives with
-/// that file, not here.
+/// node_tests`] runs them on every pull request.
 #[test]
 fn the_property_files_are_the_ones_the_release_gate_runs() {
     let expected = [
