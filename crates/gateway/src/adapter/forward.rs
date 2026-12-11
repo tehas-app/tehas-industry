@@ -68,7 +68,7 @@ use rustls::{ClientConfig, version};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use super::gate::{Class, REQUEST_ID};
+use super::gate::{Class, PROTOCOL, REQUEST_ID};
 use super::{UPSTREAM_ERROR, addr, tls};
 
 /// The most bytes of a request body, counted after it is inflated.
@@ -146,8 +146,9 @@ pub(crate) struct Answered {
 }
 
 /// A failure of the upstream's own, or a request body the upstream does
-/// not take: the status, the `Tehas-Upstream-Error` word (none for a
-/// `400`) and a fixed reason that never holds a value of the request.
+/// not take: the status, the `Tehas-Upstream-Error` word ([`PROTOCOL`] for
+/// a `400`, as the gate's) and a fixed reason that never holds a value of
+/// the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) status: StatusCode,
@@ -164,13 +165,10 @@ impl Failure {
         }
     }
 
-    /// A request body the upstream does not take: the factory's to fix.
+    /// A request body the upstream does not take: the factory's to fix,
+    /// a request not of the protocol's form.
     const fn body(why: &'static str) -> Failure {
-        Failure {
-            status: StatusCode::BAD_REQUEST,
-            word: None,
-            why,
-        }
+        Failure::of(StatusCode::BAD_REQUEST, PROTOCOL, why)
     }
 
     pub(crate) fn response(self) -> Response<Full<Bytes>> {
@@ -650,6 +648,23 @@ mod tests {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
         e.write_all(data).unwrap();
         e.finish().unwrap()
+    }
+
+    /// Every request the upstream does not take is the gateway's own
+    /// `400`, with the protocol word, as a refusal of the gate is: those
+    /// the wire cannot reach, a request that cannot be built again and a
+    /// host that is no host name, among them.
+    #[test]
+    fn a_request_the_upstream_does_not_take_says_protocol() {
+        for why in [
+            "the request cannot be built again",
+            "not a host name",
+            "the request body is over the cap",
+        ] {
+            let r = Failure::body(why).response();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{why}");
+            assert_eq!(r.headers()[UPSTREAM_ERROR], "protocol", "{why}");
+        }
     }
 
     #[test]

@@ -15,6 +15,9 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
+use super::UPSTREAM_ERROR;
+use super::gate::PROTOCOL;
+
 /// The most bytes read before the first line's end: hyper's own limit on
 /// a request's head (its default read buffer, which the listener sets
 /// again by this name), so no line the gate could be given is cut, and a
@@ -87,11 +90,12 @@ pub(crate) async fn read<S: AsyncRead + Unpin>(
     Ok(Read { bytes, raw_hash })
 }
 
-/// Answer `400` on `io` for a first line that was not read, and close it.
-/// A client that is gone or does not read in time gets nothing.
+/// Answer `400` on `io` for a first line that was not read, with the word
+/// [`PROTOCOL`] as every refusal of the gate, and close it. A client that
+/// is gone or does not read in time gets nothing.
 pub(crate) async fn refuse<S: AsyncWrite + Unpin>(io: &mut S, why: &str) {
     let text = format!(
-        "HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{why}\n",
+        "HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain\r\n{UPSTREAM_ERROR}: {PROTOCOL}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{why}\n",
         why.len() + 1
     );
     let _ = tokio::time::timeout(REFUSAL_WRITE, async {
