@@ -189,10 +189,10 @@ pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
 /// listener through them (tehas-factory's operator spec, parts 5.2 and
 /// 10.4; #1773). Industry's push writes the pair only when the vendored
 /// kit's words ([`kit_words`]) list this word, never the live factory's
-/// `tehas api`: the v2.1.0-beta.1 kit's do not, and its settings rules
-/// stop every command that sets either. It is in none of [`NEEDED`],
-/// [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory without it is managed on
-/// the App key path.
+/// `tehas api`: the vendored v2.1.0-beta.3 kit's do, so create and
+/// upgrade write the two lines for a factory that names an upstream. It is
+/// in none of [`NEEDED`], [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory
+/// whose words lack it is managed on the App key path.
 pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
 
 /// The vendored kit's `api/features.txt`, the words of the kit's release.
