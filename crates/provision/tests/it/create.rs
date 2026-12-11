@@ -5626,7 +5626,10 @@ fn a_failed_apply_puts_the_key_back_and_not_the_copy_given_to_setup() {
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(e.contains("previous files are back"), "{e}");
     let after = fake.files_under(CONFIG);
-    let want: Vec<_> = before.into_iter().filter(|(p, _)| *p != setup_copy).collect();
+    let want: Vec<_> = before
+        .into_iter()
+        .filter(|(p, _)| *p != setup_copy)
+        .collect();
     assert_eq!(after, want);
     let key = format!("{CONFIG}/github-app.pem");
     assert!(after.contains(&(key, APP_KEY.to_owned())), "{after:#?}");
