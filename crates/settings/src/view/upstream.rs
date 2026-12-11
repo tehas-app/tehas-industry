@@ -134,7 +134,8 @@ pub fn adapter_upstream(
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
 /// first certificate's key is not one of `f`'s pins; a key file whose key
-/// section carries none of the three labels the adapter host reads
+/// section carries none of the three labels the adapter host reads, or
+/// that holds a line opening a section that does not read
 /// ([`private_key_labelled`]). The key is never decoded, and no error
 /// quotes a byte of either file: a reader's own error can, so none is
 /// passed on.
@@ -238,13 +239,15 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
             "{at}: adapter_client_cert {cert_path} is not pinned: the sha256 of its key is none of adapter_spki, so the adapter listener would refuse it"
         ));
     }
-    if !private_key_labelled(&key) {
-        let key_path = f
-            .adapter_client_key
-            .as_deref()
-            .map(Path::display)
-            .map(|p| p.to_string())
-            .unwrap_or_default();
+    let key_path = f
+        .adapter_client_key
+        .as_deref()
+        .map(Path::display)
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    if !private_key_labelled(&key)
+        .map_err(|why| format!("{at}: adapter_client_key {key_path} {why}"))?
+    {
         return Err(format!(
             "{at}: adapter_client_key {key_path} holds no PEM section labelled {}, the labels the adapter host reads",
             readable_labels()
@@ -462,12 +465,16 @@ const READABLE_LABELS: [&[u8]; 3] = [b"PRIVATE KEY", b"EC PRIVATE KEY", b"RSA PR
 /// (ruling 1286): the key is never decoded here. A label the host does
 /// not read is refused as a missing one is, and the refusal names the
 /// three the host reads ([`readable_labels`]), so an operator holding a
-/// file that says another one knows what to change.
-fn private_key_labelled(pem: &[u8]) -> bool {
+/// file that says another one knows what to change. A line that opens a
+/// section and does not read is refused too, as the host's own reader
+/// refuses the whole file on it (`IllegalSectionStart`): a file holding
+/// one never reaches the section after it there, so the load must not
+/// take it either.
+fn private_key_labelled(pem: &[u8]) -> Result<bool, String> {
     let mut open: Option<&[u8]> = None;
     for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
         if line.starts_with(b"-----BEGIN ") {
-            open = begin_label(line).ok();
+            open = Some(begin_label(line)?);
             continue;
         }
         let Some(label) = open else {
@@ -479,12 +486,12 @@ fn private_key_labelled(pem: &[u8]) -> bool {
             .is_some_and(|rest| rest.starts_with(b"-----"));
         if ends {
             if READABLE_LABELS.contains(&label) {
-                return true;
+                return Ok(true);
             }
             open = None;
         }
     }
-    false
+    Ok(false)
 }
 
 /// The upstream names a factory may not set, the longest first, so a

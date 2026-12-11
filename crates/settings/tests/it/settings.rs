@@ -2260,6 +2260,45 @@ fn a_client_key_with_another_label_is_refused() {
     }
 }
 
+/// A key file holding a line that opens a section and does not read is
+/// refused: the adapter host's own PEM reader stops on such a line before
+/// the section after it (`PrivateKeyDer::from_pem_slice` gives
+/// `IllegalSectionStart`), so the factory's unit would stop with 78 at
+/// start on a file the load had taken. A trailer of other than exactly
+/// five dashes makes such a line, and the refusal names the setting, the
+/// path and that the opening line does not read, never a byte of the file.
+#[test]
+fn a_key_with_a_bad_opening_line_before_its_section_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::Error as PemError;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = format!(
+        "-----BEGIN COMMENT----\n{}",
+        String::from_utf8(c.key_bytes.clone()).unwrap()
+    );
+    assert!(
+        matches!(
+            PrivateKeyDer::from_pem_slice(text.as_bytes()),
+            Err(PemError::IllegalSectionStart { .. })
+        ),
+        "the adapter host must refuse this file before its key section"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it begins with a line that does not read",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
 /// The r5 finding held as a law: no key file the factory's adapter host
 /// refuses is taken by the load. An OpenSSH key, a DSA key and a file
 /// past the host's 16 KiB cap on the key credential (`KEY_MAX`, in
