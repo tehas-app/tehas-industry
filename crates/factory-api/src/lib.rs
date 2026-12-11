@@ -252,7 +252,10 @@ impl Serialize for V1 {
 /// the command in the reason: the one way a caller that holds only the
 /// bytes of a factory's answer takes them into a type, so it never decodes
 /// or parses by hand. A caller that runs through the [`factory::Factory`]
-/// handle uses its typed methods instead.
+/// handle uses its typed methods instead. It bounds nothing: it decodes,
+/// trims and parses what the backend gave it, and only the backend's cap
+/// on what a run prints limits its size, so a caller that keeps the reason
+/// caps it where it keeps it.
 pub(crate) fn read_answer<T>(
     shown: &str,
     stdout: &[u8],
