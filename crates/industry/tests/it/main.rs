@@ -11,6 +11,7 @@ mod host_fleet;
 mod journal_command;
 mod lifecycle_command;
 mod millwright;
+mod obeya_guide;
 mod om;
 mod refused_command;
 mod remanufacture;

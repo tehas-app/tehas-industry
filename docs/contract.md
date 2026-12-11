@@ -120,7 +120,9 @@ peers. Their shapes change freely from one to the next.
 What binds in their place is one thing, and it must hold: a host running
 the released trio, the factory 2.0.x with industry 2.0.x and Obeya 1.x,
 upgrades to the rc set and works afterwards, its settings, data, stores
-and pins migrated by the upgrade. The proof of that path is the
+and pins migrated by the upgrade, except Obeya's settings, which the
+operator writes in 2.1's names by the steps of the guide named below.
+The proof of that path is the
 rehearsal of #2335 on teddy, the owner's host: the recorded move from
 industry 2.0 and Obeya 1.1 up to the 2.1 rc set, the compatibility item
 of the rc gate, tested through deploy/README.md, "Obeya from 2.0".
