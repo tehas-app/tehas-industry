@@ -1208,99 +1208,106 @@ fn a_changed_name_in_the_guide_is_caught() {
     }
 }
 
-/// The panel's adversarial list of round two, each edit in the section
+/// Edits that twist the guide against the program, each in the section
 /// as written: every one of them must be caught, and the `#` line within
-/// a tilde fence must leave the section whole.
+/// a tilde fence must leave the section whole. The probe at the end
+/// holds the other side of the match: a form the CLI itself takes must
+/// stand on its usage line.
 #[test]
-fn the_panel_adversarial_edits_are_caught() {
+fn the_hostile_edits_of_the_guide_are_caught() {
     let guide = guide_section();
     let s4 = "   To go back to 2.0 after this step";
     let edits: Vec<(&str, String, String)> = vec![
         (
-            "r1 settings check form",
+            "the settings check command word",
             "industry settings check".into(),
             "industry settings verify".into(),
         ),
         (
-            "r1 secrets unset form",
+            "the secrets unset command word",
             "industry secrets unset".into(),
             "industry secrets remove".into(),
         ),
-        ("r1 [workshop]", "[workshop]".into(), "[workshops]".into()),
         (
-            "r1 2.0 limits table",
+            "the workshop table bracket",
+            "[workshop]".into(),
+            "[workshops]".into(),
+        ),
+        (
+            "2.0's limits table name",
             "`[obeya.limits]`".into(),
             "`[obeya.limit]`".into(),
         ),
         (
-            "r1 2.0 release table",
+            "2.0's release table name",
             "`[obeya.release]`".into(),
             "`[obeya.releases]`".into(),
         ),
         (
-            "r1 2.0 table",
+            "2.0's table in step 2's delete list",
             "Delete `[obeya]`".into(),
             "Delete `[obeyah]`".into(),
         ),
         (
-            "r1 ### before step 8",
+            "a heading inserted before step 8",
             "8. Unset".into(),
             "### After the move\n\n8. Unset".into(),
         ),
         (
-            "r1 --versions",
+            "a longer version flag in step 3's fence",
             "upgrade --version v2".into(),
             "upgrade --versions v2".into(),
         ),
         (
-            "A step 4 drops --repo (step 2 keeps it)",
+            "step 4 drops the --repo flag while step 2 keeps it",
             format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
             format!("   industry settings check <your clone>\n   ```\n\n{s4}"),
         ),
         (
-            "B step 8 command's key renamed (prose keeps it)",
+            "the step 8 command's secret renamed while the prose keeps it",
             "sudo industry secrets unset INDUSTRY_OBEYA_KEY\n".into(),
             "sudo industry secrets unset INDUSTRY_OBEYA_KEYS\n".into(),
         ),
         (
-            "C ~~~ fence hides --versions",
+            "a tilde fence hides a longer version flag",
             "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
             "   ~~~\n   sudo industry upgrade --versions v2.1.0\n   ~~~".into(),
         ),
         (
-            "D ``` fence with an info string and --versions",
+            "a fence with an info string hides a longer version flag",
             "   ```\n   sudo industry upgrade --version v2.1.0\n   ```".into(),
             "   ```sh\n   sudo industry upgrade --versions v2.1.0\n   ```".into(),
         ),
         (
-            "E inline span with wrong form",
+            "an inline span writes a command the CLI has not",
             "by 2.1's command,".into(),
             "by 2.1's command `industry annex deploy obeya`,".into(),
         ),
         (
-            "F form only in prose",
+            "a command the CLI has not, written in plain prose",
             "by 2.1's command,".into(),
             "by 2.1's command, sudo industry annex deploy obeya,".into(),
         ),
         (
-            "G step 4 check split over two lines, wrong flag",
+            "the step 4 check split over two lines with a wrong flag",
             format!("   industry settings check --repo <your clone>\n   ```\n\n{s4}"),
             format!("   industry settings check \\\n     --repos <your clone>\n   ```\n\n{s4}"),
         ),
         (
-            "H setext heading before step 8",
+            "a setext heading before step 8",
             "8. Unset".into(),
             "After the move\n--------------\n\n8. Unset".into(),
         ),
         (
-            "J step 7 apply names another annex in a 2nd span",
+            "the apply of step 7 names another annex in a second span",
             "by 2.1's command,".into(),
             "by 2.1's command `industry annex apply obeyah`,".into(),
         ),
         (
             "the upgrade tag without its flag, at a second site",
             "downgrade with them stops before anything changes.".into(),
-            "downgrade with them stops before anything changes: `sudo industry upgrade v2.0.5`.".into(),
+            "downgrade with them stops before anything changes: `sudo industry upgrade v2.0.5`."
+                .into(),
         ),
     ];
     for (what, from, to) in edits {
@@ -1331,12 +1338,18 @@ fn the_panel_adversarial_edits_are_caught() {
     // cut where the fence holds the line.
     let from = "8. Unset".to_owned();
     let to = "~~~\n### not a heading\n~~~\n\n8. Unset".to_owned();
-    assert!(guide.contains(&from), "the edit I finds nothing: {from}");
+    assert!(
+        guide.contains(&from),
+        "the tilde fence edit finds nothing: {from}"
+    );
     let edited = guide.replace(&from, &to);
     let kept = bounded(&edited);
     assert!(kept.contains("8. Unset"), "the tilde fence cut the section");
     let found = gaps(&edited);
-    assert!(found.is_empty(), "the edit I was caught: {found:#?}");
+    assert!(
+        found.is_empty(),
+        "the tilde fence edit, which changes no name, was caught: {found:#?}"
+    );
 }
 
 /// The section stands on its own lines: a heading demoted one level from
