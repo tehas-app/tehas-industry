@@ -7,10 +7,13 @@
 //! industry-host's `github_setup.rs`, by raw requests through provision.
 //!
 //! Each call is one request, for a program that is not async, at the API
-//! root `api`. The App's JSON Web Token goes in a request's header alone,
-//! and the manifest's code in its path alone, never on a command line
-//! (AGENTS.md rule 5). An answer that holds the App's key is never said in
-//! a reason.
+//! root `api`; the sign-in's code exchange alone is async, at GitHub's web
+//! root, for the gateway's `/v1/signin/exchange` (#1773), which bounds it
+//! by the factory's deadline. The App's JSON Web Token goes in a request's
+//! header alone, the manifest's code in its path alone, and the sign-in's
+//! client secret and code in its body alone, never on a command line
+//! (AGENTS.md rule 5). An answer that holds the App's key or a token is
+//! never said in a reason.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -251,5 +254,79 @@ pub fn owner_kind(api: &str, agent: &'static str, owner: &str) -> Option<OwnerKi
         "Organization" => Some(OwnerKind::Organisation),
         "User" => Some(OwnerKind::Person),
         _ => None,
+    }
+}
+
+/// What GitHub's web flow answers a code's exchange: the person's user
+/// token and its time, or an error named in the answer.
+#[derive(serde::Deserialize)]
+struct Exchanged {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// The sign-in's code exchange made for a factory by the gateway, its
+/// `POST /v1/signin/exchange` (#1773): "takes the person's authorisation
+/// code and the redirect URI, makes the code exchange with the client
+/// secret the upstream holds, and answers the person's short-lived token
+/// and its expiry" (tehas-factory's operator spec, revision 14, part
+/// 10.4). `code` and `redirect_uri` go to GitHub as given, with the
+/// client's id and secret, in the body of one `POST` to the web flow's
+/// exchange at `web`, GitHub's web root, and nowhere else; no redirect is
+/// followed.
+///
+/// The person's token and when it expires, in seconds since the epoch; or
+/// None when GitHub refused the code (its error answer: a code used, past
+/// its time, another client's, or a redirect URI it does not take). A
+/// token with no time is no short-lived token, and an error. No error
+/// holds the secret, the code, the redirect URI or a token.
+pub async fn sign_in_exchange(
+    web: &str,
+    agent: &'static str,
+    (client_id, client_secret): (&str, &str),
+    code: &str,
+    redirect_uri: &str,
+) -> Result<Option<(String, u64)>, String> {
+    let what = "the sign-in's code exchange";
+    let body = serde_json::json!({
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "code": code,
+        "redirect_uri": redirect_uri,
+    })
+    .to_string();
+    let url = format!("{}/login/oauth/access_token", web.trim_end_matches('/'));
+    let http = crate::Http::new(agent);
+    let req = http
+        .request(Method::POST, &url, "application/json")
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|_| format!("{what}: the request could not be made"))?;
+    let answer = http.exchange(req).await.map_err(|f| failed(what, f))?;
+    let read: Option<Exchanged> = serde_json::from_slice(&answer.body).ok();
+    match read {
+        Some(Exchanged { error: Some(_), .. }) => Ok(None),
+        _ if !(200..300).contains(&answer.status) => {
+            Err(format!("{what}: GitHub answered {}", answer.status))
+        }
+        Some(Exchanged {
+            access_token: Some(token),
+            expires_in,
+            error: None,
+        }) if !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()) => {
+            let Some(left) = expires_in
+                .and_then(|s| u64::try_from(s).ok())
+                .filter(|s| *s > 0)
+            else {
+                return Err(format!("{what}: GitHub's token has no expiry"));
+            };
+            let now = u64::try_from(net::now()).unwrap_or(0);
+            Ok(Some((token, now.saturating_add(left))))
+        }
+        _ => Err(format!("{what}: GitHub's answer has no token")),
     }
 }

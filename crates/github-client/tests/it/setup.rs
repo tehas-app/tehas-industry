@@ -286,3 +286,85 @@ async fn a_commands_pass_runs_from_inside_a_runtime() {
     );
     assert!(made.is_err(), "a malformed name makes no site");
 }
+
+/// The sign-in's client as the fake knows it.
+const CLIENT: (&str, &str) = ("client-id", "client-secret");
+
+/// Seconds since the epoch, now.
+fn epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[tokio::test]
+async fn a_sign_in_code_is_exchanged_with_the_client_and_the_redirect_uri_as_given() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    let before = epoch();
+    let redirect = "https://a.test/cb?x=1";
+    let got = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "c0de", redirect)
+        .await
+        .unwrap();
+    let (token, until) = got.expect("a token");
+    assert_eq!(token, github_client::fake::USER_TOKEN);
+    // The fake gives eight hours.
+    assert!(
+        until >= before + 28_800 && until <= epoch() + 28_800,
+        "{until}"
+    );
+    let calls = gh.calls();
+    assert_eq!(calls.len(), 1, "one request, the exchange alone");
+    let (method, path, auth, body) = &calls[0];
+    assert_eq!(method, "POST");
+    assert_eq!(path, "/login/oauth/access_token");
+    assert_eq!(auth, "", "no credential in a header");
+    assert_eq!(
+        body,
+        &json!({
+            "client_id": CLIENT.0,
+            "client_secret": CLIENT.1,
+            "code": "c0de",
+            "redirect_uri": redirect,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_code_is_none_and_no_error_holds_a_secret() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
+    // GitHub's error answers: a code it does not take, a client of another
+    // secret.
+    let refused = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "bad", "https://a.test/cb")
+        .await
+        .unwrap();
+    assert_eq!(refused, None);
+    let refused = app::sign_in_exchange(
+        &gh.url,
+        AGENT,
+        ("client-id", "another-secret"),
+        "c0de",
+        "https://a.test/cb",
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused, None);
+    // A token that never expires is no short lived token: an error, and
+    // neither it nor the code nor the secret is in its text.
+    let e = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "forever", "https://a.test/cb")
+        .await
+        .unwrap_err();
+    for secret in [CLIENT.1, "forever", github_client::fake::USER_TOKEN] {
+        assert!(!e.contains(secret), "{e}");
+    }
+    // GitHub out of reach: an error that names nothing of the request.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let e = app::sign_in_exchange(&url, AGENT, CLIENT, "c0de", "https://a.test/cb")
+        .await
+        .unwrap_err();
+    for secret in [CLIENT.1, "c0de", "a.test"] {
+        assert!(!e.contains(secret), "{e}");
+    }
+}
