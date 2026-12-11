@@ -13,8 +13,12 @@ export const NOT_THIS = "No, something new";
 export const NO_REFRESH = "This draft changed, and it could not be read again. It cannot be filed until it is. Close it and carry on with it again.";
 export const UNREACHABLE = "The wizard cannot be reached just now. Your draft is kept.";
 export const GONE = "This draft is no longer here. It was thrown away, or it went after 30 days untouched.";
-const KIND_WORDS = { feature: "Something new or better", bug: "Something is broken" };
-const FIRST_QUESTION = { feature: "What would you like it to do?", bug: "What went wrong?" };
+// The two tables the draft's kind is read out of. They hold no members of
+// their own: a kind spelled like something every object carries,
+// __proto__ among them, then reads as nothing and the words fall back,
+// instead of handing the page the prototype object as its text.
+const KIND_WORDS = Object.assign(Object.create(null), { feature: "Something new or better", bug: "Something is broken" });
+const FIRST_QUESTION = Object.assign(Object.create(null), { feature: "What would you like it to do?", bug: "What went wrong?" });
 export const PLACEHOLDER = {
   start: "Type a message…",
   talk: "Or type anything, like \"actually it's a bug\"…",

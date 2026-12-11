@@ -281,6 +281,14 @@ test("each open question says what it would do", () => {
   assert.equal(NO_TICKET.presses.length, 1);
 });
 
+test("a kind spelled like a member of Object.prototype reads as itself", () => {
+  // The words come from the tables or fall back: nothing an object
+  // carries on its own ever becomes a block's text.
+  const b = talkBlocks(draft({ kind: "__proto__" }), [], false, LINK);
+  assert.equal(b[0].text, "__proto__");
+  assert.equal(b[1].text, "What would you like it to do?");
+});
+
 test("a line of a kind the page does not know is shown by its text", () => {
   const lines = [
     { seq: 1, at: 0, who: "wizard", text: "What is it about?", step: 0, superseded: false },
