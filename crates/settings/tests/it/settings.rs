@@ -2255,6 +2255,117 @@ fn a_client_key_with_another_label_is_refused() {
     }
 }
 
+/// The r5 finding held as a law: no key file the factory's adapter host
+/// refuses is taken by the load. An OpenSSH key, a DSA key and a file
+/// past the host's 16 KiB cap on the key credential (`KEY_MAX`, in
+/// tehas-factory `console/adapter/src/egress/config.rs`, whose read
+/// stops one byte past the bound) each stop the load with the refusal
+/// they deserve, naming the setting, the path and, for the cap, the
+/// bound, and never a byte of the file.
+#[test]
+fn the_load_refuses_every_key_the_adapter_host_refuses() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let host_reads = |bytes: &[u8]| {
+        bytes.len() as u64 <= 16 << 10 && PrivateKeyDer::from_pem_slice(bytes).is_ok()
+    };
+    assert!(
+        host_reads(&c.key_bytes),
+        "the fixture key is one the host reads"
+    );
+    let openssh = format!("-----BEGIN OPENSSH {label}-----\n{body}-----END OPENSSH {label}-----\n");
+    let dsa = format!("-----BEGIN DSA {label}-----\n{body}-----END DSA {label}-----\n");
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() <= 16 << 10 {
+        big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef01\n");
+    }
+    let no_label = || {
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled as a private key",
+            c.key.display()
+        )
+    };
+    let too_long = format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} is longer than the 16384 bytes the adapter host reads",
+        c.key.display()
+    );
+    for (what, text, want) in [
+        ("openssh", openssh, no_label()),
+        ("dsa", dsa, no_label()),
+        ("over 16 KiB", big, too_long),
+    ] {
+        std::fs::write(&c.key, &text).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            !host_reads(text.as_bytes()),
+            "{what}: the host must refuse the fixture"
+        );
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, want, "{what}");
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key of exactly the 16384 bytes the adapter host caps the key
+/// credential at is taken: the host refuses what is past its bound, not
+/// what is at it. The padding sits after the key section, whose label is
+/// what the load reads.
+#[test]
+fn a_client_key_of_exactly_the_adapter_hosts_cap_is_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() < 16 << 10 {
+        big.push(if big.len() % 2 == 0 { '0' } else { '\n' });
+    }
+    assert_eq!(big.len(), 16 << 10);
+    std::fs::write(&c.key, &big).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// The certificate read is capped as the key read is, at the 65536 bytes
+/// the adapter host caps the certificate credential at (its `CERT_MAX`):
+/// a longer file is refused naming the setting, the path and the bound,
+/// and a file of exactly the bound is taken.
+#[test]
+fn a_client_certificate_past_the_adapter_hosts_cap_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = String::from_utf8(c.cert_bytes.clone()).unwrap();
+    let mut big = text.clone();
+    while big.len() <= 64 << 10 {
+        big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef01\n");
+    }
+    std::fs::write(&c.cert, &big).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} is longer than the 65536 bytes the adapter host reads",
+            c.cert.display()
+        )
+    );
+    c.quotes_nothing(&why);
+    let mut exact = text;
+    while exact.len() < 64 << 10 {
+        exact.push(if exact.len() % 2 == 0 { '0' } else { '\n' });
+    }
+    assert_eq!(exact.len(), 64 << 10);
+    std::fs::write(&c.cert, &exact).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
 /// A path on the machine the factory's rule refuses is refused before a
 /// file is read, naming the line it would be.
 #[test]

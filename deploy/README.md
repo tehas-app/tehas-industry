@@ -990,7 +990,10 @@ key section labelled as one of the three names the adapter host reads:
 PKCS#8, SEC1 and PKCS#1, the labels `PRIVATE KEY`, `EC PRIVATE KEY` and
 `RSA PRIVATE KEY`. Any other label, an encrypted one, an OpenSSH one and
 a DSA one among them, is refused. Only the labels are read: the key is
-never decoded. A refusal stops the command with 78,
+never decoded. Each read stops one byte past the bound the adapter host
+reads that file at, 16384 bytes for the key and 65536 for the
+certificate, and a longer file is refused naming the bound too; a file
+of exactly the bound is taken. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file. The paths
 the files go to on the machine hold the backend's user, and a user that
 would make a path the factory refuses stops the command with 78 too.

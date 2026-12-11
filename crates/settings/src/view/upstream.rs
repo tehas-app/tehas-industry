@@ -32,6 +32,16 @@ const UPSTREAM_CERT_KEY: &str = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY";
 /// The port an https address leaves out.
 const HTTPS_PORT: u16 = 443;
 
+/// The most bytes of the client key industry reads: the adapter host's
+/// `KEY_MAX` (tehas-factory `console/adapter/src/egress/config.rs`), the
+/// bound of its read of the key credential, which refuses a longer file
+/// so that its unit stops with 78 at start on it.
+const KEY_MAX: u64 = 16 << 10;
+/// The most bytes of the client certificate industry reads: the adapter
+/// host's `CERT_MAX` (tehas-factory `console/adapter/src/egress/config.rs`),
+/// the bound of its read of the certificate credential.
+const CERT_MAX: u64 = 64 << 10;
+
 /// What a factory on the upstream path is given of its client certificate
 /// (tehas-app/tehas-industry#2634): the lines of instance.env that name
 /// where the certificate and its key are on the machine,
@@ -69,7 +79,9 @@ type Client = ([String; 2], [Vec<u8>; 2]);
 /// - a certificate whose key's sha256 is not one of the factory's
 ///   `adapter_spki`, or that does not read;
 /// - a key file whose key section carries none of the three labels the
-///   adapter host reads ([`private_key_labelled`]).
+///   adapter host reads ([`private_key_labelled`]);
+/// - either file longer than the bound the adapter host reads it at
+///   ([`KEY_MAX`], [`CERT_MAX`]).
 pub fn adapter_upstream(
     s: &Settings,
     client: Option<(&Factory, [&str; 2])>,
@@ -113,7 +125,10 @@ pub fn adapter_upstream(
 /// The bytes of factory `f`'s client certificate and key, the files
 /// `adapter_client_cert` and `adapter_client_key` name on industry's host,
 /// each read once through one open file, so what is checked is what is
-/// given. Refused, naming the setting and the path alone: either setting
+/// given. Each read stops one byte past the bound the adapter host reads
+/// the file at ([`KEY_MAX`], [`CERT_MAX`]), and a longer file is refused
+/// naming the setting, the path and the bound. Refused, naming the setting
+/// and the path alone: either setting
 /// not set; either file not a regular file (a link is not one) or not
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
@@ -124,7 +139,11 @@ pub fn adapter_upstream(
 /// passed on.
 fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
     let at = format!("factories/{}/factory.toml", f.name);
-    let read = |key: &str, path: Option<&Path>, private: bool| -> Result<Vec<u8>, String> {
+    let read = |key: &str,
+                path: Option<&Path>,
+                private: bool,
+                cap: u64|
+     -> Result<Vec<u8>, String> {
         let path = path.ok_or_else(|| {
             format!("{at}: {key} is not set: a factory on the adapter upstream needs its client certificate and key")
         })?;
@@ -151,15 +170,33 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
             ));
         }
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(unread)?;
+        // Read one byte past the cap and refuse what is longer, as the
+        // adapter host's read of these files does (its `read_regular`,
+        // console/core/src/file.rs): a credential past the bound is one
+        // the host refuses, and its unit stops with 78 at start on it.
+        file.by_ref()
+            .take(cap + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unread)?;
+        if bytes.len() as u64 > cap {
+            return Err(format!(
+                "{at}: {key} {p} is longer than the {cap} bytes the adapter host reads"
+            ));
+        }
         Ok(bytes)
     };
     let cert = read(
         "adapter_client_cert",
         f.adapter_client_cert.as_deref(),
         false,
+        CERT_MAX,
     )?;
-    let key = read("adapter_client_key", f.adapter_client_key.as_deref(), true)?;
+    let key = read(
+        "adapter_client_key",
+        f.adapter_client_key.as_deref(),
+        true,
+        KEY_MAX,
+    )?;
     let cert_path = f
         .adapter_client_cert
         .as_deref()
