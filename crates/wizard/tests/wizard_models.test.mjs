@@ -283,6 +283,22 @@ test("each open question says what it would do", () => {
   assert.equal(NO_TICKET.presses.length, 1);
 });
 
+test("the kind words stand as written, bug, feature and what no one named", () => {
+  // The first answer of the talk is said from the tables word for word:
+  // a changed word fails here, not somewhere downstream.
+  const bug = talkBlocks(draft({ kind: "bug" }), [], false, LINK);
+  assert.deepEqual(bug[0], { t: "mine", text: "Something is broken", act: "retype", arg: "Actually it's something new or better" });
+  assert.equal(bug[1].text, "What went wrong?");
+  const feature = talkBlocks(draft({ kind: "feature" }), [], false, LINK);
+  assert.deepEqual(feature[0], { t: "mine", text: "Something new or better", act: "retype", arg: "Actually it's a bug" });
+  assert.equal(feature[1].text, "What would you like it to do?");
+  // A kind the tables do not name keeps its own words and the feature's
+  // first question.
+  const other = talkBlocks(draft({ kind: "chore" }), [], false, LINK);
+  assert.equal(other[0].text, "chore");
+  assert.equal(other[1].text, "What would you like it to do?");
+});
+
 test("a kind spelled like a member of Object.prototype reads as itself", () => {
   // The words come from the tables or fall back: nothing an object
   // carries on its own ever becomes a block's text.
