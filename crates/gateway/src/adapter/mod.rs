@@ -34,8 +34,9 @@
 //! cycle's bound, and never keeps it. A permission the installation does
 //! not grant, or a level above its own, is `403` with `permissions`, and
 //! GitHub's refusal or failure of a mint is `502` with `mint`: nothing is
-//! forwarded without a token. `signin/exchange` and the fetch route are
-//! not served yet. With no App in the settings, or to a host that is not GitHub's API,
+//! forwarded without a token. `signin/exchange` checks its body's form
+//! ([`signin`]); the exchange itself, and the fetch route, are not served
+//! yet. With no App in the settings, or to a host that is not GitHub's API,
 //! a request that needs a mint is answered `503` and `not-served`, and a
 //! factory that acts as an App of its own (`[github]` in its factory.toml),
 //! whose key the listener does not read, is answered `503` and `own-app`
@@ -70,6 +71,7 @@ mod first_line;
 mod forward;
 mod gate;
 mod mint;
+mod signin;
 mod tls;
 
 use std::collections::{BTreeMap, HashMap};
@@ -522,6 +524,10 @@ async fn handle(
                 Err(failure) => failure.response(),
             }
         }
+        Work::Signin(deadline) => {
+            let (head, body) = req.into_parts();
+            signin::exchange(&head.headers, body, deadline, now).await
+        }
     };
     held.send(reply.status().as_u16());
     reply
@@ -617,6 +623,8 @@ enum Work {
     Adapter(Outgoing, Permissions),
     /// `mint/cycle`: mint, and answer the token.
     Cycle(Permissions, DateTime<Utc>),
+    /// `signin/exchange`: check the body's form.
+    Signin(DateTime<Utc>),
 }
 
 impl Answer {
@@ -803,6 +811,7 @@ fn answer<B>(
             }
             _ => refuse(NOT_SERVED),
         },
+        Route::Core("signin") => Answer::Work(Work::Signin(p.deadline), line(0)),
         Route::Core(_) => refuse(NOT_SERVED),
     }
 }

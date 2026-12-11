@@ -1,5 +1,5 @@
 //! The laws of the credential the gateway mints (#1773 part c): the
-//! `adapter` class and `/v1/mint/cycle`, against a
+//! `adapter` class, `/v1/mint/cycle` and `/v1/signin/exchange`, against a
 //! fake that answers as GitHub's API and as the supplier at one loopback
 //! address over the test CA. A request that carries the App's JSON web
 //! token is GitHub's look up (a `GET`) or its mint (a `POST`); any other is
@@ -769,4 +769,78 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     holds_no_secret("the records' folder", &written(&run), true);
     holds_no_secret("the answer", &got, false);
     key_went_nowhere(&sup, &run);
+}
+
+#[tokio::test]
+async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let bad = [
+        ("application/json", "{}"),
+        ("application/json", "not json"),
+        ("application/json", "[\"c0de\"]"),
+        ("application/json", "{\"code\":\"c0de\"}"),
+        (
+            "application/json",
+            "{\"redirect_uri\":\"https://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb\",\"client_secret\":\"x\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"code\":\"c1de\",\"redirect_uri\":\"https://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"\",\"redirect_uri\":\"https://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c 0\",\"redirect_uri\":\"https://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":7,\"redirect_uri\":\"https://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"http://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://u@a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"/cb\"}",
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "code=c0de&redirect_uri=x",
+        ),
+        ("text/plain", GOOD_SIGNIN),
+    ];
+    for (content_type, body) in bad {
+        let got = send_a(&run, &signin(content_type, body)).await;
+        assert_eq!(status_of(&got), 400, "{body}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{body}");
+    }
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
+    // The spec's form passes the form check; the exchange itself is not
+    // served until github-client names its path.
+    let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
+    assert_eq!(status_of(&got), 503, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("not-served"));
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
+    let lines = lines(&run.records, bad.len() + 1).await;
+    for (l, _) in &lines {
+        assert_eq!(l.class.as_deref(), Some("signin"));
+        assert_eq!(l.request_id.as_deref(), Some("req-s"));
+    }
+    assert!(
+        !written(&run).contains("c0de"),
+        "the code is never recorded"
+    );
 }

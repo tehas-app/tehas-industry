@@ -30,9 +30,9 @@
 //!   ([`super::mint`]); the forward's and the mint's own failures are a
 //!   `502`, `503` or `504` with `Tehas-Upstream-Error` naming each, and
 //!   the listener's refusals of a factory's repository or permissions a
-//!   `403`. `mint/cycle` is answered by the mint; `signin/exchange` and
-//!   the fetch route forward nothing yet: a request of theirs that passes
-//!   is answered `503` (`not-served`).
+//!   `403`. `mint/cycle` is answered by the mint, `signin/exchange` checks
+//!   its body's form and the fetch route forwards nothing yet: what it
+//!   does not serve is answered `503` (`not-served`).
 //!
 //! Two rules beside 10.4's, for the forwarding: an upgrade (`Connection:
 //! upgrade`, `Upgrade`, or h2c's `HTTP2-Settings`) is refused, since a
@@ -205,7 +205,7 @@ pub(crate) const ORIGIN_METHODS: [Method; 6] = [
 /// The word of the 503 a passed request of a route the listener does not
 /// serve is answered with: `adapter` to a host that is not GitHub's API,
 /// or with no App to mint as, `mint/cycle` with no App, the sign-in
-/// exchange and the fetch route.
+/// exchange past its form check, and the fetch route.
 pub(crate) const NOT_SERVED: &str = "not-served";
 
 /// The word of every `400` the listener answers itself: the gate's, a
