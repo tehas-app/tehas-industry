@@ -1006,12 +1006,25 @@ generator's `NOT_PUBLIC` as building.
   of the three names the adapter host reads, `PRIVATE KEY`, `EC PRIVATE
   KEY` and `RSA PRIVATE KEY` (PKCS#8, SEC1 and PKCS#1): any other label,
   an OpenSSH one, a DSA one and an encrypted one among them, is refused
-  as a missing one is. Only those labels are read, and the key is never
-  decoded. Each read stops one byte past the bound the adapter host
+  as a missing one is, the refusal naming the three, and a key file
+  holding a line that opens a section and does not read, its trailer of
+  dashes other than exactly five, is refused too, saying that the opening
+  line does not read, because the host's own reader stops on such a line
+  before the section after it. Only those labels are read, and the key is
+  never decoded. Each read stops one byte past the bound the adapter host
   reads that file at, 16384 bytes for the key and 65536 for the
   certificate, the host's `KEY_MAX` and `CERT_MAX`, and a longer file is
   refused naming the setting, the path and the bound; a file of exactly
-  the bound is taken. The config check's
+  the bound is taken. When the command runs as root, each file opens only
+  through root's folders: the open walks the path one part at a time from
+  `/`, follows no link, opens each folder `O_DIRECTORY | O_NOFOLLOW` and
+  the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part relative to
+  the folder already open, and requires the file and every folder on the
+  way, `/` included, to be owned by root and not group or other writable,
+  refusing a `..` part; each refusal names the setting, the path part
+  refused and why, never a byte of the file, and a process whose
+  effective uid cannot be read takes this stricter rule too. A process
+  that is not root keeps the checks as they were. The config check's
   render reads and refuses alike. An upgrade reads and checks both files
   again in its install, after `tehas update`, and the bytes staged and
   pushed are that read's: a file changed between the reads is pushed as
@@ -1048,14 +1061,21 @@ generator's `NOT_PUBLIC` as building.
   Each value is one argument, the two pins too, with no shell between.
   `bootstrap.sh user` and `bootstrap.sh check` get none, nor does adopt,
   and with the word closed every argument list is as it was. Off the
-  path `bootstrap.sh root` of a checkout is given `--upstream direct`
-  when the checkout's own tree opens the word, which part E reads as no
-  upstream on the unit, and the client files are removed after that
-  step, so no unit loads one that is gone while it still names it; a
-  root step that fails before the removal puts the kept files back. A
-  checkout whose tree does not open the word, and the installer of a
-  release that does not take the upstream, are given none of the four:
-  that `bootstrap.sh` refuses any option of the upstream's with `64`.
+  path `bootstrap.sh root` of a checkout is given `--upstream direct`,
+  which part E reads as no upstream on the unit, when the machine's own
+  `./bootstrap.sh`, the file that root step runs, names the upstream
+  options in root's usage: a root probe reads that file in that tree,
+  refusing a link as its last part and reading at most 1 MiB with one
+  byte past it, and the tree takes the option when the file holds the
+  root usage line that ends with the upstream usage variable and the
+  line that opens the direct option's list; a link, a longer file, a
+  missing file and any failed read keep the plain call. The client files
+  are removed after that step, so no unit loads one that is gone while
+  it still names it; a root step that fails before the removal puts the
+  kept files back. A checkout the probe does not find taking the option,
+  and the installer of a release that does not take the upstream, are
+  given none of the four: a `bootstrap.sh` that names none of them
+  refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every create and every
   upgrade from a release that finds the machine at its tag runs the root
@@ -1068,8 +1088,12 @@ generator's `NOT_PUBLIC` as building.
   create that runs the release's installer runs no root step: on the
   path the installer is given the four options and renders the root's
   unit with them, and off it the installer is given none of the four
-  and runs only for a release before the vendored kit's tag, whose
-  `bootstrap.sh` knows none of them. On the path a create at its tag
+  and runs only for a release that does not take the upstream: one
+  before the vendored kit's tag, one whose tag does not read as a
+  version, and, while the vendored kit is pinned by a commit and not
+  by a tag, one at any version. Only the first of these has a
+  `bootstrap.sh` that can know none of the four; the others may know
+  them and still be given none. On the path a create at its tag
   puts on the client files, then runs the root step, then writes the new
   four lines. Off the path
   it runs the root step, then pushes `instance.env` with none of the
