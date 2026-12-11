@@ -1017,20 +1017,28 @@ generator's `NOT_PUBLIC` as building.
   refused naming the setting, the path and the bound; a file of exactly
   the bound is taken. When the command runs as root, each file opens only
   through root's folders, and only under this factory's own folder
-  `/etc/industry/upstream/<factory>/`: the open walks the path one part
-  at a time from `/`, follows no link, opens each folder `O_DIRECTORY |
-  O_NOFOLLOW` and the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each
-  part relative to the folder already open, and requires the file and
-  every folder on the way, `/` included, to be owned by root and not
-  group or other writable, refusing a `..` part; the parts the walk
-  opens must begin `etc`, `industry`, `upstream` and the factory's name,
-  followed by at least the file's name, compared on those walked parts
-  and never on a string prefix of the setting's value, and the factory
-  name itself is checked against the name grammar (not empty, no slash,
-  not `.` nor `..`) before it joins the expected folder; a path not
-  under that folder is refused before any open. Each refusal names the
-  setting, the path part refused and why, or the path and the expected
-  folder, never a byte of the file, and a process whose
+  `/etc/industry/upstream/<factory>/`, held to it first by the parts of
+  the setting's path and before anything opens, with nothing of the
+  filesystem touched before the refusal: the path must be absolute and
+  every part of it plain (not empty, not `.` nor `..`, holding no
+  slash), the parts must begin `etc`, `industry`, `upstream` and the
+  factory's name, followed by at least the file's name, compared on
+  those parts and never on a string prefix of the setting's value, and
+  the factory name itself is checked against the name grammar (not
+  empty, no slash, not `.` nor `..`) before it joins the expected
+  folder; a path outside that folder, and a path holding a `.` or a
+  `..` part, is refused there naming the setting, the path and the
+  expected folder, with the same words whether that path is missing, a
+  folder or a link. The open then walks the path one part at a time from
+  `/`, follows no link, opens each folder `O_DIRECTORY | O_NOFOLLOW` and
+  the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part relative to
+  the folder already open, and requires the file and every folder on the
+  way, `/` included, to be owned by root and not group or other
+  writable; a link found on the way is refused by the walk, which names
+  the part that is a link, and every checked part being plain and the
+  walk following no link, the walked path equals the checked parts. Each
+  refusal names the setting, the path part refused and why, or the path
+  and the expected folder, never a byte of the file, and a process whose
   effective uid cannot be read takes this stricter rule too. A process
   that is not root keeps the checks as they were. The config check's
   render reads and refuses alike. An upgrade reads and checks both files
@@ -1081,11 +1089,11 @@ generator's `NOT_PUBLIC` as building.
   with the upstream usage variable and the line that opens the direct
   option's list; a link, a longer file, a missing file and any failed
   read give the plain call. A question that cannot run holds nothing, so
-  both guarded steps run, the direct one then the plain: on a part E
-  tree the second run only keeps the unit the first rendered with no
-  upstream, which does no harm, and on a tree before part E the direct
-  step exits `64` before it changes anything and the kept client files
-  are put back. The client files are removed after the root steps, so no
+  the direct step is tried first: on a part E tree it renders the unit
+  with no upstream and the plain step runs after it and changes nothing;
+  on a tree before part E its `bootstrap.sh` exits `64`, the create
+  stops there, the kept client files are put back, and the plain step
+  does not run. The client files are removed after the root steps, so no
   unit loads one that is gone while it still names it; a root step that
   fails before the removal puts the kept files back. A tree given the
   plain call, and the installer of a release that does not take the
