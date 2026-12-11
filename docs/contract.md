@@ -682,8 +682,9 @@ generator's `NOT_PUBLIC` as building.
   on a field tehas adds as tehas printed it.
 - The factory's adapter row (#2506): `factory_api::AdapterRow`,
   `AdapterState` and `plugin_args` and `Factory::plugin_read`, over the
-  top-level `adapter` field of tehas's `tehas plugin --json` (tehas
-  `api/plugin.schema.json`), and the `adapter` field of a factory's row of
+  plugin of kind `adapter` in the `plugins` array of tehas's answer to
+  `tehas plugin --json` (tehas `api/plugin.schema.json`), and the
+  `adapter` field of a factory's row of
   `industry status --json` (`api/status.schema.json` and the samples). The
   read is only ever a read: it asks `tehas plugin --json` alone, pushes no
   plugin line and turns nothing on, and a factory that refuses it keeps
@@ -934,17 +935,16 @@ generator's `NOT_PUBLIC` as building.
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
   pushed, whatever the tag, and the render fails the instance: neither
-  line is written, and nothing falls back to the App key. A factory
-  given the pair is given no App key: `tehas setup` gets no `--app-id`
+  line is written, and nothing falls back to the App key. A factory given the four lines is given no App key: `tehas setup` gets no `--app-id`
   and no `--app-key-file`, no key file is pushed, and the factory's
-  files carry none. Every push that writes the pair, the push before
+  files carry none. Every push that writes the four lines, the push before
   `tehas update` included, removes both files of an App key an earlier
   setup can leave, the key it installed, `github-app.pem`, and the copy
   it was given, `github-app.pem.setup`. If `tehas setup` does not take
   the new files, the install puts the key, `github-app.pem`, back with
   the factory's other files, and the copy given to setup stays removed
   and is not put back; the push before the update keeps nothing aside,
-  as it gives the pair only to a release that takes it.
+  as it gives the four lines only to a release that takes them.
   `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them. The check
@@ -995,7 +995,10 @@ generator's `NOT_PUBLIC` as building.
   past the kit's tag. The operator makes them, and industry makes none
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
-  refused at load with `78` when it is not. On the path, `factory create`
+  refused at load with `78` when it is not. An upgrade checks them for
+  the release the machine will follow, the target it is given or the tag
+  `factory.toml` names, before the bump, the drain, the pushes and
+  `tehas update`. On the path, `factory create`
   and `factory upgrade` read and check each file before anything is
   touched, and stop with `78`, naming the setting and the path and never
   a byte of either file, when: a setting is not set; a file is not a
