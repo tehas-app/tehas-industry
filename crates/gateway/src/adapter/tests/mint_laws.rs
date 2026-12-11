@@ -4,7 +4,9 @@
 //! address over the test CA. A request that carries the App's JSON web
 //! token is GitHub's look up (a `GET`) or its mint (a `POST`); any other is
 //! a forwarded one. The repository paths are github-client's
-//! ([`installation_path`]), so this file writes none of GitHub's own.
+//! ([`installation_path`]) and the two routes off a repository are the
+//! adapter's ([`GRAPHQL_PATH`], [`ISSUE_SEARCH_PATH`]), so this file
+//! writes none of GitHub's paths in the clear.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -745,19 +747,13 @@ async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
     }
 }
 
-/// GitHub's GraphQL path. This file writes none of GitHub's paths in the
-/// clear (the repository paths are github-client's), so it is written here
-/// escaped, and decoded once: what the gateway forwards is that decoding,
-/// and the escaped form itself is refused (the law below).
-fn graphql() -> String {
-    String::from_utf8(gate::percent_decoded(b"/%67raphql").unwrap()).unwrap()
-}
-
 #[tokio::test]
 async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_repository() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let graphql = graphql();
+    // The path the adapter itself names, sent as given; the escaped form
+    // is refused (the law below).
+    let graphql = GRAPHQL_PATH;
     // The gateway reads no body: this one is opaque to it.
     let body = "{\"opaque\":1}";
     let post = |target: &str| {
@@ -770,7 +766,7 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
             FAR,
         )
     };
-    let got = send_a(&run, &post(&graphql)).await;
+    let got = send_a(&run, &post(graphql)).await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(
         mints(&sup),
@@ -813,7 +809,7 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
         post(&format!("/api{graphql}")),
         post(&format!("/v3{graphql}")),
         post(&format!("/orgs/acme{graphql}")),
-        post(&repo_path("beta/web", &graphql)),
+        post(&repo_path("beta/web", graphql)),
     ];
     for text in refused {
         let got = send_a(&run, &text).await;
@@ -821,11 +817,6 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
     }
     assert_eq!(mints(&sup).len(), 1, "nothing more minted");
     assert_eq!(forwarded(&sup).len(), 1, "nothing more sent");
-}
-
-/// GitHub's issue search path, escaped and decoded once as [`graphql`] is.
-fn search_issues() -> String {
-    String::from_utf8(gate::percent_decoded(b"/%73earch/issues").unwrap()).unwrap()
 }
 
 /// The factory's built in adapter's blueprint search, as `gh api -X GET
@@ -844,7 +835,7 @@ const FACTORY_SEARCHES: [&str; 4] = [
 async fn the_issue_search_of_the_own_repository_alone_is_forwarded_with_the_minted_token() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let search = search_issues();
+    let search = ISSUE_SEARCH_PATH;
     let get = |query: &str| adapter_get(&format!("{API}{search}?{query}"), "issues:read", FAR);
     for query in FACTORY_SEARCHES {
         let got = send_a(&run, &get(query)).await;
@@ -1003,7 +994,7 @@ fn assert_off_the_repository(got: &str, what: &str) {
 async fn refused_searches(queries: &[String]) {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let search = search_issues();
+    let search = ISSUE_SEARCH_PATH;
     let get = |query: &str| adapter_get(&format!("{API}{search}?{query}"), "issues:read", FAR);
     for query in FACTORY_SEARCHES {
         let got = send_a(&run, &get(query)).await;
