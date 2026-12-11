@@ -788,11 +788,15 @@ generator's `NOT_PUBLIC` as building.
   BEGIN and END lines and only CERTIFICATE sections are decoded: every
   one must read, a section with no END line or begun inside another is
   refused, and a section of any other label, a private key's among them,
-  is passed over undecoded, so the load never reads a key. The first
-  certificate is the one checked and pinned, and its key must be one the
-  listener serves: RSA of 2048, 3072 or 4096 bits whose public exponent
-  is odd and 65537 to 2^33 - 1, ECDSA P-256 or P-384 whose point is
-  written uncompressed, or Ed25519. Each refusal stops the command with
+  is passed over undecoded, so the load never decodes a key section. The
+  first certificate is the one checked and pinned, and its key must be
+  one the load takes: RSA of 2048, 3072 or 4096 bits whose public
+  exponent is odd and 65537 to 2^33 - 1, ECDSA P-256 or P-384 whose point
+  is written uncompressed, or Ed25519. The load checks what the
+  certificate shows, the key type, the curve, the RSA modulus size and
+  the exponent; it cannot see how an RSA key was made, so a key the
+  listener still refuses, such as one of more than two primes, is found
+  only when the gateway starts. Each refusal stops the command with
   `78` at load. From them industry gives a factory two instance.env
   lines, `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with
   `:<port>` of `adapter_listen` unless it is `443`, and
