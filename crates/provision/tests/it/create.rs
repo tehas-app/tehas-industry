@@ -701,6 +701,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         app_key: None,
+        upstream: false,
         mcp: false,
     }
 }
@@ -5474,9 +5475,13 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
         "{setup}"
     );
     assert!(!setup.contains("--app-"), "{setup}");
+    // The one call that names the key removes any an earlier setup left.
     let calls = fake.calls();
     assert!(
-        !calls.iter().any(|c| c.contains("github-app.pem")),
+        calls
+            .iter()
+            .filter(|c| c.contains("github-app.pem"))
+            .all(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
         "{calls:#?}"
     );
     let paths = fake.paths();
@@ -5510,6 +5515,98 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
         "{}",
         setup_line(&open)
     );
+}
+
+/// A factory an earlier setup gave the App key, at a release past the kit's,
+/// with industry's gateway and its named adapter listener: what a create
+/// or an upgrade with the word open moves onto the upstream path.
+fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
+    let fake = running_factory();
+    fake.file(&format!("{CONFIG}/github-app.pem"), APP_KEY);
+    (fake, beside(d, named_listener()))
+}
+
+/// With the word open, a create that writes the pair removes the App key
+/// an earlier setup installed, before `tehas setup` takes the new files,
+/// and the machine ends with no key and no copy of one.
+#[test]
+fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_key() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    run_create(&fake, &d, &s).unwrap();
+    assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
+    let files = fake.files_under(CONFIG);
+    assert!(
+        !files.iter().any(|(p, _)| p.contains("github-app.pem")),
+        "{files:#?}"
+    );
+    assert!(
+        !files.iter().any(|(p, _)| p.contains("industry-kept")),
+        "{files:#?}"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let rm = at(&format!(": rm -f -- {CONFIG}/github-app.pem"));
+    assert!(at(": cp -a --") < rm, "copied aside first: {calls:#?}");
+    assert!(rm < at(SETUP), "before setup: {calls:#?}");
+}
+
+/// With the word open, a create whose setup refuses the new files puts the
+/// App key back with the rest, byte for byte: the machine keeps the path
+/// that works.
+#[test]
+fn with_the_upstream_word_open_a_failed_apply_gets_its_key_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CONFIG);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+        "the key was removed, then put back"
+    );
+    assert_eq!(fake.files_under(CONFIG), before);
+}
+
+/// The key stays where the pair is not written: with the word closed, and
+/// with the word open for a factory whose tag is before the kit's.
+#[test]
+fn without_the_pair_a_create_leaves_the_app_key_in_place() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        *fake.words.borrow_mut() = words;
+        run_create(&fake, &d, &s).unwrap();
+        assert!(
+            !Dirs::instance_env_pushed(&fake).contains("TEHAS_ADAPTER_UPSTREAM"),
+            "{tag}"
+        );
+        let files = fake.files_under(CONFIG);
+        assert!(
+            files
+                .iter()
+                .any(|(p, b)| p == &format!("{CONFIG}/github-app.pem") && b == APP_KEY),
+            "{tag}: {files:#?}"
+        );
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+            "{tag}"
+        );
+    }
 }
 
 /// With the word open and no upstream to give, a create stops with why,

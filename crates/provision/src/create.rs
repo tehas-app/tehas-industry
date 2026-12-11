@@ -1642,6 +1642,10 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
+    /// The pushed `instance.env` carries the adapter upstream's pair: the
+    /// factory reaches GitHub through the gateway, and the App key an
+    /// earlier setup installed is removed with the push.
+    pub upstream: bool,
     /// Switch the factory's MCP server on: it is in `[workshop]`, and its
     /// tokens carry the switch and the key.
     pub mcp: bool,
@@ -2109,6 +2113,19 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
+    }
+    if src.upstream {
+        // A factory moved from the App key path holds the key its earlier
+        // setup installed. The keep steps copied it aside first, so a
+        // failure before tehas has taken the new files puts it back, and
+        // a success drops the copy with the rest.
+        steps.push(as_user(
+            m,
+            ids,
+            &home,
+            "remove the App key: the factory reaches GitHub through the gateway",
+            &["rm", "-f", "--", &app_key_on_machine(m.user)],
+        )?);
     }
     match &src.from {
         From::Checkout { .. } => {
@@ -3232,6 +3249,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
+                upstream: upstream.is_some(),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -3296,6 +3314,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
+                upstream: upstream.is_some(),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
