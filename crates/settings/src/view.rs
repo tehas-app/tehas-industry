@@ -41,5 +41,5 @@ pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 use upstream::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
 #[cfg(test)]
-pub(crate) use upstream::{open_client_under, open_under};
+pub(crate) use upstream::{open_client_file, open_client_under, open_under};
 pub use workshop::{Endpoint, endpoints};

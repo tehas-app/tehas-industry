@@ -130,7 +130,9 @@ pub fn adapter_upstream(
 /// the file at ([`KEY_MAX`], [`CERT_MAX`]), and a longer file is refused
 /// naming the setting, the path and the bound. Refused, naming the setting
 /// and the path alone: either setting
-/// not set; either file not a regular file (a link is not one) or not
+/// not set; either file not a regular file (a link is not one: a read by
+/// a user refuses one in the last part of the path, and root's walk
+/// refuses a link on the way by name) or not
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
 /// first certificate's key is not one of `f`'s pins; a key file whose key
@@ -142,22 +144,28 @@ pub fn adapter_upstream(
 ///
 /// What is opened is what is read: each file opens once and its bytes
 /// come through that one open file. When the effective uid is root, the
-/// open is [`open_under`]'s walk: one part at a time from `/`, no link
-/// followed, each folder `O_DIRECTORY | O_NOFOLLOW` and the file
-/// `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part opened relative to the
-/// folder already open, the file and every folder on the way, `/`
-/// included, owned by root and not group or other writable, and a `..`
-/// part refused; and the two files are taken only from under this
-/// factory's own folder `/etc/industry/upstream/<factory>/`
-/// ([`open_client_under`]), the parts the walk opens checked against
-/// that folder before any open and the factory's name checked against
-/// the name grammar before it joins it. Each refusal names the setting,
-/// the path part refused and why, or the path and the expected folder,
-/// never a byte of the file. A process whose effective uid
-/// cannot be read takes that rule too, the stricter one. When the
-/// process is not root, which is every test and the settings check run by
-/// a user, today's checks stay exactly as they are: the walk is root's
-/// rule alone.
+/// open is [`open_client_file`]: the folder rule first, on the
+/// setting's parts and before anything of the filesystem is touched, so
+/// a path outside this factory's own folder
+/// `/etc/industry/upstream/<factory>/`, and a path holding a `.` or a
+/// `..` part, is refused naming the setting, the path and the expected
+/// folder, with the same words whether that path is missing, a folder
+/// or a link. Then the walk of [`open_under`]: one part at a time from
+/// `/`, no link followed, each folder `O_DIRECTORY | O_NOFOLLOW` and
+/// the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part opened
+/// relative to the folder already open, the file and every folder on
+/// the way, `/` included, owned by root and not group or other
+/// writable; a link found on the way is refused by the walk, which
+/// names the part that is a link, and the file type is read from the
+/// opened file, not from a look before the open. Since every checked
+/// part is plain and the walk follows no link, the walked path equals
+/// the checked parts. Each refusal names the setting, the path part
+/// refused and why, or the path and the expected folder, never a byte
+/// of the file. A process whose effective uid cannot be read takes that
+/// rule too, the stricter one. When the process is not root, which is
+/// every test and the settings check run by a user, today's checks stay
+/// exactly as they are: the walk is root's rule alone, and so is the
+/// folder rule.
 fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
     let at = format!("factories/{}/factory.toml", f.name);
     let read = |key: &str,
@@ -171,19 +179,21 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         let p = path.display();
         let not_regular = || format!("{at}: {key} {p} is not a regular file");
         let unread = |e: std::io::Error| format!("{at}: {key} {p} does not read: {}", e.kind());
-        let meta = std::fs::symlink_metadata(path).map_err(unread)?;
-        if !meta.file_type().is_file() {
-            return Err(not_regular());
-        }
         // Root opens the file only through root's folders, and only under
-        // this factory's own one ([`open_client_under`], [`open_under`],
-        // [`effective_uid`]); a process that cannot read its effective uid
-        // takes that stricter rule too. Any other process keeps today's
-        // open exactly as it was.
+        // this factory's own one ([`open_client_file`],
+        // [`open_client_under`], [`open_under`], [`effective_uid`]); a
+        // process that cannot read its effective uid takes that stricter
+        // rule too. The folder rule answers from the setting's parts
+        // before any filesystem call, so the refusal of a path outside
+        // the folder does not depend on what stands there. Any other
+        // process keeps today's open exactly as it was.
         let mut file = if effective_uid().is_none_or(|uid| uid == 0) {
-            open_client_under(Path::new("/"), 0, &f.name, &root_parts(&at, key, path)?)
-                .map_err(|why| format!("{at}: {key} {why}"))?
+            open_client_file(Path::new("/"), 0, &f.name, &at, key, path)?
         } else {
+            let meta = std::fs::symlink_metadata(path).map_err(unread)?;
+            if !meta.file_type().is_file() {
+                return Err(not_regular());
+            }
             open_unfollowed(path).map_err(|e| match e.raw_os_error() {
                 Some(libc::ELOOP) => not_regular(),
                 _ => unread(e),
@@ -377,9 +387,9 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<Strin
 /// names the path part refused and why, and never a byte of the file;
 /// the bytes come through the one file this opens, which the caller reads
 /// under its own bounds. Production reaches it through
-/// [`open_client_under`], which starts it at `/` with `owner` 0 (root's
-/// rule, [`effective_uid`] taken as root when it cannot be read) after
-/// that folder rule; a test
+/// [`open_client_file`] and [`open_client_under`], which start it at `/`
+/// with `owner` 0 (root's rule, [`effective_uid`] taken as root when it
+/// cannot be read) after that folder rule; a test
 /// starts at its own folder under TMPDIR with its own euid, which is all
 /// a non-root process can prove: that `/` and the real folders are
 /// root's is what the root rule is for, and no law runs as root. The key
@@ -435,37 +445,44 @@ fn plain_part(part: &str) -> bool {
     !part.is_empty() && !part.contains('/') && part != "." && part != ".."
 }
 
-/// Root's read of one of factory `name`'s client files, and the seam the
-/// walk's laws use: [`open_client_under`]'s folder rule first, then the
-/// walk of [`open_under`] from `start` with the expected `owner`. As root
-/// the two files sit only under this factory's own folder,
-/// `/etc/industry/upstream/<name>/`, the one the deploy guide's example
-/// uses: the parts the walk will open, each through `/proc/self/fd` with
-/// `O_NOFOLLOW`, must begin `etc`, `industry`, `upstream` and `name`, and
-/// hold at least the file's name after them, every part a plain one
-/// ([`plain_part`]). The factory name is checked against the name grammar
-/// before it is joined into the expected folder: not empty, no slash, not
-/// `.` nor `..`; with no slash the name is one path part, so the joined
-/// folder holds no dot segment either. Anything else is refused before
-/// any open, naming the path, the expected folder and never a byte of the
-/// file: root is not steered to another factory's key, or to a
-/// certificate authority's, sitting in root's own folders. The load
-/// checks names too; the rule is made here as well. Production passes `/`,
-/// `0` and the factory's name ([`client_files`]); the laws pass their own
-/// folder and euid. The walk, the owner rule and every other check stay
-/// on top, unchanged.
-pub(crate) fn open_client_under(
-    start: &Path,
-    owner: u32,
-    name: &str,
-    parts: &[&str],
-) -> Result<std::fs::File, String> {
+/// Why the factory name `name` is not one a folder can hold: not empty,
+/// no slash, not `.` nor `..`; with no slash the name is one path part,
+/// so the joined folder holds no dot segment either. The load checks
+/// names too; the rule is made at the open as well.
+fn name_why(name: &str) -> Option<String> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-        return Err(format!(
+        return Some(format!(
             "the factory name {name:?} is not one a folder can hold"
         ));
     }
-    let expected = format!("/etc/industry/upstream/{name}/");
+    None
+}
+
+/// The refusal of `what`, naming the expected folder of factory `name`
+/// and why the file cannot be taken from there. `name` is one the
+/// grammar of [`name_why`] accepts, so the expected folder is one
+/// folder name, never a path of several parts.
+fn not_under(what: &str, name: &str) -> String {
+    format!(
+        "{what} is not under /etc/industry/upstream/{name}/: as root the client files are taken only from this factory's folder"
+    )
+}
+
+/// Why the walked `parts` are not this factory's client file parts, or
+/// None when they are. As root the two files sit only under this
+/// factory's own folder, `/etc/industry/upstream/<name>/`, the one the
+/// deploy guide's example uses: [`name_why`] first, before the name
+/// joins that folder; then the parts the walk will open, each through
+/// `/proc/self/fd` with `O_NOFOLLOW`, must begin `etc`, `industry`,
+/// `upstream` and `name`, and hold at least the file's name after them,
+/// every part a plain one ([`plain_part`]). The refusal names the parts
+/// and the expected folder, never a byte of the file: root is not
+/// steered to another factory's key, or to a certificate authority's,
+/// sitting in root's own folders.
+fn client_folder_why(name: &str, parts: &[&str]) -> Option<String> {
+    if let Some(why) = name_why(name) {
+        return Some(why);
+    }
     let takes = matches!(parts, [etc, industry, upstream, own, rest @ ..]
         if *etc == "etc"
             && *industry == "industry"
@@ -473,43 +490,97 @@ pub(crate) fn open_client_under(
             && *own == name
             && !rest.is_empty());
     if !takes || !parts.iter().all(|part| plain_part(part)) {
-        return Err(format!(
-            "/{} is not under {expected}: as root the client files are taken only from this factory's folder",
-            parts.join("/")
-        ));
+        return Some(not_under(&format!("/{}", parts.join("/")), name));
+    }
+    None
+}
+
+/// Root's open of one of factory `name`'s client files, and the seam
+/// the order's laws use: the folder rule first, on the setting's parts,
+/// then the walk. Nothing of the filesystem is touched before the
+/// folder rule answers: the path is checked by its parts alone, so a
+/// path outside the folder is refused with the same words whether it is
+/// missing, a folder or a link, and the refusal tells nothing of what
+/// stands there. The refusal of the rule names the setting, the path
+/// and the expected folder; a link found later is refused by the walk
+/// of [`open_under`], which names the part that is a link, with its own
+/// words. Production passes `/`, `0` and the factory's name
+/// ([`client_files`]); the laws pass their own folder and euid, as the
+/// walk's laws do.
+pub(crate) fn open_client_file(
+    start: &Path,
+    owner: u32,
+    name: &str,
+    at: &str,
+    key: &str,
+    path: &Path,
+) -> Result<std::fs::File, String> {
+    let parts = match client_walk_parts(name, path) {
+        Ok(parts) => parts,
+        Err(why) => return Err(format!("{at}: {key} {why}")),
+    };
+    open_client_under(start, owner, name, &parts).map_err(|why| format!("{at}: {key} {why}"))
+}
+
+/// Root's folder rule and the walk beneath it, on parts already taken:
+/// [`client_folder_why`] first, then the walk of [`open_under`] from
+/// `start` with the expected `owner`. Production reaches it through
+/// [`open_client_file`], which holds the setting's path to the rule
+/// first and passes on the parts it read from that path; the laws call
+/// it with their own parts, folder and euid. Since every accepted part
+/// is plain and the walk follows no link, the walked path equals the
+/// checked parts: the comparison is on the walked path, never a string
+/// prefix of the setting's value. The walk, the owner rule and every
+/// other check stay on top, unchanged.
+pub(crate) fn open_client_under(
+    start: &Path,
+    owner: u32,
+    name: &str,
+    parts: &[&str],
+) -> Result<std::fs::File, String> {
+    if let Some(why) = client_folder_why(name, parts) {
+        return Err(why);
     }
     open_under(start, owner, parts)
 }
 
-/// The parts of `path` under `/`, refusing a path that is not a plain
-/// absolute one: each normal part alone, with no `..` and nothing else.
-fn root_parts<'p>(at: &str, key: &str, path: &'p Path) -> Result<Vec<&'p str>, String> {
+/// The parts of `path` as root's client read takes them, or the refusal
+/// of the folder rule, with no filesystem call on the way: [`name_why`]
+/// first, before the name joins any expected folder; then the path must
+/// be absolute, and every part of it plain ([`plain_part`] says what
+/// plain is), so a `..` or a `.` in the path is a part of the result
+/// and [`client_folder_why`] refuses the path with the folder rule's
+/// own words, before the walk of [`open_under`] ever sees it. A path
+/// that is not a plain absolute one is refused the same way, naming it
+/// and the expected folder. Ok gives the parts the walk opens; every
+/// part is plain and the walk follows no link, so the walked path equals
+/// these parts (decision 1446's comparison, on the walked path, not a
+/// string prefix).
+fn client_walk_parts<'p>(name: &str, path: &'p Path) -> Result<Vec<&'p str>, String> {
+    if let Some(why) = name_why(name) {
+        return Err(why);
+    }
     let mut parts = Vec::new();
+    let mut absolute = false;
     for c in path.components() {
         match c {
+            std::path::Component::RootDir => absolute = true,
             std::path::Component::Normal(part) => {
-                let part = part.to_str().ok_or_else(|| {
-                    format!(
-                        "{at}: {key} {} is not a path of plain parts",
-                        path.display()
-                    )
-                })?;
+                let part = part
+                    .to_str()
+                    .ok_or_else(|| not_under(&path.display().to_string(), name))?;
                 parts.push(part);
             }
-            std::path::Component::RootDir => {}
-            std::path::Component::ParentDir => {
-                return Err(format!(
-                    "{at}: {key} {} names a parent folder",
-                    path.display()
-                ));
-            }
-            _ => {
-                return Err(format!(
-                    "{at}: {key} {} is not a plain absolute path",
-                    path.display()
-                ));
-            }
+            std::path::Component::ParentDir => parts.push(".."),
+            std::path::Component::CurDir => parts.push("."),
+            _ => return Err(not_under(&path.display().to_string(), name)),
         }
+    }
+    if !absolute {
+        return Err(not_under(&path.display().to_string(), name));
+    }
+    if let Some(why) = client_folder_why(name, &parts) {
+        return Err(why);
     }
     Ok(parts)
 }
