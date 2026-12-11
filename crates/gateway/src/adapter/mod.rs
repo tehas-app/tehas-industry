@@ -97,6 +97,7 @@ mod first_line;
 mod forward;
 mod gate;
 mod mint;
+mod paths;
 mod signin;
 mod tls;
 
@@ -123,8 +124,8 @@ use tokio_rustls::TlsAcceptor;
 
 use forward::{Failure, Outgoing, Supplier};
 use gate::{Class, Permissions, Route};
-use github_client::limit::Budget;
 use mint::{Minted, Minter};
+use paths::{GRAPHQL_PATH, ISSUE_SEARCH_PATH};
 use tls::{Bound, Pins};
 
 /// The answer header naming an error of the gateway's own.
@@ -770,12 +771,13 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
 /// Whether an `adapter` request on GitHub's API, `method` on `path` with
 /// `query`, may be forwarded: a path of `repo`, the factory's own
 /// ([`own_repository`]), or one of the routes off a repository the adapter
-/// must reach. This is the one place that lists them, and the list is two
-/// routes.
+/// must reach. This is the one place that forwards on them, and the list
+/// is two routes, [`GRAPHQL_PATH`] and [`ISSUE_SEARCH_PATH`], written in
+/// the `paths` module.
 ///
-/// GitHub's GraphQL endpoint, `POST` alone, its path exactly as
-/// github-client reads it ([`Budget::of`]), never escaped, with no word
-/// after it, under no other prefix and with no query string. The operator
+/// GitHub's GraphQL endpoint, `POST` alone, its path written exactly as
+/// [`GRAPHQL_PATH`] holds it, never escaped, with no word after it, under
+/// no other prefix and with no query string. The operator
 /// spec (revision 14, part 10.3) names it: "The built-in adapter uses `gh
 /// api graphql` widely (`ticket.rs`, `port/board.rs`,
 /// `port/blueprints/edits.rs`, `port/code_host.rs`, `releases.rs`,
@@ -792,25 +794,16 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
 /// data, and GraphQL's own search across them, as industry's App, on its
 /// rate limit, which the paths of the REST routes refuse.
 ///
-/// GitHub's issue search, `GET` alone, its path exactly so, and its query
-/// held to the factory's own repository ([`own_search`]). The spec's
+/// GitHub's issue search, `GET` alone, its path written exactly as
+/// [`ISSUE_SEARCH_PATH`] holds it, and its query held to the factory's own
+/// repository ([`own_search`]). The spec's
 /// `search` composite (10.1) has the host write `repo:<owner>/<repo>`
 /// first, and the factory's built in adapter searches its blueprints so.
 /// Every other path, and every other search, is refused with `repository`.
 fn adapter_reaches(repo: &str, method: &hyper::Method, path: &str, query: Option<&str>) -> bool {
     own_repository(repo, path)
-        || (method == hyper::Method::POST && query.is_none() && Budget::of(path) == Budget::Graphql)
-        || (method == hyper::Method::GET && issue_search(path) && own_search(repo, query))
-}
-
-/// Whether `path` is GitHub's issue search, written exactly so: the
-/// search's own first word, as github-client reads it ([`Budget::of`]),
-/// and `issues` alone after it.
-fn issue_search(path: &str) -> bool {
-    Budget::of(path) == Budget::Search
-        && path
-            .rsplit_once('/')
-            .is_some_and(|(first, kind)| kind == "issues" && first.rfind('/') == Some(0))
+        || (method == hyper::Method::POST && query.is_none() && path == GRAPHQL_PATH)
+        || (method == hyper::Method::GET && path == ISSUE_SEARCH_PATH && own_search(repo, query))
 }
 
 /// Whether an issue search's `query` stays in `repo`, the factory's own,
