@@ -4,7 +4,7 @@
 //   node --test crates/workshop/tests/chat_talk_props.test.mjs
 // A stamp reads the clock through the page's own day and the machine's
 // locale. This file fixes the day to UTC so the checks do not depend on
-// where they run; the properties themselves hold for any time zone.
+// where they run; the properties hold whatever the time zone.
 process.env.TZ = "UTC";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { hashOf, isReader, parseWaits, stampText, target, thinkingAfter, waitsOf } from "../assets/industry-chat-talk.model.js";
 import fc, { check } from "./fast_check.mjs";
 
-// A name any factory could carry. A lone surrogate has no percent-encoded
+// A name a factory could carry. A lone surrogate has no percent-encoded
 // form at all (encodeURIComponent refuses one), so it is no name and the
 // round trip speaks of everything else.
 const encodable = (name) => {

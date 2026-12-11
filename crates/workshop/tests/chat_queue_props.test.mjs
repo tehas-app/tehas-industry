@@ -30,8 +30,8 @@ const state = fc.oneof(
 const viewItem = (n) => fc.record({ issue: fc.constant(n), title: fc.oneof(fc.string(), fc.constant(null)), state });
 
 // A queue the way /api/queue answers: orders that may name things the
-// view does not hold, and a view that may be keyed by a name of any
-// object rather than by an issue.
+// view does not hold, and a view that may be keyed by a name every
+// object carries, rather than by an issue.
 const pin = fc.oneof(fc.record({ issue: IDs }), fc.record({ epic: IDs }));
 const queueQ = fc.record({
   order: fc.record({
@@ -66,7 +66,7 @@ const queueQ = fc.record({
   held: fc.constant({}),
 });
 
-test("stateOf answers any value with a word and a known kind, and never throws", () => {
+test("stateOf answers every value with a word and a known kind, and never throws", () => {
   check(
     fc.property(fc.jsonValue(), state, (anything, shaped) => {
       for (const v of [anything, shaped]) {

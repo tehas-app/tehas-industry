@@ -46,7 +46,7 @@ const draftIn = fc.record({
   version: fc.nat({ max: 9 }),
 });
 
-test("sha256 says what node:crypto says, for any bytes", () => {
+test("sha256 says what node:crypto says, for bytes of every length", () => {
   check(
     fc.property(BYTES, (bytes) => {
       const got = Buffer.from(sha256(bytes)).toString("hex");
