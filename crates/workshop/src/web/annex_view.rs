@@ -39,7 +39,8 @@
 //! first 16 hex digits of the plugin's package digest in the set beside
 //! the copy, so it changes whenever a byte of the plugin does. A file
 //! that is not a page, under that version, is kept for good; a page and
-//! a plain path are `no-store`; no answer has an `ETag`. Another version
+//! a file on a plain path are `no-store`, and a refusal keeps
+//! `no-cache`; no answer has an `ETag`. Another version
 //! is the one 404, never the bytes installed now, so a room left open
 //! across an apply fails where it shows and a reload gets the new version
 //! whole. A navigation to a plain path is a 303 to the same path and
