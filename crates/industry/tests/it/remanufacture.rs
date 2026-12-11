@@ -65,6 +65,9 @@ fn setup(d: &TestDir) -> (PathBuf, PathBuf) {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.path().join("repo");
     copy_tree(&example, &repo);
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo);
     let clone = d.path().join("clone");
     std::fs::create_dir_all(&clone).unwrap();
     let t = now();

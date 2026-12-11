@@ -871,6 +871,9 @@ fn settings_with_obeya(d: &TestDir) -> settings::Settings {
         "MW_REPO=acme/acme-web\nMW_ADAPTER=tehas\nMW_MCP_URL=http://127.0.0.1:9/mcp\n",
     )
     .unwrap();
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo);
     settings::load(&repo).unwrap_or_else(|p| panic!("{:?}", p.0))
 }
 

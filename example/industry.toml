@@ -65,6 +65,20 @@ concurrency = 1
 [gateway]
 listen = "192.0.2.1:8480"
 url = "http://192.0.2.1:8480"
+# The adapter listener that factories reach for the gateway's adapter
+# upstream (#1773, deploy/README.md "The adapter upstream's client files").
+# `adapter_name` is the host name factories reach the listener by, never an
+# address; `adapter_cert` and `adapter_cert_key` name the listener's
+# certificate and its key on this host, as the guide has the operator put
+# them. With the vendored kit's words listing `adapter-upstream`, a create
+# or an upgrade of any factory stops with 78 while the listener is not named
+# or its certificate does not read, whatever the factory's tag, and nothing
+# falls back to the App key. A factory on a release at or past the kit's
+# tag needs its own client pair too (its factory.toml below).
+adapter_listen = "192.0.2.1:8481"
+adapter_name = "gw.example.org"
+adapter_cert = "/etc/industry/adapter/cert.pem"
+adapter_cert_key = "/etc/industry/adapter/key.pem"
 
 # Where a factory's archive is copied: the directory industry writes the
 # export of tehas export into (docs/specs/2026-10-17-industry.md, "Backends",

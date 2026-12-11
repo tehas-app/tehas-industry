@@ -209,7 +209,12 @@ impl Backend for Fake {
 /// the public fields it needs.
 fn loaded() -> Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = settings::load(&root).unwrap();
+    let dir = testing::TestDir::new("loop-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
     s

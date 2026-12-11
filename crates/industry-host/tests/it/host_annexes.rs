@@ -39,6 +39,9 @@ fn settings(release: &str, api_list: &str) -> (TestDir, settings::Settings) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &repo,
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "\nservers = []\n",
@@ -144,8 +147,15 @@ fn an_annex_with_no_entry_says_not_known() {
 /// Settings that register no annex list none, and no settings list none.
 #[test]
 fn no_annex_registered_lists_none() {
-    let example = settings::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"))
-        .expect("the example loads");
+    let dir = testing::TestDir::new("annex-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &dir,
+    );
+    let example = settings::load(&dir).expect("the example loads");
+    std::mem::forget(dir);
     assert!(annexes(Some(&example), &[entry(Some(1), None)], &[]).is_empty());
     assert!(annexes(None, &[entry(Some(1), None)], &[]).is_empty());
 }

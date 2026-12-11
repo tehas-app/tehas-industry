@@ -91,6 +91,9 @@ fn setup(mcp_url: &str) -> Setup {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let repo = d.path().join("repo");
     copy_tree(&example, &repo);
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&repo);
     with_a_server(&repo.join("industry.toml"));
     let port = free_port();
     append(

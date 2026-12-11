@@ -193,7 +193,12 @@ fn the_rest_of_the_file() {
 /// the public fields it needs.
 fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = settings::load(&root).unwrap();
+    let dir = testing::TestDir::new("gateway-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());
     s

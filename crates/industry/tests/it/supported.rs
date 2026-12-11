@@ -12,6 +12,14 @@ fn example_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
 }
 
+/// The example copied into `to`, with a listener certificate beside it:
+/// the example names the gateway's adapter listener, and the certificate
+/// it names lives at a host path no test host has.
+fn copy_example(to: &Path) {
+    copy_tree(&example_dir(), to);
+    testing::give_example_listener_cert(to);
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -43,7 +51,7 @@ fn check(repo: &Path) -> (Option<i32>, String) {
 fn settings_check_refuses_a_factory_below_the_lowest_release() {
     let d = TestDir::new("industry-supported");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let (code, said) = check(&repo);
     assert_eq!(code, Some(0), "{said}");
 
@@ -67,7 +75,7 @@ fn settings_check_refuses_a_factory_below_the_lowest_release() {
 fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_leaves_out() {
     let d = TestDir::new("industry-required");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let env = repo.join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
     let without: String = text
@@ -94,7 +102,7 @@ fn settings_check_refuses_a_setting_the_pulled_rules_require_and_the_factory_lea
 fn settings_check_leaves_each_value_to_the_factorys_own_release() {
     let d = TestDir::new("industry-shapes");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let env = repo.join("factories/acme-web/instance.env");
     let text = std::fs::read_to_string(&env).unwrap();
     let odd = text.replace("TEHAS_REPO=example-org/acme-web", "TEHAS_REPO=acme-web");
@@ -112,7 +120,7 @@ fn settings_check_lists_every_refused_secrets_line() {
     use std::os::unix::fs::PermissionsExt;
     let d = TestDir::new("industry-secrets-check");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let secrets = d.path().join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
     let write = |file: &str, text: &str| {
@@ -187,7 +195,7 @@ fn settings_check_lists_every_refused_secrets_line() {
 fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
     let d = TestDir::new("industry-key-hosts");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let public = text.replacen(
@@ -217,33 +225,9 @@ fn settings_check_refuses_a_key_sent_over_plain_http_off_the_network() {
 fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let d = TestDir::new("industry-supported-factory");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
-    // The vendored kit opens the adapter upstream, so an upgrade is asked
-    // for the upstream before its tag is read: the copy names the
-    // gateway's adapter listener, with the certificate of the settings
-    // tests copied into the tree for the load to read its pins.
-    let settings = repo.join("industry.toml");
-    let cert = repo.join("adapter-cert.pem");
-    std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
-        &cert,
-    )
-    .unwrap();
-    let text = std::fs::read_to_string(&settings).unwrap();
-    std::fs::write(
-        &settings,
-        text.replace(
-            "url = \"http://192.0.2.1:8480\"\n",
-            &format!(
-                "url = \"http://192.0.2.1:8480\"\nadapter_listen = \"192.0.2.1:8481\"\n\
-                 adapter_name = \"gw.example.org\"\nadapter_cert = \"{}\"\n\
-                 adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
-                cert.display()
-            ),
-        ),
-    )
-    .unwrap();
+    copy_example(&repo);
+    // The copy names the gateway's adapter listener, so the refusal of
+    // the low tag is reached and not the one of a gateway with no upstream.
     let toml = repo.join("factories/acme-web/factory.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let old = text.replacen(
@@ -301,7 +285,7 @@ fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
     // tree loads too.
     let d = TestDir::new("industry-check-ignored");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = format!(
         "{}\n[disk]\npause_above = 92\n\n[mcp]\nlisten = \"127.0.0.1:8492\"\n\n[[app]]\nname = \"billing\"\n",
@@ -332,7 +316,7 @@ fn settings_check_passes_a_1_0_tree_that_holds_keys_2_0_ignores() {
 fn settings_check_refuses_2_0_s_obeya_names_with_78() {
     let d = TestDir::new("industry-check-obeya-2-0");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let text = format!(
@@ -377,7 +361,7 @@ fn settings_check_refuses_2_0_s_obeya_names_with_78() {
 fn settings_check_refuses_tehas_s_old_repository_name() {
     let d = TestDir::new("industry-renamed");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let with = |name: &str| {
@@ -415,7 +399,7 @@ fn settings_check_refuses_tehas_s_old_repository_name() {
 fn settings_check_refuses_obeyas_vipune_memory() {
     let d = TestDir::new("industry-check-vipune");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     std::fs::write(
         repo.join("factories/acme-web/millwright.env"),
         "MW_REPO=example-org/acme-web\nMW_ADAPTER=tehas\n",
@@ -457,7 +441,7 @@ fn settings_check_refuses_obeyas_vipune_memory() {
 fn settings_check_says_the_adapter_upstream_a_factory_pins() {
     let d = TestDir::new("industry-adapter-upstream");
     let repo = d.path().join("settings");
-    copy_tree(&example_dir(), &repo);
+    copy_example(&repo);
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/tests/fixtures/adapter-upstream");
     let spki = |name: &str| {
@@ -466,16 +450,17 @@ fn settings_check_says_the_adapter_upstream_a_factory_pins() {
             .trim()
             .to_owned()
     };
+    // The copy names the listener and the current certificate; the law
+    // adds the next one, so the check says the pins of both.
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
-    let url = "url = \"http://192.0.2.1:8480\"\n";
-    assert!(text.contains(url), "the example has a gateway");
+    let anchor = "adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n";
+    assert!(text.contains(anchor), "the example names the listener key");
     let keys = format!(
-        "{url}adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\nadapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\nadapter_cert_next = \"{}\"\n",
-        fixtures.join("current.pem").display(),
+        "{anchor}adapter_cert_next = \"{}\"\n",
         fixtures.join("next.pem").display()
     );
-    std::fs::write(&toml, text.replacen(url, &keys, 1)).unwrap();
+    std::fs::write(&toml, text.replacen(anchor, &keys, 1)).unwrap();
     let (code, said) = check(&repo);
     assert_eq!(code, Some(0), "{said}");
     let line = format!(

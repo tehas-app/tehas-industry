@@ -41,7 +41,18 @@ fn snapshot_of_sample() -> (Snapshot, Vec<SkillRepo>) {
 /// The example settings, which name no workshop: the command asks nothing
 /// of any container with them, as on a machine that is no host.
 fn example_repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example")
+    // A copy, not the example itself: it names the gateway's listener
+    // certificate at a host path no test host has, and the command whose
+    // `--repo` this is loads the settings. The copy carries a certificate
+    // that reads beside it.
+    let d = testing::TestDir::new("industry-status-view-example");
+    testing::copy_example(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
+        &d,
+    );
+    let repo = PathBuf::from(d.path());
+    std::mem::forget(d);
+    repo
 }
 
 fn run(args: &[&Path]) -> (i32, String, String) {

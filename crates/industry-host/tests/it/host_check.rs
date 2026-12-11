@@ -87,7 +87,13 @@ impl Runner for Fake {
 
 fn example() -> settings::Settings {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    settings::load(&root).unwrap()
+    let dir = testing::TestDir::new("host-check-example");
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::copy_example(&root, &dir);
+    let s = settings::load(&dir).unwrap();
+    std::mem::forget(dir);
+    s
 }
 
 fn check(f: &Fake) -> (Vec<String>, Vec<String>) {

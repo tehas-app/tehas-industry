@@ -388,3 +388,27 @@ pub fn unless(s: &provision::create::Step) -> (&'static str, String) {
         other => panic!("{other:?}"),
     }
 }
+
+/// The copied example with its gateway's adapter listener lines taken out:
+/// the example names the listener, and a law about a gateway that reads
+/// no App key needs settings that name none.
+pub fn without_adapter_listener(settings: &std::path::Path) {
+    let toml = settings.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| {
+            ![
+                "adapter_listen",
+                "adapter_name",
+                "adapter_cert",
+                "adapter_cert_key",
+            ]
+            .iter()
+            .any(|k| l.starts_with(&format!("{k} =")))
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(kept, text, "the example names the listener");
+    std::fs::write(&toml, kept).unwrap();
+}

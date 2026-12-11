@@ -3256,7 +3256,11 @@ fn no_factory_takes_millwright_s_name() {
 #[test]
 fn example_settings_load() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
-    let s = load(&root).unwrap();
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    let dir = testing::TestDir::new("example-load");
+    testing::copy_example(&root, &dir);
+    let s = load(&dir).unwrap();
 
     assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
     let gateway = s.gateway.expect("the example has a gateway");
@@ -3281,6 +3285,7 @@ fn the_examples_commented_servers_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path());
     let main = &repo.load().unwrap().gateway.unwrap().servers["main"];
     assert_eq!(main.len(), 2, "a main endpoint and a backup");
     assert_eq!(main[0].url, "https://models.example.org/v1");
@@ -4718,6 +4723,7 @@ fn the_examples_commented_archive_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path());
     let a = repo.load().unwrap().archive.unwrap();
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
@@ -4738,6 +4744,7 @@ fn the_examples_commented_skills_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path());
     let s = repo.load().unwrap();
     assert_eq!(
         s.skills,
@@ -6989,6 +6996,7 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
+    testing::give_example_listener_cert(repo.path());
     let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(

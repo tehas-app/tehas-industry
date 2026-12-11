@@ -42,6 +42,9 @@ fn host() -> (testing::TestDir, Layout, Host) {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &l.settings(),
     );
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&l.settings());
     save(
         &l,
         &Answers {
