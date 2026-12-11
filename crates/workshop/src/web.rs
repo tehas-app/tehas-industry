@@ -719,12 +719,14 @@ const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; i
 
 /// The policy of a page whose bar is `shell` (#2528): [`POLICY`] with a
 /// `frame-src` naming, for each plugin whose view the bar frames, that
-/// plugin's path on its view site, `<origin>/plugin/<name>/`, each once,
+/// plugin's versioned path on its view site,
+/// `<origin>/_v/<version>/plugin/<name>/`, each once,
 /// in one order, and nothing else. A path ending in `/` lets in that
 /// folder and what is under it, so a frame cannot load another plugin's
 /// path or the rest of the view site, though a bar that frames several
 /// plugins lets each frame reach the others' paths. The match also lets
-/// in the folder's name without its slash (`/plugin/<name>`) and a name
+/// in the folder's name without its slash
+/// (`/_v/<version>/plugin/<name>`) and a name
 /// with encoded parts (a browser may match an encoded slash by the
 /// decoded path's prefix): each of those is safe only because the view
 /// site refuses it, answering 404 for a path with nothing after the

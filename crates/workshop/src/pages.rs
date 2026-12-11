@@ -42,7 +42,8 @@ pub struct MenuEntry {
 
 /// A plugin's view as the bar frames it with `<tehas-plugin-view>`
 /// (#2528): the plugin's name, the view site's origin, which with the
-/// name gives the plugin's path the page's `frame-src` names, and the
+/// version and the name gives the plugin's versioned path the page's
+/// `frame-src` names, the version, and the
 /// address the frame loads there, inside that path. The page
 /// gives the element no driver, so every press of the view is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
