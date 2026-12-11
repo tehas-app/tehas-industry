@@ -5855,11 +5855,12 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
 }
 
 /// The vendored kit's own words open the upstream, so a create held to no
-/// list of its own writes exactly the pair's two lines beside
-/// [`named_listener`], after the app's line and before the size's, and
-/// setup is given no key and no app.
+/// list of its own writes all four lines beside [`named_listener`], after
+/// the app's line and before the size's, pushes the factory's client
+/// certificate and key as root's to root's place for them, and setup is
+/// given no key and no app.
 #[test]
-fn with_the_vendored_kit_s_own_words_a_create_writes_exactly_the_pair() {
+fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_the_client_files() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let d = Dirs::new();
     let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
@@ -5870,8 +5871,29 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_exactly_the_pair() {
         env.lines()
             .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
             .count(),
-        2,
+        4,
         "{env}"
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        client_pushes(&calls),
+        [
+            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
+            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+        ],
+        "{calls:#?}"
+    );
+    let client = d.client();
+    let pushed = fake.pushed();
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_CERT}")].as_bytes(),
+        client.cert_bytes,
+        "the certificate as its file holds it"
+    );
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_KEY}")].as_bytes(),
+        client.key_bytes,
+        "the key as its file holds it"
     );
     let setup = setup_line(&fake);
     assert!(!setup.contains("--app-"), "{setup}");
