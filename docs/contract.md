@@ -752,9 +752,31 @@ generator's `NOT_PUBLIC` as building.
   roots;
   the supplier's answer comes back with its headers by an allow-list, a
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
-  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
-  core-only routes forward nothing yet: a request of theirs that passes
-  is answered `503` with `Tehas-Upstream-Error: not-served`. Each `400`
+  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and
+  `mint/cycle` take an installation token the gateway mints as
+  industry's App (`[github]` in industry.toml with
+  `INDUSTRY_GITHUB_APP_KEY` in industry's secrets), narrowed to the
+  factory's one repository and to exactly the permissions
+  `Tehas-Permissions` names; a name the installation does not grant, or
+  a level above its own, is `403` with `Tehas-Upstream-Error:
+  permissions` before anything is minted, and GitHub's refusal or
+  failure of a mint is `502` with `mint`, with nothing sent upstream.
+  `adapter` goes to GitHub's API alone, with that token as its
+  `Authorization`; a path of a repository other than the factory's is
+  `403` with `repository`, and a token is kept per factory and exact
+  permission set until ten minutes before it expires. `mint/cycle`
+  answers `200` with `{"token": ..., "expires_at": ...}`,
+  `Content-Type: application/json` and `Cache-Control: no-store`, within
+  the cycle's bound (`contents` and `pull_requests` write, `issues`
+  read; more is `403` with `permissions`), and never keeps the token;
+  its record names the class `mint` and GitHub's request id.
+  `signin/exchange` takes `application/json` of exactly `code` and
+  `redirect_uri` (an `https` URL), and any other body is that `400`;
+  a body of the form, the fetch route, `adapter` to any host but
+  GitHub's API, and `adapter` and `mint/cycle` with no App are answered
+  `503` with `Tehas-Upstream-Error: not-served`. A factory with an App
+  of its own (`[github]` in its factory.toml) is answered `503` with
+  `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than
