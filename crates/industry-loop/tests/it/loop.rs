@@ -41,7 +41,7 @@ pub(super) fn ok(json: &Value) -> Output {
     }
 }
 
-fn failed(status: i32, stderr: &str) -> Output {
+pub(super) fn failed(status: i32, stderr: &str) -> Output {
     Output {
         status: Some(status),
         stdout: Vec::new(),
@@ -91,10 +91,18 @@ pub(super) fn shown(limit: &Value) -> Output {
 pub(super) struct Fake {
     machines: Mutex<BTreeMap<String, Machine>>,
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// What `tehas plugin --json` answers for each factory (#2506). One not
+    /// here refuses the read: every released factory exits 78 under the
+    /// plugins hold until the factory release that answers it lands.
+    adapters: Mutex<BTreeMap<String, Output>>,
     /// The seconds each factory's `tehas limit set` takes, on tokio's clock.
     slow: Mutex<BTreeMap<String, u64>>,
     /// When each factory's last `tehas limit set` returned, on tokio's clock.
     landed: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    /// The seconds each factory's reads (`tehas api` and `tehas plugin`)
+    /// hang on tokio's clock before they end as timed out, as the backend
+    /// ends a run that outlasts its timeout.
+    hung: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Fake {
@@ -105,6 +113,22 @@ impl Fake {
 
     pub(super) fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
+    }
+
+    /// The factory's reads hang for `secs` on tokio's clock, then end as
+    /// timed out.
+    pub(super) fn hang(&self, name: &str, secs: u64) {
+        self.hung.lock().unwrap().insert(name.to_owned(), secs);
+    }
+
+    /// When the factory's last `tehas limit set` returned, on tokio's clock.
+    pub(super) fn landed_at(&self, name: &str) -> Option<tokio::time::Instant> {
+        self.landed.lock().unwrap().get(name).copied()
+    }
+
+    /// The factory answers `tehas plugin --json` with `out` (#2506).
+    pub(super) fn adapter(&self, name: &str, out: Output) {
+        self.adapters.lock().unwrap().insert(name.to_owned(), out);
     }
 
     /// The factories sent a limit since the last take, in the order sent.
@@ -141,6 +165,13 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .push((factory.to_owned(), args.to_vec()));
+        if matches!(args.first().map(String::as_str), Some("api" | "plugin")) {
+            let hung = self.hung.lock().unwrap().get(factory).copied();
+            if let Some(secs) = hung {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+            }
+        }
         if args.first().map(String::as_str) == Some("limit")
             && args.get(1).map(String::as_str) == Some("set")
         {
@@ -161,6 +192,13 @@ impl Backend for Fake {
             "limit" if args.get(1).map(String::as_str) == Some("--json") => m.shown.clone(),
             "limit" => m.limit.clone(),
             "history" => m.history.clone(),
+            "plugin" => self
+                .adapters
+                .lock()
+                .unwrap()
+                .get(factory)
+                .cloned()
+                .unwrap_or_else(|| failed(78, "TEHAS_PLUGINS names no plugin")),
             other => panic!("unexpected tehas {other}"),
         })
     }
@@ -2167,10 +2205,12 @@ async fn priority_gets_the_slot_and_both_get_a_limit() {
             "high: api --json".to_owned(),
             "high: limit --json".to_owned(),
             format!("high: {}", limit(1, "room given")),
+            "high: plugin --json".to_owned(),
             "high: status --json".to_owned(),
             "normal: api --json".to_owned(),
             "normal: limit --json".to_owned(),
             format!("normal: {}", limit(0, "held for a higher-priority project")),
+            "normal: plugin --json".to_owned(),
             "normal: status --json".to_owned(),
         ]
     );
@@ -2272,7 +2312,11 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
     let mut m = Memory::default();
 
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T).await;
-    assert_eq!(fake.take(), ["old: api --json"], "no status, no limit");
+    assert_eq!(
+        fake.take(),
+        ["old: api --json", "old: plugin --json"],
+        "no status, no limit; the plugin read is asked of every factory due its api, and it asks nothing back"
+    );
     assert_eq!(
         log,
         [
@@ -2283,7 +2327,11 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
 
     let log = tick(&fake, &s, None, &UsageDb, &mut m, T + 30).await;
     assert!(log.is_empty(), "logged once: {log:?}");
-    assert_eq!(fake.take(), ["old: api --json"], "asked again each turn");
+    assert_eq!(
+        fake.take(),
+        ["old: api --json", "old: plugin --json"],
+        "asked again each turn, the row with the api question"
+    );
 
     fake.set("old", |m| m.api = ok(&serde_json::from_str(API).unwrap()));
     tick(&fake, &s, None, &UsageDb, &mut m, T + 60).await;
@@ -2293,6 +2341,7 @@ async fn a_factory_without_limit_is_not_managed_and_gets_no_limit() {
             "old: api --json",
             "old: limit --json",
             "old: limit set --cycles 1 --plan on --for 90 --reason industry: room given",
+            "old: plugin --json",
             "old: status --json"
         ],
         "managed once it has limit"
@@ -4056,7 +4105,9 @@ async fn the_status_shows_each_factory_its_allowance_and_why() {
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high   high    0 running  allowed 1, plan on: given\n\
+         \x20        adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
          \x20 lowly  low     0 running  allowed 0, plan on: down\n\
+         \x20        adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
          \x20        no status: exit 78: tehas: no instance"
     );
 }
@@ -4269,6 +4320,7 @@ async fn the_status_shows_what_the_analytics_copy_needs() {
         "last turn 5 s ago\n\
          pool main: 0 of 1 cycles running, max wait 86400 s\n\
          \x20 high  high    0 running  allowed 1, plan on: given\n\
+         \x20       adapter not read: tehas plugin: exit 78: TEHAS_PLUGINS names no plugin\n\
          \x20       analytics: last copied 8 days ago"
     );
 }
@@ -4617,8 +4669,8 @@ async fn the_status_says_a_factory_runs_another_tag_than_its_own() {
     );
     assert_eq!(
         text.lines().count(),
-        5,
-        "the header, the pool, one line per factory, and the drift: {text}"
+        7,
+        "the header, the pool, one line per factory, each factory's adapter row, and the drift: {text}"
     );
 }
 
@@ -5026,10 +5078,14 @@ async fn the_disk_hold_gives_every_factory_0_and_lifts_on_its_own() {
         "{calls:?}"
     );
     // Asking and limiting is all the loop does: nothing stops the cycle.
+    // The plugin read is a question too (#2506): it writes nothing.
     assert!(
-        calls
-            .iter()
-            .all(|c| c.contains(": api ") || c.contains(": status ") || c.contains(": limit ")),
+        calls.iter().all(|c| {
+            c.contains(": api ")
+                || c.contains(": status ")
+                || c.contains(": limit ")
+                || c.ends_with(": plugin --json")
+        }),
         "{calls:?}"
     );
     assert!(m.disk.as_ref().is_some_and(|h| h.holding));

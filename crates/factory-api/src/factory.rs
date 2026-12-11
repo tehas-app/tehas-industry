@@ -402,6 +402,32 @@ impl<'a, B: Backend> Factory<'a, B> {
             .await
     }
 
+    /// `tehas plugin --json`, read for its adapter row (#2506): Some for
+    /// the row the factory reports, None when it reports none, and the
+    /// words that say why the command did not answer or the answer does
+    /// not read. The command answers while the factory holds its plugins;
+    /// a factory that refuses it today, and one whose kit knows no such
+    /// command, are each a true answer named by its exit, not a fault of
+    /// the reader. The read asks nothing and writes nothing on the
+    /// factory.
+    pub async fn plugin_read(&self) -> Result<Option<crate::AdapterRow>, ReadFailure> {
+        const PLUGIN: &str = "tehas plugin";
+        let out = self
+            .backend
+            .run(self.name, &crate::plugin_args())
+            .await
+            .map_err(|e| ReadFailure::failed(PLUGIN, e))?;
+        if !out.ok() {
+            return Err(ReadFailure::failed(PLUGIN, out.failure()));
+        }
+        // The failure names the command once, as every typed read here
+        // does: the answer is parsed as it is, not through a reader that
+        // names it too.
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| ReadFailure::unreadable(PLUGIN, "not UTF-8"))?;
+        crate::AdapterRow::parse(text.trim()).map_err(|e| ReadFailure::unreadable(PLUGIN, e))
+    }
+
     /// `tehas host-message list --json`.
     pub async fn host_message_list(&self) -> io::Result<Output> {
         self.backend

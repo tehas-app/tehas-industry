@@ -199,7 +199,7 @@ stops the generator with its path rather than dropping names.
 | The `industry` commands and their flags | Public. The two usage texts are the list | `command`, `flag` |
 | `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` is as in 2.0, and within 2.x only added to, like every listed name: the words on the list are promised, and words not on it are not. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
-| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. The loop's state file stays internal (Decisions) | No: the schema is the list |
+| `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. Each factory's row names its adapter row, read from `tehas plugin --json` (#2506, "What is building": the row's source is building until the tehas release that ships it; the view field is written always). The loop's state file stays internal (Decisions) | No: the schema is the list |
 | A part's view list | Public: the document a part publishes to say which views it offers, `"list": 1`, with `api/view-list.schema.json` and its sample `api/view-list.sample.json`. An annex plant answers it at `GET /view-list` at the root of its API, as `application/json`. A reader refuses another version, naming it before it types the shape; a view of a place kind, a for value or a source kind it does not know is left out and said, and so is a view with a field it needs missing or of another type, never guessed. Plugin builders write against it, so within version 1 a field or a value is only added (`docs/specs/2026-12-01-ui-layer.md`). An annex plant's list holds its surfaces only: the shell reads the views of an annex's embedded plugins from the plugin manifests in the copy industry vouched for, never from the plant's list, and frames each on the annex's view site at `/plugin/<name>/<entry>`, the view's entry from the vouched manifest, so for an embedded plugin the shell reads no `path` from the list; a plugin view a plant's list names is left out, and said when the vouched set lacks it (#2528) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
@@ -678,6 +678,19 @@ generator's `NOT_PUBLIC` as building.
   optional fields (tehas 2.1's tools, `entry`), a name or its meaning never
   changes, and a reader ignores a field it does not know. Industry passes
   on a field tehas adds as tehas printed it.
+- The factory's adapter row (#2506): `factory_api::AdapterRow`,
+  `AdapterState` and `plugin_args` and `Factory::plugin_read`, over the
+  top-level `adapter` field of tehas's `tehas plugin --json` (tehas
+  `api/plugin.schema.json`), and the `adapter` field of a factory's row of
+  `industry status --json` (`api/status.schema.json` and the samples). The
+  read is only ever a read: it asks `tehas plugin --json` alone, pushes no
+  plugin line and turns nothing on, and a factory that refuses it keeps
+  its answer as `unreadable` with the reason. Building with the plugins,
+  until the tehas release that ships the row: the row's shape may still
+  move there, and industry's reader of it stays out of the list (the
+  generator's `NOT_PUBLIC`). The view field is written always, so the
+  status keeps its closed shape; a reader of the view may ignore it while
+  the row is building.
 - The wizard's plugin skills route, `GET /wizard/skills`: only industry's
   own wizard reads it (`crates/wizard/src/workshop.rs`), so it is building
   in 2.x and not a line of `api/surface-2.0.txt` (the generator's

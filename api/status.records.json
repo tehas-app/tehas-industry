@@ -69,7 +69,8 @@
                 "why": "#42 may meet #9, which runs"
               }
             ]
-          }
+          },
+          "adapter": {"read": "unreadable", "tag": null, "commit": null, "asset_sha256": null, "component_sha256": null, "state": null, "why": "tehas plugin: exit 78: TEHAS_PLUGINS names no plugin"}
         },
         {
           "name": "acme-api",
@@ -102,7 +103,8 @@
           "refreshes": {
             "asks": [],
             "hold": null
-          }
+          },
+          "adapter": {"read": "not_asked", "tag": null, "commit": null, "asset_sha256": null, "component_sha256": null, "state": null, "why": null}
         }
       ]
     }

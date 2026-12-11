@@ -132,6 +132,62 @@ fn the_command_prints_the_sample() {
     assert_eq!(with["usage"]["day_totals"][0]["input"], 7);
 }
 
+/// `industry status --json` carries each factory's adapter row (#2506):
+/// the row the factory named, its absence said as none, and a read that
+/// did not answer said with its reason. A factory the loop never asked
+/// carries the not_asked word, and the document stays valid under the
+/// schema through all of it.
+#[test]
+fn the_json_status_carries_each_factory_s_adapter_row() {
+    let d = TestDir::new("industry-status-adapter");
+    let (snapshot, _) = snapshot_of_sample();
+    let mut v = serde_json::to_value(&snapshot).unwrap();
+    let rows = [
+        serde_json::json!({
+            "read": "row",
+            "tag": "v0.9.0",
+            "commit": "0123456789abcdef0123456789abcdef01234567",
+            "asset_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "component_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "state": "ready",
+            "why": null,
+        }),
+        serde_json::json!({
+            "read": "unreadable",
+            "tag": null,
+            "commit": null,
+            "asset_sha256": null,
+            "component_sha256": null,
+            "state": null,
+            "why": "tehas plugin: exit 78",
+        }),
+    ];
+    {
+        let factories = v["pools"][0]["factories"].as_array_mut().unwrap();
+        for (f, row) in factories.iter_mut().zip(rows.iter()) {
+            f["adapter"] = row.clone();
+        }
+    }
+    let snapshot: Snapshot = serde_json::from_value(v).expect("the snapshot reads");
+    industry_loop::save_status(&d, &snapshot).unwrap();
+    let state = d.to_path_buf();
+    let repo = example_repo();
+    let (code, out, err) = run(&[
+        Path::new("status"),
+        Path::new("--state"),
+        &state,
+        Path::new("--repo"),
+        &repo,
+        Path::new("--json"),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let printed = json(&out);
+    valid(&printed);
+    let factories = printed["pools"][0]["factories"].as_array().unwrap();
+    assert_eq!(factories[0]["adapter"], rows[0]);
+    assert_eq!(factories[1]["adapter"], rows[1]);
+}
+
 /// A snapshot whose events hold one that does not read and one of an event
 /// this copy does not know still prints, with neither: one bad envelope
 /// never stops the view.

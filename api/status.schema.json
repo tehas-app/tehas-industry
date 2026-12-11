@@ -36,7 +36,7 @@
     },
     "factory": {
       "type": "object",
-      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes"],
+      "required": ["name", "priority", "tag", "installed", "running", "cycles", "plan", "why", "held", "passed_over", "waiting", "stuck", "stuck_for", "blockers", "problem", "limit_at", "hold", "analytics", "versions", "alerts", "refreshes", "adapter"],
       "additionalProperties": false,
       "properties": {
         "name": {"type": "string"},
@@ -59,7 +59,8 @@
         "analytics": {"type": ["string", "null"]},
         "versions": {"type": ["object", "null"], "$ref": "#/$defs/versions"},
         "alerts": {"type": "array", "description": "The alerts that hold, newest first.", "items": {"$ref": "#/$defs/alert"}},
-        "refreshes": {"$ref": "#/$defs/refreshes"}
+        "refreshes": {"$ref": "#/$defs/refreshes"},
+        "adapter": {"$ref": "#/$defs/adapter"}
       }
     },
     "hold": {
@@ -98,6 +99,21 @@
             "behind": {"type": ["boolean", "null"]}
           }
         }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "description": "What the loop last read of the factory's adapter, from the top-level adapter row of tehas plugin --json (#2506). Every field is written, null where the read has none. read says how the last ask ended: row for the row the factory named, with its tag, pin, digests and state; none when it named none; unreadable when the command did not answer or the answer did not read, with why; and not_asked when the loop never asked, as a snapshot written before this field keeps. Building until the tehas release that ships the row (docs/contract.md, 'What is building').",
+      "required": ["read", "tag", "commit", "asset_sha256", "component_sha256", "state", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "read": {"enum": ["row", "none", "unreadable", "not_asked"]},
+        "tag": {"type": ["string", "null"], "description": "The release tag of the adapter, while the factory named one."},
+        "commit": {"type": ["string", "null"], "description": "The commit the adapter stands at: forty lower hex characters, as the factory printed them."},
+        "asset_sha256": {"type": ["string", "null"], "description": "The sha256 of the adapter's asset: sixty-four lower hex characters."},
+        "component_sha256": {"type": ["string", "null"], "description": "The sha256 of the adapter's component: sixty-four lower hex characters."},
+        "state": {"enum": ["ready", "refused", null], "description": "Whether the adapter may run, as the factory says; null while it named no row."},
+        "why": {"type": ["string", "null"], "description": "Why the row did not read, while it did not; null otherwise."}
       }
     },
     "alert": {
