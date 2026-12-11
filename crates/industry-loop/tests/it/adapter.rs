@@ -328,6 +328,37 @@ async fn a_row_whose_tag_industry_cannot_use_does_not_read() {
     }
 }
 
+/// A tag that holds a character a line hides (a line or paragraph
+/// separator, a bidi override, a zero width space, a byte order mark) is
+/// not kept either: the row does not read, and the character reaches
+/// neither `status.json` nor the `industry status` line.
+#[tokio::test]
+async fn a_tag_with_a_hidden_character_does_not_read() {
+    for tag in [
+        "v1\u{2028}  b  adapter v9 at deadbeefdead, ready",
+        "v1\u{202e}0.9.0",
+        "v0.9.0\u{200b}",
+        "\u{feff}v0.9.0",
+    ] {
+        let (fake, s, mut m) = one();
+        fake.adapter("a", changed_row(|r| r["tag"] = tag.into()));
+        tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+        let snap = industry_loop::status::snapshot(&s, &m, T);
+        let a = snap.pools[0].factories[0].adapter.clone();
+        assert_eq!(a.read, AdapterRead::Unreadable, "{tag:?}: {a:?}");
+        assert_eq!(a.tag, None, "{tag:?}");
+        let json = serde_json::to_string(&snap).unwrap();
+        let view = industry_loop::status::View::new(snap, vec![]);
+        let text = industry_loop::status::render(&view, view.at, None);
+        for (what, out) in [("status.json", &json), ("industry status", &text)] {
+            assert!(
+                !out.chars().any(|c| c != '\n' && wire::view_list::hides_char(c)),
+                "{tag:?} reached {what}: {out:?}"
+            );
+        }
+    }
+}
+
 /// A factory that leaves the settings leaves no adapter row behind, as it
 /// leaves nothing else the loop keeps of it.
 #[tokio::test]

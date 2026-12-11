@@ -1539,10 +1539,11 @@ fn usable_versions(v: &factory_api::Versions) -> factory_api::Versions {
 }
 
 /// Whether `tag` is fit to keep: one line, no longer than `REPORTED_MAX`
-/// characters, and with no control character in it. Holding no control
-/// character is what makes it one line.
+/// characters, and with no character `wire::view_list::hides` refuses (a
+/// control or format character, a line or paragraph separator). Holding
+/// none is what makes it one line that shows what it holds.
 fn usable_tag(tag: &str) -> bool {
-    tag.chars().count() <= REPORTED_MAX && !tag.chars().any(char::is_control)
+    tag.chars().count() <= REPORTED_MAX && !wire::view_list::hides(tag)
 }
 
 /// Run `tehas api --json` and say what the factory reports it runs.
