@@ -14,6 +14,9 @@
 
 use std::path::Path;
 
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+
 use crate::Settings;
 
 /// The key of the listener's address in a factory's instance.env.
@@ -74,19 +77,16 @@ pub fn spki_sha256(cert: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// What the load reads of a server certificate: the sha256 of its key, and
-/// whether it names `host`. The file at `path` is read as the listener
-/// reads it: every certificate block of its PEM must read, blocks of any
-/// other kind are passed over, and the certificate is the first, the one
-/// the listener shows first. Its key must be one the listener serves
-/// ([`servable`]). `Err` says why it cannot be taken, without the key,
-/// which the file need not hold.
+/// whether it names `host`. The file at `path` is PEM, read by
+/// [`certificates`]: every CERTIFICATE section must read, and the
+/// certificate is the first, the one the listener shows first. Its key
+/// must be one the listener serves ([`servable`]). The load never reads a
+/// key: a section of any other label, a private key's among them, is
+/// passed over without being decoded, even when its text is not base64.
+/// `Err` says why the certificate cannot be taken.
 pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), String> {
-    use rustls_pki_types::CertificateDer;
-    use rustls_pki_types::pem::PemObject;
     let pem = std::fs::read(path).map_err(|e| e.to_string())?;
-    let chain = CertificateDer::pem_slice_iter(&pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("a certificate in it does not read: {e}"))?;
+    let chain = certificates(&pem)?;
     let first = chain.first().ok_or("no certificate in it")?;
     let parsed = webpki::EndEntityCert::try_from(first)
         .map_err(|e| format!("its first certificate does not parse: {e}"))?;
@@ -112,6 +112,73 @@ pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), 
         Names::None
     };
     Ok((pin, names))
+}
+
+/// The CERTIFICATE sections of the PEM text `pem`, in order, each decoded
+/// alone. Sections are found by their BEGIN and END lines first, split as
+/// the listener's PEM reader splits them (rustls-pki-types `pem.rs`), and a
+/// section of any other label is passed over without its text being
+/// decoded, so no private key byte is ever decoded here. A section with no
+/// END line, or one that begins before the one before it ends, is refused,
+/// as is a BEGIN line the listener's reader refuses.
+fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut chain = Vec::new();
+    // The label of the open section and where its BEGIN line starts.
+    let mut open: Option<(&[u8], usize)> = None;
+    let mut at = 0;
+    for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
+        let start = at;
+        let end = start + line.len();
+        at = end + 1;
+        if line.starts_with(b"-----BEGIN ") {
+            if open.is_some() {
+                return Err("a section in it begins before the one before it ends".to_owned());
+            }
+            open = Some((begin_label(line)?, start));
+            continue;
+        }
+        let Some((label, begin)) = open else {
+            continue;
+        };
+        let ends = line
+            .strip_prefix(b"-----END ")
+            .and_then(|rest| rest.strip_prefix(label))
+            .is_some_and(|rest| rest.starts_with(b"-----"));
+        if !ends {
+            continue;
+        }
+        open = None;
+        if label == b"CERTIFICATE" {
+            let cert = CertificateDer::from_pem_slice(&pem[begin..end])
+                .map_err(|e| format!("a certificate in it does not read: {e}"))?;
+            chain.push(cert);
+        }
+    }
+    match open {
+        Some(_) => Err("a section in it has no END line".to_owned()),
+        None => Ok(chain),
+    }
+}
+
+/// The label of a BEGIN line, as the listener's PEM reader takes it: the
+/// text after `-----BEGIN ` up to a trailer of exactly five dashes, spaces
+/// at the end of the line passed over.
+fn begin_label(line: &[u8]) -> Result<&[u8], String> {
+    let (mut dashes, mut pos) = (0, line.len());
+    for (i, &b) in line.iter().enumerate().rev() {
+        match b {
+            b'-' => {
+                dashes += 1;
+                pos = i;
+            }
+            b' ' => continue,
+            _ => break,
+        }
+    }
+    match line.get(11..pos) {
+        Some(label) if dashes == 5 => Ok(label),
+        _ => Err("a section in it begins with a line that does not read".to_owned()),
+    }
 }
 
 /// The keys the listener serves, said in a refusal.

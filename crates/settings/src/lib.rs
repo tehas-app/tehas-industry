@@ -5908,7 +5908,8 @@ fn gateway(
 /// certificates: `adapter_name` a host name of the shape a factory takes
 /// (never an address), set only with `adapter_listen`, whose port a
 /// factory takes; `adapter_cert_next` an absolute path, set only with
-/// `adapter_name`; each certificate file reading as the listener reads it,
+/// `adapter_name`; every CERTIFICATE section of each certificate file
+/// reading, with no other section decoded, so the load never reads a key,
 /// its first certificate of a key the listener serves and naming the host
 /// exactly in its subject alternative names, with no wildcard over it, and
 /// the next of another key. Each is said at load, never at a factory's

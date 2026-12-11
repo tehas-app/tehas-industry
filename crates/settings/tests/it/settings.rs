@@ -2212,6 +2212,45 @@ fn a_key_before_the_certificate_is_passed_over_and_a_key_alone_is_refused() {
     refused_as_current_and_next(&key_alone.path, "no certificate in it");
 }
 
+/// The load decodes no private key byte: the file's sections are found by
+/// their BEGIN and END lines and only CERTIFICATE sections are decoded, so
+/// a private key section whose text is not base64, after the certificate
+/// or before it, is passed over and the certificate loads.
+#[test]
+fn the_load_decodes_no_key_section_of_a_certificate_file() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let bad_key = "-----BEGIN PRIVATE KEY-----\nnot base64 at all!\n-----END PRIVATE KEY-----\n";
+    let cert = PemFile::new(&format!("{current}{bad_key}"));
+    let next = PemFile::new(&format!("{bad_key}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&cert.path, Some(&next.path)));
+    let s = repo
+        .load()
+        .unwrap_or_else(|p| panic!("a key section was decoded: {p:#?}"));
+    assert_eq!(
+        s.gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+}
+
+/// A section the load cannot bound without reading inside another is
+/// refused: one with no END line, and one that begins before the one
+/// before it ends, whose lines the listener would read into one block.
+#[test]
+fn a_section_without_its_end_or_begun_inside_another_is_refused_at_load() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let open_cert = PemFile::new(&format!("{current}-----BEGIN CERTIFICATE-----\nMIIB\n"));
+    refused_as_current_and_next(&open_cert.path, "a section in it has no END line");
+    let open_key = PemFile::new(&format!("{current}-----BEGIN PRIVATE KEY-----\nMC4C\n"));
+    refused_as_current_and_next(&open_key.path, "a section in it has no END line");
+    let inside = PemFile::new(&format!("-----BEGIN PRIVATE KEY-----\nMC4C\n{current}"));
+    refused_as_current_and_next(
+        &inside.path,
+        "a section in it begins before the one before it ends",
+    );
+}
+
 #[test]
 fn a_next_certificate_missing_or_not_parsing_is_refused_at_load() {
     let missing = "/nonexistent/adapter/next.pem";
