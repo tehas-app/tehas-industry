@@ -1017,26 +1017,32 @@ generator's `NOT_PUBLIC` as building.
   refused naming the setting, the path and the bound; a file of exactly
   the bound is taken. When the command runs as root, each file opens only
   through root's folders, and only under this factory's own folder
-  `/etc/industry/upstream/<factory>/`, held to it first by the parts of
-  the setting's path and before anything opens, with nothing of the
-  filesystem touched before the refusal: the path must be absolute and
-  every part of it plain (not empty, not `.` nor `..`, holding no
-  slash), the parts must begin `etc`, `industry`, `upstream` and the
-  factory's name, followed by at least the file's name, compared on
-  those parts and never on a string prefix of the setting's value, and
-  the factory name itself is checked against the name grammar (not
-  empty, no slash, not `.` nor `..`) before it joins the expected
-  folder; a path outside that folder, and a path holding a `.` or a
-  `..` part, is refused there naming the setting, the path and the
-  expected folder, with the same words whether that path is missing, a
-  folder or a link. The open then walks the path one part at a time from
-  `/`, follows no link, opens each folder `O_DIRECTORY | O_NOFOLLOW` and
-  the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part relative to
-  the folder already open, and requires the file and every folder on the
-  way, `/` included, to be owned by root and not group or other
-  writable; a link found on the way is refused by the walk, which names
-  the part that is a link, and every checked part being plain and the
-  walk following no link, the walked path equals the checked parts. Each
+  `/etc/industry/upstream/<factory>/`, held to it first by the setting's
+  own text, split on `/` and normalised nowhere, and before anything
+  opens, with nothing of the filesystem touched before the refusal: the
+  value must begin `/`, and after it every part must be UTF-8 text and
+  plain (not empty, not `.` nor `..`, holding no slash), the parts must
+  begin `etc`, `industry`, `upstream` and the factory's name, followed
+  by at least the file's name, compared on those parts and never on a
+  string prefix of the setting's value, and the factory name itself is
+  checked against the name grammar (not empty, no slash, not `.` nor
+  `..`) before it joins the expected folder; a path outside that folder,
+  one holding a `.` or a `..` part, one holding a doubled slash and one
+  ending in a slash or in `/.` are each refused there naming the
+  setting, the value as written and the expected folder, with the same
+  words whether that path is missing, a folder or a link. The open then
+  walks the path one part at a time from `/`, follows no link, opens
+  each folder `O_DIRECTORY | O_NOFOLLOW` and the file `O_NOFOLLOW |
+  O_NONBLOCK | O_NOCTTY`, each part relative to the folder already open,
+  and requires the file and every folder on the way, `/` included, to be
+  owned by root and not group or other writable; a link found on the way
+  is refused by the walk, which names the part that is a link, and the
+  file's own part is looked at through the folder already held, with no
+  link followed, before it opens, so a fifo, a device, a socket or a
+  folder put in the file's place is refused as not a regular file
+  without being opened, its type read from the opened file as well; and
+  every checked part being plain and the walk following no link, the
+  walked path equals the checked parts. Each
   refusal names the setting, the path part refused and why, or the path
   and the expected folder, never a byte of the file, and a process whose
   effective uid cannot be read takes this stricter rule too. A process
@@ -1091,7 +1097,7 @@ generator's `NOT_PUBLIC` as building.
   read give the plain call. A question that cannot run holds nothing, so
   the direct step is tried first: on a part E tree it renders the unit
   with no upstream and the plain step runs after it and changes nothing;
-  on a tree before part E its `bootstrap.sh` exits `64`, the create
+  on a tree before part E its `bootstrap.sh` exits `64`, the command
   stops there, the kept client files are put back, and the plain step
   does not run. The client files are removed after the root steps, so no
   unit loads one that is gone while it still names it; a root step that
