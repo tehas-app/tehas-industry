@@ -32,12 +32,32 @@ export default fc;
 // printed line or a failure names.
 export const PULL_REQUEST_RUNS = 100;
 const FIXED_SEED = 1207;
-const wanted = process.env.INDUSTRY_PROPERTY_SEED;
-export const SEED = wanted !== undefined && Number.isSafeInteger(Number(wanted)) ? Number(wanted) : FIXED_SEED;
-const RELEASE = process.env.INDUSTRY_PROPERTY_RUNS === "release";
+
+// The runner answers to the two settings it names and to nothing else. A
+// value that is neither is a mistake in how the run was started, so it
+// stops there with the word that says which setting holds what, rather
+// than running the pull request's hundred cases, or seed 0, as if the
+// run had asked for them.
+function seedFrom(value) {
+  if (value === undefined) return FIXED_SEED;
+  const n = Number(value);
+  if (value.trim() === "" || !Number.isSafeInteger(n)) {
+    throw new Error(
+      "INDUSTRY_PROPERTY_SEED is " + JSON.stringify(value) + ": name a whole number, the one the printed line gives, or leave it unset.",
+    );
+  }
+  return n;
+}
+function runsFrom(value) {
+  if (value === undefined) return PULL_REQUEST_RUNS;
+  if (value === "release") return "release";
+  throw new Error("INDUSTRY_PROPERTY_RUNS is " + JSON.stringify(value) + ": leave it unset, or set it exactly to release.");
+}
+export const SEED = seedFrom(process.env.INDUSTRY_PROPERTY_SEED);
+const runs = runsFrom(process.env.INDUSTRY_PROPERTY_RUNS);
 console.log(
   `property tests: seed ${SEED}, ` +
-    (RELEASE ? "release gate: each property runs its larger number" : `${PULL_REQUEST_RUNS} cases per property`),
+    (runs === "release" ? "release gate: each property runs its larger number" : `${PULL_REQUEST_RUNS} cases per property`),
 );
 
 // Checks a property. A pull request runs PULL_REQUEST_RUNS cases. The
@@ -47,6 +67,5 @@ console.log(
 // the shrunk input, as fast-check does by default.
 export function check(property, larger) {
   assert.ok(Number.isSafeInteger(larger) && larger > PULL_REQUEST_RUNS, "the larger number of cases");
-  const runs = process.env.INDUSTRY_PROPERTY_RUNS === "release" ? larger : PULL_REQUEST_RUNS;
-  fc.assert(property, { seed: SEED, numRuns: runs });
+  fc.assert(property, { seed: SEED, numRuns: runs === "release" ? larger : PULL_REQUEST_RUNS });
 }
