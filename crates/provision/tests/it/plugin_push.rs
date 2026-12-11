@@ -17,6 +17,9 @@ fn with_a_plugin() -> (testing::TestDir, settings::Settings) {
     let root = testing::TestDir::new("provision-plugin-push");
     let copy = root.join("settings");
     settings::copy(&example, &copy, false).unwrap();
+    // The example names the gateway's listener certificate at a host path
+    // no test host has: the copy carries one that reads beside it.
+    testing::give_example_listener_cert(&copy);
     let toml = copy.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(
