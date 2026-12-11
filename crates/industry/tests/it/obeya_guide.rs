@@ -6,13 +6,15 @@
 //! kind, an inline span or plain prose, with a backslash continuation
 //! joined onto its line, must stand on a line of the CLI's own usage text
 //! token by token: the guide's tokens meet the line's literal words and
-//! flags in order, a value slot takes a token that is not a flag and
-//! takes the rest of the guide's tokens when only optional parts of the
-//! line follow it, no flag of the line is left between two tokens the
-//! guide wrote, no flag outside the line's own, and no flag written with
-//! `=`, which the CLI matches whole. A command written as its words alone
-//! names the command, and the line may run on past it, as the host knows
-//! a flag's default. The section's commands of 2.0 are right when the
+//! flags in order, a value slot takes a token that is not a flag, a flag
+//! of the line keeps the value written beside it, required or bracketed,
+//! and the rest of the guide's tokens go to the last slot of a line only
+//! when the guide wrote that slot as a placeholder in angle brackets and
+//! only optional parts of the line follow it, no flag of the line is
+//! left between two tokens the guide wrote, no flag outside the line's
+//! own, and no flag written with `=`, which the CLI matches whole. A
+//! command written as its words alone names the command, and the line
+//! may run on past it, as the host knows a flag's default. The section's commands of 2.0 are right when the
 //! program's own records departed them. Each bracketed table `[...]`,
 //! each backticked key, single word, table-with-key span and assignment,
 //! each INDUSTRY_ word and each /etc or /var path of the section is
@@ -489,12 +491,16 @@ fn command_forms(section: &str) -> Vec<Vec<String>> {
 /// literal words and flags, and its slots filled by tokens that are not
 /// flags, meet the guide's tokens in order, an optional part of the line
 /// may go unwritten while the host knows its default, and a required
-/// word may not be skipped where the guide wrote on. A bracketed flag
-/// and the value written beside it are one unit: when the form leaves
-/// the flag out, the value of that flag is left out with it, so a value
-/// slot is filled only right after its own flag. The last slot of a
-/// line takes the rest of the guide's tokens when only optional parts
-/// follow it, for the guide's `<your clone>` holds two words. A line may
+/// word may not be skipped where the guide wrote on. A flag of the line
+/// with the value slot written beside it is one unit, whether the flag
+/// is required or stands within a bracket: when the form leaves the flag
+/// out, the value of that flag is left out with it, and when the form
+/// keeps the flag, the value must follow it, a token that is not a flag.
+/// So a value slot is filled only right after its own flag. The last
+/// slot of a line takes the rest of the guide's tokens when only
+/// optional parts follow it, and only when the guide wrote that slot as
+/// a placeholder in angle brackets, for the guide's `<your clone>` holds
+/// two words: a value with no flag before it fills no slot. A line may
 /// run on past the form only where the form ends: words of the line the
 /// guide gave no token for are the host's defaults, a token of the guide
 /// the line has no place for is not. A flag written with `=` is refused,
@@ -506,13 +512,16 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
     let mut i = 0;
     // Whether the line stands inside a bracketed group whose flag the
     // form left out: the value written in the same brackets is left out
-    // with the flag, so it asks no token of the form.
+    // with the flag, so it asks no token of the form. A token that
+    // closes a bracket ends the state, so it cannot outlive the group it
+    // belongs to.
     let mut value_left_out = false;
     for (n, t) in line.iter().enumerate() {
         if i == form.len() {
             break;
         }
-        if norm(t).is_empty() {
+        let word = norm(t);
+        if word.is_empty() {
             // An alternative bar of the usage text: no guide step writes
             // a choice, so it asks no token.
             continue;
@@ -532,7 +541,12 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
             let tail_all_optional = line[n + 1..]
                 .iter()
                 .all(|rest| rest.contains('[') || rest.contains(']') || norm(rest).is_empty());
-            if !optional && tail_all_optional {
+            if !optional && tail_all_optional && form[i - 1].starts_with('<') {
+                // The rest of the tokens belong to the same placeholder
+                // the slot just took, as the guide's `<your clone>` holds
+                // two words. A token the line has no unbracketed place
+                // for fills nothing here, so a value written without its
+                // flag is refused.
                 while i < form.len() {
                     if form[i].starts_with('-') {
                         return false;
@@ -540,12 +554,24 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
                     i += 1;
                 }
             }
-        } else if norm(t) == form[i] {
+        } else if word == form[i] {
             i += 1;
             value_left_out = false;
+            if word.starts_with('-') && line.get(n + 1).is_some_and(|next| fills_slot(next)) {
+                // The flag owns the value slot written right after it:
+                // a kept flag must come with its value, whether the flag
+                // is required or stands within a bracket.
+                if i == form.len() || form[i].starts_with('-') {
+                    return false;
+                }
+            }
         } else if !optional {
             return false;
-        } else if t.contains('[') && !t.contains(']') {
+        } else if t.contains(']') {
+            // The group whose flag was left out closes here: its skip
+            // state ends with the group.
+            value_left_out = false;
+        } else if t.contains('[') {
             // The form left this bracketed flag out: its value, written
             // in the same brackets after it, goes with the flag.
             value_left_out = true;
@@ -1359,9 +1385,9 @@ fn the_hostile_edits_of_the_guide_are_caught() {
 #[test]
 fn the_section_is_found_at_its_own_heading_line_and_keeps_its_first_line() {
     let heading = guide_heading();
-    let demoted = "intro text\n#### Obeya from 2.0\n\nsudo industry init\n";
+    let demoted = format!("intro text\n#{heading}\n\nsudo industry init\n");
     assert!(
-        section_of(demoted, &heading).is_none(),
+        section_of(&demoted, &heading).is_none(),
         "a demoted heading was taken as the section"
     );
     let mention = "see ### Obeya from 2.0 for the steps\n";
