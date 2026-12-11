@@ -1,7 +1,9 @@
-//! The forwarding of the `none` and `person` classes to a supplier (10.4,
-//! "What an upstream must do, version 1"): one request, over a connection
-//! of its own, to the origin the request names, which the factory's list
-//! has already let through ([`super::destination`]).
+//! The forwarding of the `none`, `person` and `adapter` classes to a
+//! supplier (10.4, "What an upstream must do, version 1"): one request,
+//! over a connection of its own, to the origin the request names, which the
+//! factory's list has already let through ([`super::destination`]). The
+//! gateway's own requests to GitHub's API, a mint's, go the same way
+//! ([`own`]).
 //!
 //! - Where: the host is resolved, and each address is held to 10.3's
 //!   checks ([`super::addr`]) before it is connected to; a name with no
@@ -15,9 +17,10 @@
 //! - What goes: the method, the path and the query, and the request's
 //!   headers by [`REQUEST_HEADERS`] alone. `Tehas-Request-Id` goes as is;
 //!   the other `Tehas-*` headers are read and never sent. In `person` the
-//!   factory's `Authorization` goes byte for byte; in `none` none goes.
-//!   The upstream attaches nothing of its own but `Host` and
-//!   `Accept-Encoding: gzip`.
+//!   factory's `Authorization` goes byte for byte; in `none` none goes; in
+//!   `adapter` the token the listener minted goes, and the factory's own
+//!   never comes (the gate refuses it). The upstream attaches nothing else
+//!   of its own but `Host` and `Accept-Encoding: gzip`.
 //! - What comes back: the supplier's status and body as they came, a
 //!   `3xx` among them, never followed, and its headers by
 //!   [`ANSWER_HEADERS`] alone; `Location` on a `3xx` alone, and
@@ -131,6 +134,9 @@ pub(crate) const ANSWER_HEADERS: [&str; 16] = [
 /// `Debug`: nothing prints it.
 pub(crate) struct Outgoing {
     pub(crate) class: Class,
+    /// The `Authorization` the upstream attaches in `adapter`: the token it
+    /// minted, marked sensitive. None in the other classes.
+    pub(crate) credential: Option<HeaderValue>,
     pub(crate) host: String,
     pub(crate) path: String,
     pub(crate) query: Option<String>,
@@ -157,7 +163,7 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    const fn of(status: StatusCode, word: &'static str, why: &'static str) -> Failure {
+    pub(crate) const fn of(status: StatusCode, word: &'static str, why: &'static str) -> Failure {
         Failure {
             status,
             word: Some(word),
@@ -352,7 +358,19 @@ where
     B: hyper::body::Body<Data = Bytes> + Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    let left = (out.deadline - now).to_std().unwrap_or(Duration::ZERO);
+    let deadline = out.deadline;
+    bounded(deadline, now, call(supplier, out, body)).await
+}
+
+/// `work`, at `now`, bounded by `deadline` and by [`CALL_MAX`], whichever
+/// comes first: not begun with less than [`LEFT_MIN`] left, and cut when
+/// its bound passes, each with the failure that names it.
+pub(crate) async fn bounded<T>(
+    deadline: DateTime<Utc>,
+    now: DateTime<Utc>,
+    work: impl Future<Output = Result<T, Failure>>,
+) -> Result<T, Failure> {
+    let left = (deadline - now).to_std().unwrap_or(Duration::ZERO);
     if left < LEFT_MIN {
         return Err(NO_TIME);
     }
@@ -361,7 +379,7 @@ where
     } else {
         (CALL_MAX, TIMEOUT)
     };
-    match tokio::time::timeout(bound, call(supplier, out, body)).await {
+    match tokio::time::timeout(bound, work).await {
         Ok(answer) => answer,
         Err(_) => Err(cut),
     }
@@ -375,7 +393,44 @@ where
 {
     let body = read_request_body(body, &out.headers, supplier.request_max).await?;
     let request = outgoing_request(&out, body)?;
-    let stream = connect(supplier, &out.host).await?;
+    let (head, raw) = exchange(supplier, &out.host, request).await?;
+    match encoding(&head.headers) {
+        Some(Encoding::Identity) => {}
+        // An empty body has nothing to inflate: the answer to a `HEAD`, a
+        // `204` or a `304` goes back as it came, its encoding named.
+        Some(Encoding::Gzip) if raw.is_empty() => {}
+        Some(Encoding::Gzip) => match inflated(raw.clone(), supplier.answer_max).await {
+            Inflated::Within => {}
+            Inflated::Over => return Err(ANSWER_CAP),
+            Inflated::Broken => return Err(ENCODING),
+        },
+        None => return Err(ENCODING),
+    }
+    let supplier_request_id = request_id_of(&head.headers);
+    let mut response = Response::new(Full::new(raw));
+    *response.status_mut() = head.status;
+    *response.headers_mut() = answer_headers(head.status, &head.headers);
+    // A `HEAD` answer has no body, so its length is the supplier's to say.
+    if out.method == Method::HEAD
+        && let Some(v) = head.headers.get(CONTENT_LENGTH)
+    {
+        response.headers_mut().insert(CONTENT_LENGTH, v.clone());
+    }
+    Ok(Answered {
+        response,
+        supplier_request_id,
+    })
+}
+
+/// One request to `host` and its whole answer, its body capped and not yet
+/// inflated: a connection of its own, by the address checks and the roots
+/// of `supplier`.
+async fn exchange(
+    supplier: &Supplier,
+    host: &str,
+    request: Request<Full<Bytes>>,
+) -> Result<(hyper::http::response::Parts, Bytes), Failure> {
+    let stream = connect(supplier, host).await?;
     let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|_| ANSWER)?;
@@ -404,36 +459,46 @@ where
         })?
         .to_bytes();
     drop(driver);
-    match encoding(&head.headers) {
-        Some(Encoding::Identity) => {}
-        // An empty body has nothing to inflate: the answer to a `HEAD`, a
-        // `204` or a `304` goes back as it came, its encoding named.
-        Some(Encoding::Gzip) if raw.is_empty() => {}
-        Some(Encoding::Gzip) => match inflated(raw.clone(), supplier.answer_max).await {
-            Inflated::Within => {}
-            Inflated::Over => return Err(ANSWER_CAP),
-            Inflated::Broken => return Err(ENCODING),
-        },
-        None => return Err(ENCODING),
-    }
-    let supplier_request_id = head
-        .headers
+    Ok((head, raw))
+}
+
+/// The answer to one of the gateway's own requests: its status, the
+/// supplier's request id, whether its content coding is `identity`, and
+/// its body, which no failure ever holds.
+pub(crate) struct Own {
+    pub(crate) status: StatusCode,
+    pub(crate) supplier_request_id: Option<String>,
+    pub(crate) identity: bool,
+    pub(crate) body: Bytes,
+}
+
+/// One request of the gateway's own to `host`, GitHub's API for a mint, the
+/// way a forwarded one goes: the address checks, the roots and the answer
+/// cap of `supplier`. It asks no encoding, so an answer in any but
+/// `identity` is the caller's to refuse, by its own word, with GitHub's
+/// request id still read. Its bound is the caller's.
+pub(crate) async fn own(
+    supplier: &Supplier,
+    host: &str,
+    mut request: Request<Full<Bytes>>,
+) -> Result<Own, Failure> {
+    let value = HeaderValue::from_str(host).map_err(|_| Failure::body("not a host name"))?;
+    request.headers_mut().insert(HOST, value);
+    let (head, body) = exchange(supplier, host, request).await?;
+    Ok(Own {
+        status: head.status,
+        supplier_request_id: request_id_of(&head.headers),
+        identity: encoding(&head.headers) == Some(Encoding::Identity),
+        body,
+    })
+}
+
+/// The supplier's request id in `headers`, when it is one worth recording.
+fn request_id_of(headers: &HeaderMap) -> Option<String> {
+    headers
         .get(SUPPLIER_REQUEST_ID)
         .filter(|v| is_token(v.as_bytes()))
-        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-    let mut response = Response::new(Full::new(raw));
-    *response.status_mut() = head.status;
-    *response.headers_mut() = answer_headers(head.status, &head.headers);
-    // A `HEAD` answer has no body, so its length is the supplier's to say.
-    if out.method == Method::HEAD
-        && let Some(v) = head.headers.get(CONTENT_LENGTH)
-    {
-        response.headers_mut().insert(CONTENT_LENGTH, v.clone());
-    }
-    Ok(Answered {
-        response,
-        supplier_request_id,
-    })
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
 }
 
 /// Aborts its task when dropped.
@@ -447,7 +512,11 @@ impl<T> Drop for Abort<T> {
 
 /// The factory's request body, whole, checked against `max` after it is
 /// inflated. It goes on as it came.
-async fn read_request_body<B>(body: B, headers: &HeaderMap, max: usize) -> Result<Bytes, Failure>
+pub(crate) async fn read_request_body<B>(
+    body: B,
+    headers: &HeaderMap,
+    max: usize,
+) -> Result<Bytes, Failure>
 where
     B: hyper::body::Body<Data = Bytes>,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -484,7 +553,8 @@ where
 }
 
 /// The request to the supplier: origin form, `Host` the origin's host, the
-/// factory's headers by the allow-list, `Authorization` in `person` alone.
+/// factory's headers by the allow-list, `Authorization` in `person` the
+/// factory's and in `adapter` the minted token's, and in `none` none.
 fn outgoing_request(out: &Outgoing, body: Bytes) -> Result<Request<Full<Bytes>>, Failure> {
     let target = match &out.query {
         Some(q) => format!("{}?{q}", out.path),
@@ -501,9 +571,12 @@ fn outgoing_request(out: &Outgoing, body: Bytes) -> Result<Request<Full<Bytes>>,
             headers.append(HeaderName::from_static(name), v.clone());
         }
     }
-    if out.class == Class::Person
-        && let Some(v) = out.headers.get(AUTHORIZATION)
-    {
+    let credential = match out.class {
+        Class::Person => out.headers.get(AUTHORIZATION),
+        Class::Adapter => out.credential.as_ref(),
+        Class::None => None,
+    };
+    if let Some(v) = credential {
         headers.insert(AUTHORIZATION, v.clone());
     }
     let host = HeaderValue::from_str(&out.host).map_err(|_| Failure::body("not a host name"))?;
@@ -635,7 +708,7 @@ fn answer_headers(status: StatusCode, from: &HeaderMap) -> HeaderMap {
 }
 
 /// A request id worth recording: visible ASCII, 1 to 128 bytes.
-fn is_token(b: &[u8]) -> bool {
+pub(super) fn is_token(b: &[u8]) -> bool {
     !b.is_empty() && b.len() <= 128 && b.iter().all(u8::is_ascii_graphic)
 }
 

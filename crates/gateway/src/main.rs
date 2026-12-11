@@ -11,7 +11,9 @@
 //!
 //! With `--repo`, `[gateway] adapter_listen` also runs the adapter
 //! listener (issue #1773, building), on a socket of its own with mutual
-//! TLS, and its records go to `adapter.jsonl` beside the records file.
+//! TLS, and its records go to `adapter.jsonl` beside the records file. It
+//! mints as industry's App when `[github]` names it and the secrets hold
+//! its key; a key there that is not an App's stops the gateway with 78.
 //!
 //! Exit: 64 a bad argument, 78 a missing or malformed setting, 1 the
 //! address cannot be listened on, the serving stopped, or the serving
@@ -88,14 +90,15 @@ async fn main() -> ExitCode {
                     if let (Some(g), Some(r)) = (s.gateway.as_mut(), records) {
                         g.records = Some(r);
                     }
-                    adapter_setup = adapter::Setup::of(&s);
-                    match secrets {
-                        Some(dir) => {
-                            let vars = gateway::config::secrets_file(&dir)?;
-                            Config::from_settings(&s, |v| vars.get(v).cloned())
-                        }
-                        None => Config::from_settings(&s, env),
-                    }
+                    let vars = secrets
+                        .map(|dir| gateway::config::secrets_file(&dir))
+                        .transpose()?;
+                    let secret = |v: &str| match &vars {
+                        Some(vars) => vars.get(v).cloned(),
+                        None => env(v),
+                    };
+                    adapter_setup = adapter::Setup::of(&s, secret).transpose()?;
+                    Config::from_settings(&s, secret)
                 });
             (repo, c)
         }
