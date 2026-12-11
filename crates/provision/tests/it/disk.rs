@@ -67,6 +67,8 @@ fn settings() -> Settings {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_client_cert: None,
+                adapter_client_key: None,
                 adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },

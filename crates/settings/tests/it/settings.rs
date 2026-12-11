@@ -1834,11 +1834,14 @@ fn a_named_adapter_listener_gives_a_factory_its_upstream_and_current_pin() {
     assert_eq!(g.adapter_cert_next, None);
     assert_eq!(g.adapter_server_spki, [hex32(&server_spki("current"))]);
     assert_eq!(
-        settings::view::adapter_upstream(&s),
-        Ok([
-            "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
-            format!("TEHAS_ADAPTER_UPSTREAM_SPKI={}", server_spki("current")),
-        ])
+        settings::view::adapter_upstream(&s, None),
+        Ok((
+            [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+                format!("TEHAS_ADAPTER_UPSTREAM_SPKI={}", server_spki("current")),
+            ],
+            None
+        ))
     );
 }
 
@@ -1856,15 +1859,18 @@ fn the_next_certificate_is_pinned_after_the_current_and_the_https_port_is_left_o
         Some(Path::new(&server_cert("next")))
     );
     assert_eq!(
-        settings::view::adapter_upstream(&s),
-        Ok([
-            "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org".to_owned(),
-            format!(
-                "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
-                server_spki("current"),
-                server_spki("next")
-            ),
-        ])
+        settings::view::adapter_upstream(&s, None),
+        Ok((
+            [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org".to_owned(),
+                format!(
+                    "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+                    server_spki("current"),
+                    server_spki("next")
+                ),
+            ],
+            None
+        ))
     );
 }
 
@@ -1875,24 +1881,659 @@ fn without_a_name_or_a_listener_no_upstream_is_given() {
     let s = repo.load().unwrap();
     assert!(s.gateway.as_ref().unwrap().adapter_server_spki.is_empty());
     assert_eq!(
-        settings::view::adapter_upstream(&s),
+        settings::view::adapter_upstream(&s, None),
         Err("industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
     );
     let repo = Repo::new();
     with_gateway(&repo);
     assert_eq!(
-        settings::view::adapter_upstream(&repo.load().unwrap()),
+        settings::view::adapter_upstream(&repo.load().unwrap(), None),
         Err("industry.toml: gateway has no adapter_listen: there is no adapter listener to give a factory".to_owned())
     );
     let repo = Repo::new();
     repo.write("industry.toml", INDUSTRY);
     assert_eq!(
-        settings::view::adapter_upstream(&repo.load().unwrap()),
+        settings::view::adapter_upstream(&repo.load().unwrap(), None),
         Err(
             "industry.toml has no [gateway]: there is no adapter listener to give a factory"
                 .to_owned()
         )
     );
+}
+
+// --- A factory's client certificate for the adapter upstream (#2634) -------
+
+/// The two paths on the factory's machine the push gives a client.
+const ON_MACHINE: [&str; 2] = [
+    "/etc/tehas/upstream/tehas/client.pem",
+    "/etc/tehas/upstream/tehas/client.key",
+];
+
+/// The fixture certificate and key of `tests/fixtures/adapter-upstream/keys`
+/// named `name`, and the sha256 of its key.
+fn client_fixture(name: &str) -> (Vec<u8>, Vec<u8>, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/adapter-upstream/keys");
+    let read = |ext: &str| std::fs::read(dir.join(format!("{name}.{ext}"))).unwrap();
+    let spki = String::from_utf8(read("spki")).unwrap().trim().to_owned();
+    (read("pem"), read("key"), spki)
+}
+
+/// A repository with a named adapter listener and factory acme-web pinned
+/// to the p256 fixture's key, its certificate and key copied beside the
+/// repository (the key mode 0600), named by `adapter_client_cert` and
+/// `adapter_client_key`.
+struct Client {
+    repo: Repo,
+    cert: PathBuf,
+    key: PathBuf,
+    cert_bytes: Vec<u8>,
+    key_bytes: Vec<u8>,
+}
+
+fn client() -> Client {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:8481", "gw.example.org", "current", None),
+    );
+    let (cert_bytes, key_bytes, spki) = client_fixture("p256");
+    let cert = repo.path().join("client/client.pem");
+    let key = repo.path().join("client/client.key");
+    repo.write(
+        "client/client.pem",
+        std::str::from_utf8(&cert_bytes).unwrap(),
+    );
+    repo.write(
+        "client/client.key",
+        std::str::from_utf8(&key_bytes).unwrap(),
+    );
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    factory_with_pins(
+        &repo,
+        "acme-web",
+        &format!(
+            "adapter_spki = [\"{spki}\"]\nadapter_client_cert = \"{}\"\nadapter_client_key = \"{}\"",
+            cert.display(),
+            key.display()
+        ),
+    );
+    Client {
+        repo,
+        cert,
+        key,
+        cert_bytes,
+        key_bytes,
+    }
+}
+
+/// What `adapter_upstream` gives: the pair, and the client's two lines
+/// and two files.
+type Upstream = Result<([String; 2], Option<([String; 2], [Vec<u8>; 2])>), String>;
+
+impl Client {
+    fn upstream(&self, f: impl FnOnce(&mut settings::Factory)) -> Upstream {
+        let mut s = self.repo.load().unwrap();
+        f(s.factories.get_mut("acme-web").unwrap());
+        let f = &s.factories["acme-web"];
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE)))
+    }
+
+    /// `why`, a refusal, quotes no byte of either file: no line of the
+    /// key's or the certificate's base64, no PEM line shape of its own
+    /// and no label the file carries that the host does not read. The
+    /// three labels the host reads may be named: they are the host's
+    /// words, never read from the file.
+    fn quotes_nothing(&self, why: &str) {
+        for bytes in [&self.key_bytes, &self.cert_bytes] {
+            for line in std::str::from_utf8(bytes).unwrap().lines() {
+                if !line.starts_with("-----") && !line.is_empty() {
+                    assert!(!why.contains(line), "{why}");
+                }
+            }
+        }
+        assert!(!why.contains("-----"), "{why}");
+        assert!(!why.contains("BEGIN"), "{why}");
+        for label in ["OPENSSH", "DSA ", "ENCRYPTED", "PGP"] {
+            assert!(!why.contains(label), "{why}");
+        }
+    }
+}
+
+/// The refusal of a key file with no readable section: it names the
+/// three labels the adapter host reads, whole, and quotes no byte of the
+/// file.
+fn no_readable_label(key: &std::path::Path) -> String {
+    let names = ["PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY"];
+    format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled {} or {}, the labels the adapter host reads",
+        key.display(),
+        names[..2].join(", "),
+        names[2],
+    )
+}
+
+/// With a client asked for, a factory whose certificate is one of its pins
+/// and whose key only its owner reads is given the pair, the two lines
+/// naming the paths on its machine, and the bytes of both files as read.
+#[test]
+fn a_pinned_client_gives_the_two_path_lines_and_the_files_read() {
+    let c = client();
+    let s = c.repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    assert_eq!(f.adapter_client_cert.as_deref(), Some(c.cert.as_path()));
+    assert_eq!(f.adapter_client_key.as_deref(), Some(c.key.as_path()));
+    let (pair, client) = c.upstream(|_| {}).unwrap();
+    assert_eq!(pair, settings::view::adapter_upstream(&s, None).unwrap().0);
+    assert_eq!(
+        client,
+        Some((
+            [
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem".to_owned(),
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
+            ],
+            [c.cert_bytes.clone(), c.key_bytes.clone()]
+        ))
+    );
+    // A key readable by its owner alone, without write, is taken too.
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(c.upstream(|_| {}).unwrap().1.is_some());
+}
+
+/// The pair's own refusals come first, with or without a client.
+#[test]
+fn without_an_upstream_a_client_is_not_read() {
+    let c = client();
+    let mut s = c.repo.load().unwrap();
+    s.gateway = None;
+    let f = &s.factories["acme-web"];
+    assert_eq!(
+        settings::view::adapter_upstream(&s, Some((f, ON_MACHINE))),
+        settings::view::adapter_upstream(&s, None).map(|(p, _)| (p, None))
+    );
+    assert!(settings::view::adapter_upstream(&s, None).is_err());
+}
+
+/// Each setting left out is refused by its name.
+#[test]
+fn a_client_setting_left_out_is_refused_by_name() {
+    let c = client();
+    assert_eq!(
+        c.upstream(|f| f.adapter_client_cert = None),
+        Err("factories/acme-web/factory.toml: adapter_client_cert is not set: a factory on the adapter upstream needs its client certificate and key".to_owned())
+    );
+    assert_eq!(
+        c.upstream(|f| f.adapter_client_key = None),
+        Err("factories/acme-web/factory.toml: adapter_client_key is not set: a factory on the adapter upstream needs its client certificate and key".to_owned())
+    );
+}
+
+/// A file that is not a regular file, a directory, a link or one that is
+/// not there, is refused by setting and path.
+#[test]
+fn a_client_file_that_is_not_a_regular_file_is_refused() {
+    let c = client();
+    let dir = c.repo.path().join("client");
+    let link = c.repo.path().join("client/link.key");
+    std::os::unix::fs::symlink(&c.key, &link).unwrap();
+    let gone = c.repo.path().join("client/gone.pem");
+    for (key, path, says) in [
+        ("adapter_client_cert", &dir, "is not a regular file"),
+        ("adapter_client_key", &dir, "is not a regular file"),
+        ("adapter_client_key", &link, "is not a regular file"),
+        (
+            "adapter_client_cert",
+            &gone,
+            "does not read: entity not found",
+        ),
+    ] {
+        let why = c
+            .upstream(|f| match key {
+                "adapter_client_cert" => f.adapter_client_cert = Some(path.clone()),
+                _ => f.adapter_client_key = Some(path.clone()),
+            })
+            .unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "factories/acme-web/factory.toml: {key} {} {says}",
+                path.display()
+            )
+        );
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key that gives its group or others any permission, to read, write or
+/// run it, is refused, and says so without a byte of it. The certificate
+/// may be read by anyone.
+#[test]
+fn a_client_key_its_group_or_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    for mode in [0o640, 0o604, 0o644, 0o660, 0o620, 0o602, 0o610, 0o601] {
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(mode)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "factories/acme-web/factory.toml: adapter_client_key {} gives its group or others a permission; chmod 600 it",
+                c.key.display()
+            ),
+            "{mode:o}"
+        );
+        c.quotes_nothing(&why);
+    }
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// A certificate whose key is none of the factory's pins is refused: the
+/// listener would refuse it. So is one with no pin at all, and a file that
+/// holds no certificate.
+#[test]
+fn a_client_certificate_that_is_not_pinned_or_does_not_read_is_refused() {
+    let c = client();
+    let (_, _, other) = client_fixture("p384");
+    let not_pinned = format!(
+        "factories/acme-web/factory.toml: adapter_client_cert {} is not pinned: the sha256 of its key is none of adapter_spki, so the adapter listener would refuse it",
+        c.cert.display()
+    );
+    for pins in [vec![hex32(&other)], vec![]] {
+        let why = c.upstream(|f| f.adapter_spki = pins.clone()).unwrap_err();
+        assert_eq!(why, not_pinned);
+        c.quotes_nothing(&why);
+    }
+    // The next pin is as good as the current.
+    let (_, _, own) = client_fixture("p256");
+    assert!(
+        c.upstream(|f| f.adapter_spki = vec![hex32(&other), hex32(&own)])
+            .is_ok()
+    );
+    // The key as the certificate: no certificate in it, and none decoded.
+    let why = c
+        .upstream(|f| f.adapter_client_cert = Some(c.key.clone()))
+        .unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} does not read as a PEM certificate",
+            c.key.display()
+        )
+    );
+    c.quotes_nothing(&why);
+}
+
+/// A key file with no section labelled as a private key is refused: a
+/// certificate, text, and a key section left open or encrypted. Only the
+/// labels are read. A key section closed by the END line of another label
+/// is refused by the END-line rule below, as the host's reader stops on
+/// that line: it holds no closed section of its own, and the host refuses
+/// the file.
+#[test]
+fn a_client_key_with_no_private_key_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    let closed_elsewhere = section(&label, "CERTIFICATE");
+    for text in [
+        String::from_utf8(c.cert_bytes.clone()).unwrap(),
+        "not a key\n".to_owned(),
+        String::new(),
+        format!("-----BEGIN {label}-----\n{body}"),
+        section(&format!("ENCRYPTED {label}"), &format!("ENCRYPTED {label}")),
+    ] {
+        std::fs::write(&c.key, &text).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, no_readable_label(&c.key), "{text}");
+        c.quotes_nothing(&why);
+    }
+    // Closed by another label's END line: the host refuses the file, so
+    // the load refuses it too, with the END-line words.
+    assert!(
+        PrivateKeyDer::from_pem_slice(closed_elsewhere.as_bytes()).is_err(),
+        "the adapter host must refuse a key section closed by another label"
+    );
+    std::fs::write(&c.key, &closed_elsewhere).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
+            c.key.display()
+        ),
+        "{closed_elsewhere}"
+    );
+    c.quotes_nothing(&why);
+    // Any label of a private key is taken, the key's type before it or not.
+    for kind in ["", "EC ", "RSA "] {
+        std::fs::write(
+            &c.key,
+            section(&format!("{kind}{label}"), &format!("{kind}{label}")),
+        )
+        .unwrap();
+        assert!(c.upstream(|_| {}).is_ok(), "{kind}");
+    }
+}
+
+/// The three labels the adapter host reads of a key credential are taken:
+/// PKCS#8, SEC1 and PKCS#1, what its `PrivateKeyDer::from_pem_slice` takes
+/// (tehas-factory `console/adapter/src/egress/config.rs`). Labels only:
+/// the text between them is never decoded (ruling 1286).
+#[test]
+fn the_three_labels_the_adapter_host_reads_are_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["", "EC ", "RSA "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(c.upstream(|_| {}).is_ok(), "{named}");
+    }
+}
+
+/// A key file whose section carries any other label is refused as one
+/// with no private key at all is: the adapter host reads its credential
+/// only as PKCS#8, SEC1 or PKCS#1, so an OpenSSH key (what ssh-keygen
+/// makes), a DSA key, an encrypted one and any other label would stop the
+/// factory's unit at start with 78.
+#[test]
+fn a_client_key_with_another_label_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["OPENSSH ", "DSA ", "ENCRYPTED ", "PGP "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, no_readable_label(&c.key), "{kind}");
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key file holding a line that opens a section and does not read is
+/// refused: the adapter host's own PEM reader stops on such a line before
+/// the section after it (`PrivateKeyDer::from_pem_slice` gives
+/// `IllegalSectionStart`), so the factory's unit would stop with 78 at
+/// start on a file the load had taken. A trailer of other than exactly
+/// five dashes makes such a line, and the refusal names the setting, the
+/// path and that the opening line does not read, never a byte of the file.
+#[test]
+fn a_key_with_a_bad_opening_line_before_its_section_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::Error as PemError;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = format!(
+        "-----BEGIN COMMENT----\n{}",
+        String::from_utf8(c.key_bytes.clone()).unwrap()
+    );
+    assert!(
+        matches!(
+            PrivateKeyDer::from_pem_slice(text.as_bytes()),
+            Err(PemError::IllegalSectionStart { .. })
+        ),
+        "the adapter host must refuse this file before its key section"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it begins with a line that does not read",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
+/// A key section holding an END line of another label before its own END
+/// is refused: the adapter host's own PEM reader takes that line as body
+/// and refuses the file (`is_end` fails, the line joins the base64 and
+/// decoding errors), so the factory's unit would stop with 78 at start on
+/// a file the load had taken. The check stays on labels: a line beginning
+/// `-----END ` that does not close the open section is enough to see the
+/// case, no decoding (ruling 1286), and the refusal quotes no byte of the
+/// file.
+#[test]
+fn a_key_section_holding_an_end_line_of_another_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!(
+        "-----BEGIN PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"
+    );
+    assert!(
+        PrivateKeyDer::from_pem_slice(text.as_bytes()).is_err(),
+        "the adapter host must refuse this file"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
+/// No key file the factory's adapter host refuses is taken by the load.
+/// An OpenSSH key, a DSA key and a file past the host's 16 KiB cap on
+/// the key credential (`KEY_MAX`, in tehas-factory
+/// `console/adapter/src/egress/config.rs`, whose read stops one byte past
+/// the bound) each stop the load with the refusal they deserve, naming the
+/// setting, the path and, for the cap, the bound, and never a byte of the
+/// file.
+#[test]
+fn the_load_refuses_every_key_the_adapter_host_refuses() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let host_reads = |bytes: &[u8]| {
+        bytes.len() as u64 <= 16 << 10 && PrivateKeyDer::from_pem_slice(bytes).is_ok()
+    };
+    assert!(
+        host_reads(&c.key_bytes),
+        "the fixture key is one the host reads"
+    );
+    let openssh = format!("-----BEGIN OPENSSH {label}-----\n{body}-----END OPENSSH {label}-----\n");
+    let dsa = format!("-----BEGIN DSA {label}-----\n{body}-----END DSA {label}-----\n");
+    // The file holds exactly one byte past the cap: 16385 bytes, written
+    // whole and asserted so a refusal that waits for more than the cap
+    // cannot pass this law.
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() < 16 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    big.push('0');
+    assert_eq!(big.len(), (16 << 10) + 1, "one byte past the cap written");
+    let no_label = || no_readable_label(&c.key);
+    let too_long = format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} is longer than the 16384 bytes the adapter host reads",
+        c.key.display()
+    );
+    for (what, text, want) in [
+        ("openssh", openssh, no_label()),
+        ("dsa", dsa, no_label()),
+        ("over 16 KiB", big, too_long),
+    ] {
+        std::fs::write(&c.key, &text).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            !host_reads(text.as_bytes()),
+            "{what}: the host must refuse the fixture"
+        );
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(why, want, "{what}");
+        c.quotes_nothing(&why);
+    }
+}
+
+/// A key of exactly the 16384 bytes the adapter host caps the key
+/// credential at is taken: the host refuses what is past its bound, not
+/// what is at it. The padding sits after the key section, whose label is
+/// what the load reads.
+#[test]
+fn a_client_key_of_exactly_the_adapter_hosts_cap_is_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
+    while big.len() < 16 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    assert_eq!(big.len(), 16 << 10);
+    std::fs::write(&c.key, &big).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// The certificate read is capped as the key read is, at the 65536 bytes
+/// the adapter host caps the certificate credential at (its `CERT_MAX`):
+/// a longer file is refused naming the setting, the path and the bound,
+/// and a file of exactly the bound is taken.
+#[test]
+fn a_client_certificate_past_the_adapter_hosts_cap_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let text = String::from_utf8(c.cert_bytes.clone()).unwrap();
+    // Exactly one byte past the cap: 65537 bytes, written whole and
+    // asserted, so a refusal that waits for more than the cap cannot
+    // pass this law.
+    let mut big = text.clone();
+    while big.len() < 64 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    big.push('0');
+    assert_eq!(big.len(), (64 << 10) + 1, "one byte past the cap written");
+    std::fs::write(&c.cert, &big).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_cert {} is longer than the 65536 bytes the adapter host reads",
+            c.cert.display()
+        )
+    );
+    c.quotes_nothing(&why);
+    let mut exact = text;
+    while exact.len() < 64 << 10 {
+        exact.push(if exact.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
+    }
+    assert_eq!(exact.len(), 64 << 10);
+    std::fs::write(&c.cert, &exact).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
+}
+
+/// A path on the machine the factory's rule refuses is refused before a
+/// file is read, naming the line it would be.
+#[test]
+fn a_path_on_the_machine_the_factory_refuses_is_refused() {
+    let c = client();
+    let s = c.repo.load().unwrap();
+    let f = &s.factories["acme-web"];
+    for bad in [
+        "/etc/tehas/upstream/a b/client.pem",
+        "/etc/tehas/upstream/../client.pem",
+    ] {
+        assert_eq!(
+            settings::view::adapter_upstream(&s, Some((f, [bad, ON_MACHINE[1]]))),
+            Err(format!(
+                "TEHAS_ADAPTER_UPSTREAM_CERT would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            ))
+        );
+        assert_eq!(
+            settings::view::adapter_upstream(&s, Some((f, [ON_MACHINE[0], bad]))),
+            Err(format!(
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY would be {bad:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            ))
+        );
+    }
+}
+
+/// The load refuses a client path that is not absolute, naming it.
+#[test]
+fn a_client_path_that_is_not_absolute_is_refused_at_load() {
+    for key in ["adapter_client_cert", "adapter_client_key"] {
+        let repo = Repo::new();
+        factory_with_pins(&repo, "acme-web", &format!("{key} = \"client.pem\""));
+        refused(
+            &repo,
+            &format!(
+                "factories/acme-web/factory.toml: {key} \"client.pem\" is not an absolute path"
+            ),
+        );
+    }
 }
 
 /// A name of a shape the factory refuses is refused at load: the factory's
@@ -8325,8 +8966,9 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
     repo.load().unwrap();
 }
 
-/// The pair industry gives beside a factory's own file in the laws below.
-fn industry_pair() -> [String; 2] {
+/// The four lines industry gives beside a factory's own file in the laws
+/// below.
+fn industry_pair() -> [String; 4] {
     [
         "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
         format!(
@@ -8334,11 +8976,13 @@ fn industry_pair() -> [String; 2] {
             "11".repeat(32),
             "22".repeat(32)
         ),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
     ]
 }
 
 /// The push of `text` as a factory's own instance.env beside `upstream`.
-fn push_upstream(text: &str, upstream: Option<&[String; 2]>) -> Result<String, String> {
+fn push_upstream(text: &str, upstream: Option<&[String; 4]>) -> Result<String, String> {
     settings::view::instance_env(
         text,
         &settings::view::Pushed {
@@ -8939,6 +9583,8 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     let upstream = [
         "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
         format!("TEHAS_ADAPTER_UPSTREAM_SPKI={PIN_NOW} {PIN_NEXT}"),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
     ];
     let both = settings::view::instance_env(
         ENV,
@@ -8958,9 +9604,11 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             "# Set by industry from its plugin list and the record.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
-             # Set by industry: the gateway's adapter listener and its pins.\n\
+             # Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
              TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
              # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
         )),
         "{both}"
@@ -9021,7 +9669,8 @@ fn sourced(text: &str, names: &[&str]) -> (String, Vec<String>) {
 }
 
 /// The pushed copy with the upstream of a gateway whose listener is on
-/// `listen` with the current and the next certificate.
+/// `listen` with the current and the next certificate, and the paths of a
+/// client on the machine.
 fn pushed_upstream(listen: &str) -> String {
     let repo = Repo::new();
     with_adapter_keys(
@@ -9029,7 +9678,13 @@ fn pushed_upstream(listen: &str) -> String {
         &named_keys(listen, "gw.example.org", "current", Some("next")),
     );
     let s = repo.load().unwrap();
-    let upstream = settings::view::adapter_upstream(&s).unwrap();
+    let [address, pins] = settings::view::adapter_upstream(&s, None).unwrap().0;
+    let upstream = [
+        address,
+        pins,
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
+    ];
     settings::view::instance_env(
         ENV,
         &settings::view::Pushed {
@@ -9054,7 +9709,12 @@ fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
     let out = pushed_upstream("192.0.2.1:8481");
     let (stderr, values) = sourced(
         &out,
-        &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        &[
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ],
     );
     assert_eq!(stderr, "", "the sourced file ran something");
     assert_eq!(
@@ -9062,6 +9722,8 @@ fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
         [
             "https://gw.example.org:8481".to_owned(),
             format!("{} {}", server_spki("current"), server_spki("next")),
+            ON_MACHINE[0].to_owned(),
+            ON_MACHINE[1].to_owned(),
         ]
     );
 }

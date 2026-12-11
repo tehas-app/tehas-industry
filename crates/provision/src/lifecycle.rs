@@ -409,6 +409,9 @@ pub enum Stop {
     /// git reports a new `factories/<name>/factory.toml` that is not tracked
     /// yet as a change, so such a file trips the refusal too.
     Settings(String),
+    /// A flag the command cannot take with these settings, refused before
+    /// anything is asked or touched. Exit 64.
+    Usage(String),
     /// The factory or its machine refused the move. Exit 1.
     Failed(String),
 }
@@ -676,9 +679,9 @@ pub fn create_factory<R: Runner>(
 /// under running cycles. Instance or token changes then need a drain, a
 /// `factory create` and an undrain, since create runs `tehas setup` and
 /// drains nothing itself, and a release that needs a drain must not use
-/// this flag. A move off the adapter upstream's path is refused with 78
-/// before anything is touched ([`no_drain_keeps_path`]). It takes a
-/// release source only. A failure adds no drain.
+/// this flag. With the adapter upstream's word open it is refused with 64
+/// before anything is read or asked ([`no_drain_takes_no_upstream`]). It
+/// takes a release source only. A failure adds no drain.
 ///
 /// `clock` is read at most once, and only for the archive job.
 pub async fn upgrade<R: Runner, B: Backend>(
@@ -696,6 +699,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
         tag,
         ..
     } = target;
+    // A flag these words do not allow, before anything is read or asked.
+    if target.no_drain {
+        no_drain_takes_no_upstream(&runner.kit_words(), name).map_err(Stop::Usage)?;
+    }
     let f = settings.factories.get(name).ok_or_else(|| {
         Stop::Settings(format!("no factory {name} in {}/factories", repo.display()))
     })?;
@@ -804,12 +811,28 @@ pub async fn upgrade<R: Runner, B: Backend>(
     done
 }
 
+/// Refuse `--no-drain` while `words` open the adapter upstream, on the path
+/// or off it, whatever the tags (decision 1339): only the install after a
+/// drain runs the root step that renders the root's unit, and `--no-drain`
+/// runs `tehas update` alone, which leaves the unit as the old release
+/// rendered it. With the word closed it passes.
+fn no_drain_takes_no_upstream(words: &[&str], name: &str) -> Result<(), String> {
+    if words.contains(&factory_api::ADAPTER_UPSTREAM) {
+        return Err(format!(
+            "{name}: with the adapter upstream's word open an upgrade renders the root's unit in its drained install, so run it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse a `--no-drain` move that would take a factory off the adapter
 /// upstream's path: with `words` opening it, a factory running `from`, a
 /// release that takes the pair, holds the pair and no App key, and `to`,
 /// one that does not take it, would stop on the pair with no key to fall
 /// back to, since `--no-drain` pushes nothing. A move between two
-/// releases on the same path, or with the word closed, passes.
+/// releases on the same path, or with the word closed, passes. While
+/// [`no_drain_takes_no_upstream`] runs first it refuses nothing, and it
+/// stays as the second line should that one ever let the word through.
 fn no_drain_keeps_path(
     settings: &settings::Settings,
     f: &settings::Factory,
@@ -977,6 +1000,23 @@ async fn move_at<R: Runner, B: Backend>(
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
     }
+    // The adapter upstream's four lines the factory runs on, read from its
+    // machine only when the release it runs takes the upstream: the push
+    // before `tehas update` gives them back byte for byte, so the units its
+    // last install rendered keep agreeing with them (decision 1312). They
+    // are read for that push alone: whether root runs the root step after
+    // the update is not decided by a file the factory's user can write
+    // (decision 1329). A factory never on the path is not asked.
+    let on_machine = |ids| -> Result<Option<[String; 4]>, String> {
+        let running = match (source, no_drain, from.as_deref()) {
+            (settings::Source::Release { .. }, false, Some(running)) => running,
+            _ => return Ok(None),
+        };
+        match create::upstream_push(settings, f, &runner.kit_words(), running)? {
+            Some(names) => create::upstream_on_machine(runner, &m, ids, &names),
+            None => Ok(None),
+        }
+    };
     // A resumed upgrade has had its `tehas update`: the machine is at the
     // tag, and the install below pushes the files and runs `tehas setup`.
     if let (settings::Source::Release { .. }, false) = (source, resume) {
@@ -1009,14 +1049,10 @@ async fn move_at<R: Runner, B: Backend>(
                 &runner.kit_words(),
             )
             .map_err(|e| format!("{e}{stays}"))?;
-            // The pair only when the release the factory runs before the
-            // move takes it: one already on the upstream path keeps it
-            // through `tehas update`, and an older release gets none.
-            let upstream = match from.as_deref() {
-                Some(running) => create::upstream_push(settings, f, &runner.kit_words(), running)
-                    .map_err(|e| format!("{e}{stays}"))?,
-                None => None,
-            };
+            // The four lines the factory runs on, unchanged: the units
+            // `tehas update` leaves agree with them. One not on the path,
+            // or on a release that does not take it, gets none.
+            let was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
                 app.id,
@@ -1024,7 +1060,7 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                upstream.as_ref(),
+                was.as_ref(),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

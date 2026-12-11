@@ -2,21 +2,40 @@
 //! are gated by the `adapter-upstream` word alone (#1773), as the plugin
 //! lines are by theirs. The install, the upgrade and the config check hold
 //! the push to the vendored kit's words ([`factory_api::kit_words`]), which
-//! have listed the word since v2.1.0-beta.3: with them it writes the pair
+//! have listed the word since v2.1.0-beta.3: with them it writes what
 //! `adapter_upstream` makes for a release at or past the kit's tag, none
 //! for an older one, or stops with why there is none to give, whatever the
-//! release. It never gives half the pair. The fixture of the kit's words
-//! with the word taken out, as the vendored kit's were before v2.1.0-beta.3,
-//! keeps the closed path tested: with them it writes nothing and the
-//! factory keeps the App key path.
+//! release. On the path it gives four lines, the pair and the paths of the
+//! factory's client certificate and key on its machine (#2634), checked as
+//! the settings check them: never some of the four, and never half the
+//! pair. The fixture of the kit's words with the word taken out, as the
+//! vendored kit's were before v2.1.0-beta.3, keeps the closed path tested:
+//! with them it writes nothing and the factory keeps the App key path.
 
 use factory_api::{ADAPTER_UPSTREAM, kit_words};
 
-/// The example tree's settings with `gateway`.
+use crate::common::ClientFiles;
+
+/// The client files every test here gives the example's factories, made
+/// once for the whole run.
+fn client() -> &'static ClientFiles {
+    static FILES: std::sync::OnceLock<ClientFiles> = std::sync::OnceLock::new();
+    FILES.get_or_init(ClientFiles::new)
+}
+
+/// The example tree's settings with `gateway`, each factory given the
+/// client files and their pin.
 fn with_gateway(gateway: Option<settings::Gateway>) -> settings::Settings {
     let mut s = crate::common::loaded();
     s.gateway = gateway;
+    s.factories.values_mut().for_each(|f| client().give(f));
     s
+}
+
+/// The example's factory login on its machine.
+fn user(s: &settings::Settings) -> &str {
+    let settings::Backend::Incus { user, .. } = &s.backend;
+    user
 }
 
 /// A gateway with the adapter listener on `listen`, named `name`, with two
@@ -57,17 +76,30 @@ fn closed() -> Vec<&'static str> {
 /// A release past the vendored kit's (v2.1.0-beta.3).
 const PAST_THE_KIT: &str = "v2.31.0";
 
-fn push(s: &settings::Settings, words: &[&str]) -> Result<Option<[String; 2]>, String> {
+/// The lines the push writes, when it writes any.
+type Lines = Result<Option<[String; 4]>, String>;
+
+fn push(s: &settings::Settings, words: &[&str]) -> Lines {
     push_for(s, words, PAST_THE_KIT)
 }
 
-fn push_for(
-    s: &settings::Settings,
-    words: &[&str],
-    release: &str,
-) -> Result<Option<[String; 2]>, String> {
+fn push_for(s: &settings::Settings, words: &[&str], release: &str) -> Lines {
     let f = s.factories.values().next().unwrap();
-    provision::create::upstream_push(s, f, words, release)
+    provision::create::upstream_push(s, f, words, release).map(|u| u.map(|u| u.lines))
+}
+
+/// The four lines the push writes for `s` with the word open, the pair as
+/// the settings make it and the paths of the client's two files under
+/// `/etc/tehas/upstream/<user>`.
+fn four(s: &settings::Settings) -> [String; 4] {
+    let ([upstream, pins], _) = settings::view::adapter_upstream(s, None).unwrap();
+    let user = user(s);
+    [
+        upstream,
+        pins,
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/{user}/client.pem"),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/{user}/client.key"),
+    ]
 }
 
 /// Every way the settings can stand: a named listener, and the three that
@@ -96,23 +128,25 @@ fn the_closed_kit_s_words_give_no_upstream_whatever_the_gateway() {
 }
 
 /// The vendored kit's own words open the upstream: a named listener gets
-/// the pair for a release past the kit, and no upstream to give stops the
-/// push with why. The guard keeps the closed fixture above meaningful: it
-/// fails when the kit stops listing the word.
+/// the four lines for a release past the kit, and no upstream to give stops
+/// the push with why. The guard keeps the closed fixture above meaningful:
+/// it fails when the kit stops listing the word.
 #[test]
 fn the_vendored_kit_s_own_words_open_the_upstream() {
     assert!(kit_words().contains(&ADAPTER_UPSTREAM));
     let [named, none, ..] = every_gateway();
-    let want = settings::view::adapter_upstream(&named).unwrap();
-    assert_eq!(push(&named, &kit_words()), Ok(Some(want)));
+    assert_eq!(push(&named, &kit_words()), Ok(Some(four(&named))));
     assert!(push(&none, &kit_words()).is_err());
 }
 
-/// With the word, a named listener gives the pair as the settings make it.
+/// With the word, a named listener gives the pair as the settings make it,
+/// and the paths of the client's certificate and key on the machine, owned
+/// by root under `/etc/tehas/upstream/<user>`.
 #[test]
-fn with_the_word_a_named_listener_gives_the_pair() {
+fn with_the_word_a_named_listener_gives_the_four_lines() {
     let [named, ..] = every_gateway();
-    let want = settings::view::adapter_upstream(&named).unwrap();
+    assert_eq!(user(&named), "tehas");
+    let want = four(&named);
     assert_eq!(
         want,
         [
@@ -122,9 +156,55 @@ fn with_the_word_a_named_listener_gives_the_pair() {
                 "11".repeat(32),
                 "22".repeat(32)
             ),
+            "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem".to_owned(),
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key".to_owned(),
         ]
     );
     assert_eq!(push(&named, &open()), Ok(Some(want)));
+}
+
+/// With the word, a factory on the path whose client the settings refuse
+/// stops the push with the settings' reason, the factory named: none of the
+/// four lines. One before the kit's release is not on the path, and its
+/// client is not read.
+#[test]
+fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
+    let [mut named, ..] = every_gateway();
+    let name = named.factories.keys().next().unwrap().clone();
+    let f = named.factories.get_mut(&name).unwrap();
+    f.adapter_client_key = None;
+    let f = &named.factories[&name];
+    let paths = [
+        "/etc/tehas/upstream/tehas/client.pem",
+        "/etc/tehas/upstream/tehas/client.key",
+    ];
+    let why = settings::view::adapter_upstream(&named, Some((f, paths))).unwrap_err();
+    assert!(why.contains("adapter_client_key is not set"), "{why}");
+    assert_eq!(push(&named, &open()), Err(format!("{name}: {why}")));
+    assert_eq!(push_for(&named, &open(), "v2.0.0"), Ok(None));
+    assert_eq!(push(&named, &kit_words()), Ok(None));
+}
+
+/// The paths on the machine hold the backend's user, so a user the
+/// factory's path rule refuses stops the push before anything, naming the
+/// line it would be: never a path the factory refuses.
+#[test]
+fn a_user_whose_paths_the_factory_refuses_stops_the_push() {
+    for bad in ["te..ham", "a b", "a/../b", ""] {
+        let [mut named, ..] = every_gateway();
+        let settings::Backend::Incus { user, .. } = &mut named.backend;
+        *user = bad.to_owned();
+        let name = named.factories.keys().next().unwrap().clone();
+        let r = push(&named, &open());
+        let at = format!("/etc/tehas/upstream/{bad}/client.pem");
+        assert_eq!(
+            r,
+            Err(format!(
+                "{name}: TEHAS_ADAPTER_UPSTREAM_CERT would be {at:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            )),
+            "{bad:?}"
+        );
+    }
 }
 
 /// With the word and no upstream to give, the push stops with the
@@ -134,7 +214,7 @@ fn with_the_word_a_named_listener_gives_the_pair() {
 fn with_the_word_and_no_upstream_the_push_stops_with_why() {
     let [_, none, no_listener, no_name] = every_gateway();
     for s in [none, no_listener, no_name] {
-        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let name = &s.factories.values().next().unwrap().name;
         assert_eq!(push(&s, &open()), Err(format!("{name}: {why}")));
     }
@@ -148,7 +228,7 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
 #[test]
 fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     let [named, none, ..] = every_gateway();
-    let pair = settings::view::adapter_upstream(&named).unwrap();
+    let lines = four(&named);
     for release in [
         "v2.1.0-beta.3",
         "v2.1.0-rc.1",
@@ -158,7 +238,7 @@ fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     ] {
         assert_eq!(
             push_for(&named, &open(), release),
-            Ok(Some(pair.clone())),
+            Ok(Some(lines.clone())),
             "{release}"
         );
     }

@@ -284,13 +284,26 @@ fn pushed_form(
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugins,
-            upstream: upstream.as_ref(),
+            upstream: upstream.as_ref().map(|u| &u.lines),
         },
     )
     .map_err(|e| at(format!("instance.env: {e}")))?;
     // The pushed copy names a secret by its variable only; one set in it
-    // would land in the render, and in the factory.
-    let secrets = settings::secrets_in_env(&env);
+    // would land in the render, and in the factory. The upstream's lines
+    // are industry's own, and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY` names a
+    // path on the machine, not a key: the factory's own text may set none
+    // of them (`instance_env` refuses it), so only industry's are passed.
+    let industry_wrote = |name: &str| {
+        upstream.as_ref().is_some_and(|u| {
+            u.lines
+                .iter()
+                .any(|l| l.split_once('=').is_some_and(|(n, _)| n == name))
+        })
+    };
+    let secrets: Vec<String> = settings::secrets_in_env(&env)
+        .into_iter()
+        .filter(|name| !industry_wrote(name))
+        .collect();
     if !secrets.is_empty() {
         return Err(at(format!(
             "the pushed instance.env sets {}, which look like secrets",
@@ -472,7 +485,7 @@ mod tests {
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
         assert!(provision::kit_words().contains(&provision::ADAPTER_UPSTREAM));
-        let (_dir, s) = acme();
+        let (dir, s) = acme();
         let plain = env(&s, &closed()).unwrap();
         assert!(!plain.contains("TEHAS_ADAPTER_UPSTREAM"), "{plain}");
         let mut named = listener(s, Some("gw.example.org"));
@@ -480,17 +493,64 @@ mod tests {
         assert_eq!(named.factories["acme-web"].tag, "v2.0.0-rc.1");
         assert_eq!(env(&named, &open()).unwrap(), plain);
         named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
+        // On the path the render reads the factory's client files as the
+        // install does, and refuses where it refuses.
+        client(&dir, named.factories.get_mut("acme-web").unwrap());
         let pair = env(&named, &open()).unwrap();
         assert_eq!(env(&named, &provision::kit_words()).unwrap(), pair);
         let size = "# Set by industry from the factory's size.\n";
         let block = format!(
-            "# Set by industry: the gateway's adapter listener and its pins.\n\
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
-             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n{size}",
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n{size}",
             "11".repeat(32),
             "22".repeat(32)
         );
         assert_eq!(env(&named, &open()).unwrap(), plain.replace(size, &block));
+        named
+            .factories
+            .get_mut("acme-web")
+            .unwrap()
+            .adapter_client_key = None;
+        let why = env(&named, &open()).unwrap_err();
+        assert!(
+            why.starts_with(
+                "acme-web: factories/acme-web/factory.toml: adapter_client_key is not set"
+            ),
+            "{why}"
+        );
+    }
+
+    /// The p256 certificate and key of the settings' fixtures, copied into
+    /// `dir` (the key mode 0600) and given to `f` with their pin.
+    fn client(dir: &testing::TestDir, f: &mut settings::Factory) {
+        use std::os::unix::fs::PermissionsExt;
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/keys");
+        let at = dir.join("client");
+        std::fs::create_dir_all(&at).unwrap();
+        for ext in ["pem", "key"] {
+            std::fs::copy(
+                fixtures.join(format!("p256.{ext}")),
+                at.join(format!("client.{ext}")),
+            )
+            .unwrap();
+        }
+        std::fs::set_permissions(
+            at.join("client.key"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let hex = std::fs::read_to_string(fixtures.join("p256.spki")).unwrap();
+        let mut pin = [0u8; 32];
+        for (i, b) in pin.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex.trim()[2 * i..2 * i + 2], 16).unwrap();
+        }
+        f.adapter_spki = vec![pin];
+        f.adapter_client_cert = Some(at.join("client.pem"));
+        f.adapter_client_key = Some(at.join("client.key"));
     }
 
     /// With the word open and no upstream to give, the render of the
