@@ -2006,6 +2006,16 @@ pub struct Factory {
     /// [`Factory::repo`] (issue #1773, building). Empty: it has none, and
     /// the listener refuses every certificate as its.
     pub adapter_spki: Vec<[u8; 32]>,
+    /// Its `adapter_client_cert`: the absolute path, on industry's host,
+    /// of its client certificate for the adapter upstream, which the push
+    /// puts on its machine (issue #2634, building). Its key's sha256 must
+    /// be one of [`Factory::adapter_spki`]; the push checks the file
+    /// ([`view::adapter_upstream`]). None: it has none to give.
+    pub adapter_client_cert: Option<PathBuf>,
+    /// Its `adapter_client_key`: the absolute path, on industry's host, of
+    /// the private key of [`Factory::adapter_client_cert`], a file only its
+    /// owner can read. Never decoded, and never quoted.
+    pub adapter_client_key: Option<PathBuf>,
     /// Its `adapter_origins`, the interim list of the origins the adapter
     /// listener forwards its requests to (issue #1773, building), by host:
     /// each `https://<host>` and its `credential` flag. `person` reaches
@@ -2629,6 +2639,8 @@ struct FactoryFile {
     om: Option<FactoryOmFile>,
     sandbox: Option<FactorySandboxFile>,
     adapter_spki: Option<Vec<String>>,
+    adapter_client_cert: Option<PathBuf>,
+    adapter_client_key: Option<PathBuf>,
     adapter_origins: Option<Vec<AdapterOriginFile>>,
 }
 
@@ -5394,6 +5406,17 @@ fn factory(
         ));
     }
     let adapter_spki = adapter_pins(at, file.adapter_spki, &mut problems);
+    for (key, path) in [
+        ("adapter_client_cert", &file.adapter_client_cert),
+        ("adapter_client_key", &file.adapter_client_key),
+    ] {
+        if let Some(p) = path.as_ref().filter(|p| !p.is_absolute()) {
+            problems.push(format!(
+                "{at}/factory.toml: {key} {:?} is not an absolute path",
+                p
+            ));
+        }
+    }
     let adapter_origins = adapter_origins(at, file.adapter_origins, &mut problems);
     if !problems.is_empty() {
         return Err(problems);
@@ -5429,6 +5452,8 @@ fn factory(
         om_outbox,
         sandbox: file.sandbox.and_then(|s| s.enabled),
         adapter_spki,
+        adapter_client_cert: file.adapter_client_cert,
+        adapter_client_key: file.adapter_client_key,
         adapter_origins,
     };
     Ok((factory, ignored))

@@ -5,7 +5,7 @@
 //! factory takes, and refuses before it would write one the factory
 //! refuses. Copy the rows again when the factory's list changes.
 
-use super::{is_pins, is_upstream, pins_value, upstream_value};
+use super::{is_path, is_pins, is_upstream, pins_value, upstream_value};
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
 const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
@@ -317,4 +317,40 @@ fn industry_writes_pins_only_in_a_shape_the_factory_takes() {
     assert!(held >= 4, "only {held} rows held");
     assert!(pins_value(&[]).is_err());
     assert_eq!(pins_value(&[pin(PIN_A)]).as_deref(), Ok(PIN_A));
+}
+
+/// The factory's path rule (tehas-app/tehas-factory
+/// `console/core/src/settings/rules.rs`, `is_path`), the rule of
+/// `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`
+/// (#2634): `/`, then segments of ASCII letters, digits, `.`, `_` and `-`,
+/// none empty, and no `..` anywhere.
+#[test]
+fn the_copied_path_rule_takes_what_the_factory_takes() {
+    for taken in [
+        "/srv/tehas/client.pem",
+        "/etc/tehas/upstream/tehas/client.key",
+        "/a",
+        "/a.b/c_d/e-f/G9",
+    ] {
+        assert!(is_path(taken), "{taken:?} refused");
+    }
+    for refused in [
+        "/",
+        "//a",
+        "/a/",
+        "/a b",
+        "/a/../b",
+        "/a..b",
+        "/..",
+        "",
+        "a/b",
+        "/a/./b/",
+        "/a\\b",
+        "/a$b",
+        "/a\"b",
+        "/caf\u{e9}",
+        "/a\nb",
+    ] {
+        assert!(!is_path(refused), "{refused:?} taken");
+    }
 }

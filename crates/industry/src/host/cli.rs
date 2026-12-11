@@ -905,7 +905,7 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
             }
             // What a factory is given for the gateway's adapter listener
             // (#1773), said once its name is set; the load has checked it.
-            if let Ok([upstream, pins]) = settings::view::adapter_upstream(s) {
+            if let Ok(([upstream, pins], _)) = settings::view::adapter_upstream(s, None) {
                 say(&format!(
                     "a factory reaches the adapter listener with {upstream} and {pins}"
                 ));

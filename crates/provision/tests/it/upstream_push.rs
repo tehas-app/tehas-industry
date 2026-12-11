@@ -87,7 +87,7 @@ fn the_kit_s_words_give_no_upstream_whatever_the_gateway() {
 #[test]
 fn with_the_word_a_named_listener_gives_the_pair() {
     let [named, ..] = every_gateway();
-    let want = settings::view::adapter_upstream(&named).unwrap();
+    let want = settings::view::adapter_upstream(&named, None).unwrap().0;
     assert_eq!(
         want,
         [
@@ -109,7 +109,7 @@ fn with_the_word_a_named_listener_gives_the_pair() {
 fn with_the_word_and_no_upstream_the_push_stops_with_why() {
     let [_, none, no_listener, no_name] = every_gateway();
     for s in [none, no_listener, no_name] {
-        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let name = &s.factories.values().next().unwrap().name;
         assert_eq!(push(&s, &open()), Err(format!("{name}: {why}")));
     }
@@ -123,7 +123,7 @@ fn with_the_word_and_no_upstream_the_push_stops_with_why() {
 #[test]
 fn with_the_word_the_pair_goes_only_to_a_release_at_or_past_the_kit() {
     let [named, none, ..] = every_gateway();
-    let pair = settings::view::adapter_upstream(&named).unwrap();
+    let pair = settings::view::adapter_upstream(&named, None).unwrap().0;
     for release in [
         "v2.1.0-beta.1",
         "v2.1.0-rc.1",

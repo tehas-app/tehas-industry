@@ -1619,6 +1619,8 @@ fn the_adapter_listener_is_building_not_public() {
         "setting industry.toml [gateway] adapter_cert_key",
         "setting industry.toml [gateway] adapter_cert_next",
         "setting factory.toml adapter_spki",
+        "setting factory.toml adapter_client_cert",
+        "setting factory.toml adapter_client_key",
         "section factory.toml [[adapter_origins]]",
         "setting factory.toml [[adapter_origins]] origin",
         "setting factory.toml [[adapter_origins]] credential",

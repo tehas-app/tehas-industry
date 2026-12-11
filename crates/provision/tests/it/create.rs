@@ -762,6 +762,8 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_client_cert: None,
+        adapter_client_key: None,
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
@@ -880,6 +882,8 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_client_cert: None,
+        adapter_client_key: None,
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
@@ -1360,6 +1364,8 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_client_cert: None,
+                adapter_client_key: None,
                 adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
@@ -5678,7 +5684,7 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
-        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
@@ -5694,7 +5700,7 @@ fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
-    let why = settings::view::adapter_upstream(&s).unwrap_err();
+    let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
     let r = provision::lifecycle::create_factory(

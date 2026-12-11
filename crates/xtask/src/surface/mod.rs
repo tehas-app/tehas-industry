@@ -189,7 +189,10 @@ pub const NOT_PUBLIC: [(&str, Why); 64] = [
     // building"). Its routes are in a module the generator does not read
     // yet.
     ("setting industry.toml [gateway] adapter_*", Why::Building),
-    ("setting factory.toml adapter_spki", Why::Building),
+    // A factory's pins, and its client certificate and key on industry's
+    // host, which the push puts on its machine for the adapter upstream
+    // (#2634).
+    ("setting factory.toml adapter_*", Why::Building),
     // Its interim origin list per factory, the section and its keys, which
     // the signed list takes over when the factory's plugins ship.
     ("* factory.toml [[adapter_origins]]*", Why::Building),

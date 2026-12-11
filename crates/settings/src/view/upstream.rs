@@ -12,19 +12,33 @@
 //! a value the factory refuses. `upstream_tests.rs` holds the factory's
 //! examples, row for row.
 
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 
-use crate::Settings;
+use crate::{Factory, Settings};
 
 /// The key of the listener's address in a factory's instance.env.
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
 /// The key of the listener's pins in a factory's instance.env.
 const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
+/// The key of the client certificate's path on the factory's machine.
+const UPSTREAM_CERT: &str = "TEHAS_ADAPTER_UPSTREAM_CERT";
+/// The key of the client key's path on the factory's machine.
+const UPSTREAM_CERT_KEY: &str = "TEHAS_ADAPTER_UPSTREAM_CERT_KEY";
 /// The port an https address leaves out.
 const HTTPS_PORT: u16 = 443;
+
+/// What a factory on the upstream path is given of its client certificate
+/// (tehas-app/tehas-industry#2634): the lines of instance.env that name
+/// where the certificate and its key are on the machine,
+/// `TEHAS_ADAPTER_UPSTREAM_CERT=<path>` and
+/// `TEHAS_ADAPTER_UPSTREAM_CERT_KEY=<path>`, and the bytes of the two files
+/// read once and checked, the certificate's first.
+type Client = ([String; 2], [Vec<u8>; 2]);
 
 /// The upstream a factory must be given for the gateway's adapter
 /// listener, as the two exact lines of its instance.env:
@@ -42,7 +56,22 @@ const HTTPS_PORT: u16 = 443;
 ///
 /// Settings that load never give the last two: the load refuses each of
 /// them first.
-pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
+///
+/// With `client`, a factory on the upstream path and the two paths on its
+/// machine its client certificate and key go to, the certificate's first,
+/// it gives the [`Client`] too, and refuses as well, naming the setting and
+/// the path and never a byte of either file ([`client_files`]):
+/// - a path on the machine the factory's rule refuses ([`is_path`]);
+/// - `adapter_client_cert` or `adapter_client_key` not set;
+/// - either not a regular file, or one that does not read;
+/// - a key file that its group or others can read;
+/// - a certificate whose key's sha256 is not one of the factory's
+///   `adapter_spki`, or that does not read;
+/// - a key file with no section labelled as a private key.
+pub fn adapter_upstream(
+    s: &Settings,
+    client: Option<(&Factory, [&str; 2])>,
+) -> Result<([String; 2], Option<Client>), String> {
     let no_listener = "there is no adapter listener to give a factory";
     let g = s
         .gateway
@@ -57,10 +86,130 @@ pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
     })?;
     let upstream = upstream_value(name, listen.port())?;
     let pins = pins_value(&g.adapter_server_spki)?;
-    Ok([
+    let pair = [
         format!("{UPSTREAM}={upstream}"),
         format!("{UPSTREAM_SPKI}={pins}"),
-    ])
+    ];
+    let Some((f, [cert_at, key_at])) = client else {
+        return Ok((pair, None));
+    };
+    for (key, at) in [(UPSTREAM_CERT, cert_at), (UPSTREAM_CERT_KEY, key_at)] {
+        if !is_path(at) {
+            return Err(format!(
+                "{key} would be {at:?} on the factory's machine, a path the factory refuses: the backend user names it"
+            ));
+        }
+    }
+    let files = client_files(f)?;
+    let lines = [
+        format!("{UPSTREAM_CERT}={cert_at}"),
+        format!("{UPSTREAM_CERT_KEY}={key_at}"),
+    ];
+    Ok((pair, Some((lines, files))))
+}
+
+/// The bytes of factory `f`'s client certificate and key, the files
+/// `adapter_client_cert` and `adapter_client_key` name on industry's host,
+/// each read once through one open file, so what is checked is what is
+/// given. Refused, naming the setting and the path alone: either setting
+/// not set; either file not a regular file (a link is not one) or not
+/// readable; a key file its group or others can read; a certificate that
+/// does not read, or whose first certificate's key is not one of `f`'s
+/// pins; a key file with no section labelled as a private key
+/// ([`private_key_labelled`]). The key is never decoded, and no error
+/// quotes a byte of either file: a reader's own error can, so none is
+/// passed on.
+fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
+    let at = format!("factories/{}/factory.toml", f.name);
+    let read = |key: &str, path: Option<&Path>, private: bool| -> Result<Vec<u8>, String> {
+        let path = path.ok_or_else(|| {
+            format!("{at}: {key} is not set: a factory on the adapter upstream needs its client certificate and key")
+        })?;
+        let p = path.display();
+        let not_regular = || format!("{at}: {key} {p} is not a regular file");
+        let unread = |e: std::io::Error| format!("{at}: {key} {p} does not read: {}", e.kind());
+        let meta = std::fs::symlink_metadata(path).map_err(unread)?;
+        if !meta.file_type().is_file() {
+            return Err(not_regular());
+        }
+        let mut file = std::fs::File::open(path).map_err(unread)?;
+        let meta = file.metadata().map_err(unread)?;
+        if !meta.file_type().is_file() {
+            return Err(not_regular());
+        }
+        if private && meta.permissions().mode() & 0o044 != 0 {
+            return Err(format!(
+                "{at}: {key} {p} is readable by its group or others; chmod 600 it"
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(unread)?;
+        Ok(bytes)
+    };
+    let cert = read(
+        "adapter_client_cert",
+        f.adapter_client_cert.as_deref(),
+        false,
+    )?;
+    let key = read("adapter_client_key", f.adapter_client_key.as_deref(), true)?;
+    let cert_path = f
+        .adapter_client_cert
+        .as_deref()
+        .map(Path::display)
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    let pin = certificates(&cert)
+        .ok()
+        .and_then(|chain| chain.first().and_then(|c| spki_sha256(c.as_ref())))
+        .ok_or_else(|| {
+            format!("{at}: adapter_client_cert {cert_path} does not read as a PEM certificate")
+        })?;
+    if !f.adapter_spki.contains(&pin) {
+        return Err(format!(
+            "{at}: adapter_client_cert {cert_path} is not pinned: the sha256 of its key is none of adapter_spki, so the adapter listener would refuse it"
+        ));
+    }
+    if !private_key_labelled(&key) {
+        let key_path = f
+            .adapter_client_key
+            .as_deref()
+            .map(Path::display)
+            .map(|p| p.to_string())
+            .unwrap_or_default();
+        return Err(format!(
+            "{at}: adapter_client_key {key_path} holds no PEM section labelled as a private key"
+        ));
+    }
+    Ok([cert, key])
+}
+
+/// Whether the PEM text `pem` holds a section labelled as a private key: a
+/// BEGIN line whose label ends in the words of one (`PRIVATE KEY`, alone or
+/// after the key's type) and is not an encrypted one, which a unit cannot
+/// load unattended, closed by the END line of the same label. Only the
+/// BEGIN and END lines are read, never the text between them.
+fn private_key_labelled(pem: &[u8]) -> bool {
+    let mut open: Option<&[u8]> = None;
+    for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
+        if line.starts_with(b"-----BEGIN ") {
+            open = begin_label(line).ok();
+            continue;
+        }
+        let Some(label) = open else {
+            continue;
+        };
+        let ends = line
+            .strip_prefix(b"-----END ")
+            .and_then(|rest| rest.strip_prefix(label))
+            .is_some_and(|rest| rest.starts_with(b"-----"));
+        if ends {
+            if label.ends_with(b"PRIVATE KEY") && !label.starts_with(b"ENCRYPTED") {
+                return true;
+            }
+            open = None;
+        }
+    }
+    false
 }
 
 /// The upstream names a factory may not set, the longest first, so a
@@ -501,6 +650,19 @@ pub(crate) fn is_pins(v: &str) -> bool {
         [a, b] => sha256(a) && sha256(b) && a != b,
         _ => false,
     }
+}
+
+/// An absolute path: `/`, then segments split by `/`, each one or more
+/// ASCII letters, digits, `.`, `_` or `-`, and no `..` anywhere in it, even
+/// inside a segment.
+pub(crate) fn is_path(v: &str) -> bool {
+    v.strip_prefix('/').is_some_and(|rest| {
+        rest.split('/').all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    }) && !v.contains("..")
 }
 
 /// Digits alone, at least one.

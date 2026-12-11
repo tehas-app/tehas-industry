@@ -3071,8 +3071,8 @@ pub fn upstream_push(
     if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
         return Ok(None);
     }
-    let pair =
-        settings::view::adapter_upstream(settings).map_err(|why| format!("{}: {why}", f.name))?;
+    let (pair, _) = settings::view::adapter_upstream(settings, None)
+        .map_err(|why| format!("{}: {why}", f.name))?;
     Ok(takes_upstream(release).then_some(pair))
 }
 

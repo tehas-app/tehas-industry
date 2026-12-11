@@ -1329,6 +1329,8 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_client_cert: None,
+                adapter_client_key: None,
                 adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
@@ -3460,7 +3462,7 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
             }
             _ => beside_a_listener(&mut d, None),
         }
-        let why = settings::view::adapter_upstream(&d.settings).unwrap_err();
+        let why = settings::view::adapter_upstream(&d.settings, None).unwrap_err();
         let f = upgradable("v2.30.0", "v2.31.0");
         *f.words.lock().unwrap() = Some(upstream_open());
         let (r, _) = run_upgrade(&f, &d).await;
