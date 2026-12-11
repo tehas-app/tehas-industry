@@ -3730,13 +3730,16 @@ fn check_tarball<R: Runner>(
 /// directory, checks it and its parents are root's alone, takes the
 /// checked tarball of `tag` from `dir` into it as root's, unpacks it there
 /// and runs that release's `bootstrap.sh plugins` with `p`'s options. The
-/// directory is removed whether the step succeeds or not.
+/// directory is removed whether the step succeeds or not. `rendered` is set
+/// once the plugins call succeeded, so a removal that fails after it still
+/// counts the unit as rendered.
 fn plugins_step<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
     dir: &Path,
     tag: &str,
     p: Plugins<'_>,
+    rendered: &mut bool,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let made = "make the root step's work directory";
@@ -3792,6 +3795,7 @@ fn plugins_step<R: Runner>(
         ])
     })();
     let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    *rendered = done.is_ok();
     let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
         .and_then(|step| run_steps(runner, &[step], say));
     match (done, removed) {
@@ -4104,8 +4108,7 @@ pub fn install<R: Runner>(
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, &dir, &f.tag, p, say)?;
-                        rendered = true;
+                        plugins_step(runner, &m, &dir, &f.tag, p, &mut rendered, say)?;
                     }
                 } else {
                     run_steps(

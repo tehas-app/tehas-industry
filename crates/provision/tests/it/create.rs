@@ -6611,3 +6611,28 @@ fn a_failure_after_the_root_step_says_a_run_again_puts_the_unit_right() {
         "{e}"
     );
 }
+
+/// A plugins call that succeeded rendered the unit even when removing the
+/// work directory after it fails: the error says the unit carries the new
+/// release's lines until the command is run again, and the client's files
+/// are put back as for any failure before the new lines.
+#[test]
+fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.exits(&format!("rm -rf -- {WORK}"), 1, "busy");
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("remove the work directory"), "{e}");
+    assert!(
+        e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "{calls:#?}"
+    );
+}
