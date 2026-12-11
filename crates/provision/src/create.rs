@@ -1695,7 +1695,7 @@ pub enum UpstreamClient<'a> {
     /// plain call, and a question that cannot run runs the direct step
     /// first: on a part E tree it renders the unit with no upstream and
     /// the plain step runs after it and changes nothing; on a tree
-    /// before part E its `bootstrap.sh` exits 64, the create stops
+    /// before part E its `bootstrap.sh` exits 64, the command stops
     /// there, the kept client files are put back, and the plain step
     /// does not run. The removal follows the steps.
     Off,
@@ -2260,7 +2260,7 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             // answers nothing, so its step runs: the direct one first.
             // On a part E tree it renders the unit with no upstream, and
             // the plain step runs after it and changes nothing. On a
-            // tree before part E its `bootstrap.sh` exits 64, the create
+            // tree before part E its `bootstrap.sh` exits 64, the command
             // stops there, the kept client files are put back, and the
             // plain step does not run.
             let root = |args: Vec<&str>| -> Result<Step, String> {
@@ -3915,7 +3915,7 @@ const BOOTSTRAP_READ_MAX: u64 = 1048576;
 /// run at all does not hold, so the direct step is tried first: on a
 /// part E tree it renders the unit with no upstream and the plain step
 /// runs after it and changes nothing; on a tree before part E its
-/// `bootstrap.sh` exits 64, the create stops there, the kept client
+/// `bootstrap.sh` exits 64, the command stops there, the kept client
 /// files are put back, and the plain step does not run (the comment of
 /// the off-path arm says the same).
 fn bootstrap_direct_probe(platform: &str, inverted: bool) -> Result<Run, String> {
