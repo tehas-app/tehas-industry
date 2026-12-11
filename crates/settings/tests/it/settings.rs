@@ -2325,7 +2325,11 @@ fn a_client_key_of_exactly_the_adapter_hosts_cap_is_taken() {
     let c = client();
     let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
     while big.len() < 16 << 10 {
-        big.push(if big.len().is_multiple_of(2) { '0' } else { '\n' });
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
     }
     assert_eq!(big.len(), 16 << 10);
     std::fs::write(&c.key, &big).unwrap();
@@ -2359,7 +2363,11 @@ fn a_client_certificate_past_the_adapter_hosts_cap_is_refused() {
     c.quotes_nothing(&why);
     let mut exact = text;
     while exact.len() < 64 << 10 {
-        exact.push(if exact.len().is_multiple_of(2) { '0' } else { '\n' });
+        exact.push(if exact.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
     }
     assert_eq!(exact.len(), 64 << 10);
     std::fs::write(&c.cert, &exact).unwrap();
