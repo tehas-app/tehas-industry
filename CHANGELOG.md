@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-## v2.1.0-beta.1 (2026-12-10)
+## v2.1.0-beta.1 (2026-12-11)
 
 The first 2.1 beta: upgrade a test host only, and name its tag (`sudo industry upgrade --version v2.1.0-beta.1`), since `latest` never points at a pre-release. A beta carries no upgrade path and no compatibility with 2.0 hosts or earlier pre-releases, so it does not go on a running host. It is built on the factory's signed tehas v2.1.0-beta.1 kit, and it carries everything on the v2.1 line since v2.1.0-alpha.5. The two 2.1 beta sections of 2026-12-04 below never got a tag, so this is the first 2.1 beta that is one.
 
@@ -18,7 +18,7 @@ Adopter actions, in short: upgrade a test host by name (`sudo industry upgrade -
 
 - `industry settings check` refuses three plugin things before anything is pushed: an `[[plugin]]` list longer than the factory's `TEHAS_PLUGINS_MAX` (the factory's own `count` rule, default 42), an entry the factory's own `plugins` rule would refuse at its load, and a plugin line set by hand in a factory's `instance.env`, `TEHAS_PLUGINS_OFF` among them: the three lines it refused already are refused with the fourth from this release. Adopter action: take any hand written `TEHAS_PLUGINS_OFF` line out of a factory's `instance.env`. (#1760)
 
-- The gate takes a new word, `factory plugin-approve <name> <commit>`, and refuses it everywhere for now: a factory whose tehas api lacks `plugin-fleet` is managed and takes no plugin approval, and every other factory is refused while the factory's approval command is being built (tehas-app/tehas-factory#3301); the gate parses the word and says the refusal. (#1760)
+- The gate takes a new word, `factory plugin-approve <p> <name> <commit>`, and refuses it everywhere for now: a factory whose tehas api lacks `plugin-fleet` is managed and takes no plugin approval, and every other factory is refused while the factory's approval command is being built (tehas-app/tehas-factory#3301); the gate parses the word and says the refusal. (#1760)
 
 ## v2.1.0-alpha.5 (2026-12-09)
 
