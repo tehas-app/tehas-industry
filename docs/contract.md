@@ -976,10 +976,12 @@ generator's `NOT_PUBLIC` as building.
   removes an App key on the upstream path. It also runs `tehas setup`
   again, which is not proven safe under running cycles (the reason
   `--no-drain` exists), and it does not drain on its own. With the word
-  listed, `--no-drain` from a release that takes the pair to one that
-  does not is refused with `78` before anything is touched, since the
-  factory holds the pair and no App key: upgrade it without
-  `--no-drain`, which drains and undrains it on its own. A factory not
+  listed, `industry factory upgrade --no-drain` is refused with `64`
+  before anything is asked or touched, whatever the tags and whether
+  the factory is on the path or not, since it runs `tehas update` alone
+  and so no root step (below): upgrade it without `--no-drain`, which
+  drains and undrains it on its own. With the word closed `--no-drain`
+  is as it was. A factory not
   pushed again after `adapter_cert_next` was added holds the current pin
   alone, and loses the gateway at the move. It stays building, and may
   change, with the listener (the generator's `NOT_PUBLIC`, which holds
@@ -1044,11 +1046,16 @@ generator's `NOT_PUBLIC` as building.
   step below: an upgrade after `tehas update`, a resumed one alike, and a
   create at the tag the machine runs already, which runs no installer.
   This holds whether the factory is on the path, moves onto it, changes
-  its address, pins or client paths, leaves it, or was never on it. A
+  its address, pins or client paths, leaves it, or was never on it. An
+  upgrade with `--no-drain` runs no root step, so with the word listed
+  it is refused with `64` before anything is asked or touched (above). A
   create that runs the release's installer runs no root step: the
   installer renders the root's unit itself, given the four options on
-  the path. A create at its tag runs the client files, then the root
-  step, then the new four lines. An upgrade runs in this order: the push
+  the path. On the path a create at its tag puts on the client files,
+  then runs the root step, then writes the new four lines. Off the path
+  it runs the root step, then pushes `instance.env` with none of the
+  four lines, then removes the client files if they are there. An
+  upgrade runs in this order: the push
   before `tehas update` carries the four lines the factory's
   `instance.env` holds then, byte for byte, read from the machine as the
   factory's user, and none when it holds none, so the units it runs keep
@@ -1090,13 +1097,20 @@ generator's `NOT_PUBLIC` as building.
   fails. A failed step, the plugins call among them, puts the previous
   client files back, leaves `instance.env`'s previous four lines, since
   the new ones are pushed only after the step, and stops the command
-  with the step's error, never a byte of the key. A factory leaving the
-  path has its client files removed only after the step succeeds. A step
-  that fails after the root step succeeded puts back the client files
-  and the lines as well, but not the unit: the root's unit carries what
-  the plugins slice of the factory's tag rendered until the create or
-  upgrade is run again, which renders it once more, and the error says
-  so. With the word closed every step and argument of a create and of an
+  with the step's error, never a byte of the key. When the plugins call
+  succeeded and only the work directory's removal failed, the error says
+  too that the root's unit carries what the plugins slice of the
+  factory's tag rendered until the create or upgrade is run again. A
+  factory leaving the path has its client files removed only after the
+  step succeeds. A step that fails after the root step succeeded and
+  before tehas has taken the new files (`tehas setup`, after which the
+  kept copies are dropped) puts back the client files and the lines
+  as well, but not the unit. A later failure, of the slice check or of
+  starting the units and the router, puts nothing back: the new client
+  files and lines stay in place beside the unit. Either way the root's
+  unit carries what the plugins slice of the factory's tag rendered until
+  the create or upgrade is run again, which puts it right, and the error
+  says so. With the word closed every step and argument of a create and of an
   upgrade is as it was, and there is no root step. Before the push, root copies the
   directory aside to `/etc/tehas/upstream-kept`, puts it back when the
   installer or the apply fails, the files pushed removed when there were
