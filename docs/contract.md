@@ -925,7 +925,8 @@ generator's `NOT_PUBLIC` as building.
   the factory's tag. An upgrade writes it in the push after `tehas
   update` for the tag it moves to, and in the push before the update
   only when the release the factory runs then is at or past the kit's
-  tag too: an older one stops on it. With the word listed and no
+  tag too: an older one stops on it. That push gives back the lines the
+  factory's `instance.env` holds then, unchanged, as the next entry says. With the word listed and no
   upstream to give (no `[gateway]`, no `adapter_listen`, or
   `adapter_listen` without `adapter_name`), `factory create` and
   `factory upgrade` stop with `78` and the reason before anything is
@@ -1032,7 +1033,49 @@ generator's `NOT_PUBLIC` as building.
   `bootstrap.sh user` and `bootstrap.sh check` get none, nor does adopt,
   and with the word closed, or off the path, every argument list is as it
   was. An upgrade pushes the files in the install after `tehas update`,
-  never in the push before it. Before the push, root copies the
+  never in the push before it. An upgrade from a release of a factory
+  on the path, moving onto it, changing its address, pins or client
+  paths, or leaving it, runs in this order: the push before `tehas
+  update` carries the four lines the factory's `instance.env` holds
+  then, byte for byte, read from the machine as the factory's user, and
+  none when it holds none, so the units it runs keep agreeing with them;
+  a file that sets some of the four and not the others, or one
+  otherwise than the push writes it, stops the upgrade. Then `tehas
+  update`; then the client files; then the root step; then the new four
+  lines, or none when the factory leaves the path; then the install's
+  check and restart. `tehas update` runs as the factory's user and never
+  renders the unit root owns, and the release's installer is not run on
+  an upgrade, so the root step renders it. Industry downloads the
+  release the factory moves to, as `factory create` does, and checks on
+  its own side that the tarball's sha256 is the one its `.sha256` names
+  and that its signature holds against the vendored tehas key, before
+  anything of the step is touched. Root makes a fresh work directory
+  with `mktemp -d /root/tehas-plugins.XXXXXXXXXX`, and the step stops,
+  changing nothing, when it is not root's with mode `0700` or when
+  `/root` or `/` is not root's or is written by its group or others.
+  The tarball is pushed into it as root's, mode `0600`, never read from
+  a place the factory's user can write, and root unpacks it there with
+  `tar --no-same-owner` once every entry is `tehas-<tag>` or under it
+  with no `..`, refusing the archive whole otherwise. Root then runs
+  `<work>/tehas-<tag>/bootstrap.sh plugins <user>`, each argument its
+  own, with no shell between: on the path it is given `--upstream
+  <url> --upstream-spki <pins> --upstream-cert <path>
+  --upstream-cert-key <path>`, the values of the four lines, and a
+  factory leaving the path for a release that takes the upstream is
+  given `--upstream direct`. Those options are in a plugins slice only
+  from the release that carries part E (first the content beta
+  v2.1.0-beta.3), and an older one refuses them with `64`, so a release
+  before the vendored kit's tag is never given one: a factory leaving
+  the path for it gets the plain `bootstrap.sh plugins <user>`, which
+  renders no upstream line, and a factory never on the path gets no
+  root step. The work directory is removed whether the step succeeds or
+  fails. A failed step, the plugins call among them, puts the previous
+  client files back, leaves `instance.env`'s previous four lines, since
+  the new ones are pushed only after the step, and stops the upgrade with
+  the step's error, never a byte of the key. A factory leaving the path
+  has its client files removed only after the step succeeds. With the
+  word closed, and for a factory never on the path, every step and
+  argument of the upgrade is as it was. Before the push, root copies the
   directory aside to `/etc/tehas/upstream-kept`, puts it back when the
   installer or the apply fails, the files pushed removed when there were
   none, and removes the copy when it succeeds. With the word listed,
