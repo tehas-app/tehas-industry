@@ -623,9 +623,10 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
 /// cannot use are refused as [`Stop::Settings`], exit 78, before anything
 /// is asked: a tag industry does not manage ([`check_supported`]), and an
 /// adapter upstream the push must write and cannot
-/// ([`create::upstream_push`]). The install stops on the second too, but
-/// as a failure, after the release's download has begun. Everything else
-/// that stops the create is [`Stop::Failed`].
+/// ([`create::upstream_push`]). The install stops on the second too,
+/// before anything is asked or touched, but as a failure, exit 1: this
+/// check makes it the 78 of a setting. Everything else that stops the
+/// create is [`Stop::Failed`].
 pub fn create_factory<R: Runner>(
     runner: &R,
     settings: &settings::Settings,
