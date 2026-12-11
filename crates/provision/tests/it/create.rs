@@ -74,6 +74,9 @@ struct Fake {
     port: FakeMachines,
     /// What the machine's commands share with the test.
     guest: Arc<Mutex<Guest>>,
+    /// The kit's feature words the push is held to, when a test opens one
+    /// the vendored kit does not list; the kit's own otherwise.
+    words: RefCell<Option<Vec<&'static str>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -173,6 +176,7 @@ impl Default for Fake {
             code: Code::default(),
             port,
             guest,
+            words: RefCell::default(),
         }
     }
 }
@@ -530,6 +534,13 @@ impl Runner for Fake {
         })
     }
 
+    fn kit_words(&self) -> Vec<&'static str> {
+        self.words
+            .borrow()
+            .clone()
+            .unwrap_or_else(factory_api::kit_words)
+    }
+
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
         self.reply(format!("ask: {}", Fake::line(program, args)), args)
     }
@@ -690,6 +701,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         app_key: None,
+        upstream: false,
         mcp: false,
     }
 }
@@ -753,13 +765,8 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
-    let size = settings::Size {
-        cpus: 4,
-        memory_gib: 8,
-        concurrency: 3,
-    };
     let models = [("PI_ENSEMBLE_MODEL_DEVELOPER".to_owned(), "coder".to_owned())];
-    let src = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &models, &[]).unwrap();
+    let src = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &models, &[], None).unwrap();
     let steps = src
         .push_steps(
             &machine(),
@@ -817,7 +824,7 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
     // its directory is not followed into the instance.
     std::fs::remove_file(dir.join("settings.json")).unwrap();
     std::os::unix::fs::symlink("/etc/passwd", dir.join("settings.json")).unwrap();
-    let what: Vec<String> = upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[])
+    let what: Vec<String> = upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None)
         .unwrap()
         .push_steps(&machine(), Ids { uid: 1, gid: 1 })
         .unwrap()
@@ -876,14 +883,9 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
-    let size = settings::Size {
-        cpus: 4,
-        memory_gib: 8,
-        concurrency: 3,
-    };
     // The one line industry appends is allowed, and is the whole of what it
     // adds.
-    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]).expect("the plain case");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("the plain case");
     // A file that sets the variable itself: the size sets it, so settings
     // would refuse the factory in the end, but the copy reaches the machine
     // first and tehas sources it as shell.
@@ -892,7 +894,7 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a file that sets the size's own variable is refused"),
         Err(e) => e,
     };
@@ -908,13 +910,13 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         format!("{ENV}cat >/dev/null <<EOF\nTEHAS_MAX_CYCLES=99\nEOF\n"),
     )
     .unwrap();
-    upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]).expect("a here document");
+    upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None).expect("a here document");
     std::fs::write(
         dir.join("instance.env"),
         format!("{ENV}TEHAS_X=1 TEHAS_MAX_CYCLES=99\n"),
     )
     .unwrap();
-    let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+    let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
         Ok(_) => panic!("a second assignment on a line is read"),
         Err(e) => e,
     };
@@ -922,6 +924,24 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
         "{e}"
     );
+    // A line of the adapter upstream's is industry's to write, after the
+    // update alone: the factory's own is refused by its name, never its
+    // value, before the copy reaches the machine (#1773).
+    for (name, value) in UPSTREAM_LINES {
+        std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
+        let e = match upgrade_files(&f, APP_ID, None, "TEHAS_X=1\n", &[], &[], None) {
+            Ok(_) => panic!("{name} set by the factory is refused"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            e,
+            format!(
+                "{}: {name} {UPSTREAM_REFUSED}",
+                dir.join("instance.env").display()
+            )
+        );
+        assert!(!e.contains(value), "{e}");
+    }
 }
 
 #[test]
@@ -2697,6 +2717,26 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         args(rm),
         "port exec acme-web: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
     );
+    // On the upstream path setup is given no key, so none is pushed and
+    // none removed (#1773).
+    setup.app_key = None;
+    let mut src = sources(&files, From::Release { setup: &setup });
+    src.app_key = None;
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &src,
+    )
+    .unwrap();
+    assert!(
+        !steps.iter().any(|s| s.what.contains("key")),
+        "{:?}",
+        steps.iter().map(|s| &s.what).collect::<Vec<_>>()
+    );
+    assert!(!setup.args().iter().any(|a| a.starts_with("--app")));
 }
 
 #[test]
@@ -2732,6 +2772,23 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::secrets::is_industry_env(settings::GITHUB_APP_KEY));
+    // On the upstream path the key reaches the factory in no form: no file
+    // pushed holds its name, its text or its base64 (#1773).
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let pushed = fake.pushed();
+    assert!(!pushed.is_empty());
+    let body: String = APP_KEY
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    for (to, text) in pushed {
+        for key in [settings::GITHUB_APP_KEY, body.as_str(), &b64(APP_KEY)] {
+            assert!(!text.contains(key), "{to} holds the App key");
+        }
+        assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+    }
 }
 
 /// The lines `settings::view::instance_env` writes before the size's: the app
@@ -5262,4 +5319,439 @@ fn a_last_line_step_is_bounded_with_or_without_a_bound_of_its_own() {
         ]
     );
     assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
+}
+
+// --- The gateway's adapter upstream (#1773) -----------------------------------
+
+/// The pins of the adapter listener's current and next server keys.
+const PIN_NOW: [u8; 32] = [0x11; 32];
+const PIN_NEXT: [u8; 32] = [0x22; 32];
+
+/// Industry's gateway, its adapter listener on `listen` named `name` with
+/// `pins`, or no adapter listener at all when `listen` is None.
+fn adapter_gateway(
+    listen: Option<&str>,
+    name: Option<&str>,
+    pins: &[[u8; 32]],
+) -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: main_served(),
+        models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: listen.map(|l| l.parse().unwrap()),
+        adapter_cert: listen.map(|_| "/etc/industry/adapter/cert.pem".into()),
+        adapter_cert_key: listen.map(|_| "/etc/industry/adapter/key.pem".into()),
+        adapter_name: name.map(str::to_owned),
+        adapter_cert_next: None,
+        adapter_server_spki: pins.to_vec(),
+    }
+}
+
+/// A listener named `gw.example.org` on 8481, with the current and the next
+/// pin: what a factory gets is
+/// `TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481` and both pins.
+fn named_listener() -> settings::Gateway {
+    adapter_gateway(
+        Some("192.0.2.1:8481"),
+        Some("gw.example.org"),
+        &[PIN_NOW, PIN_NEXT],
+    )
+}
+
+/// A release past the vendored kit's, which takes what the kit's words
+/// open.
+const PAST_THE_KIT: &str = "v2.31.0";
+
+/// The release settings of `d`, the factory with its own models.json at
+/// [`PAST_THE_KIT`], beside industry's gateway `g`.
+fn beside(d: &Dirs, g: settings::Gateway) -> settings::Settings {
+    let mut s = d.release();
+    s.gateway = Some(g);
+    s.factories.get_mut("acme-web").unwrap().tag = PAST_THE_KIT.to_owned();
+    s
+}
+
+/// The vendored kit's words with the adapter upstream's word opened.
+fn upstream_open() -> Vec<&'static str> {
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    words
+}
+
+/// A create of a fresh release machine, the push held to `words` (the
+/// vendored kit's when None).
+fn create_held_to(
+    d: &Dirs,
+    s: &settings::Settings,
+    words: Option<Vec<&'static str>>,
+) -> (Fake, Result<Vec<String>, String>) {
+    let fake = fresh_release_machine();
+    // The factory's own tag is published beside the fixture's.
+    let tag = &s.factories["acme-web"].tag;
+    let files = release_files(tag);
+    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
+    let _ = fake.code.world.clone().release(tag, &files);
+    *fake.words.borrow_mut() = words;
+    let r = run_create(&fake, d, s);
+    (fake, r)
+}
+
+/// The line that ran `tehas setup`, with its arguments.
+fn setup_line(fake: &Fake) -> String {
+    fake.calls()
+        .into_iter()
+        .find(|c| c.contains("/bin/tehas setup "))
+        .expect("setup ran")
+}
+
+/// With the word closed, as on the vendored v2.1.0-beta.1 kit, a named
+/// adapter listener changes nothing a create does: the pushed
+/// instance.env, the setup arguments, and the App key's push and its
+/// removal are those of a gateway with no adapter listener, byte for byte.
+#[test]
+fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
+    assert!(!factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let d = Dirs::new();
+    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), None);
+    r.unwrap();
+    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&named);
+    assert_eq!(env, Dirs::instance_env_pushed(&plain));
+    for (to, text) in named.pushed() {
+        assert!(!text.contains("TEHAS_ADAPTER_UPSTREAM"), "{to}: {text}");
+    }
+    let setup = setup_line(&named);
+    assert_eq!(setup, setup_line(&plain));
+    assert!(
+        setup.ends_with(
+            "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        ),
+        "{setup}"
+    );
+    for fake in [&plain, &named] {
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+            "the key is pushed: {calls:#?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.ends_with("rm -f -- /home/tehas/.config/tehas/github-app.pem.setup")),
+            "and removed after setup: {calls:#?}"
+        );
+    }
+}
+
+/// The block the push writes with the word open beside [`named_listener`],
+/// and the size's line after it.
+const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener and its pins.\n\
+     TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+     TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
+     2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
+
+/// With the word open, a create writes the pair after the app's line and
+/// before the size's, and the App key goes nowhere: setup is given no key
+/// and no app, no key is pushed or removed, and the machine holds no key
+/// file. The app it acts as stays written: the factory still requires it.
+#[test]
+fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.contains(ID_LINES), "{env}");
+    let setup = setup_line(&fake);
+    assert!(
+        setup.ends_with("--endpoint https://models.example/v1"),
+        "{setup}"
+    );
+    assert!(!setup.contains("--app-"), "{setup}");
+    // The one call that names the key removes any an earlier setup left.
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.contains("github-app.pem"))
+            .all(|c| c.ends_with(&key_removal())),
+        "{calls:#?}"
+    );
+    let paths = fake.paths();
+    assert!(
+        !paths.iter().any(|p| p.contains("github-app.pem")),
+        "{paths:#?}"
+    );
+}
+
+/// With the word open, a create of a factory whose tag is before the
+/// vendored kit's keeps the App key path, byte for byte as with the word
+/// closed: the release it puts the factory on would stop on the pair, and
+/// needs the key.
+#[test]
+fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() {
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    let (closed, r) = create_held_to(&d, &s, None);
+    r.unwrap();
+    let (open, r) = create_held_to(&d, &s, Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&open);
+    assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+    assert_eq!(env, Dirs::instance_env_pushed(&closed));
+    assert_eq!(setup_line(&open), setup_line(&closed));
+    assert!(
+        setup_line(&open).ends_with(
+            "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        ),
+        "{}",
+        setup_line(&open)
+    );
+}
+
+/// A factory an earlier setup gave the App key, at a release past the kit's,
+/// with industry's gateway and its named adapter listener: what a create
+/// or an upgrade with the word open moves onto the upstream path.
+fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
+    let fake = running_factory();
+    fake.file(&format!("{CONFIG}/github-app.pem"), APP_KEY);
+    (fake, beside(d, named_listener()))
+}
+
+/// With the word open, a create that writes the pair removes the App key
+/// an earlier setup installed, before `tehas setup` takes the new files,
+/// and the machine ends with no key and no copy of one.
+#[test]
+fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_key() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    run_create(&fake, &d, &s).unwrap();
+    assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
+    let files = fake.files_under(CONFIG);
+    assert!(
+        !files.iter().any(|(p, _)| p.contains("github-app.pem")),
+        "{files:#?}"
+    );
+    assert!(
+        !files.iter().any(|(p, _)| p.contains("industry-kept")),
+        "{files:#?}"
+    );
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let rm = at(&key_removal());
+    assert!(at(": cp -a --") < rm, "copied aside first: {calls:#?}");
+    assert!(rm < at(SETUP), "before setup: {calls:#?}");
+}
+
+/// The step that removes the App key on the upstream path: both files an
+/// earlier setup can leave, the key it installed and the copy it was
+/// given.
+fn key_removal() -> String {
+    format!(": rm -f -- {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup")
+}
+
+/// With the word open, a machine that holds the copy of the key an
+/// earlier setup was given, alone or beside the key, ends the create
+/// with neither: the step that removes the key removes both.
+#[test]
+fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_with_none() {
+    for files in [
+        &["github-app.pem.setup"][..],
+        &["github-app.pem", "github-app.pem.setup"],
+    ] {
+        let d = Dirs::new();
+        let fake = running_factory();
+        for f in files {
+            fake.file(&format!("{CONFIG}/{f}"), APP_KEY);
+        }
+        let s = beside(&d, named_listener());
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
+        let left = fake.files_under(CONFIG);
+        assert!(
+            !left.iter().any(|(p, _)| p.contains("github-app.pem")),
+            "{files:?}: {left:#?}"
+        );
+    }
+}
+
+/// With the word open, a create whose setup refuses the new files puts the
+/// App key back with the rest, byte for byte: the machine keeps the path
+/// that works.
+#[test]
+fn with_the_upstream_word_open_a_failed_apply_gets_its_key_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CONFIG);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert!(
+        fake.calls().iter().any(|c| c.ends_with(&key_removal())),
+        "the key was removed, then put back"
+    );
+    assert_eq!(fake.files_under(CONFIG), before);
+}
+
+/// A failed apply puts the key, `github-app.pem`, back, and never the copy
+/// an earlier setup was given, `github-app.pem.setup`: the install removes
+/// that copy and does not keep it, so a stray copy of the key is gone
+/// after the apply, whether it succeeds or not.
+#[test]
+fn a_failed_apply_puts_the_key_back_and_not_the_copy_given_to_setup() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    let setup_copy = format!("{CONFIG}/github-app.pem.setup");
+    fake.file(&setup_copy, APP_KEY);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CONFIG);
+    assert!(before.iter().any(|(p, _)| *p == setup_copy), "{before:#?}");
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    let after = fake.files_under(CONFIG);
+    let want: Vec<_> = before
+        .into_iter()
+        .filter(|(p, _)| *p != setup_copy)
+        .collect();
+    assert_eq!(after, want);
+    let key = format!("{CONFIG}/github-app.pem");
+    assert!(after.contains(&(key, APP_KEY.to_owned())), "{after:#?}");
+}
+
+/// The key stays where the pair is not written: with the word closed, and
+/// with the word open for a factory whose tag is before the kit's.
+#[test]
+fn without_the_pair_a_create_leaves_the_app_key_in_place() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        *fake.words.borrow_mut() = words;
+        run_create(&fake, &d, &s).unwrap();
+        assert!(
+            !Dirs::instance_env_pushed(&fake).contains("TEHAS_ADAPTER_UPSTREAM"),
+            "{tag}"
+        );
+        let files = fake.files_under(CONFIG);
+        assert!(
+            files
+                .iter()
+                .any(|(p, b)| p == &format!("{CONFIG}/github-app.pem") && b == APP_KEY),
+            "{tag}: {files:#?}"
+        );
+        assert!(
+            !fake.calls().iter().any(|c| c.contains(&key_removal())
+                || c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+            "{tag}"
+        );
+    }
+}
+
+/// With the word open and no upstream to give, a create stops with why,
+/// before anything is asked or pushed, and writes neither line: no
+/// gateway, a gateway with no adapter listener, and a listener with no
+/// name. It never falls back to the App key path.
+#[test]
+fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine() {
+    for g in [
+        None,
+        Some(adapter_gateway(None, None, &[])),
+        Some(adapter_gateway(Some("192.0.2.1:8481"), None, &[])),
+    ] {
+        let d = Dirs::new();
+        let mut s = d.release();
+        s.gateway = g;
+        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+        assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
+        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+        assert!(fake.pushed().is_empty(), "nothing pushed");
+    }
+}
+
+/// The command's create (`industry factory create`) says the same with 78,
+/// a setting to fix, before anything is asked: the install's own stop
+/// would be a failure, exit 1, after the release's download had begun.
+#[test]
+fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.gateway = None;
+    let why = settings::view::adapter_upstream(&s).unwrap_err();
+    let fake = fresh_release_machine();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let r = provision::lifecycle::create_factory(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        INDUSTRY_VERSION,
+        &mut |_: &str| {},
+    );
+    assert_eq!(
+        r,
+        Err(provision::lifecycle::Stop::Settings(format!(
+            "acme-web: {why}"
+        )))
+    );
+    assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+    assert!(fake.pushed().is_empty(), "nothing pushed");
+}
+
+/// The adapter upstream's four names, each with a value a refusal must
+/// never show.
+const UPSTREAM_LINES: [(&str, &str); 4] = [
+    ("TEHAS_ADAPTER_UPSTREAM", "https://hand.example.org:9443"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "abababababababababababababababababababababababababababababababab",
+    ),
+    ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/tehas/hand-cert.pem"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        "/home/tehas/hand-key.pem",
+    ),
+];
+
+/// What the refusal of a factory's own upstream line says after its name.
+const UPSTREAM_REFUSED: &str =
+    "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
+
+/// A factory's own instance.env that sets any of the adapter upstream's
+/// names stops a create before anything is asked or pushed, naming the
+/// line and never its value, with the word closed or open.
+#[test]
+fn a_create_refuses_a_hand_written_upstream_line_by_name() {
+    for (name, value) in UPSTREAM_LINES {
+        for words in [None, Some(upstream_open())] {
+            let d = Dirs::new();
+            let env = d.repo.join("factories/acme-web/instance.env");
+            std::fs::write(&env, format!("{ENV}{name}={value}\n")).unwrap();
+            let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), words);
+            assert_eq!(
+                r.unwrap_err(),
+                format!("{}: {name} {UPSTREAM_REFUSED}", env.display())
+            );
+            assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+            assert!(fake.pushed().is_empty(), "nothing pushed");
+        }
+    }
 }

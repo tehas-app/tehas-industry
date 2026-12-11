@@ -400,6 +400,13 @@ pub trait Runner {
     fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
         github_client::app::login(&self.github_api(), crate::github::AGENT, app)
     }
+    /// The feature words the push is held to: the vendored kit's
+    /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
+    /// The install, the upgrade and their plugin and upstream lines read
+    /// them here alone. A fake opens a word the kit does not list yet.
+    fn kit_words(&self) -> Vec<&'static str> {
+        factory_api::kit_words()
+    }
     /// The machine port this runner reaches. [`System`] passes the Incus
     /// adapter in; a fake gives a fake world, or the adapter over itself.
     fn machines(&self) -> impl Machines + '_
@@ -1635,6 +1642,10 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
+    /// The pushed `instance.env` carries the adapter upstream's pair: the
+    /// factory reaches GitHub through the gateway, and the App key an
+    /// earlier setup installed is removed with the push.
+    pub upstream: bool,
     /// Switch the factory's MCP server on: it is in `[workshop]`, and its
     /// tokens carry the switch and the key.
     pub mcp: bool,
@@ -1656,6 +1667,28 @@ pub fn app_key_on_machine(user: &str) -> String {
 /// installs it in place; removed once setup has run.
 pub fn app_key_for_setup(user: &str) -> String {
     format!("{}.setup", app_key_on_machine(user))
+}
+
+/// The step that goes with every push that writes the adapter upstream's
+/// pair, the one place it is made: it removes, as the factory's user, both
+/// files of the App key an earlier setup can leave, the key it installed
+/// ([`app_key_on_machine`]) and the copy it was given
+/// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
+/// through the gateway and its files carry no key.
+fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    as_user(
+        m,
+        ids,
+        &m.home(),
+        "remove the App key: the factory reaches GitHub through the gateway",
+        &[
+            "rm",
+            "-f",
+            "--",
+            &app_key_on_machine(m.user),
+            &app_key_for_setup(m.user),
+        ],
+    )
 }
 
 /// The directory the instance goes to on the machine.
@@ -1837,6 +1870,9 @@ pub struct UpgradeFiles {
     work: Scratch,
     dir: PathBuf,
     files: Vec<String>,
+    /// The pushed `instance.env` carries the adapter upstream's pair, so
+    /// the pushes remove the App key with it ([`app_key_removal`]).
+    upstream: bool,
 }
 
 /// What the upgrade pushes, in the same steps the install uses (see
@@ -1844,13 +1880,14 @@ pub struct UpgradeFiles {
 /// the upgrade here, as it does before `create` touches a machine.
 pub fn upgrade_files(
     f: &settings::Factory,
-    size: &settings::Size,
     app_id: u64,
     millwright: Option<&str>,
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
+    upstream: Option<&[String; 2]>,
 ) -> Result<UpgradeFiles, String> {
+    let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
     let text =
         std::fs::read_to_string(&repo_env).map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -1863,8 +1900,15 @@ pub fn upgrade_files(
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins,
+            // The push before `tehas update` reaches the release the
+            // factory runs before the move: the caller gives the pair only
+            // when that release takes it ([`upstream_push`] for its tag),
+            // since an older one loads the upstream's settings first and
+            // stops on them (tehas-factory's operator spec, revision 14).
+            upstream,
         },
-    );
+    )
+    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -1907,6 +1951,7 @@ pub fn upgrade_files(
         work,
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
+        upstream: upstream.is_some(),
     })
 }
 
@@ -1914,8 +1959,9 @@ impl UpgradeFiles {
     /// Run the pushes, as the install's are: the copy with the size's
     /// concurrency for `instance.env`, the factory's own copy of the rest,
     /// then the tokens to `~/.config/tehas/env`, each mode 0600 and owned by
-    /// the factory's user. The steps are made and run here, while this holds
-    /// the scratch files they read from.
+    /// the factory's user, and with the adapter upstream's pair the App
+    /// key's removal ([`app_key_removal`]). The steps are made and run
+    /// here, while this holds the scratch files they read from.
     pub fn run<R: Runner>(
         &self,
         runner: &R,
@@ -1945,6 +1991,12 @@ impl UpgradeFiles {
             &self.work.0.join("env"),
             &format!("{}/.config/tehas/env", m.home()),
         )?);
+        if self.upstream {
+            // Nothing is kept aside here: the pair goes only to a release
+            // that takes it, so a failed `tehas update` after this leaves
+            // the factory on a release that runs on the pair alone.
+            steps.push(app_key_removal(m, ids)?);
+        }
         Ok(steps)
     }
 }
@@ -2094,6 +2146,12 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             From::Checkout { .. } => app_key_on_machine(m.user),
         };
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
+    }
+    if src.upstream {
+        // The keep steps copied the key aside first, so a failure before
+        // tehas has taken the new files puts it back, and a success drops
+        // the copy with the rest.
+        steps.push(app_key_removal(m, ids)?);
     }
     match &src.from {
         From::Checkout { .. } => {
@@ -2989,6 +3047,50 @@ pub fn plugin_push(
     settings.plugin_lines(f, state)
 }
 
+/// The upstream lines the push writes into factory `f`'s `instance.env`
+/// ([`settings::view::adapter_upstream`]), held to the feature words
+/// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
+/// that reads the pushed file. None while the words lack
+/// [`factory_api::ADAPTER_UPSTREAM`], as every vendored kit's do so far:
+/// the factory keeps the App key path. With the word, `Err` naming the
+/// factory and why there is no pair to give, whatever the release, and the
+/// create or the upgrade stops on it before anything is pushed: never half
+/// the pair, and never a fall back to the App key while the word is open.
+/// Then the pair only when `release` is at or past the vendored kit's tag
+/// ([`takes_upstream`]), and None for an older release, which would stop
+/// on it and keeps the App key path. The install, the upgrade and `cargo
+/// xtask config-check` take the lines here alone: the install and the
+/// render for the factory's tag, the push before `tehas update` for the
+/// tag the factory runs ([`upgrade_files`]).
+pub fn upstream_push(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    words: &[&str],
+    release: &str,
+) -> Result<Option<[String; 2]>, String> {
+    if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
+        return Ok(None);
+    }
+    let pair =
+        settings::view::adapter_upstream(settings).map_err(|why| format!("{}: {why}", f.name))?;
+    Ok(takes_upstream(release).then_some(pair))
+}
+
+/// Whether tehas `release` takes what the vendored kit's words open: it is
+/// at or past the kit's tag. The words are the kit's, not the live
+/// factory's `tehas api`, so an older release is taken not to, and a tag
+/// that is no release (a branch of a checkout), or a kit pinned by a
+/// commit, opens nothing: such a factory keeps the App key path.
+fn takes_upstream(release: &str) -> bool {
+    match (
+        queue::milestone::Tag::parse(release),
+        queue::milestone::Tag::parse(crate::lifecycle::PULLED.trim()),
+    ) {
+        (Some(release), Some(kit)) => release >= kit,
+        _ => false,
+    }
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
@@ -3041,12 +3143,15 @@ pub fn install<R: Runner>(
     // of the plugin fleet. The push is held to the vendored kit's words,
     // as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
-    let plugin_lines = plugin_push(
-        settings,
-        f,
-        &settings::PluginState::default(),
-        &factory_api::kit_words(),
-    )?;
+    let words = runner.kit_words();
+    let plugin_lines = plugin_push(settings, f, &settings::PluginState::default(), &words)?;
+    // The upstream, held to the same words: with the word open and no
+    // upstream to give, the create stops here, before anything is asked or
+    // touched (AGENTS.md rule 2). The pair goes only to a factory whose tag
+    // takes it. With the pair the factory reaches the gateway, which holds
+    // the App key, so the factory is given none.
+    let upstream = upstream_push(settings, f, &words, &f.tag)?;
+    let gives_key = upstream.is_none();
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or
@@ -3059,6 +3164,21 @@ pub fn install<R: Runner>(
     // tehas setup, after the machine.
     let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
     let app = apps.app.clone();
+    // The copy pushed as instance.env, made before anything is asked or
+    // touched: a line of the factory's own it refuses stops the create.
+    let pushed_env = settings::view::instance_env(
+        &repo_text,
+        &settings::view::Pushed {
+            models: &model_lines,
+            app_id: app.id,
+            millwright: apps.millwright.as_deref(),
+            concurrency: size.concurrency,
+            slice_containers: f.cycles,
+            plugins: &plugin_lines,
+            upstream: upstream.as_ref(),
+        },
+    )
+    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let tokens = env_tokens(
         settings,
         name,
@@ -3099,32 +3219,22 @@ pub fn install<R: Runner>(
         None => None,
     };
     let app_key_file = work.0.join("github-app.pem");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&app_key_file)
-        .and_then(|mut file| file.write_all(app.pem.as_bytes()))
-        .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
+    if gives_key {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&app_key_file)
+            .and_then(|mut file| file.write_all(app.pem.as_bytes()))
+            .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
+    }
+    let app_key = gives_key.then_some(app_key_file.as_path());
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
     let write_instance_env = || {
-        std::fs::write(
-            &instance_env_file,
-            settings::view::instance_env(
-                &repo_text,
-                &settings::view::Pushed {
-                    models: &model_lines,
-                    app_id: app.id,
-                    millwright: apps.millwright.as_deref(),
-                    concurrency: size.concurrency,
-                    slice_containers: f.cycles,
-                    plugins: &plugin_lines,
-                },
-            ),
-        )
-        .map_err(|e| format!("{}: {e}", instance_env_file.display()))
+        std::fs::write(&instance_env_file, &pushed_env)
+            .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
     match source {
@@ -3164,7 +3274,8 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: Some(&app_key_file),
+                app_key,
+                upstream: upstream.is_some(),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -3180,9 +3291,12 @@ pub fn install<R: Runner>(
                     std::fs::read_to_string(&own).map_err(|e| format!("{}: {e}", own.display()))?
                 }
             };
+            // On the upstream path setup is given no key, and so no app:
+            // tehas setup takes the two together, and instance.env names
+            // the app still.
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
-                app_key: Some(app_key_for_setup(user)),
+                app_key: gives_key.then(|| app_key_for_setup(user)),
                 app_id: Some(app.id),
                 instance,
             };
@@ -3225,7 +3339,8 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: Some(&app_key_file),
+                app_key,
+                upstream: upstream.is_some(),
                 mcp,
             };
             apply(runner, &m, ids, &src, say)

@@ -19,7 +19,7 @@ fn main_gives_the_installs_this_programs_version() {
     let main = include_str!("../../src/main.rs");
     let given = "industry::version()";
     for call in [
-        "provision::create::create(",
+        "lifecycle::create_factory(",
         "lifecycle::Upgrade {",
         "service_containers::annex_create(",
     ] {

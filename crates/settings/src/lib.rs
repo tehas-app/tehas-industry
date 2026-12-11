@@ -5265,6 +5265,9 @@ fn factory(
     for why in view::apps_in_env(env.as_deref().unwrap_or("")) {
         problems.push(format!("{at}/instance.env: {why}"));
     }
+    for why in view::own_refused(env.as_deref().unwrap_or("")) {
+        problems.push(format!("{at}/instance.env: {why}"));
+    }
     if let Some(size) = &limits {
         let env = env.as_deref().unwrap_or("");
         for why in concurrency_in_env(env, size.concurrency) {
