@@ -13,7 +13,7 @@
 //! examples, row for row.
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use rustls_pki_types::CertificateDer;
@@ -64,7 +64,8 @@ type Client = ([String; 2], [Vec<u8>; 2]);
 /// - a path on the machine the factory's rule refuses ([`is_path`]);
 /// - `adapter_client_cert` or `adapter_client_key` not set;
 /// - either not a regular file, or one that does not read;
-/// - a key file that its group or others can read;
+/// - a key file that gives its group or others any permission, read,
+///   write or execute;
 /// - a certificate whose key's sha256 is not one of the factory's
 ///   `adapter_spki`, or that does not read;
 /// - a key file with no section labelled as a private key.
@@ -113,8 +114,8 @@ pub fn adapter_upstream(
 /// each read once through one open file, so what is checked is what is
 /// given. Refused, naming the setting and the path alone: either setting
 /// not set; either file not a regular file (a link is not one) or not
-/// readable; a key file its group or others can read; a certificate that
-/// does not read, or whose first certificate's key is not one of `f`'s
+/// readable; a key file that gives its group or others any permission,
+/// read, write or execute; a certificate that does not read, or whose first certificate's key is not one of `f`'s
 /// pins; a key file with no section labelled as a private key
 /// ([`private_key_labelled`]). The key is never decoded, and no error
 /// quotes a byte of either file: a reader's own error can, so none is
@@ -132,7 +133,10 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         if !meta.file_type().is_file() {
             return Err(not_regular());
         }
-        let mut file = std::fs::File::open(path).map_err(unread)?;
+        let mut file = open_unfollowed(path).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => not_regular(),
+            _ => unread(e),
+        })?;
         let meta = file.metadata().map_err(unread)?;
         if !meta.file_type().is_file() {
             return Err(not_regular());
@@ -183,6 +187,17 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         ));
     }
     Ok([cert, key])
+}
+
+/// Open `path` to read, refusing a link in its last part, so a path
+/// checked to be a regular file and then swapped for a link is not read
+/// through the link. A fifo is opened without waiting for a writer, and
+/// the regular file check after the open refuses it.
+pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
 }
 
 /// Whether the PEM text `pem` holds a section labelled as a private key: a

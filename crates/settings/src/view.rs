@@ -39,5 +39,5 @@ pub(crate) use upstream::is_host_name;
 pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
-use upstream::{is_path, is_pins, is_upstream, pins_value, upstream_value};
+use upstream::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
 pub use workshop::{Endpoint, endpoints};

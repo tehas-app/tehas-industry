@@ -5,7 +5,7 @@
 //! factory takes, and refuses before it would write one the factory
 //! refuses. Copy the rows again when the factory's list changes.
 
-use super::{is_path, is_pins, is_upstream, pins_value, upstream_value};
+use super::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
 const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
@@ -353,4 +353,19 @@ fn the_copied_path_rule_takes_what_the_factory_takes() {
     ] {
         assert!(!is_path(refused), "{refused:?} taken");
     }
+}
+
+/// The open of a client file refuses a link, so a path swapped for one
+/// after its check is not read through it: "a link is not one" holds at
+/// the open itself, not only at the check before it.
+#[test]
+fn the_open_of_a_client_file_refuses_a_link() {
+    let dir = testing::TestDir::new("settings-client-link");
+    let file = dir.path().join("client.key");
+    std::fs::write(&file, "a file\n").unwrap();
+    let link = dir.path().join("link.key");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(open_unfollowed(&file).is_ok());
+    let e = open_unfollowed(&link).unwrap_err();
+    assert_eq!(e.raw_os_error(), Some(libc::ELOOP), "{e}");
 }
