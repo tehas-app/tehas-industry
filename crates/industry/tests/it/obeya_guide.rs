@@ -1378,6 +1378,106 @@ fn the_hostile_edits_of_the_guide_are_caught() {
     );
 }
 
+/// The matcher's own laws, both sides, so a law fails when the matcher
+/// that keeps it is relaxed: a form that keeps a flag yet drops the
+/// value the usage line writes beside it is refused, a value with no
+/// flag of its own fills no slot, the skip state of a left-out group
+/// ends at that group, and each form the CLI itself takes stands on its
+/// line. Each refused form written into the guide as its own step is
+/// caught there too, and the guide as written keeps no gap. The probe of
+/// the skip state reads a fabricated line, for no usage line of the CLI
+/// holds that shape today: the choice group ends on a flag token, and
+/// only a required slot after it shows the state did not leak.
+#[test]
+fn the_matcher_refuses_dropped_flag_values_and_takes_the_forms_the_cli_takes() {
+    let toks = |s: &str| {
+        s.split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<String>>()
+    };
+    let usage = usage_forms(&usage());
+    for form in [
+        "industry upgrade --version",
+        "industry settings check --repo",
+        "industry upgrade --force --project",
+        "industry bootstrap u@h v2.1.0",
+    ] {
+        let form = toks(form);
+        assert!(
+            !usage.iter().any(|line| matches_line(&form, line)),
+            "the match takes {}, a form the CLI refuses",
+            form.join(" ")
+        );
+    }
+    for form in [
+        "industry upgrade --force",
+        "industry upgrade --project p",
+        "industry upgrade --version v2.1.0 --force",
+        "industry settings check --repo <your clone>",
+        "industry upgrade --version v2.1.0",
+        "industry init",
+        "industry upgrade",
+    ] {
+        let form = toks(form);
+        assert!(
+            usage.iter().any(|line| matches_line(&form, line)),
+            "the match refuses {}, a form the CLI takes",
+            form.join(" ")
+        );
+    }
+    // The left-out group whose closing token is a flag must end the
+    // skip state there, so the required slot written after the group
+    // still asks its token of the form. The CLI has no such line today,
+    // so the law is held to this one.
+    let form = toks("industry probe DIR");
+    let line: Vec<String> = ["industry", "probe", "[--json", "|", "--line]", "DIR"]
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect();
+    assert!(
+        matches_line(&form, &line),
+        "the skip state of the left-out group outlived it and left the last slot unfilled"
+    );
+    // Each refused form written into the guide as its own step must be
+    // caught where it stands.
+    let guide = guide_section();
+    let edits: Vec<(&str, String, String)> = vec![
+        (
+            "the version flag kept with its tag dropped, in prose",
+            "downgrade with them stops before anything changes.".into(),
+            "downgrade with them, `sudo industry upgrade --version` with 2.0's tag, stops before anything changes.".into(),
+        ),
+        (
+            "the version flag kept with its tag dropped, in step 3's fence",
+            "   sudo industry upgrade --version v2.1.0\n".into(),
+            "   sudo industry upgrade --version\n".into(),
+        ),
+        (
+            "the repo flag kept with its directory dropped, in prose",
+            "Check your clone with 2.1's program, then merge".into(),
+            "Check your clone with 2.1's program (`industry settings check --repo`), then merge".into(),
+        ),
+        (
+            "the project flag kept with its name dropped after --force, in prose",
+            "downgrade with them stops before anything changes.".into(),
+            "downgrade with them, `sudo industry upgrade --force --project`, stops before anything changes.".into(),
+        ),
+    ];
+    for (what, from, to) in edits {
+        assert!(
+            guide.contains(&from),
+            "the edit {what} finds nothing: {from}"
+        );
+        let found = gaps(&guide.replace(&from, &to));
+        assert!(!found.is_empty(), "the edit {what} was not caught");
+    }
+    let found = gaps(&guide);
+    assert!(
+        found.is_empty(),
+        "guide and program drift apart: {found:#?}"
+    );
+}
+
 /// The section stands on its own lines: a heading demoted one level from
 /// the guide's is refused as the section, a passing mention of the
 /// heading words is refused too, and the body keeps the line right after
