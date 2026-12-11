@@ -1,7 +1,8 @@
 //! The recorded Obeya v2.0.0-rc.4 package, read by the real unpack and the
 //! real vouch (tehas-app/tehas-industry#2584). The sample beside the other
 //! recorded fixtures is that release's x86_64 tarball trimmed: every entry
-//! under `plugin/` byte for byte as released, and a stub in place of the
+//! under `plugin/` with its bytes as released (the tar headers are written
+//! again, so they are not the release's own), and a stub in place of the
 //! 10239968-byte program, so the test reads a package an annex actually
 //! released and needs no program. Obeya's pack script and industry's reader
 //! are two sides of one format, so a change on either side fails here before

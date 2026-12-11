@@ -1945,15 +1945,18 @@ It downloads again when the kept files no longer pass, and unpacks the
 program from the checked tarball each time. The unpack takes the program
 once, as a regular file at the path `tehas-obeya` of at most 256 MiB, and
 besides it only regular files and folders under `plugin/`, within their
-caps: at most 1024 entries and 64 MiB of bytes there. Every folder under
-`plugin/` is a plugin folder, holding its manifest and its index, and its
-index names every other file of the folder with the digest of its bytes.
-Anything else is refused before anything is written, and leaves nothing
-behind: a second program, an entry outside `plugin/`, a link of any kind, a
-device or a fifo, an absolute path, a `.` or `..` part, a path held by two
-entries, a folder past the caps, and a plugin folder whose manifest or index
-does not agree. `annex apply` keeps the vouched set the checked package
-earns beside the release, as step 2 says. Right before the program is installed, `annex apply` sees
+caps: at most 1024 entries and 64 MiB of bytes under `plugin/` in all.
+Each folder directly under `plugin/` is a plugin folder, holding its
+manifest and its index, and its index names every other file of the folder
+with the digest of its bytes; folders inside a plugin folder are plain
+folders. Anything else is refused before anything is written, and leaves
+nothing behind, among it: a second program, an entry outside `plugin/`, a
+file directly under `plugin/`, a link of any kind, a device or a fifo, an
+absolute path, a `.` or `..` part, a path held by two entries, entries or
+bytes past the caps, and a plugin folder whose manifest or index does not
+agree. `annex apply` keeps the vouched set the checked package earns beside
+the release, as step 2 says. Right before the program is installed,
+`annex apply` sees
 that it and every folder above it is root's, is not a link and is written
 by nobody else, and that its bytes are the program of the tarball it just
 checked; otherwise it stops before any container is touched. A release
