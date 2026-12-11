@@ -450,24 +450,38 @@ mod tests {
         words
     }
 
-    /// With the kit's words a named listener changes nothing the render
-    /// writes, nor with the word open for a factory whose tag is before the
-    /// vendored kit's. With the word open and the tag at or past the kit's
-    /// the render writes the pair the install pushes, between the app's
-    /// line and the size's, and nothing else changes (the render law
+    /// The kit's words with the adapter upstream's word taken out: the
+    /// fixture of a kit that keeps the upstream closed, as the vendored kit
+    /// did before v2.1.0-beta.3.
+    fn closed() -> Vec<&'static str> {
+        provision::kit_words()
+            .into_iter()
+            .filter(|w| *w != provision::ADAPTER_UPSTREAM)
+            .collect()
+    }
+
+    /// With a kit's words that keep the upstream closed a named listener
+    /// changes nothing the render writes, nor with the word open for a
+    /// factory whose tag is before the vendored kit's. With the word open
+    /// and the tag at or past the kit's the render writes the pair the
+    /// install pushes, between the app's line and the size's, and nothing
+    /// else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and
-    /// open).
+    /// open). The vendored kit's own words open the upstream, so the render
+    /// on them writes the pair too, as the install does.
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
+        assert!(provision::kit_words().contains(&provision::ADAPTER_UPSTREAM));
         let (_dir, s) = acme();
-        let plain = env(&s, &provision::kit_words()).unwrap();
+        let plain = env(&s, &closed()).unwrap();
         assert!(!plain.contains("TEHAS_ADAPTER_UPSTREAM"), "{plain}");
         let mut named = listener(s, Some("gw.example.org"));
-        assert_eq!(env(&named, &provision::kit_words()).unwrap(), plain);
+        assert_eq!(env(&named, &closed()).unwrap(), plain);
         assert_eq!(named.factories["acme-web"].tag, "v2.0.0-rc.1");
         assert_eq!(env(&named, &open()).unwrap(), plain);
         named.factories.get_mut("acme-web").unwrap().tag = "v2.31.0".to_owned();
-        assert_eq!(env(&named, &provision::kit_words()).unwrap(), plain);
+        let pair = env(&named, &open()).unwrap();
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), pair);
         let size = "# Set by industry from the factory's size.\n";
         let block = format!(
             "# Set by industry: the gateway's adapter listener and its pins.\n\
@@ -480,17 +494,21 @@ mod tests {
     }
 
     /// With the word open and no upstream to give, the render of the
-    /// factory fails with why, as the install stops; with the kit's words
-    /// the same settings render as they did.
+    /// factory fails with why, as the install stops; with a kit's words
+    /// that keep the upstream closed the same settings render as they did.
+    /// The vendored kit's own words open the upstream, so they fail the
+    /// render too: a checkout whose listener has no name fails the check,
+    /// as the install stops on it.
     #[test]
     fn with_the_word_open_and_no_upstream_the_render_fails() {
         let (_dir, s) = acme();
-        let plain = env(&s, &provision::kit_words()).unwrap();
+        let plain = env(&s, &closed()).unwrap();
         let unnamed = listener(s, None);
         assert_eq!(
             env(&unnamed, &open()),
             Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        assert_eq!(env(&unnamed, &provision::kit_words()).unwrap(), plain);
+        assert_eq!(env(&unnamed, &provision::kit_words()), env(&unnamed, &open()));
+        assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
     }
 }
