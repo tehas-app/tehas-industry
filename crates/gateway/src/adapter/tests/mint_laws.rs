@@ -73,7 +73,7 @@ fn is_lookup(g: &Got) -> bool {
 
 /// The installation of each repository: acme/web 77, beta/web 88; any
 /// other is not installed.
-fn installation_of(target: &str) -> Option<u64> {
+fn fake_installation(target: &str) -> Option<u64> {
     if target == installation_path("acme/web").unwrap() {
         Some(77)
     } else if target == installation_path("beta/web").unwrap() {
@@ -97,7 +97,7 @@ fn github(goes: Goes) -> Script {
     Script::Route(Arc::new(move |got: &Got| {
         let now = Duration::ZERO;
         if is_lookup(got) {
-            let Some(id) = installation_of(&got.target) else {
+            let Some(id) = fake_installation(&got.target) else {
                 return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
             };
             let granted: serde_json::Map<String, serde_json::Value> = GRANTED
