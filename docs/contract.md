@@ -942,8 +942,9 @@ generator's `NOT_PUBLIC` as building.
   whenever a byte of the plugin does. A file that is not a page, under
   the set's version, goes out `Cache-Control: public, max-age=31536000,
   immutable`, with no `Vary`, since no answer depends on a cookie; a
-  page (`.html`, `.htm`) and every plain path go out `no-store`; no
-  answer carries an `ETag`. A version that is not the set's for that
+  page (`.html`, `.htm`) and every file served on a plain path go out
+  `no-store`, and a refusal keeps `no-cache`; no answer carries an
+  `ETag`. A version that is not the set's for that
   plugin, or any version once the set no longer names the pinned tag,
   is the `404` with the one refusal body, never the bytes of the copy
   installed now. A path under a version is as plain as any other: a
