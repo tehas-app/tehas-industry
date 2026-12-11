@@ -1016,10 +1016,44 @@ installer runs, since it refuses a credential file that is not there; from
 a checkout they are pushed before `bootstrap.sh root`. Before the push,
 root copies the directory aside to `/etc/tehas/upstream-kept`, and puts it
 back when the installer or the apply fails; with nothing there before, the
-files pushed are removed. An upgrade pushes the files in the install after
-`tehas update`, never before it. With the word listed, a create or an
-upgrade whose release does not take the upstream removes both files, as
-root.
+files pushed are removed. With the word listed, a create or an upgrade
+whose release does not take the upstream removes both files, as root.
+
+An upgrade from a release of a factory on the path, moving onto it,
+changing its address, pins or client paths, or leaving it, runs in this
+order:
+
+1. The push before `tehas update` carries the four lines the factory's
+   `instance.env` holds now, unchanged, so the units it runs keep agreeing
+   with them. A factory not on the path gets none.
+2. `tehas update`.
+3. The client files, kept aside first as above.
+4. The root step, below.
+5. The new four lines in `instance.env`, or none when the factory leaves
+   the path.
+6. The install's check and restart, as before.
+
+`tehas update` runs as the factory's user and does not render the unit
+root owns, so the root step does. Industry downloads the release the
+factory moves to and checks its tarball's sha256 and signature against the
+vendored tehas key before anything is touched. Root makes a fresh
+directory with `mktemp` under `/root`, checks that it is root's with mode
+0700 and that `/root` and `/` are root's and written by root alone, takes
+the tarball into it as root's, unpacks it there with `tar
+--no-same-owner` after refusing any entry outside `tehas-<tag>/` or with
+`..`, and runs that release's `bootstrap.sh plugins <user>`, each argument
+its own. On the path the call is given `--upstream`, `--upstream-spki`,
+`--upstream-cert` and `--upstream-cert-key`, and a factory that leaves the
+path for a release that takes the upstream would be given `--upstream
+direct`. A release before the vendored kit's tag refuses those options
+with 64, so a factory that leaves the path for one gets the plain call,
+and a factory never on the path gets no root step. The directory is
+removed whether the step succeeds or not. A failed step puts the previous
+client files back, leaves `instance.env`'s previous four lines and stops
+the upgrade with the step's error, the factory left drained. A factory
+that leaves the path has its client files removed only after the step.
+An upgrade runs neither the release's installer nor anything from
+`/var/tmp/tehas-release`.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki`
 beside the old one (at most two), point the two settings at the new files,
