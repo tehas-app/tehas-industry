@@ -43,17 +43,28 @@
 //!
 //! The literals this test copies, each itself held: the NEEDS commands
 //! and flags, which need_form reads from the usage line that holds them
-//! and panics when the usage text names them not; the words of the apply
-//! rule, which are NEEDS's own; the words `industry`, `sudo` and `-u`
-//! that begin a command; the two fence strings; the `INDUSTRY_` prefix
-//! and the `/etc/` and `/var/` prefixes that tell which words of the
-//! guide name a secret or a host path; the two TOML boolean words,
+//! and panics when the usage text names them not; the words `industry
+//! annex apply`, which the check of the applied annex name writes whole
+//! beside the registry's name; the `#2263` tag that picks the lines of
+//! that one move from the departures file, and the kinds `section`,
+//! `setting`, `secret` and `command` that name what each line records;
+//! the `### ` prefix that opens the section's heading, whose words the
+//! settings' refusal sentence names; the words `industry`, `sudo` and
+//! `-u` that begin a command; the two fence strings; the `INDUSTRY_`
+//! prefix and the `/etc/` and `/var/` prefixes that tell which words of
+//! the guide name a secret or a host path; the two TOML boolean words,
 //! spelled as Rust spells a bool; the `.previous` suffix, which
 //! industry-host builds inside its private keep_previous, no public item
 //! of industry-host gives it, and a new public one would raise the
 //! architecture's public item count, so the suffix stands as the one
 //! copy while the name it follows comes from the layout and the layer;
-//! and 2.0's release folder, which 2.1 keeps no record of anywhere.
+//! the records the checks read from the tree, the departures file
+//! `api/surface-2.1-departures.txt`, the settings' fixture for the state
+//! after step 4 at
+//! `crates/settings/tests/fixtures/obeya-from-2.0/on-2.1/industry.toml`,
+//! and the fixture folder whose state names the guide quotes beside its
+//! steps; and 2.0's release folder, which 2.1 keeps no record of
+//! anywhere.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
