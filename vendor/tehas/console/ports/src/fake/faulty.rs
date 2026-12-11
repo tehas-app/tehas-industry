@@ -690,6 +690,15 @@ impl<S: Site> Faulty<S> {
             .map_or(0, |(_, n)| *n)
     }
 
+    /// How many calls of `op` its handles were handed, by every actor:
+    /// those a fault answered and those passed to the site alike.
+    pub fn calls(&self, op: Op) -> u32 {
+        lock(&self.shared.calls)
+            .iter()
+            .find(|(o, a, _)| *o == op && a.is_none())
+            .map_or(0, |(_, _, n)| *n)
+    }
+
     /// The site it wraps.
     pub fn inner(&self) -> &S {
         &self.site

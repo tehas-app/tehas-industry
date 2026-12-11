@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tehas-app/tehas-factory/api/plugin-view-subscribe.schema.json",
   "title": "A view's annex subscribe",
-  "description": "The opening of a stream from the annex's own API, from an embedded UI plugin's view, relayed by the host: for an embedded UI plugin only, a plugin read under an annex whose manifest names that annex in `requires.annex`. The host relays it only to that plugin's own annex, over the annex's bridge with the annex key; the view never holds the annex key or the person's credential, and the frame keeps `connect-src 'none'`. Each event of the stream comes to the view as an event message of this id (plugin-view-event.schema.json), and one end message when the stream stops (plugin-view-end.schema.json). The whole message is at most 16777216 bytes as JSON, and it counts toward the view's rate as every message of the view does, but not toward its load limit, so a room open all day is not cut off; a load holds at most 8 calls in flight and 4 open streams, and one more is answered busy. A message from the view: the element refuses one that does not fit, a field it does not know among them, and answers with an error message (plugin-view-error.schema.json); until the relay ships, the element refuses this type with the code unknown, never a crash. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it.",
+  "description": "The opening of a stream from the annex's own API, from an embedded UI plugin's view, relayed by the host: for an embedded UI plugin only, a plugin read under an annex whose manifest names that annex in `requires.annex`. The host relays it only to that plugin's own annex, over the annex's bridge with the annex key; the view never holds the annex key or the person's credential, and the frame keeps `connect-src 'none'`. Each event of the stream comes to the view as an event message of this id (plugin-view-event.schema.json), and one end message when the stream stops (plugin-view-end.schema.json). The whole message is at most 16777216 bytes as JSON, the element's RELAY_MAX, where every other message of the view is at most 65536, and it counts toward the view's rate as every message of the view does, but not toward its load limit, so a room open all day is not cut off; the element holds at most 8 calls in flight across its loads and a load 4 open streams, and one more is answered busy. A message from the view: the element refuses one that does not fit, a field it does not know among them, and answers with an error message (plugin-view-error.schema.json); the element hands a call that fits to the host page's relay, never to the network, and a call the page cannot relay ends (plugin-view-end.schema.json): no-relay when the page set no relay. The relay carries the framed version, and a part answers reload for a version it does not serve. Plugins are a feature still being built, so this is not contract until the release that ships them. console/core/src/plugin/schema.rs holds the samples beside this file to it.",
   "type": "object",
   "required": [
     "type",
@@ -30,9 +30,16 @@
       "maxLength": 2048,
       "pattern": "^[A-Za-z0-9][^\\u0000-\\u001F\\u007F-\\u009F\\s:*\\\\#]*$",
       "not": {
-        "pattern": "(^|[/?])\\.\\.?([/?]|$)"
+        "anyOf": [
+          {
+            "pattern": "(^|[/?])\\.\\.?([/?;]|$)"
+          },
+          {
+            "pattern": "^[^?]*(//|%2[eEfF]|%5[cC]|%25|(^|/)\\.\\.?%3[bBfF]|%[cC][01]|%[eE][fF]%[bB][cC]%(8[eEfF]|[bB][cC])|%[eE]2%80%[aA][45]|%[eE]2%88%95|%[eE][fF]%[bB]9%(92|[aA]8)|%[eE][fF]%[bB][bB]%[bB][fF]|\uff0e|\uff0f|\uff3c|\u2215|\u2024|\u2025|\ufe52|\ufe68|\ufeff)"
+          }
+        ]
       },
-      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment. A query may follow `?`. At most 2048 characters. The host refuses a path that is not relative."
+      "description": "The path under the annex's own API root, never an absolute address: a letter or a digit first, no scheme or authority (so no colon), no backslash, no whitespace or control character, no fragment, no dot or dot dot segment (with a `;` parameter too). Before the query, none of these: `//`; `%2E`, `%2F`, `%5C` or `%25`; `%3B` or `%3F` right after a dot or dot dot segment; `%C0` or `%C1`; and U+FF0E, U+FF0F, U+FF3C, U+2215, U+2024, U+2025, U+FE52, U+FE68 or U+FEFF, raw or percent-encoded as UTF-8. Hex in any case. A query may follow `?`. At most 2048 characters. The element refuses what this pattern refuses, and the host's relay decodes the path once and refuses a dot segment, a backslash, a colon or a control character in it."
     }
   }
 }

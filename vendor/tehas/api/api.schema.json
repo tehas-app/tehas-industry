@@ -14,7 +14,7 @@
     "features": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}},
     "flags": {
       "type": "object",
-      "required": ["plugins", "adapter"],
+      "required": ["plugins", "adapter", "adapter-upstream"],
       "additionalProperties": false,
       "properties": {
         "lean": {"type": "boolean"},
@@ -22,7 +22,8 @@
         "adapter": {"type": "boolean"},
         "adapter-upstream": {"type": "boolean"},
         "work-orders": {"type": "boolean"},
-        "remote-runner": {"type": "boolean"}
+        "remote-runner": {"type": "boolean"},
+        "adapter-egress": {"type": "boolean"}
       }
     },
     "millwright": {"type": ["string", "null"], "minLength": 1},

@@ -1008,6 +1008,9 @@ impl State {
 /// An account's id in a realm: the world's own spelling, stable across
 /// renames because the world never renames.
 pub(crate) fn account_id(login: &str, realm: Realm) -> crate::AccountId {
+    if login == FACTORY {
+        return crate::AccountId::new(super::world::FACTORY_ID.to_string());
+    }
     match realm {
         Realm::CodeHost => crate::AccountId::new(format!("id-{login}")),
         Realm::Issues => crate::AccountId::new(format!("iid-{login}")),

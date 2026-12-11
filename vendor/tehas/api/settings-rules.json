@@ -379,34 +379,44 @@
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM",
-      "rule": "one-word",
+      "rule": "upstream",
       "when": "given",
       "default": null,
-      "reason": "expected one word",
-      "building": true
+      "reason": "expected direct, or an https address of a lower case host name and an optional port, with nothing after them and no IP address"
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM_SPKI",
-      "rule": "token",
+      "rule": "spki-pins",
       "when": "given",
       "default": null,
-      "reason": "expected one word of printable characters, with no quote, backslash, $ or backtick",
-      "building": true
+      "reason": "expected one or two different sha256 pins of the upstream's server key, 64 lower case hex characters each, separated by one space"
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM_CERT",
       "rule": "path",
       "when": "given",
       "default": null,
-      "reason": "expected an absolute path",
-      "building": true
+      "reason": "expected an absolute path"
     },
     {
       "name": "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
       "rule": "path",
       "when": "given",
       "default": null,
-      "reason": "expected an absolute path",
+      "reason": "expected an absolute path"
+    },
+    {
+      "name": "TEHAS_ADAPTER_EGRESS",
+      "rule": "one-of",
+      "when": "always",
+      "default": "0",
+      "words": [
+        "on",
+        "off",
+        "1",
+        "0"
+      ],
+      "reason": "expected on or off",
       "building": true
     },
     {
