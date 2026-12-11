@@ -4,6 +4,18 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
+- The five page models have property tests (tehas-app/tehas-industry#2438). fast-check 4.11.0 and pure-rand 8.4.2 are vendored byte equal under `crates/workshop/tests/vendor/`, with a `VERSIONS` file naming the npm tarballs by their integrity lines and a test pinning every file's sha256 and refusing any file beside the pinned ones. A helper prints the seed at the start of every run, runs one hundred cases of each property on a pull request, and runs each property's larger number when the release gate sets `INDUSTRY_PROPERTY_RUNS=release`; `INDUSTRY_PROPERTY_SEED` replays a printed seed. The files run on every pull request through the islands' Node test, and `crates/workshop/tests/it/islands.rs` holds the one list of them that the proposed release step's glob reads; the step itself is a gate file ask held by the lead. The R13 departure of `docs/architecture.md` stands until that step runs.
+
+- A plain origin is now a string the browser keeps as it is (`isOrigin`, the ticket page and the wizard): the property tests found that the old shape test took a default port (`http://a.test:80`), a shorthand host (`http://0`) and an empty port as plain origins, although the browser writes each as something else, so a framed page could have taken its session from an address the person did not mean. A string passes only when the URL parser's origin equals it, byte for byte; the wizard's sign-in refuses what it used to take.
+
+- A plugin phase with no name shows as a state the page does not know (tehas-app/tehas-industry#2438): `stateOf` drew a pill with no word on it for `{ Phase: "" }`, and a state whose only key is the empty string now reads as `unknown` too.
+
+- A held issue's hint comes from the reasons table or not at all (tehas-app/tehas-industry#2438): an `Unnamed` reason named after a member every plain object carries, `__proto__` among them, gave the pill the prototype object as its hint; hints are words from the table or nothing.
+
+- The queue's lists read only what the view holds as its own (tehas-app/tehas-industry#2438): an order naming `__proto__` drew a row for an issue the view never held, and an own key that is not a number crashed the run list; the lists, the pins and what runs now skip anything the view does not hold itself.
+
+- A draft kind spelled like a member of `Object.prototype` reads as itself (tehas-app/tehas-industry#2438): the wizard's kind words and first question were read out of plain objects, so a kind named `__proto__` handed the dock the prototype object as a block's text; the two tables hold no members of their own and an unknown kind keeps its own words.
+
 - `industry factory upgrade --tag` on a host no longer stops at its check of the settings checkout (#2710): the check asked runuser of the machine for every caller, and util-linux's runuser refuses every caller that is not root, its own user among them, so the elevated run of the command, which is the industry user, stopped there. As the industry user the check runs git itself, root still checks through runuser and is decided before any question to the host, and any other user is refused by name, told who it runs as, who the user is, its uid where the host answers it, and to run the command with sudo or as that user.
 
 - An x86_64 host with no tehas now gets the tehas front v2.1.0-beta.2 as `/usr/local/bin/tehas` (was v2.0.0), put in place by `init` and every upgrade, so a fresh host has a `tehas` to type; a host on another architecture still gets none, and init says tehas has no front for it (#2594).

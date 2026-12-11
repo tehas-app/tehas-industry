@@ -675,6 +675,49 @@ fn the_island_models_pass_their_node_tests() {
     );
 }
 
+/// The name the property files of the models end with. The release step
+/// the property run asks for runs `node --test` over exactly this: every
+/// `tests/` file of the two sites whose name ends with it, the one list
+/// both sides read. A gate file that runs another set fails here.
+const PROPS_SUFFIX: &str = "_props.test.mjs";
+
+/// The property files are the ones the release step will run, and every
+/// one of them is also a Node test file, so [`the_island_models_pass_their_
+/// node_tests`] runs them on every pull request. The release step itself is
+/// a gate file the lead holds: asserting it names this suffix arrives with
+/// that file, not here.
+#[test]
+fn the_property_files_are_the_ones_the_release_gate_runs() {
+    let expected = [
+        "crates/wizard/tests/wizard_props.test.mjs",
+        "crates/workshop/tests/chat_bar_props.test.mjs",
+        "crates/workshop/tests/chat_queue_props.test.mjs",
+        "crates/workshop/tests/chat_talk_props.test.mjs",
+        "crates/workshop/tests/ticket_props.test.mjs",
+    ];
+    let mut found: Vec<String> = Vec::new();
+    for site in ["workshop", "wizard"] {
+        let tests = root().join(format!("crates/{site}/tests"));
+        for entry in std::fs::read_dir(&tests).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.to_string_lossy().into_owned();
+            if name.ends_with(PROPS_SUFFIX) {
+                found.push(
+                    path.strip_prefix(root())
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    found.sort();
+    assert_eq!(found, expected, "the property files beside the models");
+    for name in &found {
+        assert!(name.ends_with(".test.mjs"), "{name} is a Node test too");
+    }
+}
+
 #[test]
 fn the_workshops_streams_and_presses_are_the_kits() {
     let all = scripts();
