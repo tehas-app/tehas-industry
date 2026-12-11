@@ -3684,6 +3684,164 @@ async fn with_the_vendored_kit_s_own_words_and_no_upstream_an_upgrade_stops_with
     }
 }
 
+/// The block the push writes beside the settings of [`tagged_onto_the_path`],
+/// with the one pin read from `current.spki`.
+fn kit_block(pin_hex: &str) -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pin_hex}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+    )
+}
+
+/// A factory held at a release before the kit's, with industry's gateway
+/// naming its adapter listener and `with_files` saying whether
+/// `factories/a/factory.toml` also names its client certificate and key:
+/// the settings on disk, as a `--tag` upgrade reads them again after the
+/// bump, and their loaded form joined to the `Dirs` the command reads
+/// first. Returns the directories, and the loaded factory's pin of the
+/// client certificate.
+fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
+    let mut d = Dirs::release("v2.1.0-beta.1");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../settings/tests/fixtures/adapter-upstream");
+    let cert = d.repo.join("adapter-cert.pem");
+    std::fs::copy(fixtures.join("current.pem"), &cert).unwrap();
+    std::fs::write(
+        d.repo.join("industry.toml"),
+        format!(
+            "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n\
+             release_repo = \"tehas-app/tehas-factory\"\n\n\
+             [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
+             [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
+             [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
+             adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+             adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+            cert.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        d.repo.join("models.json"),
+        r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#,
+    )
+    .unwrap();
+    let client = common::ClientFiles::at(&d.root.join("client"));
+    let pin = client
+        .pin
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let mut toml = format!(
+        "tag = \"v2.1.0-beta.1\"\npool = \"main\"\nsize = \"small\"\nadapter_spki = [\"{pin}\"]\n"
+    );
+    if with_files {
+        toml.push_str(&format!(
+            "adapter_client_cert = \"{}\"\nadapter_client_key = \"{}\"\n",
+            client.cert.display(),
+            client.key.display()
+        ));
+    }
+    std::fs::write(d.repo.join("factories/a/factory.toml"), toml).unwrap();
+    let loaded = provision::layout::load_settings(
+        &provision::layout::Layout::under(&d.root),
+        &d.repo,
+    )
+    .unwrap_or_else(|p| panic!("{p}"))
+    .settings;
+    assert_eq!(loaded.factories["a"].adapter_client_cert.is_some(), with_files);
+    d.settings.gateway = loaded.gateway.clone();
+    let a = d.settings.factories.get_mut("a").unwrap();
+    a.adapter_spki = loaded.factories["a"].adapter_spki.clone();
+    a.adapter_client_cert = loaded.factories["a"].adapter_client_cert.clone();
+    a.adapter_client_key = loaded.factories["a"].adapter_client_key.clone();
+    (d, pin)
+}
+
+/// The vendored kit opens the word, so an upgrade of a factory held at a
+/// release before the kit's to one at or past it with `--tag` is asked for
+/// the four lines before anything is touched: a factory beside a named
+/// listener with no client certificate and key stops with 78 naming the
+/// setting and the file that holds it, before the drain, before any push
+/// and before `tehas update`, as `create` does and the contract promises
+/// ("On the path, `factory create` and `factory upgrade` read and check
+/// each file before anything is touched, and stop with `78`"). What is
+/// checked is the target of the `--tag`, not the tag `factory.toml` held.
+#[tokio::test]
+async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drain() {
+    let (d, _pin) = tagged_onto_the_path(false);
+    let file = d.repo.join("factories/a/factory.toml");
+    let before = std::fs::read(&file).unwrap();
+    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
+    *f.words.lock().unwrap() = None; // the vendored kit's own words: open
+    assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.3").await;
+    let (code, e) = outcome(r);
+    let calls = f.calls();
+    assert_eq!(code, 78, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
+    assert!(
+        e.contains("factories/a/factory.toml: adapter_client_cert is not set"),
+        "the refusal names the setting and its file, never a byte: {e}"
+    );
+    assert!(!e.contains("drained"), "the factory was never drained: {e}");
+    assert_eq!(calls, Vec::<String>::new(), "nothing asked: {calls:#?}");
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "factory.toml not bumped");
+}
+
+/// The same upgrade with the client files present: it proceeds, drains,
+/// updates and undrains, and the push after `tehas update` writes the four
+/// lines (the push before it carries none, as the release the factory ran
+/// before the move does not take them).
+#[tokio::test]
+async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update(
+) {
+    let (d, _pin) = tagged_onto_the_path(true);
+    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
+    publish(&f, "v2.1.0-beta.3");
+    *f.words.lock().unwrap() = None; // the vendored kit's own words: open
+    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.3").await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 0, "{e}\nsaid: {said:#?}");
+    let calls = f.calls();
+    let up = update_cmd("v2.1.0-beta.3");
+    in_order(
+        &calls,
+        &[
+            "tehas@a drain",
+            up.as_str(),
+            "instance/instance.env",
+            "port clear note a Drain",
+        ],
+    );
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "{envs:#?}");
+    assert!(
+        !envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "the release the factory ran does not take the lines: {}",
+        envs[0]
+    );
+    let pins = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/current.spki"),
+    )
+    .unwrap();
+    let pins = pins.trim();
+    assert!(envs[1].ends_with(&kit_block(pins)), "{}", envs[1]);
+    assert_eq!(
+        envs[1]
+            .lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .count(),
+        4,
+        "{}",
+        envs[1]
+    );
+}
+
 /// With the word open, an upgrade to a release that takes the upstream
 /// pushes the client's certificate and key in the install after `tehas
 /// update`, never in the push before it, as root's to root's directory for

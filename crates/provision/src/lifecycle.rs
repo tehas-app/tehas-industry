@@ -712,11 +712,6 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if !unset.is_empty() {
         return Err(Stop::Settings(unset.join("\n")));
     }
-    // The pushes write the upstream: with the word open and no upstream to
-    // give, the upgrade stops here, before anything is asked, drained or
-    // pushed, rather than after the move. Which push carries the pair is
-    // the tag's of the release that reads it (`create::upstream_push`).
-    create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).
@@ -747,6 +742,16 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // The tag the machine will follow must be one industry manages; before
     // the bump, so a refused tag leaves factory.toml as it was.
     check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+    // The pushes write the upstream: with the word open, no upstream to
+    // give, or no client certificate and key to push on the path, the
+    // upgrade stops here, before anything is asked, drained, bumped or
+    // pushed, rather than after the move. What is checked is the release
+    // the machine will follow, the tag factory.toml now names or the target
+    // it is about to be bumped to, and not the tag the file held before the
+    // bump: the release that reads the pushed file is the one it runs after
+    // the move (`create::upstream_push`).
+    create::upstream_push(settings, f, &runner.kit_words(), tag.unwrap_or(&f.tag))
+        .map_err(Stop::Settings)?;
     // Without a drain nothing is pushed, so a move off the upstream path is
     // refused here, before the bump and before anything is touched.
     let running = if target.no_drain {
