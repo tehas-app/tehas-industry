@@ -3509,3 +3509,32 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
         );
     }
 }
+
+/// With the word open, an upgrade to a release that does not take the
+/// upstream (a rollback) removes the client's certificate and key, as
+/// root, in the install after `tehas update`, and pushes neither; an
+/// upgrade that stays on the path removes nothing.
+#[tokio::test]
+async fn an_upgrade_off_the_path_removes_the_client_files() {
+    let removal =
+        |c: &String| c.contains(": rm -f -- /etc/tehas/upstream/") && c.ends_with("/client.key");
+    let (_, calls) = upgrade_open("v2.30.0", "v2.0.0").await;
+    let up = update_cmd("v2.0.0");
+    let update = calls.iter().position(|c| c.contains(&up)).unwrap();
+    let removed: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| removal(c))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(removed.len(), 1, "{calls:#?}");
+    assert!(removed[0] > update, "{calls:#?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("/client.") && c.contains(" as 0:0 mode ")),
+        "{calls:#?}"
+    );
+    let (_, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    assert!(!calls.iter().any(removal), "{calls:#?}");
+}

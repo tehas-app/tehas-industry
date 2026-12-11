@@ -1684,6 +1684,10 @@ pub enum UpstreamClient<'a> {
     /// The vendored kit's words do not open the upstream: nothing of it is
     /// touched.
     Closed,
+    /// The words open it and the factory's release does not take it: the
+    /// client files a factory on the path held are removed, as the App key
+    /// is on the path ([`client_removal`]).
+    Off,
     /// The factory is on the path: its upstream, and the files of the run
     /// that hold its client certificate and key, put on the machine as
     /// root's.
@@ -2238,6 +2242,9 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                 0o600,
             )?,
         ]);
+    }
+    if let UpstreamClient::Off = src.upstream {
+        steps.push(client_removal(m)?);
     }
     if src.upstream.on() {
         // The keep steps copied the key aside first, so a failure before
@@ -3295,6 +3302,26 @@ impl Upstream {
     }
 }
 
+/// The step that goes with every install off the adapter upstream's path
+/// while the words open it: it removes, as root, the client certificate
+/// and key a factory on the path was given, since the release it runs
+/// does not take the upstream, and nothing should hold a key no unit uses.
+/// The keep steps copied them aside first, so a failed apply puts them
+/// back.
+fn client_removal(m: &Machine<'_>) -> Result<Step, String> {
+    root_step(
+        m,
+        "remove the adapter upstream's client files: the release does not take the upstream",
+        &[
+            "rm",
+            "-f",
+            "--",
+            &client_cert_on_machine(m.user),
+            &client_key_on_machine(m.user),
+        ],
+    )
+}
+
 /// The directory a factory's client certificate and key for the adapter
 /// upstream go to on its machine: root's, mode 0700, outside the user's
 /// home, since only the units' credentials read them.
@@ -3530,6 +3557,7 @@ pub fn install<R: Runner>(
             cert,
             key,
         },
+        None if words.contains(&factory_api::ADAPTER_UPSTREAM) => UpstreamClient::Off,
         None => UpstreamClient::Closed,
     };
     let instance_env_file = work.0.join("instance.env");

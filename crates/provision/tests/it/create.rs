@@ -6204,3 +6204,73 @@ fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
             .to_vec()]
     );
 }
+
+// --- Leaving the upstream path (#2634) --------------------------------------
+
+/// The root step that removes the client's files off the path.
+const CLIENT_REMOVAL: &str = "port exec acme-web: rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key";
+
+/// With the word open, a create of a factory at a release before the
+/// kit's, which does not take the upstream, removes the client files an
+/// earlier create on the path left, as root, and pushes none: the machine
+/// ends with neither. On a machine that holds none, the same step removes
+/// nothing; the create pushes nothing of the client either way.
+#[test]
+fn off_the_path_with_the_word_open_a_create_removes_the_client_files() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        if holding {
+            holding_client_files(&fake);
+        }
+        s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        let calls = fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.as_str() == CLIENT_REMOVAL)
+                .count(),
+            1,
+            "{holding}: {calls:#?}"
+        );
+        assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
+        assert!(fake.files_under(CLIENT_DIR).is_empty(), "{holding}");
+        assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+    }
+}
+
+/// Off the path, a create whose setup refuses the new files puts the
+/// client's files back: the factory keeps the path that works.
+#[test]
+fn off_the_path_a_failed_apply_gets_its_client_files_back() {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert!(fake.calls().iter().any(|c| c == CLIENT_REMOVAL));
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+/// With the word closed nothing of the client is touched, even on a
+/// machine that holds its files.
+#[test]
+fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    let before = fake.files_under(CLIENT_DIR);
+    run_create(&fake, &d, &s).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("/etc/tehas")),
+        "{:#?}",
+        fake.calls()
+    );
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
