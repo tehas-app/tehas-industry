@@ -992,6 +992,44 @@ fn roots_branch_refuses_a_link_outside_the_folder_by_the_rule() {
     assert!(!why.contains("OTHERS-KEY"), "{why}");
 }
 
+/// The walk looks at the file's own part through the folder it stands
+/// in before it opens it (round 10, finding 12): a fifo put in the
+/// file's place is refused as not a regular file without being opened
+/// at all. The law must not hang: a fifo opened for read with no writer
+/// would block a reader, so the walk of this law runs on a thread of
+/// its own and the law waits for its answer a bounded time; the answer
+/// coming in finite time is part of the proof.
+#[test]
+fn the_walk_refuses_a_fifo_without_opening_it() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (dir, owner) = walk_fixture("settings-walk-fifo");
+    let folder = factory_folder(dir.path(), "acme-web");
+    let fifo = folder.join("fifo.key");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "the fixture makes its fifo");
+    let start = dir.path().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let got = open_client_under(
+            &start,
+            owner,
+            "acme-web",
+            &["etc", "industry", "upstream", "acme-web", "fifo.key"],
+        )
+        .map(|_| "opened".to_owned());
+        let _ = tx.send(got);
+    });
+    let got = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the walk answers within its bound, never opening the fifo");
+    let why = got.unwrap_err();
+    assert_eq!(why, format!("{} is not a regular file", fifo.display()));
+}
+
 /// A refusal from the start `/` names the path as it is walked, with no
 /// doubled slash: from `/` the text reads `/etc/industry/...`, not
 /// `//etc/industry/...`. The law runs as non-root, from the real `/`

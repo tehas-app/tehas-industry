@@ -157,8 +157,10 @@ pub fn adapter_upstream(
 /// relative to the folder already open, the file and every folder on
 /// the way, `/` included, owned by root and not group or other
 /// writable; a link found on the way is refused by the walk, which
-/// names the part that is a link, and the file type is read from the
-/// opened file, not from a look before the open. Since every checked
+/// names the part that is a link, and a fifo, a device, a socket or a
+/// folder put in the file's place is refused as not a regular file
+/// before it opens, seen through the folder held above it with no link
+/// followed, its type read from the opened file as well. Since every checked
 /// part is plain and the walk follows no link, the walked path equals
 /// the checked parts. Each refusal names the setting, the path part
 /// refused and why, or the path and the expected folder, never a byte
@@ -399,10 +401,14 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<Strin
 /// time from `start`, no link followed, each part opened relative to the
 /// folder already open, and the file and every folder on the way, the
 /// start included, must be owned by `owner` and not group or other
-/// writable (`mode & 0o022 == 0`). A `..` part is refused. Each refusal
-/// names the path part refused and why, and never a byte of the file;
-/// the bytes come through the one file this opens, which the caller reads
-/// under its own bounds. Production reaches it through
+/// writable (`mode & 0o022 == 0`). A `..` part is refused. The file's
+/// own part is looked at through the folder already held, with no link
+/// followed, before it opens: a fifo, a device, a socket or a folder
+/// put in the file's place is refused as not a regular file without
+/// being opened, and the type of what does open is read from the opened
+/// file as well. Each refusal names the path part refused and why, and
+/// never a byte of the file; the bytes come through the one file this
+/// opens, which the caller reads under its own bounds. Production reaches it through
 /// [`open_client_file`] and [`open_client_under`], which start it at `/`
 /// with `owner` 0 (root's rule, [`effective_uid`] taken as root when it
 /// cannot be read) after that folder rule; a test
@@ -447,6 +453,17 @@ pub(crate) fn open_under(
     shown = format!("{shown}{sep}{last}");
     if *last == ".." {
         return Err(format!("{shown} names a parent folder"));
+    }
+    // Look at the file's own part through the folder already held, with
+    // no link followed, before opening it: a fifo, a device, a socket
+    // or a folder put in the file's place is refused as not a regular
+    // file without being opened at all. A link is left to the open
+    // below, which refuses it as a link by name; the type of what does
+    // open is read from the opened file as well.
+    let probe = format!("/proc/self/fd/{}/{}", held.as_raw_fd(), last);
+    let meta = std::fs::symlink_metadata(&probe).map_err(|e| walk_why(e, &probe, &shown))?;
+    if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
+        return Err(format!("{shown} is not a regular file"));
     }
     let file = open_below(&held, last, false).map_err(|(e, at)| walk_why(e, &at, &shown))?;
     if let Some(why) = held_folder_why(&file, &shown, owner) {
