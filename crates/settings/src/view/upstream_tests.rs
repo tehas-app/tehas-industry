@@ -683,3 +683,24 @@ fn the_folder_rule_refuses_a_link_to_another_factorys_key() {
     assert!(why.contains("client.key is a link"), "{why}");
     assert!(!why.contains("OTHERS-KEY"), "{why}");
 }
+
+/// A refusal from the start `/` names the path as it is walked, with no
+/// doubled slash: from `/` the text reads `/etc/industry/...`, not
+/// `//etc/industry/...`. The law runs as non-root, from the real `/`
+/// with the expected owner 0 (production's own arguments, which the
+/// non-root process reads through as any reader would), and asks for a
+/// folder that is not there under `/etc`: the name must sit under
+/// `/etc/` behind one slash.
+#[test]
+fn the_walk_refusal_from_the_root_has_no_doubled_slash() {
+    let (_dir, _owner) = walk_fixture("settings-walk-root-slash");
+    let missing = "industry-of-no-factory-here";
+    let why = open_under(
+        std::path::Path::new("/"),
+        0,
+        &["etc", missing, "client.key"],
+    )
+    .unwrap_err();
+    assert!(why.starts_with(&format!("/etc/{missing}")), "{why}");
+    assert!(!why.contains("//"), "{why}");
+}

@@ -400,10 +400,15 @@ pub(crate) fn open_under(
         return Err(why);
     }
     let (last, rest) = parts.split_last().ok_or("the path names no file")?;
+    // The name shown in a refusal joins the parts with one slash: from
+    // the root the text reads `/etc/industry/...`, not `//etc/...`, as
+    // the root itself is the separator.
     let mut shown = shown;
+    let mut sep = if shown.ends_with('/') { "" } else { "/" };
     let mut held = held;
     for part in rest {
-        shown = format!("{shown}/{part}");
+        shown = format!("{shown}{sep}{part}");
+        sep = "/";
         if *part == ".." {
             return Err(format!("{shown} names a parent folder"));
         }
@@ -413,7 +418,7 @@ pub(crate) fn open_under(
         }
         held = next;
     }
-    shown = format!("{shown}/{last}");
+    shown = format!("{shown}{sep}{last}");
     if *last == ".." {
         return Err(format!("{shown} names a parent folder"));
     }
