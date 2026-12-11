@@ -42,6 +42,7 @@ fn acme() -> Bound {
         factory: "acme-web".into(),
         repo: "acme/web".into(),
         origins: listed(),
+        own_app: false,
     }
 }
 
@@ -76,6 +77,7 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
                 factory: (*factory).into(),
                 repo: format!("{factory}/web"),
                 origins: listed(),
+                own_app: false,
             },
         );
     }
@@ -84,6 +86,8 @@ async fn start_with(bind: &[(&str, &str)]) -> Running {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
     };
     let ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     let records = ready.records.clone();
@@ -385,6 +389,8 @@ async fn early_data_is_never_taken() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins: Pins::new(),
+        app: None,
+        client: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -429,6 +435,8 @@ fn ready_names_the_setting_that_cannot_be_read() {
         cert: fixture(cert),
         key: fixture(key),
         pins: Pins::new(),
+        app: None,
+        client: None,
     };
     let records = dir.path().join("records.jsonl");
     let e = setup("nothing.pem", "server.key")
@@ -454,6 +462,84 @@ fn ready_names_the_setting_that_cannot_be_read() {
     assert!(e.contains("adapter.jsonl"), "{e}");
 }
 
+/// The standard base64 of `bytes`, padded, as the secrets hold a key.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_app_is_industrys_with_its_key_from_the_secrets() {
+    let pem = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../github-client/tests/fixtures/test-app-key.pem"),
+    )
+    .unwrap();
+    let b64 = base64(pem.as_bytes());
+    let github = Some(settings::Github { app_id: 4242 });
+    let with = |value: &str| {
+        let value = value.to_owned();
+        move |name: &str| (name == settings::GITHUB_APP_KEY).then(|| value.clone())
+    };
+    let app = app_of(github, with(&b64)).unwrap().unwrap();
+    assert_eq!((app.id, app.pem), (4242, pem));
+    assert_eq!(app_of(None, with(&b64)).unwrap(), None, "no [github]");
+    assert_eq!(app_of(github, |_: &str| None).unwrap(), None, "no key");
+    assert_eq!(app_of(github, with("  ")).unwrap(), None, "an empty key");
+    let e = app_of(github, with("bm90IGEga2V5")).unwrap_err();
+    assert!(e.starts_with("INDUSTRY_GITHUB_APP_KEY: "), "{e}");
+    assert!(!e.contains("bm90IGEga2V5"), "the value said: {e}");
+}
+
+#[test]
+fn the_signin_client_is_read_from_the_secrets_beside_the_app_key() {
+    let github = Some(settings::Github { app_id: 4242 });
+    let both = |name: &str| match name {
+        settings::GITHUB_CLIENT_ID => Some("Iv1.id".to_owned()),
+        settings::GITHUB_CLIENT_SECRET => Some("s3cret".to_owned()),
+        _ => None,
+    };
+    assert!(client_of(github, both).unwrap().is_some());
+    assert!(client_of(None, both).unwrap().is_none(), "no [github]");
+    assert!(
+        client_of(github, |_: &str| None).unwrap().is_none(),
+        "neither"
+    );
+    for (missing, given, value) in [
+        (
+            settings::GITHUB_CLIENT_SECRET,
+            settings::GITHUB_CLIENT_ID,
+            "Iv1.id",
+        ),
+        (
+            settings::GITHUB_CLIENT_ID,
+            settings::GITHUB_CLIENT_SECRET,
+            "s3cret",
+        ),
+    ] {
+        let one = |name: &str| (name == given).then(|| value.to_owned());
+        let e = client_of(github, one).unwrap_err();
+        assert!(e.starts_with(&format!("{missing}: ")), "{e}");
+        assert!(!e.contains(value), "the value said: {e}");
+    }
+}
+
 #[test]
 fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
     let req = Request::builder()
@@ -465,7 +551,9 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .unwrap();
     let now: DateTime<Utc> = "2026-12-08T12:00:00Z".parse().unwrap();
     // A factory with no origins: refused at its destination.
-    let (resp, line) = answer(&acme(), &req, false, now).done().unwrap();
+    let (resp, line) = answer(&acme(), &Minter::new(None, "api.test"), &req, false, now)
+        .done()
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "destination");
     assert_eq!(
@@ -489,7 +577,9 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .header("tehas-permissions", "contents:write")
         .body(())
         .unwrap();
-    let (resp, line) = answer(&acme(), &core, false, now).done().unwrap();
+    let (resp, line) = answer(&acme(), &Minter::new(None, "api.test"), &core, false, now)
+        .done()
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "not-served");
     assert_eq!(line.class, Some("mint"));
@@ -867,6 +957,8 @@ async fn a_full_record_queue_refuses_new_requests_rather_than_lose_a_line() {
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
     }
     .ready(&dir.path().join("records.jsonl"))
     .unwrap();
@@ -980,7 +1072,13 @@ enum Script {
     Slow(Duration),
     /// The connection closed once the request came, with nothing answered.
     Close,
+    /// The answer a function of the request gives, after the delay it
+    /// names: the fake GitHub of the minting laws ([`mint_laws`]).
+    Route(Arc<Routed>),
 }
+
+/// A routed answer: the status, headers, body and delay of a request.
+type Routed = dyn Fn(&Got) -> (u16, Vec<(&'static str, String)>, Vec<u8>, Duration) + Send + Sync;
 
 fn ok_json() -> Script {
     Script::Answer(
@@ -1042,7 +1140,7 @@ async fn fake(cert: &str, script: Script) -> Fake {
                     async move {
                         let (head, body) = req.into_parts();
                         let body = body.collect().await.unwrap().to_bytes().to_vec();
-                        seen.lock().unwrap().push(Got {
+                        let got = Got {
                             method: head.method.to_string(),
                             target: head.uri.to_string(),
                             headers: head
@@ -1051,12 +1149,18 @@ async fn fake(cert: &str, script: Script) -> Fake {
                                 .map(|(n, v)| (n.as_str().to_owned(), v.as_bytes().to_vec()))
                                 .collect(),
                             body,
-                        });
+                        };
+                        seen.lock().unwrap().push(got.clone());
                         let (status, headers, body) = match script {
                             Script::Answer(s, h, b) => (s, h, b),
                             Script::Slow(d) => {
                                 tokio::time::sleep(d).await;
                                 (200, Vec::new(), b"late".to_vec())
+                            }
+                            Script::Route(route) => {
+                                let (s, h, b, d) = route(&got);
+                                tokio::time::sleep(d).await;
+                                (s, h, b)
                             }
                             Script::Close => unreachable!(),
                         };
@@ -1116,6 +1220,7 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
             factory: "acme-web".into(),
             repo: "acme/web".into(),
             origins: origins.iter().map(|(h, c)| ((*h).to_owned(), *c)).collect(),
+            own_app: false,
         },
     );
     let setup = Setup {
@@ -1123,6 +1228,8 @@ async fn start_forwarding(origins: &[(&str, bool)], supplier: Supplier) -> Runni
         cert: fixture("server.pem"),
         key: fixture("server.key"),
         pins,
+        app: None,
+        client: None,
     };
     let mut ready = setup.ready(&dir.path().join("records.jsonl")).unwrap();
     ready.supplier = Arc::new(supplier);
@@ -1694,7 +1801,10 @@ async fn a_person_line_holds_no_token_and_no_body_is_written_anywhere() {
 }
 
 #[tokio::test]
-async fn adapter_and_the_core_only_routes_still_answer_not_served() {
+async fn without_an_app_adapter_and_the_core_only_routes_answer_not_served() {
+    // The listener of these tests has no App: `adapter` and `mint/cycle`
+    // mint nothing, a sign-in of the spec's form waits for its exchange,
+    // and fetch is not served yet.
     let sup = fake("supplier", ok_json()).await;
     let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
@@ -1713,7 +1823,8 @@ async fn adapter_and_the_core_only_routes_still_answer_not_served() {
         ),
         format!(
             "POST /v1/signin/exchange HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
-             Tehas-Deadline: {FAR}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+             Tehas-Deadline: {FAR}\r\nContent-Type: application/json\r\nContent-Length: 48\r\n\
+             Connection: close\r\n\r\n{{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/\"}}"
         ),
         format!(
             "GET /v1/fetch/git:supplier.test/acme/web@{sha} HTTP/1.1\r\nHost: localhost\r\n\
@@ -2395,6 +2506,8 @@ async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 0, "{text}");
 }
+
+mod mint_laws;
 
 /// Whether the settings take `cert` as the adapter listener's certificate
 /// at load: a repository of its own whose `[gateway]` names the listener
