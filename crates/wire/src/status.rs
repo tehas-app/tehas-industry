@@ -303,11 +303,11 @@ impl AdapterRow {
     }
 
     /// The read did not answer, or the answer did not read: why, as the
-    /// reader said it.
+    /// reader said it, kept as one short line ([`kept_reason`]).
     pub fn unreadable(why: String) -> AdapterRow {
         AdapterRow {
             read: AdapterRead::Unreadable,
-            why: Some(why),
+            why: Some(kept_reason(&why)),
             ..Default::default()
         }
     }
@@ -316,6 +316,44 @@ impl AdapterRow {
     pub fn is_not_asked(&self) -> bool {
         self.read == AdapterRead::NotAsked
     }
+}
+
+/// The most of a reason an adapter row keeps, in characters: the cap
+/// industry puts on the other factory reasons it prints (factory-api's
+/// first line of an answer, and tehas's own cap on a reason).
+const WHY_MAX: usize = 200;
+
+/// The one place a reason that reaches an adapter row is made fit to keep
+/// (#2506): a refused read's message, an answer that does not read, and
+/// the loop's own guard on the tag all pass here. The reason is built of
+/// what the factory printed, so each character [`crate::view_list::hides_char`]
+/// refuses (a control character, a format character, a line or paragraph
+/// separator) is shown as its escape, and the line is cut to [`WHY_MAX`]
+/// characters, its last an ellipsis when cut. No byte of the factory's
+/// can then forge a line of `industry status`, of `status.json` or of a
+/// log, or make the row any longer.
+fn kept_reason(why: &str) -> String {
+    let mut shown = String::with_capacity(why.len().min(WHY_MAX * 4));
+    let mut count = 0;
+    for ch in why.chars() {
+        let piece = if crate::view_list::hides_char(ch) {
+            ch.escape_default().collect::<String>()
+        } else {
+            ch.to_string()
+        };
+        for p in piece.chars() {
+            if count == WHY_MAX {
+                // One past the cap: the line is cut, and says so in place
+                // of its last character.
+                shown.pop();
+                shown.push('\u{2026}');
+                return shown;
+            }
+            shown.push(p);
+            count += 1;
+        }
+    }
+    shown
 }
 
 /// The events list, read and written one envelope at a time: an envelope

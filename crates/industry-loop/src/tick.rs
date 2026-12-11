@@ -1567,8 +1567,9 @@ async fn ask_api<B: Backend>(backend: &B, name: &str) -> Result<Runs, AskFailed>
 /// Run `tehas plugin --json` and say what the factory reports of its
 /// adapter row (#2506). The reader names the command and the way it
 /// failed; a report whose tag is not fit to keep is kept out here, as the
-/// api tag is, so nothing unusable reaches `status.json`, `industry
-/// status` or a page.
+/// api tag is, and every reason is made one short line where the row
+/// keeps it (`wire::AdapterRow::unreadable`), so nothing unusable reaches
+/// `status.json`, `industry status` or a page.
 async fn ask_adapter<B: Backend>(backend: &B, name: &str) -> wire::AdapterRow {
     match Factory::new(backend, name).plugin_read().await {
         Ok(Some(row)) => {

@@ -136,3 +136,46 @@ fn factory_adapter_row_defaults_to_not_asked_in_an_old_snapshot() {
     let printed = serde_json::to_value(&snapshot.pools[0].factories[0]).unwrap();
     assert_eq!(printed["adapter"]["read"], "not_asked");
 }
+
+/// Every reason the row keeps is one line a person reads: each control
+/// character (C0, DEL, C1), each format character and each line or
+/// paragraph separator is shown as its escape, never kept, so no byte a
+/// factory printed can forge a line of a status or a log.
+#[test]
+fn an_unreadable_reason_shows_its_control_characters() {
+    let why = AdapterRow::unreadable(
+        "a\nb\r\u{1b}[2Jc\u{7f}d\u{85}e\u{9b}f\u{2028}g\u{200b}h\u{202e}i\tj".to_owned(),
+    )
+    .why
+    .unwrap();
+    assert_eq!(
+        why,
+        "a\\nb\\r\\u{1b}[2Jc\\u{7f}d\\u{85}e\\u{9b}f\\u{2028}g\\u{200b}h\\u{202e}i\\tj"
+    );
+    // A reason that is already one clean line is kept as it is.
+    let plain = "tehas plugin: exit 78: TEHAS_PLUGINS names no plugin";
+    assert_eq!(
+        AdapterRow::unreadable(plain.to_owned()).why.as_deref(),
+        Some(plain)
+    );
+}
+
+/// A reason is cut to two hundred characters, the cap industry puts on
+/// the other factory reasons it prints, on a character boundary and with
+/// an ellipsis that says it was cut.
+#[test]
+fn an_unreadable_reason_is_cut_to_its_cap() {
+    let why = AdapterRow::unreadable("\u{e9}".repeat(1_000_000))
+        .why
+        .unwrap();
+    assert_eq!(why.chars().count(), 200);
+    assert!(why.ends_with('\u{2026}'), "{why}");
+    assert!(why.starts_with("\u{e9}\u{e9}"), "{why}");
+    // Exactly at the cap it is not cut.
+    let at = "x".repeat(200);
+    assert_eq!(AdapterRow::unreadable(at.clone()).why, Some(at));
+    // The escapes count toward the cap, so the cut line is still short.
+    let escaped = AdapterRow::unreadable("\u{1b}".repeat(1000)).why.unwrap();
+    assert_eq!(escaped.chars().count(), 200);
+    assert!(!escaped.contains('\u{1b}'));
+}

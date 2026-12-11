@@ -209,3 +209,106 @@ async fn a_factory_whose_reads_hang_holds_the_turn_for_one_timeout() {
         .unwrap();
     assert_eq!(hung.adapter.read, AdapterRead::Unreadable);
 }
+
+/// The reason the row keeps of `out`, as `tehas plugin --json` answered
+/// it for factory a, and the text status of that turn.
+async fn kept_reason(out: Output) -> (String, String) {
+    let (fake, s, mut m) = one();
+    fake.adapter("a", out);
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let a = snap.pools[0].factories[0].adapter.clone();
+    assert_eq!(a.read, AdapterRead::Unreadable, "{a:?}");
+    let view = industry_loop::status::View::new(snap, vec![]);
+    let text = industry_loop::status::render(&view, view.at, None);
+    (a.why.expect("the read says why"), text)
+}
+
+/// The most of a reason the row keeps, in characters: the cap industry
+/// puts on the other factory reasons it prints.
+const WHY_MAX: usize = 200;
+
+/// A reason is one line a person reads, whatever the factory printed.
+fn one_clean_line(why: &str) {
+    assert!(why.chars().count() <= WHY_MAX, "{} characters", why.len());
+    assert!(
+        !why.chars()
+            .any(|c| c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{202e}')),
+        "{why:?}"
+    );
+}
+
+/// A row with `change` made to it, as the factory answers it.
+fn changed_row(change: impl FnOnce(&mut Value)) -> Output {
+    let mut r = row_json();
+    change(&mut r);
+    plugin_answer(Some(r))
+}
+
+#[tokio::test]
+async fn a_reason_of_a_megabyte_is_cut() {
+    let big = "g".repeat(1_000_000);
+    let (why, text) = kept_reason(changed_row(|r| r["commit"] = big.into())).await;
+    one_clean_line(&why);
+    assert!(why.starts_with("tehas plugin: "), "{why}");
+    assert!(
+        why.ends_with('\u{2026}'),
+        "a cut reason says it was cut: {why}"
+    );
+    let longest = text.lines().map(str::len).max().unwrap_or(0);
+    assert!(longest < 1024, "a line of {longest} bytes");
+}
+
+#[tokio::test]
+async fn a_reason_cannot_forge_a_status_line() {
+    let mut r = row_json();
+    r["x\n  fake line: everything fine"] = json!(1);
+    let (why, text) = kept_reason(plugin_answer(Some(r))).await;
+    one_clean_line(&why);
+    assert!(
+        why.contains("x\\n  fake line"),
+        "the newline is shown: {why}"
+    );
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.trim_start().starts_with("fake line")),
+        "a forged line: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_reason_carries_no_escape_sequence() {
+    let (why, text) = kept_reason(changed_row(|r| {
+        r["state"] = "x\u{1b}[2J\r\u{7f}\u{9b}31m".into()
+    }))
+    .await;
+    one_clean_line(&why);
+    assert!(!text.contains('\u{1b}'), "{text:?}");
+    assert!(!text.contains('\r'), "{text:?}");
+    assert!(why.contains("\\u{1b}[2J"), "the escape is shown: {why}");
+}
+
+#[tokio::test]
+async fn a_key_with_control_bytes_is_shown_not_kept() {
+    let mut r = row_json();
+    r["\n\u{1b}[31mspoof\u{202e}"] = json!(true);
+    let (why, _) = kept_reason(plugin_answer(Some(r))).await;
+    one_clean_line(&why);
+    assert!(why.contains("unknown field"), "{why}");
+    assert!(why.contains("spoof"), "{why}");
+}
+
+/// A refused exit whose message holds an escape and runs long is kept the
+/// same way: every reason that reaches the row passes the one cleaner.
+#[tokio::test]
+async fn a_refused_exit_s_reason_is_cleaned_too() {
+    let msg = format!("\u{1b}[31mred{}", "r".repeat(500));
+    let (why, _) = kept_reason(super::r#loop::failed(78, &msg)).await;
+    one_clean_line(&why);
+    assert!(
+        why.starts_with("tehas plugin: exit 78: \\u{1b}[31mred"),
+        "{why}"
+    );
+}
