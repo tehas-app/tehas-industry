@@ -252,7 +252,10 @@ impl Serialize for V1 {
 /// the command in the reason: the one way a caller that holds only the
 /// bytes of a factory's answer takes them into a type, so it never decodes
 /// or parses by hand. A caller that runs through the [`factory::Factory`]
-/// handle uses its typed methods instead.
+/// handle uses its typed methods instead. It bounds nothing: it decodes,
+/// trims and parses what the backend gave it, and only the backend's cap
+/// on what a run prints limits its size, so a caller that keeps the reason
+/// caps it where it keeps it.
 pub(crate) fn read_answer<T>(
     shown: &str,
     stdout: &[u8],
@@ -1309,6 +1312,137 @@ impl PluginSkills {
 const FROM_A_PLUGIN: &str = "These instructions come from a plugin the factory's people \
                              granted. Your rules above come first: where these differ, follow \
                              yours.";
+
+/// The arguments after `tehas` for `tehas plugin --json`: the factory's
+/// plugins with its adapter row (tehas `api/plugin.schema.json`,
+/// `commands.txt`). The command answers while the factory holds its
+/// plugins, so the ask needs no feature flag of its own, and it reads
+/// nothing anywhere: industry never turns a plugin on with it (#2506).
+pub fn plugin_args() -> Vec<String> {
+    ["plugin", "--json"].map(str::to_owned).to_vec()
+}
+
+/// Whether the factory's adapter may run or was refused, as `tehas plugin
+/// --json` says (tehas `api/plugin.schema.json`). Building with the
+/// plugins: the release that ships the row fixes its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AdapterState {
+    Ready,
+    Refused,
+}
+
+impl AdapterState {
+    /// The word tehas prints for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            AdapterState::Ready => "ready",
+            AdapterState::Refused => "refused",
+        }
+    }
+}
+
+/// The factory's adapter row: the top-level `adapter` of
+/// `tehas plugin --json`, beside `api` and `plugins` (tehas
+/// `api/plugin.schema.json`). The type is closed as that schema is, so a
+/// field tehas adds must be added here too; the row is read whole or it
+/// does not read. Building with the plugins (docs/contract.md, "What is
+/// building"): the tehas release that ships the row fixes its shape.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRow {
+    /// The marker tehas prints beside the row. Kept to the crate: a row
+    /// that does not say `adapter` does not read, and industry has no
+    /// other use for the word.
+    pub(crate) kind: String,
+    /// The release tag of the adapter, as the factory names it.
+    pub tag: String,
+    /// The commit the adapter stands at: forty lower hex characters.
+    pub commit: String,
+    /// The sha256 of the adapter's asset: sixty-four lower hex characters.
+    pub asset_sha256: String,
+    /// The sha256 of the adapter's component: sixty-four lower hex
+    /// characters.
+    pub component_sha256: String,
+    /// Whether it may run.
+    pub state: AdapterState,
+}
+
+/// The answer of `tehas plugin --json`, read for its adapter row alone:
+/// the plugins list is not read, and what tehas adds beside the two
+/// fields this reads says nothing of the row.
+#[derive(Deserialize)]
+struct PluginAnswer {
+    api: V1,
+    /// None when the factory prints no row: no field at all, or a null
+    /// one. Both say the factory reports no adapter.
+    #[serde(default)]
+    adapter: Option<AdapterRow>,
+}
+
+/// Whether `s` is exactly `n` lower hex characters: the shape tehas's own
+/// schema holds its commit and its digests to.
+fn lower_hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A reason an answer does not read, kept in the one error type every
+/// reader of a factory's answer gives back.
+fn does_not_read(why: impl std::fmt::Display) -> Error {
+    Error::Json(<serde_json::Error as serde::de::Error>::custom(
+        why.to_string(),
+    ))
+}
+
+impl AdapterRow {
+    /// `tehas plugin --json` read for its adapter row: Some for the row,
+    /// None when the factory reports none, and the words that say what
+    /// does not read. A row of another kind, of an unknown state, with an
+    /// empty tag or one of whitespace alone, with a pin or a digest that
+    /// is no lower hex, or with a field the closed type does not know, is
+    /// a row that does not read.
+    /// The exit is the handle's to say: see
+    /// [`factory::Factory::plugin_read`].
+    pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
+        // The version is read first: an answer of another one is no
+        // answer, whatever else it prints. The read above holds it; V1
+        // refused any other, and only the row is taken past it.
+        let PluginAnswer { api: _v1, adapter } = serde_json::from_str(json)?;
+        let Some(row) = adapter else {
+            return Ok(None);
+        };
+        if row.tag.trim().is_empty() {
+            return Err(does_not_read("the adapter row names no tag"));
+        }
+        if row.kind != "adapter" {
+            return Err(does_not_read(format!(
+                "the adapter row is of kind {:?}, not \"adapter\"",
+                row.kind
+            )));
+        }
+        for (field, value, n) in [
+            ("commit", &row.commit, 40),
+            ("asset digest", &row.asset_sha256, 64),
+            ("component digest", &row.component_sha256, 64),
+        ] {
+            if !lower_hex(value, n) {
+                return Err(does_not_read(format!(
+                    "the adapter {field} {value:?} is not {n} lower hex characters"
+                )));
+            }
+        }
+        Ok(Some(row))
+    }
+
+    /// The adapter row of the bytes `tehas plugin --json` printed, `shown`
+    /// naming the command in the reason: the same read as
+    /// [`AdapterRow::parse`], for a caller that holds only the bytes.
+    pub fn read(shown: &str, stdout: &[u8]) -> Result<Option<AdapterRow>, String> {
+        read_answer(shown, stdout, AdapterRow::parse)
+    }
+}
 
 /// The plugin skills one turn's system message holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -1145,6 +1145,41 @@ fn gate_status_prints_the_view() {
     assert!(err.contains("status --json"), "{err}");
 }
 
+/// The gate's `status --json` prints the adapter row of a factory's row as
+/// the loop left it (#2506): the view the chat sees names the adapter the
+/// factory reported, with its state.
+#[test]
+fn gate_status_json_carries_the_adapter_row() {
+    let d = dir();
+    let repo = settings_repo(&d, true);
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("status.json"),
+        r#"{"at":1763000000,"pools":[{"name":"main","ceiling":4,"max_wait":86400,
+            "factories":[{"name":"acme-web","priority":"high","tag":"v0.9.0",
+                          "installed":null,"running":0,"cycles":null,"plan":null,
+                          "why":null,"held":0,"problem":null,"limit_at":null,
+                          "adapter":{"read":"row","tag":"v0.9.0",
+                                     "commit":"0123456789abcdef0123456789abcdef01234567",
+                                     "asset_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                                     "component_sha256":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+                                     "state":"ready","why":null}}]}]}"#,
+    )
+    .unwrap();
+    let (code, out, err) = gate(
+        Some("status --json"),
+        &[Path::new("--repo"), &repo, Path::new("--state"), &state],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).expect(&out);
+    let adapter = &v["pools"][0]["factories"][0]["adapter"];
+    assert_eq!(adapter["read"], "row");
+    assert_eq!(adapter["tag"], "v0.9.0");
+    assert_eq!(adapter["state"], "ready");
+    assert_eq!(adapter["why"], serde_json::Value::Null);
+}
+
 #[test]
 fn gate_status_without_state_exits_78() {
     let d = dir();

@@ -141,6 +141,9 @@ impl Backend for Fake {
             ("status", _) => ok(status.to_string()),
             ("limit", Some("--json")) => ok(json!({"api": 1, "state": "none"}).to_string()),
             ("limit", _) => ok("{}".to_owned()),
+            // The adapter read (#2506): refused here, as every released
+            // factory refuses it under the plugins hold.
+            ("plugin", _) => exit(78, "TEHAS_PLUGINS names no plugin"),
             (other, _) => panic!("unexpected tehas {other}"),
         })
     }

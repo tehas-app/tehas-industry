@@ -52,7 +52,8 @@
             ],
             "hold": {"text": "a release is being cut", "since": 1793278000, "lasts": false},
             "held": [{"pr": 42, "why": "#42 may meet #9, which runs"}]
-          }
+          },
+          "adapter": {"read": "row", "tag": "v0.9.0", "commit": "0123456789abcdef0123456789abcdef01234567", "asset_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "component_sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "state": "ready", "why": null}
         },
         {
           "name": "acme-api",
@@ -80,7 +81,8 @@
           "analytics": "the analytics copy is 8 days old",
           "versions": null,
           "alerts": [],
-          "refreshes": {"asks": [], "hold": null}
+          "refreshes": {"asks": [], "hold": null},
+          "adapter": {"read": "none", "tag": null, "commit": null, "asset_sha256": null, "component_sha256": null, "state": null, "why": null}
         }
       ]
     }
