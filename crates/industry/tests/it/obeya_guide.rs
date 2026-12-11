@@ -320,19 +320,22 @@ fn workshop_table(fixture: &str) -> String {
     let mut table = String::new();
     for line in fixture.lines() {
         let line = line.trim();
-        if let Some(inner) = line.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-            if !inner.is_empty() && !inner.contains('.') && !inner.contains('"') {
-                table = line.to_owned();
-            }
+        if line
+            .strip_prefix('[')
+            .and_then(|r| r.strip_suffix(']'))
+            .is_some_and(|inner| !inner.is_empty() && !inner.contains('.') && !inner.contains('"'))
+        {
+            table = line.to_owned();
         }
-        if let Some((_, value)) = line.split_once('=') {
-            if value.trim() == quoted {
-                assert!(
-                    !table.is_empty(),
-                    "the fixture's annex list stands under no plain table"
-                );
-                return table;
-            }
+        if line
+            .split_once('=')
+            .is_some_and(|(_, value)| value.trim() == quoted)
+        {
+            assert!(
+                !table.is_empty(),
+                "the fixture's annex list stands under no plain table"
+            );
+            return table;
         }
     }
     panic!("the fixture writes no list naming the registry's annex");
