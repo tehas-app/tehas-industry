@@ -903,6 +903,13 @@ fn check_rewritten(given: &Path, dir: &Path, secrets: Option<&Path>) -> Option<E
                 refused.iter().for_each(|p| say(p));
                 return code(78);
             }
+            // What a factory is given for the gateway's adapter listener
+            // (#1773), said once its name is set; the load has checked it.
+            if let Ok([upstream, pins]) = settings::view::adapter_upstream(s) {
+                say(&format!(
+                    "a factory reaches the adapter listener with {upstream} and {pins}"
+                ));
+            }
             say("the settings are good");
             code(0)
         }

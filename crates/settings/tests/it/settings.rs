@@ -1871,7 +1871,7 @@ fn without_a_name_or_a_listener_no_upstream_is_given() {
     let repo = Repo::new();
     with_adapter_keys(&repo, ADAPTER_KEYS);
     let s = repo.load().unwrap();
-    assert_eq!(s.gateway.as_ref().unwrap().adapter_server_spki, []);
+    assert!(s.gateway.as_ref().unwrap().adapter_server_spki.is_empty());
     assert_eq!(
         settings::view::adapter_upstream(&s),
         Err("industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
@@ -1886,7 +1886,10 @@ fn without_a_name_or_a_listener_no_upstream_is_given() {
     repo.write("industry.toml", INDUSTRY);
     assert_eq!(
         settings::view::adapter_upstream(&repo.load().unwrap()),
-        Err("industry.toml has no [gateway]: there is no adapter listener to give a factory".to_owned())
+        Err(
+            "industry.toml has no [gateway]: there is no adapter listener to give a factory"
+                .to_owned()
+        )
     );
 }
 
@@ -1911,13 +1914,12 @@ fn an_adapter_name_the_factory_refuses_is_refused_at_load() {
         "",
     ] {
         let repo = Repo::new();
-        with_adapter_keys(
-            &repo,
-            &named_keys("192.0.2.1:8481", name, "current", None),
-        );
+        with_adapter_keys(&repo, &named_keys("192.0.2.1:8481", name, "current", None));
         refused(
             &repo,
-            &format!("industry.toml: gateway adapter_name {name:?} is not a host name a factory takes"),
+            &format!(
+                "industry.toml: gateway adapter_name {name:?} is not a host name a factory takes"
+            ),
         );
     }
 }
@@ -1989,7 +1991,12 @@ fn a_next_certificate_of_the_current_key_is_refused_at_load() {
     let repo = Repo::new();
     with_adapter_keys(
         &repo,
-        &named_keys("192.0.2.1:8481", "gw.example.org", "current", Some("same-key")),
+        &named_keys(
+            "192.0.2.1:8481",
+            "gw.example.org",
+            "current",
+            Some("same-key"),
+        ),
     );
     refused(
         &repo,

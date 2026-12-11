@@ -1837,6 +1837,9 @@ fn create_pushes_industrys_models_when_the_factory_has_none() {
         adapter_listen: None,
         adapter_cert: None,
         adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     let fake = fresh_machine();
     create(
@@ -1913,6 +1916,9 @@ fn a_factory_on_industrys_models_needs_a_server_in_its_pool() {
         adapter_listen: None,
         adapter_cert: None,
         adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     let fake = fresh_release_machine();
     let e = run_create(&fake, &d, &s).unwrap_err();
@@ -1934,6 +1940,9 @@ fn a_factory_with_its_own_models_does_not_need_a_server_in_its_pool() {
         adapter_listen: None,
         adapter_cert: None,
         adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     let fake = fresh_machine();
     run_create(&fake, &d, &s).unwrap();
@@ -2555,6 +2564,9 @@ fn through_the_gateway_setup_is_pointed_at_the_pools_endpoint() {
         adapter_listen: None,
         adapter_cert: None,
         adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     let fake = fresh_release_machine();
     run_create(&fake, &d, &s).unwrap();

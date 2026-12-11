@@ -457,6 +457,10 @@ fn settings_check_says_the_adapter_upstream_a_factory_pins() {
         spki("current"),
         spki("next")
     );
-    assert!(said.lines().any(|l| l == line), "{said}");
+    assert!(
+        said.lines()
+            .any(|l| l.strip_prefix("industry: ") == Some(line.as_str())),
+        "{said}"
+    );
     assert!(said.contains("the settings are good"), "{said}");
 }

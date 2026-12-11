@@ -138,8 +138,16 @@ const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, "https://gw.example.org:8443", true),
     (UPSTREAM, "https://gw.example.org:1", true),
     (UPSTREAM, "https://gw.example.org:65535", true),
-    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", true),
-    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true),
+    (
+        UPSTREAM,
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org",
+        true,
+    ),
+    (
+        UPSTREAM,
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        true,
+    ),
     (UPSTREAM, "http://gw", false),
     (UPSTREAM, "https://GW.example.org", false),
     (UPSTREAM, "https://gw.example.org/", false),
@@ -158,8 +166,16 @@ const EXAMPLES: &[(&str, &str, bool)] = &[
     (UPSTREAM, "https://gw-.example.org", false),
     (UPSTREAM, "https://gw..example.org", false),
     (UPSTREAM, "https://gw.123", false),
-    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", false),
-    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false),
+    (
+        UPSTREAM,
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org",
+        false,
+    ),
+    (
+        UPSTREAM,
+        "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        false,
+    ),
     (UPSTREAM, "gw.example.org:8443", false),
     (UPSTREAM, "https://gw.example.org ", false),
     (UPSTREAM, "Direct", false),
@@ -235,7 +251,10 @@ fn industry_writes_an_upstream_only_in_a_shape_the_factory_takes() {
         held += 1;
         match upstream_value(host, port) {
             Ok(written) => {
-                assert!(*taken, "{value:?} is refused and industry wrote {written:?}");
+                assert!(
+                    *taken,
+                    "{value:?} is refused and industry wrote {written:?}"
+                );
                 assert_eq!(written, *value, "{value:?}");
                 assert!(is_upstream(&written), "{written:?}");
             }
@@ -273,7 +292,8 @@ fn industry_writes_pins_only_in_a_shape_the_factory_takes() {
             continue;
         }
         let words: Vec<&str> = value.split(' ').collect();
-        let hex = |w: &&str| w.len() == 64 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let hex =
+            |w: &&str| w.len() == 64 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
         if !words.iter().all(hex) {
             continue;
         }
@@ -281,7 +301,10 @@ fn industry_writes_pins_only_in_a_shape_the_factory_takes() {
         let pins: Vec<[u8; 32]> = words.iter().map(|w| pin(w)).collect();
         match pins_value(&pins) {
             Ok(written) => {
-                assert!(*taken, "{value:?} is refused and industry wrote {written:?}");
+                assert!(
+                    *taken,
+                    "{value:?} is refused and industry wrote {written:?}"
+                );
                 assert_eq!(written, *value);
                 assert!(is_pins(&written), "{written:?}");
             }
