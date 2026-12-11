@@ -64,7 +64,9 @@ test("the challenge is the verifier's S256, as the landing site checks it", () =
 test("an origin is a scheme and a host, nothing more", () => {
   assert.ok(isOrigin("http://landing.test"));
   assert.ok(isOrigin("https://landing.test:8443"));
-  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x"]) {
+  // The browser makes a default port, a shorthand host and an empty port
+  // into something else, so none of them is a plain origin.
+  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x", "http://a.test:80", "https://a.test:443", "http://0", "http://a.test:"]) {
     assert.ok(!isOrigin(bad), bad);
   }
   const blocks = signinBlocks("", "x");

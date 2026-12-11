@@ -77,7 +77,14 @@ export function takeFiles(held, chosen, rules) {
 export const HIDE_KEY = "tehas.ticket.status-hidden";
 
 // The wizard's origin a framed page takes its session from: a plain
-// origin, nothing more.
+// origin, nothing more. A string is a plain origin only when it is what
+// the browser itself makes of it: the URL's origin, byte for byte. A
+// default port, a shorthand host like 0, an empty port or a userinfo is
+// not one, and neither is anything the URL parser refuses.
 export function isOrigin(parent) {
-  return /^https?:\/\/[^\/?#@\s]+$/.test(parent);
+  try {
+    return new URL(parent).origin === parent;
+  } catch (_) {
+    return false;
+  }
 }

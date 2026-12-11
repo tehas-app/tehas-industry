@@ -45,9 +45,17 @@ export function drafts(n) {
 
 // Fail closed: without a landing origin there is nowhere to sign in, and
 // without the workshop's chat site there is no ticket page to show.
+// A string is a plain origin only when it is what the browser itself
+// makes of it: the URL's origin, byte for byte. A default port, a
+// shorthand host like 0, an empty port or a userinfo is not one, and
+// neither is anything the URL parser refuses.
 /** @param {string} s */
 export function isOrigin(s) {
-  return /^https?:\/\/[^\/?#@\s]+$/.test(s);
+  try {
+    return new URL(s).origin === s;
+  } catch (_) {
+    return false;
+  }
 }
 
 // The address of open issue `n`, or null when it is no issue number or the
