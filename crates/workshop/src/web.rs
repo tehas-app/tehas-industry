@@ -742,7 +742,7 @@ fn shell_policy(shell: &pages::Shell) -> String {
         .entries
         .iter()
         .filter_map(|e| e.view.as_ref())
-        .map(|v| format!("{}/plugin/{}/", v.origin, v.name))
+        .map(|v| annex_view::scope(&v.origin, &v.version, &v.name))
         .collect();
     if paths.is_empty() {
         return POLICY.to_owned();
@@ -1559,6 +1559,7 @@ fn shell_entries<'a>(
             let frame = pages::PluginFrame {
                 name: p.plugin.clone(),
                 origin: p.origin.clone(),
+                version: p.version.clone(),
                 src: src.clone(),
             };
             // The plugin's name is in the key before the view's id, so two
@@ -2810,7 +2811,7 @@ impl App {
                 std::iter::once(landing.clone()).chain(factories).collect()
             })
             .unwrap_or_default();
-        annex_view::answer(views, annex, req.method(), req.uri().path(), &ancestors)
+        annex_view::answer(views, annex, &annex_view::Ask::of(req), &ancestors)
     }
 
     /// The site a person signs in through on `origin`, and the people it
@@ -8136,13 +8137,16 @@ mod tests {
         );
     }
 
+    /// The version the frames of these tests name (#2582).
+    const V: &str = "0123456789abcdef";
+
     /// A bar for `jules` that frames one plugin view from each of
-    /// `origins`, in that order (#2528).
+    /// `origins`, in that order (#2528), under the version [`V`].
     fn framing(origins: &[&str]) -> pages::Shell {
         let entries = origins
             .iter()
             .map(|o| {
-                let src = format!("{o}/plugin/room/dist/view/index.html");
+                let src = format!("{o}/_v/{V}/plugin/room/dist/view/index.html");
                 pages::MenuEntry {
                     label: "Room".to_owned(),
                     href: src.clone(),
@@ -8150,6 +8154,7 @@ mod tests {
                     view: Some(pages::PluginFrame {
                         name: "room".to_owned(),
                         origin: (*o).to_owned(),
+                        version: V.to_owned(),
                         src,
                     }),
                 }
@@ -8164,7 +8169,7 @@ mod tests {
         let entries = views
             .iter()
             .map(|(o, n)| {
-                let src = format!("{o}/plugin/{n}/dist/view/index.html");
+                let src = format!("{o}/_v/{V}/plugin/{n}/dist/view/index.html");
                 pages::MenuEntry {
                     label: (*n).to_owned(),
                     href: src.clone(),
@@ -8172,6 +8177,7 @@ mod tests {
                     view: Some(pages::PluginFrame {
                         name: (*n).to_owned(),
                         origin: (*o).to_owned(),
+                        version: V.to_owned(),
                         src,
                     }),
                 }
@@ -8181,7 +8187,7 @@ mod tests {
     }
 
     /// The page's policy names in `frame-src` exactly the path of each
-    /// plugin its bar frames, `<origin>/plugin/<name>/`, each once and in
+    /// plugin its bar frames, `<origin>/_v/<version>/plugin/<name>/`, each once and in
     /// one order, and never a bare origin; a bar that frames none leaves
     /// the policy as it was, with no `frame-src` at all (#2528).
     #[test]
@@ -8197,7 +8203,7 @@ mod tests {
         assert!(one.framed);
         assert_eq!(
             shell_policy(&one),
-            format!("{BASE}; frame-src http://obeya-view.tehas/plugin/room/")
+            format!("{BASE}; frame-src http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/")
         );
         let two = framing_plugins(&[
             ("https://shop-view.example.org", "till"),
@@ -8207,8 +8213,8 @@ mod tests {
         assert_eq!(
             shell_policy(&two),
             format!(
-                "{BASE}; frame-src https://obeya-view.example.org/plugin/room/ \
-                 https://shop-view.example.org/plugin/till/"
+                "{BASE}; frame-src https://obeya-view.example.org/_v/0123456789abcdef/plugin/room/ \
+                 https://shop-view.example.org/_v/0123456789abcdef/plugin/till/"
             )
         );
         // Two plugins of one view site are two paths, never its origin.
@@ -8220,14 +8226,17 @@ mod tests {
         assert_eq!(
             policy,
             format!(
-                "{BASE}; frame-src http://plant-a-view.tehas/plugin/room/ \
-                 http://plant-a-view.tehas/plugin/wall/"
+                "{BASE}; frame-src http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/ \
+                 http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/"
             )
         );
         for p in [shell_policy(&one), shell_policy(&two), policy] {
             let frame = p.split("; ").find_map(|d| d.strip_prefix("frame-src "));
             for source in frame.unwrap_or_default().split(' ') {
-                assert!(source.ends_with('/') && source.contains("/plugin/"), "{p}");
+                assert!(
+                    source.ends_with('/') && source.contains(&format!("/_v/{V}/plugin/")),
+                    "{p}"
+                );
             }
         }
         assert!(HeaderValue::from_str(&shell_policy(&two)).is_ok());
@@ -8317,35 +8326,44 @@ mod tests {
         let got = shell_entries("/", Some("jules"), "", [], &none, &[], &plugins);
         let shell = pages::Shell::bar(Some("jules"), got);
         let sources = frame_sources(&shell);
-        assert_eq!(sources, ["http://plant-a-view.tehas/plugin/room/"]);
+        assert_eq!(
+            sources,
+            ["http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/"]
+        );
         let src = plugins[0].src();
         assert!(src.starts_with(&sources[0]), "{src} {sources:?}");
         let lets_in = |url: &str| sources.iter().any(|s| csp_matches(s, url));
         assert!(lets_in(&src));
         assert!(lets_in(
-            "http://plant-a-view.tehas/plugin/room/dist/view/wall.html"
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/wall.html"
         ));
         for url in [
-            "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
-            "http://plant-a-view.tehas/plugin/roomy/dist/view/index.html",
-            "http://plant-a-view.tehas/plugin/Room/dist/view/index.html",
-            "http://plant-a-view.tehas/plugin/ROOM/dist/view/index.html",
-            "http://plant-a-view.tehas/plugin/",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/dist/view/index.html",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/roomy/dist/view/index.html",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/Room/dist/view/index.html",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/ROOM/dist/view/index.html",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/",
             "http://plant-a-view.tehas/",
-            "http://plant-b-view.tehas/plugin/room/dist/view/index.html",
-            "https://plant-a-view.tehas/plugin/room/dist/view/index.html",
+            "http://plant-b-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
+            "https://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
+            // Another version of the same plugin, and its plain path.
+            "http://plant-a-view.tehas/_v/fedcba9876543210/plugin/room/dist/view/index.html",
+            "http://plant-a-view.tehas/plugin/room/dist/view/index.html",
+            "http://plant-a-view.tehas/_v/0123456789abcdef/",
         ] {
             assert!(!lets_in(url), "{url} {sources:?}");
         }
         // CSP3 drops the expression's empty last part, so the folder's own
         // name without its slash is let in too; the view site serves
         // nothing there.
-        assert!(lets_in("http://plant-a-view.tehas/plugin/room"));
+        assert!(lets_in(
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room"
+        ));
         // Percent decoded parts are compared, so an encoded letter of the
         // plugin's own name names its own path; the view site serves no
         // path holding a percent at all.
         assert!(lets_in(
-            "http://plant-a-view.tehas/plugin/%72oom/dist/view/index.html"
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/%72oom/dist/view/index.html"
         ));
         // CSP3 compares the decoded parts, so an encoded slash that climbs
         // out is not let in by the spec; Chrome matches the decoded path by
@@ -8353,7 +8371,7 @@ mod tests {
         // holds a percent (`annex_view`'s plain parts), so it serves
         // nothing there either way.
         assert!(!lets_in(
-            "http://plant-a-view.tehas/plugin/room%2F..%2Fwall/dist/view/index.html"
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room%2F..%2Fwall/dist/view/index.html"
         ));
         // Two plugins framed on one page let in both paths and no third.
         let two = [
@@ -8368,14 +8386,15 @@ mod tests {
         assert_eq!(
             sources,
             [
-                "http://plant-a-view.tehas/plugin/room/",
-                "http://plant-a-view.tehas/plugin/wall/",
+                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/",
+                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/",
             ]
         );
         for v in &two {
             assert!(sources.iter().any(|s| v.src().starts_with(s.as_str())));
         }
-        let third = "http://plant-a-view.tehas/plugin/till/dist/view/index.html";
+        let third =
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/till/dist/view/index.html";
         assert!(!sources.iter().any(|s| csp_matches(s, third)));
     }
 
@@ -8389,6 +8408,7 @@ mod tests {
             label: "Room".to_owned(),
             order,
             origin: "http://plant-a-view.tehas".to_owned(),
+            version: V.to_owned(),
         }
     }
 
@@ -8412,7 +8432,7 @@ mod tests {
         assert_eq!(framed.len(), 1, "{got:?}");
         assert_eq!(
             framed[0].href,
-            "http://plant-a-view.tehas/plugin/room/dist/view/room.html"
+            "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
         );
         assert!(!framed[0].current);
         assert_eq!(
@@ -8420,7 +8440,10 @@ mod tests {
             Some(pages::PluginFrame {
                 name: "room".to_owned(),
                 origin: "http://plant-a-view.tehas".to_owned(),
-                src: "http://plant-a-view.tehas/plugin/room/dist/view/room.html".to_owned(),
+                version: V.to_owned(),
+                src:
+                    "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/room.html"
+                        .to_owned(),
             })
         );
         // The vouched view sits between the factories' 400 and the room's 500.
@@ -8470,8 +8493,8 @@ mod tests {
         assert_eq!(
             framed,
             [
-                "http://plant-a-view.tehas/plugin/room/dist/view/index.html",
-                "http://plant-a-view.tehas/plugin/wall/dist/view/index.html",
+                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html",
+                "http://plant-a-view.tehas/_v/0123456789abcdef/plugin/wall/dist/view/index.html",
             ]
         );
     }
@@ -8484,7 +8507,7 @@ mod tests {
         assert!(
             page.contains(
                 "<tehas-plugin-view class=\"shell-nav-view\" name=\"room\" \
-                 src=\"http://obeya-view.tehas/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
+                 src=\"http://obeya-view.tehas/_v/0123456789abcdef/plugin/room/dist/view/index.html\" aria-label=\"Room\"></tehas-plugin-view>"
             ),
             "{page}"
         );

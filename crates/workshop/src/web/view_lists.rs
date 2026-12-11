@@ -94,6 +94,9 @@ pub(crate) struct PluginView {
     pub(crate) order: u64,
     /// The annex's view site, where the frame loads the view.
     pub(crate) origin: String,
+    /// The version the view site serves the plugin's files under, from
+    /// the set beside the copy at this read.
+    pub(crate) version: String,
 }
 
 impl PluginView {
@@ -102,7 +105,11 @@ impl PluginView {
     /// checks against the vouched set on every load. The plugin's name in
     /// the path keeps two plugins' views apart whatever their ids.
     pub(crate) fn src(&self) -> String {
-        format!("{}/plugin/{}/{}", self.origin, self.plugin, self.entry)
+        format!(
+            "{}{}",
+            super::annex_view::scope(&self.origin, &self.version, &self.plugin),
+            self.entry
+        )
     }
 }
 
@@ -116,7 +123,7 @@ pub(crate) struct Vouched {
 }
 
 /// The file of a plugin folder that is its manifest (plugin standard).
-const MANIFEST: &str = "tehas-plugin.json";
+pub(super) const MANIFEST: &str = "tehas-plugin.json";
 
 /// The most views a manifest holds, as the vendored
 /// `api/plugin-manifest.schema.json` caps `views` (`maxItems` 4): a
@@ -365,7 +372,12 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
         .collect();
     plugins.sort();
     let ask = |path: &str| {
-        super::annex_view::answer(Some((views, pinned)), annex, &Method::GET, path, &[])
+        super::annex_view::answer(
+            Some((views, pinned)),
+            annex,
+            &super::annex_view::Ask::get(path),
+            &[],
+        )
     };
     let mut said = |line: String| out.refused.push(said_line(annex, &line));
     let mut found = Vec::new();
@@ -402,6 +414,11 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
             .label
             .filter(|l| !l.chars().any(wire::view_list::hides_char))
             .unwrap_or_else(|| plugin.clone());
+        // The manifest was served, so the set names the plugin and the
+        // pin: the version is there.
+        let Some(version) = super::annex_view::version(views, pinned, annex, &plugin) else {
+            continue;
+        };
         for v in m.views.unwrap_or_default() {
             if !entry_path(&v.entry) {
                 said(format!(
@@ -410,7 +427,8 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
                 ));
                 continue;
             }
-            if ask(&format!("/plugin/{plugin}/{}", v.entry)).status() != StatusCode::OK {
+            let at = super::annex_view::scope("", &version, &plugin);
+            if ask(&format!("{at}{}", v.entry)).status() != StatusCode::OK {
                 said(format!(
                     "{plugin}: the view {} is not framed: the view site does not serve its entry {}",
                     v.id, v.entry
@@ -425,6 +443,7 @@ pub(crate) fn vouched(views: &std::path::Path, pinned: &str, annex: &str, origin
                 label: label.clone(),
                 order: v.order.unwrap_or(u64::MAX),
                 origin: origin.to_owned(),
+                version: version.clone(),
             });
         }
     }
@@ -1965,6 +1984,21 @@ mod vouched_tests {
             label: "Room".to_owned(),
             order,
             origin: ORIGIN.to_owned(),
+            version: String::new(),
+        }
+    }
+
+    /// The version the view site serves `plugin` of the copy in `views`
+    /// under, from the set beside it.
+    fn version_in(views: &Path, plugin: &str) -> String {
+        super::super::annex_view::version(views, PINNED, ANNEX, plugin).unwrap()
+    }
+
+    /// `v` with the version its plugin has in the copy in `views`.
+    fn served_in(views: &Path, v: PluginView) -> PluginView {
+        PluginView {
+            version: version_in(views, &v.plugin),
+            ..v
         }
     }
 
@@ -1975,13 +2009,16 @@ mod vouched_tests {
         let d = testing::TestDir::new("workshop-vouched-in");
         let views = views_with(d.path(), ONE_VIEW, PINNED);
         let got = vouched(&views, PINNED, ANNEX, ORIGIN);
-        assert_eq!(got.views, [room(450)]);
+        assert_eq!(got.views, [served_in(&views, room(450))]);
         assert!(got.refused.is_empty(), "{:?}", got.refused);
         // The frame loads the view's entry where the view site serves and
-        // checks it: the plugin's folder, then the entry.
+        // checks it: under the plugin's version, its folder, then the
+        // entry (#2582).
+        let v = version_in(&views, "room");
+        assert_eq!(v.len(), 16);
         assert_eq!(
             got.views[0].src(),
-            "http://obeya-view.tehas/plugin/room/dist/view/index.html"
+            format!("http://obeya-view.tehas/_v/{v}/plugin/room/dist/view/index.html")
         );
     }
 
@@ -2045,7 +2082,7 @@ mod vouched_tests {
             order: u64::MAX,
             ..room(0)
         };
-        assert_eq!(got, [room(450), wall]);
+        assert_eq!(got, [served_in(&views, room(450)), served_in(&views, wall)]);
     }
 
     /// Two plugins that name a view by one id get two frames, each at its
@@ -2062,11 +2099,12 @@ mod vouched_tests {
         let views = views_of(d.path(), &[("room", &room), ("wall", &wall)], PINNED);
         let got = vouched(&views, PINNED, ANNEX, ORIGIN);
         let srcs: Vec<String> = got.views.iter().map(PluginView::src).collect();
+        let (r, w) = (version_in(&views, "room"), version_in(&views, "wall"));
         assert_eq!(
             srcs,
             [
-                "http://obeya-view.tehas/plugin/room/dist/view/index.html",
-                "http://obeya-view.tehas/plugin/wall/dist/view/index.html",
+                format!("http://obeya-view.tehas/_v/{r}/plugin/room/dist/view/index.html"),
+                format!("http://obeya-view.tehas/_v/{w}/plugin/wall/dist/view/index.html"),
             ]
         );
     }
@@ -2651,7 +2689,7 @@ mod vouched_tests {
             app
         };
         let on = app(ViewListAnnexes::serving(&[(ANNEX, PINNED)]), true);
-        assert_eq!(on.plugin_views(), [room(450)]);
+        assert_eq!(on.plugin_views(), [served_in(&views, room(450))]);
         let off = app(ViewListAnnexes::serving(&[]), true);
         assert!(off.plugin_views().is_empty());
         let oracle = app(
@@ -2728,13 +2766,14 @@ mod vouched_tests {
         let framed: Vec<&pages::PluginFrame> =
             bar.entries.iter().filter_map(|e| e.view.as_ref()).collect();
         assert_eq!(framed.len(), 1, "{bar:?}");
+        let v = version_in(&views, "room");
         assert_eq!(
             framed[0].src,
-            format!("{ORIGIN}/plugin/room/dist/view/index.html")
+            format!("{ORIGIN}/_v/{v}/plugin/room/dist/view/index.html")
         );
         assert_eq!(
             shell_policy(&bar),
-            format!("{POLICY}; frame-src {ORIGIN}/plugin/room/")
+            format!("{POLICY}; frame-src {ORIGIN}/_v/{v}/plugin/room/")
         );
         assert!(
             on.shell_bar("/", None, "")
@@ -2746,5 +2785,57 @@ mod vouched_tests {
         let bar = off.shell_bar("/", Some("jules"), "");
         assert!(bar.entries.iter().all(|e| e.view.is_none()), "{bar:?}");
         assert_eq!(shell_policy(&bar), POLICY);
+    }
+
+    /// The bar reads the version from the set at each render: once an
+    /// apply swaps in a copy with other bytes, the next render frames the
+    /// new version and its page's `frame-src` names that path, so the
+    /// first load needs no redirect (#2582).
+    #[test]
+    fn a_render_after_an_apply_frames_the_new_version() {
+        let d = testing::TestDir::new("workshop-vouched-version");
+        let views = views_with(d.path(), ONE_VIEW, PINNED);
+        let store = Arc::new(Store::open(&d.path().join("bar.db")).unwrap());
+        let (notify, _) = broadcast::channel(16);
+        let app = App::new(store, notify, Vec::new());
+        app.annex_views_in(views.clone());
+        app.view_list_annexes(ViewListAnnexes::serving(&[(ANNEX, PINNED)]));
+        app.sign_in_with(Arc::new(Auth::new(auth::Sites {
+            origin: "http://industry.tehas".to_owned(),
+        })));
+        let framed = |app: &App| {
+            let bar = app.shell_bar("/", Some("jules"), "");
+            let src = bar
+                .entries
+                .iter()
+                .find_map(|e| e.view.as_ref())
+                .unwrap()
+                .src
+                .clone();
+            (src, shell_policy(&bar))
+        };
+        let old = version_in(&views, "room");
+        assert_eq!(
+            framed(&app),
+            (
+                format!("{ORIGIN}/_v/{old}/plugin/room/dist/view/index.html"),
+                format!("{POLICY}; frame-src {ORIGIN}/_v/{old}/plugin/room/")
+            )
+        );
+        // The apply of a release whose view changed: the same tag in these
+        // tests, other bytes and so another digest in the set.
+        let manifest = ONE_VIEW.replace("\"Room\"", "\"Room two\"");
+        std::fs::remove_dir_all(&views).unwrap();
+        let again = views_with(d.path(), &manifest, PINNED);
+        assert_eq!(again, views);
+        let new = version_in(&views, "room");
+        assert_ne!(new, old);
+        assert_eq!(
+            framed(&app),
+            (
+                format!("{ORIGIN}/_v/{new}/plugin/room/dist/view/index.html"),
+                format!("{POLICY}; frame-src {ORIGIN}/_v/{new}/plugin/room/")
+            )
+        );
     }
 }

@@ -49,6 +49,8 @@ pub struct MenuEntry {
 pub struct PluginFrame {
     pub name: String,
     pub origin: String,
+    /// The version the view site serves the plugin's files under now.
+    pub version: String,
     pub src: String,
 }
 
