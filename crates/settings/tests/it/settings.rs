@@ -1980,7 +1980,10 @@ impl Client {
     }
 
     /// `why`, a refusal, quotes no byte of either file: no line of the
-    /// key's or the certificate's base64, and not the key's label.
+    /// key's or the certificate's base64, no PEM line shape of its own
+    /// and no label the file carries that the host does not read. The
+    /// three labels the host reads may be named: they are the host's
+    /// words, never read from the file.
     fn quotes_nothing(&self, why: &str) {
         for bytes in [&self.key_bytes, &self.cert_bytes] {
             for line in std::str::from_utf8(bytes).unwrap().lines() {
@@ -1989,9 +1992,25 @@ impl Client {
                 }
             }
         }
-        assert!(!why.contains("PRIVATE KEY"), "{why}");
         assert!(!why.contains("-----"), "{why}");
+        assert!(!why.contains("BEGIN"), "{why}");
+        for label in ["OPENSSH", "DSA ", "ENCRYPTED", "PGP"] {
+            assert!(!why.contains(label), "{why}");
+        }
     }
+}
+
+/// The refusal of a key file with no readable section: it names the
+/// three labels the adapter host reads, whole, and quotes no byte of the
+/// file.
+fn no_readable_label(key: &std::path::Path) -> String {
+    let names = ["PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY"];
+    format!(
+        "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled {} or {}, the labels the adapter host reads",
+        key.display(),
+        names[..2].join(", "),
+        names[2],
+    )
 }
 
 /// With a client asked for, a factory whose certificate is one of its pins
@@ -2174,14 +2193,7 @@ fn a_client_key_with_no_private_key_label_is_refused() {
         std::fs::write(&c.key, &text).unwrap();
         std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
         let why = c.upstream(|_| {}).unwrap_err();
-        assert_eq!(
-            why,
-            format!(
-                "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled as a private key",
-                c.key.display()
-            ),
-            "{text}"
-        );
+        assert_eq!(why, no_readable_label(&c.key), "{text}");
         c.quotes_nothing(&why);
     }
     // Any label of a private key is taken, the key's type before it or not.
@@ -2243,14 +2255,7 @@ fn a_client_key_with_another_label_is_refused() {
         std::fs::write(&c.key, section(&named, &named)).unwrap();
         std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
         let why = c.upstream(|_| {}).unwrap_err();
-        assert_eq!(
-            why,
-            format!(
-                "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled as a private key",
-                c.key.display()
-            ),
-            "{kind}"
-        );
+        assert_eq!(why, no_readable_label(&c.key), "{kind}");
         c.quotes_nothing(&why);
     }
 }
@@ -2288,12 +2293,7 @@ fn the_load_refuses_every_key_the_adapter_host_refuses() {
     while big.len() <= 16 << 10 {
         big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef01\n");
     }
-    let no_label = || {
-        format!(
-            "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled as a private key",
-            c.key.display()
-        )
-    };
+    let no_label = || no_readable_label(&c.key);
     let too_long = format!(
         "factories/acme-web/factory.toml: adapter_client_key {} is longer than the 16384 bytes the adapter host reads",
         c.key.display()

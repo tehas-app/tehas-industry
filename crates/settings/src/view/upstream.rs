@@ -246,10 +246,28 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
             .map(|p| p.to_string())
             .unwrap_or_default();
         return Err(format!(
-            "{at}: adapter_client_key {key_path} holds no PEM section labelled as a private key"
+            "{at}: adapter_client_key {key_path} holds no PEM section labelled {}, the labels the adapter host reads",
+            readable_labels()
         ));
     }
     Ok([cert, key])
+}
+
+/// The three whole labels [`READABLE_LABELS`] holds, named in a refusal so
+/// an operator holding a file that says another one (an OpenSSH key from
+/// ssh-keygen, say) can tell what the host reads: the last joined with
+/// "or". The names are the host's, never read from the file.
+fn readable_labels() -> String {
+    let mut names = READABLE_LABELS
+        .iter()
+        .map(|label| String::from_utf8_lossy(label).into_owned());
+    let last = names.next_back().unwrap_or_default();
+    let first = names.collect::<Vec<_>>().join(", ");
+    if first.is_empty() {
+        last
+    } else {
+        format!("{first} or {last}")
+    }
 }
 
 /// Open `path` to read, refusing a link in its last part, so a path
@@ -441,8 +459,10 @@ const READABLE_LABELS: [&[u8]; 3] = [b"PRIVATE KEY", b"EC PRIVATE KEY", b"RSA PR
 /// read: a line opening one whose label is whole one of
 /// [`READABLE_LABELS`], closed by the END line of the same label. Only
 /// the opening and closing lines are read, never the text between them
-/// (ruling 1286): the key is never decoded here, and a label the host
-/// does not read is refused as a missing one is.
+/// (ruling 1286): the key is never decoded here. A label the host does
+/// not read is refused as a missing one is, and the refusal names the
+/// three the host reads ([`readable_labels`]), so an operator holding a
+/// file that says another one knows what to change.
 fn private_key_labelled(pem: &[u8]) -> bool {
     let mut open: Option<&[u8]> = None;
     for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
