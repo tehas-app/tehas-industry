@@ -74,6 +74,9 @@ struct Fake {
     port: FakeMachines,
     /// What the machine's commands share with the test.
     guest: Arc<Mutex<Guest>>,
+    /// The kit's feature words the push is held to, when a test opens one
+    /// the vendored kit does not list; the kit's own otherwise.
+    words: RefCell<Option<Vec<&'static str>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -173,6 +176,7 @@ impl Default for Fake {
             code: Code::default(),
             port,
             guest,
+            words: RefCell::default(),
         }
     }
 }
@@ -528,6 +532,13 @@ impl Runner for Fake {
             Some((op, fault)) => Arc::new(Faulty::new(site).on(op, fault)),
             None => Arc::new(site),
         })
+    }
+
+    fn kit_words(&self) -> Vec<&'static str> {
+        self.words
+            .borrow()
+            .clone()
+            .unwrap_or_else(factory_api::kit_words)
     }
 
     fn ask(&self, program: &str, args: &[String]) -> io::Result<Output> {
@@ -5262,4 +5273,122 @@ fn a_last_line_step_is_bounded_with_or_without_a_bound_of_its_own() {
         ]
     );
     assert!(fake.plain.borrow().is_empty() && fake.bounded.borrow().is_empty());
+}
+
+// --- The gateway's adapter upstream (#1773) -----------------------------------
+
+/// The pins of the adapter listener's current and next server keys.
+const PIN_NOW: [u8; 32] = [0x11; 32];
+const PIN_NEXT: [u8; 32] = [0x22; 32];
+
+/// Industry's gateway, its adapter listener on `listen` named `name` with
+/// `pins`, or no adapter listener at all when `listen` is None.
+fn adapter_gateway(
+    listen: Option<&str>,
+    name: Option<&str>,
+    pins: &[[u8; 32]],
+) -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: main_served(),
+        models: r#"{"providers":{"local":{"models":[{"id":"small-model"}]}}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: listen.map(|l| l.parse().unwrap()),
+        adapter_cert: listen.map(|_| "/etc/industry/adapter/cert.pem".into()),
+        adapter_cert_key: listen.map(|_| "/etc/industry/adapter/key.pem".into()),
+        adapter_name: name.map(str::to_owned),
+        adapter_cert_next: None,
+        adapter_server_spki: pins.to_vec(),
+    }
+}
+
+/// A listener named `gw.example.org` on 8481, with the current and the next
+/// pin: what a factory gets is
+/// `TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481` and both pins.
+fn named_listener() -> settings::Gateway {
+    adapter_gateway(
+        Some("192.0.2.1:8481"),
+        Some("gw.example.org"),
+        &[PIN_NOW, PIN_NEXT],
+    )
+}
+
+/// The release settings of `d`, the factory with its own models.json,
+/// beside industry's gateway `g`.
+fn beside(d: &Dirs, g: settings::Gateway) -> settings::Settings {
+    let mut s = d.release();
+    s.gateway = Some(g);
+    s
+}
+
+/// The vendored kit's words with the adapter upstream's word opened.
+fn upstream_open() -> Vec<&'static str> {
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    words
+}
+
+/// A create of a fresh release machine, the push held to `words` (the
+/// vendored kit's when None).
+fn create_held_to(
+    d: &Dirs,
+    s: &settings::Settings,
+    words: Option<Vec<&'static str>>,
+) -> (Fake, Result<Vec<String>, String>) {
+    let fake = fresh_release_machine();
+    *fake.words.borrow_mut() = words;
+    let r = run_create(&fake, d, s);
+    (fake, r)
+}
+
+/// The line that ran `tehas setup`, with its arguments.
+fn setup_line(fake: &Fake) -> String {
+    fake.calls()
+        .into_iter()
+        .find(|c| c.contains("/bin/tehas setup "))
+        .expect("tehas setup ran")
+}
+
+/// With the word closed, as on the vendored v2.1.0-beta.1 kit, a named
+/// adapter listener changes nothing a create does: the pushed
+/// instance.env, the setup arguments, and the App key's push and its
+/// removal are those of a gateway with no adapter listener, byte for byte.
+#[test]
+fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
+    assert!(!factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let d = Dirs::new();
+    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), None);
+    r.unwrap();
+    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&named);
+    assert_eq!(env, Dirs::instance_env_pushed(&plain));
+    for (to, text) in named.pushed() {
+        assert!(!text.contains("TEHAS_ADAPTER_UPSTREAM"), "{to}: {text}");
+    }
+    let setup = setup_line(&named);
+    assert_eq!(setup, setup_line(&plain));
+    assert!(
+        setup.ends_with(
+            "--app-id 5452597 --app-key-file /home/tehas/.config/tehas/github-app.pem.setup"
+        ),
+        "{setup}"
+    );
+    for fake in [&plain, &named] {
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.starts_with("port push /") && c.contains("github-app.pem.setup")),
+            "the key is pushed: {calls:#?}"
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.ends_with("rm -f -- /home/tehas/.config/tehas/github-app.pem.setup")),
+            "and removed after setup: {calls:#?}"
+        );
+    }
 }

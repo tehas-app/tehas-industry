@@ -52,6 +52,9 @@ struct Fake {
     seen: Mutex<Vec<usize>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: Mutex<Vec<u64>>,
+    /// The kit's feature words the push is held to, when a test opens one
+    /// the vendored kit does not list; the kit's own otherwise.
+    words: Mutex<Option<Vec<&'static str>>>,
 }
 
 impl Fake {
@@ -178,6 +181,14 @@ impl Runner for Fake {
     fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
         self.logins.lock().unwrap().push(app.id);
         Ok("acme-industry[bot]".to_owned())
+    }
+
+    fn kit_words(&self) -> Vec<&'static str> {
+        self.words
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(factory_api::kit_words)
     }
 }
 
@@ -3178,5 +3189,61 @@ async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_folder() {
         !f.calls().iter().any(|c| c.contains("drain")),
         "{:#?}",
         f.calls()
+    );
+}
+
+// --- The gateway's adapter upstream (#1773) -----------------------------------
+
+/// Factory `a`, with its own models.json, beside industry's gateway with an
+/// adapter listener named `gw.example.org` on 8481 and two pins, or, with
+/// `name` None, a listener with no name.
+fn beside_a_listener(d: &mut Dirs, name: Option<&str>) {
+    d.settings.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+        adapter_cert: Some("/etc/industry/adapter/cert.pem".into()),
+        adapter_cert_key: Some("/etc/industry/adapter/key.pem".into()),
+        adapter_name: name.map(str::to_owned),
+        adapter_cert_next: None,
+        adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
+    });
+}
+
+/// Every instance.env the upgrade pushed, in order.
+fn pushed_envs(f: &Fake) -> Vec<String> {
+    f.port()
+        .pushed()
+        .into_iter()
+        .filter(|(_, to, _)| to.as_str().ends_with("/instance/instance.env"))
+        .map(|(_, _, text)| String::from_utf8(text).unwrap())
+        .collect()
+}
+
+/// With the word closed, as on the vendored v2.1.0-beta.1 kit, an upgrade
+/// beside a named adapter listener pushes no upstream line before or after
+/// `tehas update`, and gives setup the App key as it did.
+#[tokio::test]
+async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
+    for env in &envs {
+        assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("/bin/tehas setup ")
+            && c.ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup")),
+        "{calls:#?}"
     );
 }

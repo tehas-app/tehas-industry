@@ -400,6 +400,13 @@ pub trait Runner {
     fn app_login(&self, app: &crate::github::App) -> Result<String, String> {
         github_client::app::login(&self.github_api(), crate::github::AGENT, app)
     }
+    /// The feature words the push is held to: the vendored kit's
+    /// ([`factory_api::kit_words`]), never the live factory's `tehas api`.
+    /// The install, the upgrade and their plugin and upstream lines read
+    /// them here alone. A fake opens a word the kit does not list yet.
+    fn kit_words(&self) -> Vec<&'static str> {
+        factory_api::kit_words()
+    }
     /// The machine port this runner reaches. [`System`] passes the Incus
     /// adapter in; a fake gives a fake world, or the adapter over itself.
     fn machines(&self) -> impl Machines + '_
@@ -3045,7 +3052,7 @@ pub fn install<R: Runner>(
         settings,
         f,
         &settings::PluginState::default(),
-        &factory_api::kit_words(),
+        &runner.kit_words(),
     )?;
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;

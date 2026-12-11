@@ -929,7 +929,7 @@ async fn move_at<R: Runner, B: Backend>(
                 settings,
                 f,
                 &settings::PluginState::default(),
-                &factory_api::kit_words(),
+                &runner.kit_words(),
             )
             .map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
