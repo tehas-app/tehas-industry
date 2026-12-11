@@ -104,15 +104,20 @@ fn guide_heading() -> String {
 /// the words is not the section. The body excludes the heading line.
 fn guide_section() -> String {
     let readme = std::fs::read_to_string(root().join("deploy/README.md")).unwrap();
-    let heading = guide_heading();
-    let lines: Vec<&str> = readme.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| *l == heading)
+    let body = section_of(&readme, &guide_heading())
         .expect("the guide has no Obeya from 2.0 heading on a line of its own");
-    let body = bounded(&lines[at + 1..].join("\n"));
     assert!(!body.trim().is_empty(), "the section is empty");
     body
+}
+
+/// The lines of a text past the line that is exactly this heading,
+/// bounded as the section, as `Some`; `None` when no line of the text is
+/// the heading, so a demoted heading or a passing mention of the words
+/// is not the section.
+fn section_of(text: &str, heading: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| *l == heading)?;
+    Some(bounded(&lines[at + 1..].join("\n")))
 }
 
 /// Whether a trimmed line is an ATX heading of level one, two or three.
@@ -473,7 +478,10 @@ fn command_forms(section: &str) -> Vec<Vec<String>> {
 /// literal words and flags, and its slots filled by tokens that are not
 /// flags, meet the guide's tokens in order, an optional part of the line
 /// may go unwritten while the host knows its default, and a required
-/// word may not be skipped where the guide wrote on. The last slot of a
+/// word may not be skipped where the guide wrote on. A bracketed flag
+/// and the value written beside it are one unit: when the form leaves
+/// the flag out, the value of that flag is left out with it, so a value
+/// slot is filled only right after its own flag. The last slot of a
 /// line takes the rest of the guide's tokens when only optional parts
 /// follow it, for the guide's `<your clone>` holds two words. A line may
 /// run on past the form only where the form ends: words of the line the
@@ -485,6 +493,10 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
         return false;
     }
     let mut i = 0;
+    // Whether the line stands inside a bracketed group whose flag the
+    // form left out: the value written in the same brackets is left out
+    // with the flag, so it asks no token of the form.
+    let mut value_left_out = false;
     for (n, t) in line.iter().enumerate() {
         if i == form.len() {
             break;
@@ -496,6 +508,12 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
         }
         let optional = t.contains('[') || t.contains(']');
         if fills_slot(t) {
+            if value_left_out {
+                if t.contains(']') {
+                    value_left_out = false;
+                }
+                continue;
+            }
             if form[i].starts_with('-') {
                 return false;
             }
@@ -513,8 +531,13 @@ fn matches_line(form: &[String], line: &[String]) -> bool {
             }
         } else if norm(t) == form[i] {
             i += 1;
+            value_left_out = false;
         } else if !optional {
             return false;
+        } else if t.contains('[') && !t.contains(']') {
+            // The form left this bracketed flag out: its value, written
+            // in the same brackets after it, goes with the flag.
+            value_left_out = true;
         }
     }
     i == form.len()
@@ -1263,6 +1286,11 @@ fn the_panel_adversarial_edits_are_caught() {
             "by 2.1's command,".into(),
             "by 2.1's command `industry annex apply obeyah`,".into(),
         ),
+        (
+            "the upgrade tag without its flag, at a second site",
+            "downgrade with them stops before anything changes.".into(),
+            "downgrade with them stops before anything changes: `sudo industry upgrade v2.0.5`.".into(),
+        ),
     ];
     for (what, from, to) in edits {
         assert!(
@@ -1273,6 +1301,20 @@ fn the_panel_adversarial_edits_are_caught() {
         let found = gaps(&edited);
         assert!(!found.is_empty(), "the edit {what} was not caught");
     }
+    // The same match must hold what the CLI itself accepts. Step 3's
+    // upgrade stands on the usage line with the version between the two
+    // flags; a form that leaves the version out must still stand on it,
+    // with the flag that follows the version. Filling that flag into
+    // the left-out version's slot would refuse the CLI's own form.
+    let usage = usage_forms(&usage());
+    let force: Vec<String> = "industry upgrade --force"
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        usage.iter().any(|line| matches_line(&force, line)),
+        "the match refuses industry upgrade --force, a form the CLI takes"
+    );
     // The same `#` line within a tilde fence is a check block's own
     // comment: the fence must be tracked, and the section must not be
     // cut where the fence holds the line.
