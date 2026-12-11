@@ -999,15 +999,24 @@ a directory of root's alone:
 | `/etc/tehas/upstream/<user>/client.pem` | root:root | 0644 | root (the directory) |
 | `/etc/tehas/upstream/<user>/client.key` | root:root | 0600 | root |
 
+`/etc/tehas` and `/etc/tehas/upstream` must be root's and written by root
+alone. The install makes each, root's and 0755, when it is not there, and
+stops when one is there and is not a directory of root's that only root
+can write: it changes the owner and mode of no directory it did not make,
+so fix such a directory by hand, then run the command again.
+
 The factory's user cannot read either: the factory's units are to read them
 as systemd credentials (tehas-app/tehas-factory#4677). `instance.env` names the two paths in
 `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, beside
 `TEHAS_ADAPTER_UPSTREAM` and `TEHAS_ADAPTER_UPSTREAM_SPKI`, and the same
 four values go to `bootstrap.sh root` from a checkout, or to the release's
 installer, as `--upstream`, `--upstream-spki`, `--upstream-cert` and
-`--upstream-cert-key`. Before the push, root copies the directory aside to
-`/etc/tehas/upstream-kept`, and puts it back when the apply fails, as the
-factory's own files are. An upgrade pushes the files in the install after
+`--upstream-cert-key`. From a release the files are pushed before the
+installer runs, since it refuses a credential file that is not there; from
+a checkout they are pushed before `bootstrap.sh root`. Before the push,
+root copies the directory aside to `/etc/tehas/upstream-kept`, and puts it
+back when the installer or the apply fails; with nothing there before, the
+files pushed are removed. An upgrade pushes the files in the install after
 `tehas update`, never before it. With the word listed, a create or an
 upgrade whose release does not take the upstream removes both files, as
 root.
