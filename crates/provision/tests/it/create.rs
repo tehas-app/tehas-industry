@@ -5631,6 +5631,36 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
     }
 }
 
+/// The command's create (`industry factory create`) says the same with 78,
+/// a setting to fix, before anything is asked: the install's own stop
+/// would be a failure, exit 1, after the release's download had begun.
+#[test]
+fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
+    let d = Dirs::new();
+    let mut s = d.release();
+    s.gateway = None;
+    let why = settings::view::adapter_upstream(&s).unwrap_err();
+    let fake = fresh_release_machine();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let r = provision::lifecycle::create_factory(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        INDUSTRY_VERSION,
+        &mut |_: &str| {},
+    );
+    assert_eq!(
+        r,
+        Err(provision::lifecycle::Stop::Settings(format!(
+            "acme-web: {why}"
+        )))
+    );
+    assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+    assert!(fake.pushed().is_empty(), "nothing pushed");
+}
+
 /// The adapter upstream's four names, each with a value a refusal must
 /// never show.
 const UPSTREAM_LINES: [(&str, &str); 4] = [

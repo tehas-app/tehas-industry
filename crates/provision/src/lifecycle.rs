@@ -619,6 +619,30 @@ pub fn unset_required_of(s: &settings::Settings, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// `industry factory create`: [`create::create`], after the settings it
+/// cannot use are refused as [`Stop::Settings`], exit 78, before anything
+/// is asked: a tag industry does not manage ([`check_supported`]), and an
+/// adapter upstream the push must write and cannot
+/// ([`create::upstream_push`]). The install stops on the second too, but
+/// as a failure, after the release's download has begun. Everything else
+/// that stops the create is [`Stop::Failed`].
+pub fn create_factory<R: Runner>(
+    runner: &R,
+    settings: &settings::Settings,
+    repo: &Path,
+    secrets: &Path,
+    name: &str,
+    industry_version: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), Stop> {
+    if let Some(f) = settings.factories.get(name) {
+        check_supported(&f.tag).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+        create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
+    }
+    create::create(runner, settings, repo, secrets, name, industry_version, say)
+        .map_err(Stop::Failed)
+}
+
 /// Move the factory to the tag in its `factory.toml`: drain, run the archive
 /// job when the settings have `[archive]`, move tehas to that tag, run tehas's install again as `create` does, check the factory
 /// reports the tag, then undrain. From a release the move is tehas's own

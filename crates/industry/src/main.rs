@@ -1470,43 +1470,19 @@ async fn factory(
         }
         Op::Create => {
             let secrets = secrets.unwrap_or(Path::new(""));
-            // A tag industry does not manage is a setting to fix, refused
-            // before the machine is touched.
-            s.factories
-                .get(name)
-                .map_or(Ok(()), |f| lifecycle::check_supported(&f.tag))
-                .map_err(|e| lifecycle::Stop::Settings(format!("{name}: {e}")))
-                // So is an adapter upstream the push must write and cannot:
-                // the install stops on it too, but as a failure.
-                .and_then(|()| {
-                    s.factories
-                        .get(name)
-                        .map_or(Ok(None), |f| {
-                            provision::create::upstream_push(
-                                s,
-                                f,
-                                &provision::create::Runner::kit_words(&runner),
-                                &f.tag,
-                            )
-                        })
-                        .map(drop)
-                        .map_err(lifecycle::Stop::Settings)
-                })
-                .and_then(|()| {
-                    provision::create::create(
-                        &runner,
-                        s,
-                        repo,
-                        secrets,
-                        name,
-                        industry::version(),
-                        &mut say,
-                    )
-                    .map_err(lifecycle::Stop::Failed)
-                })
-                .map(|()| {
-                    say("installed; install.sh --check passed");
-                })
+            // A setting to fix is refused before the machine is touched.
+            lifecycle::create_factory(
+                &runner,
+                s,
+                repo,
+                secrets,
+                name,
+                industry::version(),
+                &mut say,
+            )
+            .map(|()| {
+                say("installed; install.sh --check passed");
+            })
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
