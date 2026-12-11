@@ -94,8 +94,8 @@ jobs:
         env:
           # The version and sha256 that vendor/tehas/host/versions.env
           # names; crates/testing/tests/it/node.rs fails when they differ.
-          NODE_VERSION: 26.13.1
-          NODE_SHA256: 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+          NODE_VERSION: 26.15.0
+          NODE_SHA256: 8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
         run: |
           # Kept between runs, like the browser. On the PATH, so the page
           # scripts' Node tests run: under CI a missing node fails them.

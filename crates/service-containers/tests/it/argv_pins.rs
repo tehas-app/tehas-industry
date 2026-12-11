@@ -569,15 +569,15 @@ exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
 exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
 exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(node --version)" = v26.13.1 [ask, within 25s]
-say install node 26.13.1
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.13.1 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
+say install node 26.15.0
+exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
 exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(pi --version)" = 1.5.2 [ask, within 25s]
-say install pi 1.5.2
-exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.2 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(pi --version)" = 1.9.0 [ask, within 25s]
+say install pi 1.9.0
+exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.9.0 [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/pi-rukas/.git [ask, within 25s]
 say clone pi-rukas
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git clone --quiet https://github.com/trail-openers/pi-rukas.git /home/millwright/pi-rukas [stream, within 1800s, limit 1710s]
@@ -922,15 +922,15 @@ exec workshop: apt-get update -q [stream, within 1800s, limit 1710s]
 exec workshop: sh -c command -v git && command -v gh && command -v jq && command -v sqlite3 && command -v ssh && command -v curl && command -v xz && command -v unzip && command -v tesseract [ask, within 25s]
 say install the tools
 exec workshop with DEBIAN_FRONTEND=noninteractive: apt-get install -y -q --no-install-recommends git gh jq sqlite3 openssh-client ca-certificates curl xz-utils unzip tesseract-ocr [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(node --version)" = v26.13.1 [ask, within 25s]
-say install node 26.13.1
-exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.13.1 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(node --version)" = v26.15.0 [ask, within 25s]
+say install node 26.15.0
+exec workshop: sh -c curl -fsSL --proto =https -o /tmp/node.tar.xz https://nodejs.example/node-v1-linux-x64.tar.xz && echo 'aa11  /tmp/node.tar.xz' | sha256sum -c --quiet && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner --anchored --no-wildcards --exclude=node-v1-linux-x64/CHANGELOG.md --exclude=node-v1-linux-x64/README.md --exclude=node-v1-linux-x64/LICENSE && rm -f /tmp/node.tar.xz && test "$(node --version)" = v26.15.0 [stream, within 1800s, limit 1710s]
 exec workshop: sh -c test "$(bun --version)" = 1.4.5 [ask, within 25s]
 say install bun 1.4.5
 exec workshop: sh -c curl -fsSL --proto =https -o /tmp/bun.zip https://bun.example/bun-linux-x64.zip && echo 'bb22  /tmp/bun.zip' | sha256sum -c --quiet && rm -rf /tmp/bun && unzip -q -j /tmp/bun.zip '*/bun' -d /tmp/bun && install -m 0755 /tmp/bun/bun /usr/local/bin/bun && rm -rf /tmp/bun /tmp/bun.zip && test "$(bun --version)" = 1.4.5 [stream, within 1800s, limit 1710s]
-exec workshop: sh -c test "$(pi --version)" = 1.5.2 [ask, within 25s]
-say install pi 1.5.2
-exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.2 [stream, within 1800s, limit 1710s]
+exec workshop: sh -c test "$(pi --version)" = 1.9.0 [ask, within 25s]
+say install pi 1.9.0
+exec workshop: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.9.0 [stream, within 1800s, limit 1710s]
 exec workshop: test -d /home/millwright/pi-rukas/.git [ask, within 25s]
 say clone pi-rukas
 exec workshop as millwright in /home/millwright with HOME=/home/millwright with USER=millwright: git clone --quiet https://github.com/trail-openers/pi-rukas.git /home/millwright/pi-rukas [stream, within 1800s, limit 1710s]
