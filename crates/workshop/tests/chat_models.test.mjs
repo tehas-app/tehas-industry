@@ -81,6 +81,10 @@ test("a pill says the state, and asks link to where someone is needed", () => {
   assert.equal(stateOf({ Waits: [9, 12] }).text, "waits on #9, #12");
   assert.equal(stateOf({ Unnamed: "Edited" }).kind, "wait");
   assert.equal(stateOf({ Unnamed: "Nonsense" }).text, "held, no blocker named");
+  // The hint is words from the table or nothing: a reason named after a
+  // member every plain object has gets none.
+  assert.equal(stateOf({ Unnamed: "__proto__" }).hint, undefined);
+  assert.equal(typeof stateOf({ Unnamed: "Unreadable" }).hint, "string");
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", "Planning")] }).text, "blueprint #4");
   assert.equal(epicState({ epic: 1, parts: [] }).text, "no open parts");
   assert.deepEqual(stateOf("Held"), { text: "held", kind: "quiet" });
@@ -203,6 +207,8 @@ test("a plugin's phase and a state the page does not know show by their names", 
   // A phase with no name says nothing: it is shown as a state the page
   // does not know, never as a pill with no word on it.
   assert.deepEqual(stateOf({ Phase: "" }), { text: "Phase", kind: "quiet" });
+  // The name of an unknown state is the first key that says something.
+  assert.deepEqual(stateOf({ "": false }), { text: "unknown", kind: "quiet" });
 });
 
 test("a refusal is said by its problem's title, else the fallback", () => {

@@ -28,7 +28,11 @@ export function stateOf(state) {
   // not know rather than a pill with no word on it.
   if (state && typeof state.Phase === "string" && state.Phase) return { text: state.Phase, kind: "run" };
   if (state && state.Unnamed) {
-    return { text: "held, no blocker named", kind: "wait", hint: HELD[state.Unnamed] };
+    // A reason the table does not name gets no hint, and a name every
+    // plain object answers to gets none either: the hint is words from
+    // the table or nothing.
+    const why = Object.hasOwn(HELD, state.Unnamed) ? HELD[state.Unnamed] : undefined;
+    return { text: "held, no blocker named", kind: "wait", hint: why };
   }
   if (state && Array.isArray(state.Waits)) {
     const on = state.Waits.map((n) => "#" + n).join(", ");
@@ -36,8 +40,11 @@ export function stateOf(state) {
   }
   // A state this page does not know is shown by its name, never hidden.
   if (typeof state === "string" && state) return { text: state, kind: "quiet" };
-  if (state && typeof state === "object" && Object.keys(state).length) {
-    return { text: Object.keys(state)[0], kind: "quiet" };
+  if (state && typeof state === "object") {
+    // Shown by the first key that says something; a state whose only
+    // name is the empty string is one this page does not know.
+    const name = Object.keys(state).find((k) => k.length > 0);
+    if (name) return { text: name, kind: "quiet" };
   }
   return { text: "unknown", kind: "quiet" };
 }
