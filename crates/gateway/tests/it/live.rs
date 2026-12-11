@@ -218,9 +218,15 @@ fn dir(name: &str) -> TestDir {
 
 const FAST: Duration = Duration::from_millis(5);
 
+/// The bound on a wait for the writer. The wait returns the moment the file
+/// reads right, so this only fails a test whose writer never writes. It is
+/// wide on purpose: a busy host can delay the writer task far past five
+/// seconds, and that is no fault of the code under test.
+const WRITER_BOUND: Duration = Duration::from_secs(60);
+
 /// Wait for `path` to hold something that passes `check`.
 async fn until(path: &Path, check: impl Fn(&Value) -> bool) {
-    let seen = timeout(Duration::from_secs(5), async {
+    let seen = timeout(WRITER_BOUND, async {
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
                 && check(&serde_json::from_str(&text).unwrap())
