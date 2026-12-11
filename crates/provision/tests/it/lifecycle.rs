@@ -3537,14 +3537,16 @@ async fn with_the_upstream_word_open_a_no_drain_upgrade_stops_with_64() {
     }
 }
 
-/// With the word closed, `--no-drain` runs as it did: `tehas update` and
-/// nothing pushed, beside a named listener too.
+/// With the word closed (the fixture: the vendored kit's words with the
+/// word taken out, as they were before v2.1.0-beta.3), `--no-drain` runs as
+/// it did: `tehas update` and nothing pushed, beside a named listener too.
 #[tokio::test]
 async fn with_the_upstream_word_closed_a_no_drain_upgrade_runs() {
     for (from, to) in [("v2.30.0", "v2.31.0"), ("v2.30.0", "v2.0.0")] {
         let mut d = Dirs::release(to);
         beside_a_listener(&mut d, Some("gw.example.org"));
         let f = upgradable(from, to);
+        *f.words.lock().unwrap() = Some(closed_words());
         let (r, _) = run_upgrade_with(&f, &d, true).await;
         r.unwrap();
         assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
