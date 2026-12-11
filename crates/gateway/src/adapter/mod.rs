@@ -1,6 +1,6 @@
 //! The adapter listener (issue #1773, building): the factories' route to
 //! their suppliers, "What an upstream must do, version 1" of tehas-factory's
-//! operator spec (revision 13, part 10.4). It is a listener of its own, on
+//! operator spec (revision 14, part 10.4). It is a listener of its own, on
 //! `[gateway] adapter_listen`, apart from the pool listener, whose routes
 //! and answers it does not touch. It takes mutual TLS alone ([`tls`]): a
 //! connection is bound to the one factory whose `adapter_spki` holds its
@@ -27,14 +27,16 @@
 //! the permissions `Tehas-Permissions` names, after the installation's own
 //! grant is read. An `adapter` request goes to GitHub's API alone, with
 //! that token as its `Authorization` (the factory's own is refused by the
-//! gate), and a path of a repository other than the factory's is refused
-//! with `403` and `repository` before any mint; a token is kept per
+//! gate), and only on a path of the factory's own repository, read percent
+//! decoded and in any case ([`own_repository`]): every other path is
+//! refused with `403` and `repository` before any mint; a token is kept per
 //! factory and exact permission set until ten minutes before it expires.
 //! `mint/cycle` answers the token and its expiry, as JSON, within the
-//! cycle's bound, and never keeps it. A permission the installation does
-//! not grant, or a level above its own, is `403` with `permissions`, and
-//! GitHub's refusal or failure of a mint is `502` with `mint`: nothing is
-//! forwarded without a token. `signin/exchange` checks its body's form
+//! cycle's bound, and never keeps it. A name that is not one of GitHub's
+//! repository permissions, a permission the installation does not grant,
+//! or a level above its own, is `403` with `permissions`, and GitHub's
+//! refusal or failure of a mint, an answer that does not say it is narrow
+//! among them, is `502` with `mint`: nothing is forwarded without a token. `signin/exchange` checks its body's form
 //! ([`signin`]); the exchange itself, and the fetch route, are not served
 //! yet. With no App in the settings, or to a host that is not GitHub's API,
 //! a request that needs a mint is answered `503` and `not-served`, and a
@@ -45,11 +47,12 @@
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
-//! one (GitHub's answer to the mint, for `mint/cycle`), and the status.
-//! Never another header's value, a credential, a token or a body. The records file and its lines are not touched. A forwarded
-//! request whose factory closes its connection before the answer is known
-//! still leaves its line, with the status [`FACTORY_GONE`], since the
-//! supplier may have had it.
+//! one (GitHub's answer to the mint, for `mint/cycle`, and to a mint that
+//! failed or was refused), and the status. Never another header's value, a
+//! credential, a token or a body. The records file and its lines are not
+//! touched. A forwarded request whose factory closes its connection before
+//! the answer is known still leaves its line, with the status
+//! [`FACTORY_GONE`], since the supplier may have had it.
 //!
 //! The listener caps its connections (#2487): [`CONNECTIONS_MAX`] open at
 //! once, of which one factory holds [`CONNECTIONS_PER_FACTORY_MAX`] at
@@ -508,7 +511,10 @@ async fn handle(
                     // The mint took its time: the forward's bound starts now.
                     forwarded(&mut held, supplier, out, req.into_body(), Utc::now()).await
                 }
-                Err(failure) => failure.response(),
+                Err(refused) => {
+                    held.supplier_request_id(refused.supplier_request_id);
+                    refused.failure.response()
+                }
             }
         }
         Work::Cycle(permissions, deadline) => {
@@ -521,7 +527,10 @@ async fn handle(
                     held.supplier_request_id(minted.supplier_request_id.clone());
                     cycle_answer(&minted)
                 }
-                Err(failure) => failure.response(),
+                Err(refused) => {
+                    held.supplier_request_id(refused.supplier_request_id);
+                    refused.failure.response()
+                }
             }
         }
         Work::Signin(deadline) => {
@@ -678,10 +687,19 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
 }
 
 /// Whether an `adapter` path on GitHub's API stays in `repo`, the
-/// factory's own: a path of GitHub's repositories (the first word of
-/// github-client's repository paths) names `repo`, its owner and name in
-/// any case, and nothing else; a path of no repository stays, as the token
-/// it goes with reaches `repo` alone.
+/// factory's own, failing closed. 10.4 asks it: "The credential attached
+/// in `adapter` is no wider than `Tehas-Permissions`, and never wider than
+/// the certificate's repository", and names no other path an adapter must
+/// reach, so there is no list of other paths: this is the one place.
+///
+/// The path, percent decoded once, is the repository's own path
+/// (github-client's first word of a repository path, then its owner and
+/// name, each compared in any case, as GitHub compares them) or a path
+/// under it, with no dot segment and no empty word but a last one. Every
+/// other path is refused: GitHub's other forms of a repository (by its
+/// id), an organisation's, a person's, GitHub's own, and a path that still
+/// holds an escape once decoded, so a double encoding is never read one
+/// way here and another way at GitHub.
 fn own_repository(repo: &str, path: &str) -> bool {
     let Ok(own) = github_client::app::installation_path(repo) else {
         return false;
@@ -695,14 +713,30 @@ fn own_repository(repo: &str, path: &str) -> bool {
     else {
         return false;
     };
-    let mut words = path.split('/').skip(1);
-    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(word)) {
-        return true;
+    let Some(decoded) = gate::percent_decoded(path.as_bytes()) else {
+        return false;
+    };
+    let Ok(decoded) = String::from_utf8(decoded) else {
+        return false;
+    };
+    if decoded.contains(['%', '\\']) {
+        return false;
     }
-    matches!(
-        (words.next(), words.next()),
-        (Some(o), Some(n)) if o.eq_ignore_ascii_case(owner) && n.eq_ignore_ascii_case(name)
-    )
+    let Some(rest) = decoded.strip_prefix('/') else {
+        return false;
+    };
+    let words: Vec<&str> = rest.split('/').collect();
+    let [w, o, n, under @ ..] = words.as_slice() else {
+        return false;
+    };
+    let last = under.len().saturating_sub(1);
+    w.eq_ignore_ascii_case(word)
+        && o.eq_ignore_ascii_case(owner)
+        && n.eq_ignore_ascii_case(name)
+        && under
+            .iter()
+            .enumerate()
+            .all(|(i, u)| !matches!(*u, "." | "..") && (!u.is_empty() || i == last))
 }
 
 /// The line of a request of `bound` at `now`: its route, as far as it was

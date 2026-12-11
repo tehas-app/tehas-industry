@@ -19,11 +19,13 @@ const API: &str = "supplier.test";
 /// A host listed with the credential that is not GitHub's API.
 const ELSEWHERE: &str = "other.supplier.test";
 /// What the fake's installation grants: what a mint may ask, and no more.
-const GRANTED: [(&str, &str); 5] = [
+const GRANTED: [(&str, &str); 7] = [
     ("checks", "write"),
     ("contents", "write"),
     ("issues", "read"),
+    ("members", "read"),
     ("metadata", "read"),
+    ("organization_administration", "write"),
     ("pull_requests", "write"),
 ];
 /// The expiry of every token the fake mints, but a short one's.
@@ -44,6 +46,13 @@ enum Goes {
     Status(u16),
     /// A token, after longer than any deadline of the laws.
     Hang,
+    /// A token whose answer names no repositories.
+    Unlisted,
+    /// A token whose answer says it reaches every repository of the
+    /// installation.
+    Every,
+    /// A token, in an answer of a content coding other than identity.
+    Gzip,
 }
 
 /// The test App: github-client's test key.
@@ -128,7 +137,7 @@ fn github(goes: Goes) -> Script {
                     return (s, json_headers("MINT:refused"), body, now);
                 }
                 Goes::Hang => Duration::from_secs(30),
-                Goes::Minted | Goes::Short | Goes::Wider => now,
+                _ => now,
             };
             if !within {
                 let body = json!({"message": "The permissions requested are not granted"});
@@ -150,19 +159,32 @@ fn github(goes: Goes) -> Script {
             if let Goes::Wider = goes {
                 permissions["administration"] = json!("write");
             }
-            let body = json!({
+            let repositories: Vec<serde_json::Value> = asked["repositories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|name| json!({"name": name}))
+                .collect();
+            let mut body = json!({
                 "token": format!("{MINTED}{n}"),
                 "expires_at": expires,
                 "permissions": permissions,
                 "repository_selection": "selected",
+                "repositories": repositories,
                 "installation": id,
             });
-            return (
-                201,
-                json_headers(&format!("MINT:{n}")),
-                body.to_string().into_bytes(),
-                delay,
-            );
+            match goes {
+                Goes::Unlisted => {
+                    body.as_object_mut().unwrap().remove("repositories");
+                }
+                Goes::Every => body["repository_selection"] = json!("all"),
+                _ => {}
+            }
+            let mut headers = json_headers(&format!("MINT:{n}"));
+            if let Goes::Gzip = goes {
+                headers.push(("content-encoding", "gzip".into()));
+            }
+            return (201, headers, body.to_string().into_bytes(), delay);
         }
         (
             200,
@@ -521,6 +543,14 @@ async fn a_mint_github_refuses_or_fails_is_a_named_error_with_nothing_sent() {
         assert_eq!(lines[1].0.class.as_deref(), Some("mint"));
         assert_eq!(lines[1].0.request_id.as_deref(), Some("req-c"));
         assert_eq!(lines[1].0.status, 502);
+        // GitHub's request id of the refused mint is kept on each line.
+        for (l, _) in &lines {
+            assert_eq!(
+                l.supplier_request_id.as_deref(),
+                Some("MINT:refused"),
+                "{status}"
+            );
+        }
         key_went_nowhere(&sup, &run);
     }
 }
@@ -614,19 +644,39 @@ async fn mint_cycle_refuses_more_than_the_cycles_bound_before_github() {
     assert_eq!(status_of(&got), 200, "{got}");
 }
 
+/// The first word of github-client's repository paths, as it writes it.
+fn repos_word() -> String {
+    let path = installation_path("acme/web").unwrap();
+    path.split('/').nth(1).unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let other = installation_path("acme/other").unwrap();
-    let word = other.split('/').nth(1).unwrap();
+    let word = repos_word();
+    let escaped = format!("%{:02x}{}", word.as_bytes()[0], &word[1..]);
+    let double = format!("%25{:02x}{}", word.as_bytes()[0], &word[1..]);
+    let mixed = format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
     for target in [
         repo_path("beta/web", "/issues"),
         repo_path("acme/other", "/issues"),
         repo_path("acme/webx", "/issues"),
         format!("/{word}/acme"),
-        format!("/{word}/acme/w%65b/issues"),
+        format!("/{word}"),
         format!("/{}/beta/web/issues", word.to_ascii_uppercase()),
+        format!("/{mixed}/beta/web/issues"),
+        // Another repository by an escaped first word, or by its id.
+        format!("/{escaped}/beta/web/issues"),
+        "/repositories/88/issues".to_owned(),
+        // Double encoding, of the first word or of the factory's own
+        // name: what is left to decode after one decoding is refused.
+        format!("/{double}/acme/web/issues"),
+        format!("/{word}/acme/w%2565b/issues"),
+        // A path of no repository: the organisation, GitHub's own reads.
+        "/orgs/acme/members".to_owned(),
+        "/rate_limit".to_owned(),
+        "/".to_owned(),
     ] {
         let got = send_a(
             &run,
@@ -640,10 +690,31 @@ async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
             "{target}"
         );
     }
+    // A trailing dot segment, raw or escaped, never reaches the repository
+    // check: the gate refuses it first.
+    for target in [
+        repo_path("acme/web", "/.."),
+        repo_path("acme/web", "/issues/.."),
+        repo_path("acme/web", "/%2e%2e"),
+    ] {
+        let got = send_a(
+            &run,
+            &adapter_get(&format!("{API}{target}"), "issues:read", FAR),
+        )
+        .await;
+        assert_eq!(status_of(&got), 400, "{target}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"));
+    }
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
-    // The factory's own, in another case, and a path of no repository,
-    // pass.
-    for target in [repo_path("ACME/Web", "/issues"), "/rate_limit".to_owned()] {
+    // The factory's own, in another case, escaped, or the repository
+    // itself, pass.
+    for target in [
+        repo_path("ACME/Web", "/issues"),
+        format!("/{mixed}/acme/web/issues"),
+        format!("/{word}/acme/w%65b/issues"),
+        format!("/{escaped}/acme/web/pulls"),
+        format!("/{word}/acme/web"),
+    ] {
         let got = send_a(
             &run,
             &adapter_get(&format!("{API}{target}"), "issues:read", FAR),
@@ -651,6 +722,62 @@ async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
         .await;
         assert_eq!(status_of(&got), 200, "{target}: {got}");
     }
+}
+
+#[tokio::test]
+async fn an_organisation_level_permission_is_refused_before_github_is_asked() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    // The fake's installation grants both: only the list refuses them.
+    for permissions in [
+        "members:read",
+        "organization_administration:write",
+        "issues:read members:read",
+    ] {
+        let got = send_a(&run, &adapter_get(&acme_issues(), permissions, FAR)).await;
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
+        let got = send_a(&run, &cycle(permissions, FAR)).await;
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
+    }
+    assert!(
+        sup.got.lock().unwrap().is_empty(),
+        "nothing asked of GitHub"
+    );
+}
+
+#[tokio::test]
+async fn a_mint_answer_that_does_not_say_it_is_narrow_is_never_used() {
+    for goes in [Goes::Unlisted, Goes::Every] {
+        let sup = fake("supplier", github(goes)).await;
+        let run = start_minting(sup.addr, Some(app())).await;
+        let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+        let got = send_a(&run, &cycle("contents:write", FAR)).await;
+        assert_eq!(status_of(&got), 502, "{got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+        holds_no_secret("the answer", &got, true);
+        assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
+    }
+}
+
+#[tokio::test]
+async fn a_mint_answered_in_another_content_coding_is_the_mint_word() {
+    let sup = fake("supplier", github(Goes::Gzip)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    let got = send_a(&run, &cycle("contents:write", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
+    // GitHub's request id of each refused answer is kept on its line.
+    let lines = lines(&run.records, 2).await;
+    assert_eq!(lines[0].0.supplier_request_id.as_deref(), Some("MINT:1"));
+    assert_eq!(lines[1].0.supplier_request_id.as_deref(), Some("MINT:2"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 //! The request gate of the adapter listener: version 1 of "What an upstream
 //! must do" (tehas-factory `docs/specs/2026-11-25-plugins-2.0.0-operator.md`,
-//! revision 13, part 10.4, with 10.3's path rules). It reads a request's
+//! revision 14, part 10.4, with 10.3's path rules). It reads a request's
 //! method, target and headers and answers either the parsed request or the
 //! refusal, with its status. It reads no body and holds no state, so each
 //! rule is a plain function a test can call.
@@ -642,7 +642,9 @@ fn holds_refused(form: &[u8]) -> bool {
             .any(|seg| seg == b"." || seg == b"..")
 }
 
-fn percent_decoded(raw: &[u8]) -> Option<Vec<u8>> {
+/// `raw` with each percent escape decoded once, or None for an escape
+/// that does not decode.
+pub(crate) fn percent_decoded(raw: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {

@@ -463,17 +463,20 @@ async fn exchange(
 }
 
 /// The answer to one of the gateway's own requests: its status, the
-/// supplier's request id, and its body, which no failure ever holds.
+/// supplier's request id, whether its content coding is `identity`, and
+/// its body, which no failure ever holds.
 pub(crate) struct Own {
     pub(crate) status: StatusCode,
     pub(crate) supplier_request_id: Option<String>,
+    pub(crate) identity: bool,
     pub(crate) body: Bytes,
 }
 
 /// One request of the gateway's own to `host`, GitHub's API for a mint, the
 /// way a forwarded one goes: the address checks, the roots and the answer
 /// cap of `supplier`. It asks no encoding, so an answer in any but
-/// `identity` is the [`ENCODING`] failure. Its bound is the caller's.
+/// `identity` is the caller's to refuse, by its own word, with GitHub's
+/// request id still read. Its bound is the caller's.
 pub(crate) async fn own(
     supplier: &Supplier,
     host: &str,
@@ -482,12 +485,10 @@ pub(crate) async fn own(
     let value = HeaderValue::from_str(host).map_err(|_| Failure::body("not a host name"))?;
     request.headers_mut().insert(HOST, value);
     let (head, body) = exchange(supplier, host, request).await?;
-    if encoding(&head.headers) != Some(Encoding::Identity) {
-        return Err(ENCODING);
-    }
     Ok(Own {
         status: head.status,
         supplier_request_id: request_id_of(&head.headers),
+        identity: encoding(&head.headers) == Some(Encoding::Identity),
         body,
     })
 }

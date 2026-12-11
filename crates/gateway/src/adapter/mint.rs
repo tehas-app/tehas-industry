@@ -1,10 +1,14 @@
 //! The installation tokens the adapter listener mints (#1773 part c), as
 //! "What an upstream must do, version 1" (tehas-factory's operator spec,
-//! part 10.4) asks: for the `adapter` class, "narrowed to the certificate's
+//! revision 14, part 10.4) asks: for the `adapter` class, "narrowed to the certificate's
 //! one repository" and "no wider than `Tehas-Permissions`", and for the
 //! cycle's push credential, `POST /v1/mint/cycle`, "a token for the
 //! certificate's repository, no wider than the bound, with its expiry, or
 //! refuses".
+//!
+//! `Tehas-Permissions` names GitHub's repository permissions alone
+//! ([`REPOSITORY_PERMISSIONS`]): an organisation's or an account's is
+//! refused with `403` and `permissions` before GitHub is asked.
 //!
 //! A mint is two requests of the gateway's own to GitHub's API, as industry's
 //! App, whose JSON web token github-client signs: the App's installation on
@@ -16,13 +20,17 @@
 //! `Tehas-Upstream-Error: permissions`, and nothing is minted, never a
 //! narrower token minted in its place. A token GitHub answers wider than
 //! asked, beside the `metadata: read` it always adds, or for another
-//! repository, is not used. The cycle's credential is bounded first by the
-//! cycle's own upper bound, [`CYCLE_BOUND`], the factory's `narrowed()`.
+//! repository, is not used, and nor is one whose answer does not say its
+//! permissions, its repositories and a selection of `selected`. The
+//! cycle's credential is bounded first by the cycle's own upper bound,
+//! [`CYCLE_BOUND`], the factory's `narrowed()`.
 //!
 //! Every failure of a mint is the gateway's own and named: GitHub's refusal
-//! or failure of either request (any status but success, or an answer that
-//! does not read) is a `502` with `mint`, the deadline and the call's bound
-//! are the forward's (`deadline`, `timeout`), and so is a failure to reach
+//! or failure of either request (any status but success, an answer in a
+//! content coding other than `identity`, or an answer that does not read)
+//! is a `502` with `mint`, with GitHub's request id of that answer on the
+//! request's record; the deadline and the call's bound are the forward's
+//! (`deadline`, `timeout`), and so is a failure to reach
 //! GitHub at all. Nothing goes upstream without a token.
 //!
 //! An `adapter` token is kept, in memory alone, per factory, its
@@ -61,8 +69,43 @@ pub(crate) const CYCLE_BOUND: [(&str, Level); 3] = [
     ("pull_requests", Level::Write),
     ("issues", Level::Read),
 ];
+/// The permission names `Tehas-Permissions` may hold on `adapter` and
+/// `mint/cycle`: GitHub's repository permissions alone, so no token the
+/// gateway mints reaches past the factory's one repository. The list is
+/// the names the body of GitHub's installation token mint takes
+/// (docs.github.com, REST, "Create an installation access token for an
+/// app", `permissions`) that GitHub's "Permissions required for GitHub
+/// Apps" also files under "Repository permissions for ...". An organisation
+/// or account name (`members`, `organization_administration` and the
+/// rest) is refused with `403` and `permissions` before GitHub is asked,
+/// and so is a name GitHub files in neither place.
+pub(crate) const REPOSITORY_PERMISSIONS: [&str; 23] = [
+    "actions",
+    "administration",
+    "artifact_metadata",
+    "attestations",
+    "checks",
+    "code_quality",
+    "codespaces",
+    "contents",
+    "dependabot_secrets",
+    "deployments",
+    "environments",
+    "issues",
+    "metadata",
+    "pages",
+    "pull_requests",
+    "repository_custom_properties",
+    "repository_hooks",
+    "secret_scanning_alerts",
+    "secrets",
+    "security_events",
+    "statuses",
+    "vulnerability_alerts",
+    "workflows",
+];
 /// The `User-Agent` of the gateway's own requests, which GitHub needs.
-const AGENT: &str = "tehas-industry-gateway";
+pub(crate) const AGENT: &str = "tehas-industry-gateway";
 
 const MINT: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
@@ -79,6 +122,44 @@ const CYCLE: Failure = Failure::of(
     "permissions",
     "Tehas-Permissions asks more than the cycle's bound",
 );
+const NOT_REPOSITORY: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "permissions",
+    "Tehas-Permissions names a permission that is not a repository's",
+);
+
+/// A mint that failed or was refused, with GitHub's request id of the last
+/// answer it had, when it had one, for the request's record.
+pub(crate) struct Refused {
+    pub(crate) failure: Failure,
+    pub(crate) supplier_request_id: Option<String>,
+}
+
+impl From<Failure> for Refused {
+    fn from(failure: Failure) -> Refused {
+        Refused {
+            failure,
+            supplier_request_id: None,
+        }
+    }
+}
+
+/// `failure`, with GitHub's request id `id`.
+fn refused(failure: Failure, id: Option<String>) -> Refused {
+    Refused {
+        failure,
+        supplier_request_id: id,
+    }
+}
+
+/// Whether each name of `permissions` is a repository's
+/// ([`REPOSITORY_PERMISSIONS`]).
+fn repository_level(permissions: &Permissions) -> bool {
+    permissions
+        .pairs()
+        .iter()
+        .all(|(name, _)| REPOSITORY_PERMISSIONS.contains(&name.as_str()))
+}
 
 /// The key of a kept token: the factory, its repository and the exact
 /// permission set, sorted.
@@ -147,7 +228,10 @@ impl Minter {
         (factory, repo): (&str, &str),
         permissions: &Permissions,
         deadline: DateTime<Utc>,
-    ) -> Result<HeaderValue, Failure> {
+    ) -> Result<HeaderValue, Refused> {
+        if !repository_level(permissions) {
+            return Err(NOT_REPOSITORY.into());
+        }
         let mut sorted = permissions.pairs().to_vec();
         sorted.sort();
         let key = Key {
@@ -158,9 +242,10 @@ impl Minter {
         if let Some(credential) = self.kept(&key, epoch()) {
             return Ok(credential);
         }
-        let minted =
-            forward::bounded(deadline, Utc::now(), self.mint(supplier, repo, permissions)).await?;
-        let credential = bearer(&minted.token.value).ok_or(MINT)?;
+        let minted = bounded(deadline, self.mint(supplier, repo, permissions)).await?;
+        let Some(credential) = bearer(&minted.token.value) else {
+            return Err(refused(MINT, minted.supplier_request_id));
+        };
         self.keep(key, &credential, minted.until, epoch());
         Ok(credential)
     }
@@ -173,16 +258,19 @@ impl Minter {
         repo: &str,
         permissions: &Permissions,
         deadline: DateTime<Utc>,
-    ) -> Result<Minted, Failure> {
+    ) -> Result<Minted, Refused> {
+        if !repository_level(permissions) {
+            return Err(NOT_REPOSITORY.into());
+        }
         let within = permissions.pairs().iter().all(|(name, level)| {
             CYCLE_BOUND
                 .iter()
                 .any(|(n, bound)| n == name && level <= bound)
         });
         if !within {
-            return Err(CYCLE);
+            return Err(CYCLE.into());
         }
-        forward::bounded(deadline, Utc::now(), self.mint(supplier, repo, permissions)).await
+        bounded(deadline, self.mint(supplier, repo, permissions)).await
     }
 
     /// A kept token of `key` with more than [`KEPT_LEFT`] left at `now`.
@@ -224,19 +312,22 @@ impl Minter {
         supplier: &Supplier,
         repo: &str,
         permissions: &Permissions,
-    ) -> Result<Minted, Failure> {
+    ) -> Result<Minted, Refused> {
         let app = self.app.as_ref().ok_or(MINT)?;
         let (_, name) = github_client::split_repo(repo).map_err(|_| MINT)?;
         let jwt = app::jwt(app.id, &app.pem, epoch()).map_err(|_| MINT)?;
         let jwt = bearer(&jwt).ok_or(MINT)?;
         let path = app::installation_path(repo).map_err(|_| MINT)?;
         let found = forward::own(supplier, &self.api, ask(Method::GET, &path, &jwt, None)?).await?;
-        if !found.status.is_success() {
-            return Err(MINT);
+        let id = found.supplier_request_id;
+        if !found.identity || !found.status.is_success() {
+            return Err(refused(MINT, id));
         }
-        let installation = app::installation_answer(&found.body).map_err(|_| MINT)?;
+        let Ok(installation) = app::installation_answer(&found.body) else {
+            return Err(refused(MINT, id));
+        };
         if !granted(&found.body, permissions) {
-            return Err(PERMISSIONS);
+            return Err(refused(PERMISSIONS, id));
         }
         let scope = Scope {
             repositories: vec![name.to_owned()],
@@ -254,17 +345,45 @@ impl Minter {
             ask(Method::POST, &path, &jwt, Some(body))?,
         )
         .await?;
-        if !answer.status.is_success() || !narrow(&answer.body, permissions, name) {
-            return Err(MINT);
+        let id = answer.supplier_request_id;
+        if !answer.identity
+            || !answer.status.is_success()
+            || !narrow(&answer.body, permissions, name)
+        {
+            return Err(refused(MINT, id));
         }
-        let token = app::installation_token(&answer.body).map_err(|_| MINT)?;
-        let until = token.expires().map_err(|_| MINT)?;
+        let read = app::installation_token(&answer.body)
+            .and_then(|token| token.expires().map(|until| (token, until)));
+        let Ok((token, until)) = read else {
+            return Err(refused(MINT, id));
+        };
         Ok(Minted {
             token,
             until,
-            supplier_request_id: answer.supplier_request_id,
+            supplier_request_id: id,
         })
     }
+}
+
+/// `work`, by `deadline` from now, as [`forward::bounded`] bounds it.
+async fn bounded<T>(
+    deadline: DateTime<Utc>,
+    work: impl Future<Output = Result<T, Refused>>,
+) -> Result<T, Refused> {
+    let mut id = None;
+    let held = async {
+        let answer = work.await;
+        match answer {
+            Ok(v) => Ok(v),
+            Err(r) => {
+                id = r.supplier_request_id;
+                Err(r.failure)
+            }
+        }
+    };
+    forward::bounded(deadline, Utc::now(), held)
+        .await
+        .map_err(|failure| refused(failure, id))
 }
 
 /// `Bearer <token>` as a header value marked sensitive, or None for a
@@ -343,16 +462,20 @@ fn granted(answer: &[u8], asked: &Permissions) -> bool {
         .all(|(name, level)| held.get(name).is_some_and(|h| *h >= rank_of(*level)))
 }
 
-/// Whether the token of `answer`, GitHub's answer to the mint, reaches no
-/// more than `asked` (beside the `metadata: read` GitHub always adds) and
-/// no repository but `name`. What the answer does not say is GitHub's to
-/// have narrowed as asked.
+/// Whether the token of `answer`, GitHub's answer to the mint, says it
+/// reaches no more than `asked` (beside the `metadata: read` GitHub always
+/// adds) and no repository but `name`: its `permissions`, its
+/// `repositories`, at least one, and a `repository_selection` of
+/// `selected`. An answer that does not say all three is not narrow.
 fn narrow(answer: &[u8], asked: &Permissions, name: &str) -> bool {
     let Ok(serde_json::Value::Object(v)) = serde_json::from_slice(answer) else {
         return false;
     };
+    let selected = v
+        .get("repository_selection")
+        .and_then(serde_json::Value::as_str)
+        == Some("selected");
     let permissions_ok = match v.get("permissions") {
-        None => true,
         Some(serde_json::Value::Object(p)) => p.iter().all(|(n, l)| {
             let Some(got) = l.as_str().and_then(rank) else {
                 return false;
@@ -364,18 +487,17 @@ fn narrow(answer: &[u8], asked: &Permissions, name: &str) -> bool {
                 .map_or(0, |(_, level)| rank_of(*level));
             got <= asked || (n == "metadata" && got == 1)
         }),
-        Some(_) => false,
+        _ => false,
     };
     let repositories_ok = match v.get("repositories") {
-        None => true,
-        Some(serde_json::Value::Array(r)) => r.iter().all(|r| {
+        Some(serde_json::Value::Array(r)) if !r.is_empty() => r.iter().all(|r| {
             r.get("name")
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
         }),
-        Some(_) => false,
+        _ => false,
     };
-    permissions_ok && repositories_ok
+    selected && permissions_ok && repositories_ok
 }
 
 #[cfg(test)]
@@ -408,14 +530,20 @@ mod tests {
     #[test]
     fn a_token_answered_wider_than_asked_is_not_narrow() {
         let set = asked(&[("issues", Level::Read)]);
-        assert!(narrow(br#"{"token":"t"}"#, &set, "web"));
         assert!(narrow(
-            br#"{"token":"t","permissions":{"issues":"read","metadata":"read"},"repositories":[{"name":"Web"}]}"#,
+            br#"{"token":"t","permissions":{"issues":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"name":"Web"}]}"#,
             &set,
             "web"
         ));
         for wide in [
-            br#"{"permissions":{"issues":"write"}}"#.as_slice(),
+            // An answer that does not say it is narrow is not.
+            br#"{"token":"t"}"#.as_slice(),
+            br#"{"permissions":{"issues":"read"},"repository_selection":"selected"}"#,
+            br#"{"permissions":{"issues":"read"},"repository_selection":"selected","repositories":[]}"#,
+            br#"{"repository_selection":"selected","repositories":[{"name":"web"}]}"#,
+            br#"{"permissions":{"issues":"read"},"repositories":[{"name":"web"}]}"#,
+            br#"{"permissions":{"issues":"read"},"repository_selection":"all","repositories":[{"name":"web"}]}"#,
+            br#"{"permissions":{"issues":"write"}}"#,
             br#"{"permissions":{"issues":"read","contents":"read"}}"#,
             br#"{"permissions":{"metadata":"write"}}"#,
             br#"{"permissions":{"issues":"maybe"}}"#,
