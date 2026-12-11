@@ -1961,10 +1961,12 @@ pub fn upgrade_files(
             slice_containers: f.cycles,
             plugins,
             // The push before `tehas update` reaches the release the
-            // factory runs before the move: the caller gives the pair only
-            // when that release takes it ([`upstream_push`] for its tag),
-            // since an older one loads the upstream's settings first and
-            // stops on them (tehas-factory's operator spec, revision 14).
+            // factory runs before the move: the caller gives the lines only
+            // when that release takes them, since an older one loads the
+            // upstream's settings first and stops on them (tehas-factory's
+            // operator spec, revision 14), and then the lines the machine
+            // carries now ([`upstream_on_machine`]), which its units agree
+            // with (decision 1312).
             upstream,
         },
     )
@@ -3372,6 +3374,7 @@ pub fn create<R: Runner>(
         secrets,
         name,
         false,
+        false,
         industry_version,
         say,
     )
@@ -3533,6 +3536,246 @@ pub fn upstream_push(
     }
 }
 
+/// The adapter upstream's four lines the machine's `instance.env` carries
+/// now, each `NAME=value` as [`Upstream::lines`] has them, read as the
+/// factory's user: what the units its last install rendered agree with,
+/// and so what the push before `tehas update` gives back byte for byte
+/// (decision 1312). `names` is any [`Upstream`] the settings give, read
+/// only for the four names. None when the file sets none of them. A file
+/// that sets some of them and not the others, one more than once, or one
+/// otherwise than the push writes it, stops the upgrade: industry would
+/// not give the factory back what it runs on.
+pub(crate) fn upstream_on_machine<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    names: &Upstream,
+) -> Result<Option<[String; 4]>, String> {
+    let path = format!("{}/instance.env", instance_on_machine(m.user));
+    let what = "read the adapter upstream the factory runs on";
+    let text = ask_as_user(runner, m, ids, &m.home(), what, &["cat", "--", &path])?;
+    let text = String::from_utf8(text).map_err(|_| format!("{what}: {path} is not text"))?;
+    let set = settings::env_assignments(&text);
+    let mut lines = Vec::new();
+    for line in &names.lines {
+        let name = line.split_once('=').map_or(line.as_str(), |(n, _)| n);
+        let values: Vec<&str> = set
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        match values.as_slice() {
+            [] => {}
+            [v] if !v.contains(['"', '\'', '$', '`', '\\'])
+                && text.lines().any(|l| l == format!("{name}=\"{v}\"")) =>
+            {
+                lines.push(format!("{name}={v}"));
+            }
+            _ => {
+                return Err(format!(
+                    "{what}: {path} sets {name} otherwise than industry writes it, so the upgrade cannot give it back as it is"
+                ));
+            }
+        }
+    }
+    match <[String; 4]>::try_from(lines) {
+        Ok(lines) => Ok(Some(lines)),
+        Err(lines) if lines.is_empty() => Ok(None),
+        Err(_) => Err(format!(
+            "{what}: {path} sets some of the adapter upstream's four lines and not the others"
+        )),
+    }
+}
+
+/// What the upgrade's root step gives the release's `bootstrap.sh plugins`
+/// (decision 1311): the plugins slice renders the root's unit, and only it
+/// does, since `tehas update` runs as the factory's user.
+#[derive(Clone, Copy, Debug)]
+enum Plugins<'a> {
+    /// On the path: the upstream, its pins and the client's two paths.
+    Upstream(&'a Upstream),
+    /// Leaving the path for a release that takes the upstream:
+    /// `--upstream direct`.
+    Direct,
+    /// Leaving the path for a release before the kit's, whose plugins
+    /// slice refuses the options with 64 and renders no upstream line.
+    Plain,
+}
+
+/// Whether an upgrade from a release runs the root step, and with what:
+/// `was` says the factory ran on the upstream's path before, `now` is the
+/// upstream the settings give it at the tag it moves to, and `takes` says
+/// that tag takes the upstream ([`takes_upstream`]). A factory on the path,
+/// moving onto it or changing it gets the options; one that leaves gets
+/// `--upstream direct` from a release that takes the upstream and the
+/// plain call from one before; one never on it gets no step.
+fn plugins_due(was: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
+    match (now, was, takes) {
+        (Some(u), _, _) => Some(Plugins::Upstream(u)),
+        (None, true, true) => Some(Plugins::Direct),
+        (None, true, false) => Some(Plugins::Plain),
+        (None, false, _) => None,
+    }
+}
+
+/// Where root makes the work directory of the upgrade's root step: root's
+/// home, root's alone on every image, so no other user can reach what is
+/// unpacked in it.
+const WORK_IN: &str = "/root";
+
+/// The `mktemp` template of that directory: a fresh name on every run.
+const WORK_TEMPLATE: &str = "/root/tehas-plugins.XXXXXXXXXX";
+
+/// The check of the work directory, `$1`, and of each of its parents after
+/// it: the directory is root's with mode 0700, each parent root's and
+/// written by root alone, none of them a link. Nothing is changed.
+const WORK_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
+    { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The unpack of the release's tarball, `$2`, in the work directory, `$1`,
+/// as the release installer does: every entry must be the release's
+/// directory, `$3`, or under it, with no `..`, or nothing is unpacked; the
+/// files are root's, whoever the archive names.
+const UNPACK_SH: &str = "set -eu; cd -- \"$1\"; list=$(tar -tzf \"$2\"); \
+    printf '%s\\n' \"$list\" | while IFS= read -r e; do \
+    case \"$e\" in \"$3\" | \"$3\"/*) ;; \
+    *) echo \"$2 holds $e, outside $3/\" >&2; exit 1 ;; esac; \
+    case \"/$e/\" in */../*) echo \"$2 holds $e, with ..\" >&2; exit 1 ;; esac; \
+    done; \
+    tar -xzf \"$2\" --no-same-owner";
+
+/// The machine's answer to `mktemp`, if it is a directory the template
+/// makes: the template with its `X`s made letters and digits.
+fn work_dir(said: &[u8]) -> Option<String> {
+    let said = std::str::from_utf8(said).ok()?.strip_suffix('\n')?;
+    let stem = WORK_TEMPLATE.trim_end_matches('X');
+    let fresh = said.strip_prefix(stem)?;
+    (fresh.len() == WORK_TEMPLATE.len() - stem.len()
+        && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then(|| said.to_owned())
+}
+
+/// The plugins call of the release `tag` unpacked in `work`, for `user`,
+/// each value one argument.
+fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> Vec<String> {
+    let mut argv = vec![
+        format!("{work}/tehas-{tag}/bootstrap.sh"),
+        "plugins".to_owned(),
+        user.to_owned(),
+    ];
+    match p {
+        Plugins::Upstream(u) => argv.extend(u.options().map(str::to_owned)),
+        Plugins::Direct => argv.extend(["--upstream".to_owned(), "direct".to_owned()]),
+        Plugins::Plain => {}
+    }
+    argv
+}
+
+/// Check the tarball of `tag` in `dir`, as [`fetch_release`] left it, on
+/// this side: its SHA-256 is the one its `.sha256` names, and its signature
+/// holds against `key`, a file holding [`RELEASE_KEY`]. Root unpacks it
+/// and runs what it holds, so it is checked before anything is touched.
+fn check_tarball<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    key: &Path,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let tarball = crate::layout::tehas_tarball(tag);
+    let read = |name: &str| {
+        let path = dir.join(name);
+        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    crate::layout::sum_matches(
+        &read(&format!("{tarball}.sha256"))?,
+        &tarball,
+        &read(&tarball)?,
+    )?;
+    let check = Step::new(
+        "check the release's signature",
+        "minisign",
+        strings(&[
+            "-q",
+            "-V",
+            "-p",
+            &key.display().to_string(),
+            "-m",
+            &dir.join(&tarball).display().to_string(),
+            "-x",
+            &dir.join(format!("{tarball}.minisig")).display().to_string(),
+        ]),
+    );
+    run_steps(runner, &[check], say)
+}
+
+/// The upgrade's root step (decision 1311): root makes a fresh work
+/// directory, checks it and its parents are root's alone, takes the
+/// checked tarball of `tag` from `dir` into it as root's, unpacks it there
+/// and runs that release's `bootstrap.sh plugins` with `p`'s options. The
+/// directory is removed whether the step succeeds or not.
+fn plugins_step<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    dir: &Path,
+    tag: &str,
+    p: Plugins<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let made = "make the root step's work directory";
+    say(made);
+    let ran = m
+        .ask_root(runner, "mktemp", &["-d", WORK_TEMPLATE])
+        .map_err(|e| format!("{made}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{made}: {}", ran.failure()));
+    }
+    let work = work_dir(&ran.stdout).ok_or_else(|| {
+        format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}")
+    })?;
+    let tarball = crate::layout::tehas_tarball(tag);
+    let release = format!("tehas-{tag}");
+    let argv = plugins_argv(&work, tag, m.user, p);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let steps = (|| {
+        Ok::<_, String>(vec![
+            root_step(
+                m,
+                "check the work directory and its parents are root's alone",
+                &["sh", "-c", WORK_SH, "sh", &work, WORK_IN, "/"],
+            )?,
+            push_root(
+                m,
+                "push the checked release into the work directory",
+                &dir.join(&tarball),
+                &format!("{work}/{tarball}"),
+                0o600,
+            )?,
+            root_step(
+                m,
+                "unpack the release in the work directory",
+                &["sh", "-c", UNPACK_SH, "sh", &work, &tarball, &release],
+            )?,
+            root_step(m, &format!("bootstrap.sh plugins from {tag}"), &argv)?
+                .within(BOOTSTRAP_BOUND)?,
+        ])
+    })();
+    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
+        .and_then(|step| run_steps(runner, &[step], say));
+    match (done, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(r)) => Err(r),
+        (Err(e), Err(r)) => Err(format!("{e}; {r}")),
+    }
+}
+
 /// Whether tehas `release` takes what the vendored kit's words open: it is
 /// at or past the kit's tag. The words are the kit's, not the live
 /// factory's `tehas api`, so an older release is taken not to, and a tag
@@ -3552,7 +3795,10 @@ fn takes_upstream(release: &str) -> bool {
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
 /// (lifecycle) and the install only applies the files and runs `tehas setup`
-/// again.
+/// again. On such an upgrade a factory on the adapter upstream's path, or
+/// one that was on it before (`was_upstream`), gets the root step of the
+/// release it moved to after its client files and before the new
+/// `instance.env` ([`plugins_due`]).
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
@@ -3561,6 +3807,7 @@ pub fn install<R: Runner>(
     secrets: &Path,
     name: &str,
     upgrade: bool,
+    was_upstream: bool,
     industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -3783,8 +4030,16 @@ pub fn install<R: Runner>(
             // installer: tehas update moved it there, or an earlier create
             // did.
             let installed = at_tag(runner, &m, &f.tag);
+            // On an upgrade `tehas update` has moved the machine, and the
+            // root step renders the root's unit from the release it moved
+            // to; a create runs the installer, which does that itself.
+            let plugins = if upgrade && installed {
+                plugins_due(was_upstream, upstream.as_ref(), takes_upstream(&f.tag))
+            } else {
+                None
+            };
             let dir = work.0.join("tehas-release");
-            if !installed {
+            if !installed || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
@@ -3795,6 +4050,12 @@ pub fn install<R: Runner>(
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
+                // Root runs what the tarball holds in the root step, so it
+                // is checked here too, before anything is touched; the
+                // installer checks it itself.
+                if plugins.is_some() {
+                    check_tarball(runner, &dir, &key, &f.tag, say)?;
+                }
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -3809,6 +4070,11 @@ pub fn install<R: Runner>(
             let ready = (|| {
                 if installed {
                     say(&format!("tehas {} is installed", f.tag));
+                    // After the client's files, which the plugins slice
+                    // refuses to be without, and before the new lines.
+                    if let Some(p) = plugins {
+                        plugins_step(runner, &m, &dir, &f.tag, p, say)?;
+                    }
                 } else {
                     run_steps(
                         runner,
@@ -4066,7 +4332,154 @@ impl Drop for Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plain_path;
+    use super::{
+        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, plugins_argv, plugins_due,
+        work_dir,
+    };
+    use std::process::Command;
+
+    /// An upstream as the push gives it, with no client bytes.
+    fn upstream() -> Upstream {
+        Upstream {
+            lines: [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481",
+                "TEHAS_ADAPTER_UPSTREAM_SPKI=aa bb",
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem",
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key",
+            ]
+            .map(str::to_owned),
+            cert: Vec::new(),
+            key: Vec::new(),
+        }
+    }
+
+    /// The plugins call each upgrade gets (decision 1311): the four
+    /// options on the path, `--upstream direct` leaving it for a release
+    /// that takes the upstream, the plain call leaving it for one before,
+    /// and no call for a factory never on it. A release before the kit's
+    /// never gets an option of the upstream's.
+    #[test]
+    fn each_upgrade_gets_its_plugins_call() {
+        let u = upstream();
+        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p).join(" ");
+        let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
+        for (was, takes) in [(false, true), (true, true)] {
+            let p = plugins_due(was, Some(&u), takes).unwrap();
+            assert_eq!(
+                argv(p),
+                format!(
+                    "{call} --upstream https://gw.example.org:8481 --upstream-spki aa bb \
+                     --upstream-cert /etc/tehas/upstream/tehas/client.pem \
+                     --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
+                )
+            );
+            let one = plugins_argv("/w", "v9.0.0", "tehas", p);
+            assert_eq!(one[6], "aa bb", "the pins are one argument");
+        }
+        let direct = plugins_due(true, None, true).unwrap();
+        assert!(matches!(direct, Plugins::Direct));
+        assert_eq!(argv(direct), format!("{call} --upstream direct"));
+        let plain = plugins_due(true, None, false).unwrap();
+        assert_eq!(argv(plain), call);
+        for takes in [true, false] {
+            assert!(plugins_due(false, None, takes).is_none());
+        }
+    }
+
+    /// Only a directory the template makes is taken from `mktemp`'s answer.
+    #[test]
+    fn the_work_directory_is_one_the_template_makes() {
+        assert_eq!(
+            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n").as_deref(),
+            Some("/root/tehas-plugins.k3Jd9QpX2a")
+        );
+        for no in [
+            &b"/root/tehas-plugins.k3Jd9QpX2a"[..],
+            b"/tmp/tehas-plugins.k3Jd9QpX2a\n",
+            b"/root/tehas-plugins.k3Jd9Qp/2a\n",
+            b"/root/tehas-plugins.k3Jd9QpX2\n",
+            b"/root/tehas-plugins.k3Jd9QpX2ab\n",
+            b"/root/tehas-plugins.k3Jd9Qp..a\n",
+            b"",
+        ] {
+            assert!(work_dir(no).is_none(), "{no:?}");
+        }
+    }
+
+    /// `script` run by `sh` with `args`: whether it exited 0, and its
+    /// standard error.
+    fn sh(script: &str, args: &[&str]) -> (bool, String) {
+        let out = Command::new("sh")
+            .args(["-c", script, "sh"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// `tar` with `args` in `dir`.
+    fn tar(dir: &std::path::Path, args: &[&str]) {
+        let ok = Command::new("tar")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "tar {args:?}");
+    }
+
+    /// The unpack, run for real: a release whose entries are all under its
+    /// directory is unpacked; one with an entry outside it, or with `..`,
+    /// is refused and nothing of it is unpacked.
+    #[test]
+    fn the_unpack_takes_the_release_s_directory_alone() {
+        let scratch = Scratch::new("unpack").unwrap();
+        let src = scratch.0.join("src");
+        std::fs::create_dir_all(src.join("tehas-v9/host")).unwrap();
+        std::fs::create_dir_all(src.join("other")).unwrap();
+        std::fs::write(src.join("tehas-v9/bootstrap.sh"), "true\n").unwrap();
+        std::fs::write(src.join("other/x"), "x\n").unwrap();
+        tar(&src, &["-czf", "../good.tgz", "tehas-v9"]);
+        tar(&src, &["-czf", "../outside.tgz", "tehas-v9", "other"]);
+        tar(&src, &["-czPf", "../dotdot.tgz", "tehas-v9/../other/x"]);
+        for bad in ["outside.tgz", "dotdot.tgz"] {
+            let work = scratch.0.join(format!("work-{bad}"));
+            std::fs::create_dir(&work).unwrap();
+            std::fs::rename(scratch.0.join(bad), work.join(bad)).unwrap();
+            let (ok, said) = sh(UNPACK_SH, &[work.to_str().unwrap(), bad, "tehas-v9"]);
+            assert!(!ok, "{bad}");
+            assert!(said.contains(&format!("{bad} holds ")), "{bad}: {said}");
+            let left: Vec<_> = std::fs::read_dir(&work).unwrap().collect();
+            assert_eq!(left.len(), 1, "{bad}: nothing unpacked");
+        }
+        let work = scratch.0.join("work-good");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::rename(scratch.0.join("good.tgz"), work.join("good.tgz")).unwrap();
+        let (ok, said) = sh(UNPACK_SH, &[work.to_str().unwrap(), "good.tgz", "tehas-v9"]);
+        assert!(ok, "{said}");
+        assert!(work.join("tehas-v9/bootstrap.sh").is_file());
+        assert!(!work.join("other").exists());
+    }
+
+    /// The check of the work directory, run for real, refuses one that is
+    /// not root's with mode 0700 and changes nothing.
+    #[test]
+    fn the_work_directory_check_refuses_one_not_root_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("work").unwrap();
+        let work = scratch.0.join("w");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let w = work.to_str().unwrap();
+        let (ok, said) = sh(WORK_SH, &[w, "/"]);
+        assert!(!ok);
+        assert_eq!(said, format!("{w} is not a directory of root's alone\n"));
+        let mode = std::fs::metadata(&work).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
 
     #[test]
     fn a_plain_path_is_absolute_unquoted_and_more_than_the_root() {

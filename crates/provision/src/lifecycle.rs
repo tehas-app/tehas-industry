@@ -977,6 +977,27 @@ async fn move_at<R: Runner, B: Backend>(
         }
         None => say("no [archive] in industry.toml: nothing is archived before the upgrade"),
     }
+    // The adapter upstream's four lines the factory runs on, read from its
+    // machine only when the release it runs takes the upstream: the push
+    // before `tehas update` gives them back byte for byte, so the units its
+    // last install rendered keep agreeing with them, and the install after
+    // the update knows the factory was on the path (decision 1312). A
+    // factory never on the path is not asked.
+    let on_machine = |ids| -> Result<Option<[String; 4]>, String> {
+        let running = match (source, no_drain, from.as_deref()) {
+            (settings::Source::Release { .. }, false, Some(running)) => running,
+            _ => return Ok(None),
+        };
+        match create::upstream_push(settings, f, &runner.kit_words(), running)? {
+            Some(names) => create::upstream_on_machine(runner, &m, ids, &names),
+            None => Ok(None),
+        }
+    };
+    let mut was = None;
+    if resume && !no_drain && matches!(source, settings::Source::Release { .. }) {
+        let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
+        was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
+    }
     // A resumed upgrade has had its `tehas update`: the machine is at the
     // tag, and the install below pushes the files and runs `tehas setup`.
     if let (settings::Source::Release { .. }, false) = (source, resume) {
@@ -1009,14 +1030,10 @@ async fn move_at<R: Runner, B: Backend>(
                 &runner.kit_words(),
             )
             .map_err(|e| format!("{e}{stays}"))?;
-            // The pair only when the release the factory runs before the
-            // move takes it: one already on the upstream path keeps it
-            // through `tehas update`, and an older release gets none.
-            let upstream = match from.as_deref() {
-                Some(running) => create::upstream_push(settings, f, &runner.kit_words(), running)
-                    .map_err(|e| format!("{e}{stays}"))?,
-                None => None,
-            };
+            // The four lines the factory runs on, unchanged: the units
+            // `tehas update` leaves agree with them. One not on the path,
+            // or on a release that does not take it, gets none.
+            was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
                 app.id,
@@ -1024,7 +1041,7 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                upstream.as_ref().map(|u| &u.lines),
+                was.as_ref(),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)
@@ -1057,6 +1074,7 @@ async fn move_at<R: Runner, B: Backend>(
             secrets,
             name,
             true,
+            was.is_some(),
             industry_version,
             say,
         )

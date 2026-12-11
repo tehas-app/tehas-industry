@@ -24,6 +24,8 @@ use provision::{
     Machines, Note, Op, Presence, Ran, Refusal, Said, Target, Times, UserName, Who, odd,
 };
 use serde_json::{Value, json};
+use tehas_ports::Site;
+use tehas_ports::fake::{FakeSite, World};
 
 const STATUS: &str = include_str!("../../../factory-api/tests/fixtures/status.json");
 
@@ -55,6 +57,21 @@ struct Fake {
     /// The kit's feature words the push is held to, when a test opens one
     /// the vendored kit does not list; the kit's own otherwise.
     words: Mutex<Option<Vec<&'static str>>>,
+    /// tehas's releases on the fake code host, for the upgrade's root step
+    /// (#2634).
+    code: Code,
+    /// Host commands that exit 1 when their line holds the text, before any
+    /// answer by its start.
+    fails: Mutex<Vec<String>>,
+}
+
+/// `tehas-app/tehas-factory` on tehas's fake site.
+struct Code(World);
+
+impl Default for Code {
+    fn default() -> Code {
+        Code(World::new().named("tehas-app/tehas-factory").private())
+    }
 }
 
 impl Fake {
@@ -68,6 +85,9 @@ impl Fake {
 
     fn reply(&self, line: String) -> Output {
         self.keep(line.clone());
+        if self.fails.lock().unwrap().iter().any(|t| line.contains(t)) {
+            return out(1, "", "refused");
+        }
         let mut answers = self.answers.lock().unwrap();
         let Some((_, queue)) = answers
             .iter_mut()
@@ -190,6 +210,15 @@ impl Runner for Fake {
             .clone()
             .unwrap_or_else(factory_api::kit_words)
     }
+
+    fn code_host_site(
+        &self,
+        repo: &str,
+        _reach: provision::github::Reach,
+    ) -> Result<Arc<dyn Site>, String> {
+        assert_eq!(repo, "tehas-app/tehas-factory");
+        Ok(Arc::new(FakeSite::new(&self.code.0)))
+    }
 }
 
 impl Backend for Fake {
@@ -242,6 +271,22 @@ impl Default for Port {
             };
             Some(ran(0, &stdout))
         });
+        // The factory's user reads a file of the machine's, and root makes
+        // a fresh work directory for the upgrade's root step (#2634).
+        m.guest(
+            |_, run, _, files| match (run.cmd.program(), run.cmd.args()) {
+                ("cat", [dash, path]) if dash == "--" && matches!(run.who, Who::User { .. }) => {
+                    Some(match files.get(&GuestPath::new(path).unwrap()) {
+                        Some(bytes) => ran(0, bytes),
+                        None => ran(1, b""),
+                    })
+                }
+                ("mktemp", _) if run.who == Who::Root => {
+                    Some(ran(0, format!("{WORK}\n").as_bytes()))
+                }
+                _ => None,
+            },
+        );
         Port(m)
     }
 }
@@ -3284,6 +3329,12 @@ async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable(from, to);
     *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, to);
+    // A factory that runs a release that takes the upstream is on its path:
+    // its instance.env carries the four lines industry pushed last.
+    if from == "v2.30.0" {
+        runs_on(&f, &upstream_block());
+    }
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let up = update_cmd(to);
@@ -3495,8 +3546,9 @@ async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                c.contains("/etc/tehas/upstream/a/client.")
-                    || c.contains("/etc/tehas/upstream/tehas/client.")
+                c.starts_with("port push ")
+                    && (c.contains("/etc/tehas/upstream/a/client.")
+                        || c.contains("/etc/tehas/upstream/tehas/client."))
             })
             .map(|(i, _)| i)
             .collect();
@@ -3537,4 +3589,571 @@ async fn an_upgrade_off_the_path_removes_the_client_files() {
     );
     let (_, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
     assert!(!calls.iter().any(removal), "{calls:#?}");
+}
+
+// --- The upgrade's root step (#2634, decisions 1311 and 1312) ---------------
+
+/// The work directory the machine's `mktemp` gives the root step.
+const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
+
+/// Where the factory's instance.env is on its machine.
+const INSTANCE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
+
+/// The tarball of `tag` as the fake code host holds it.
+fn tarball_bytes(tag: &str) -> Vec<u8> {
+    format!("the tarball of tehas {tag}\n").into_bytes()
+}
+
+/// The line `sha256sum` writes for `tag`'s tarball.
+fn sum_line(tag: &str) -> String {
+    use sha2::Digest;
+    let hex: String = sha2::Sha256::digest(tarball_bytes(tag))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{hex}  {}\n", provision::layout::tehas_tarball(tag))
+}
+
+/// The release `tag` of tehas-app/tehas-factory on the fake code host, its
+/// tarball's `.sha256` saying `sum`.
+fn publish_with(f: &Fake, tag: &str, sum: &str) {
+    let tarball = provision::layout::tehas_tarball(tag);
+    let files: Vec<(String, Vec<u8>)> = provision::create::release_files(tag)
+        .into_iter()
+        .map(|n| {
+            let bytes = if n == tarball {
+                tarball_bytes(tag)
+            } else if n == format!("{tarball}.sha256") {
+                sum.as_bytes().to_vec()
+            } else {
+                n.as_bytes().to_vec()
+            };
+            (n, bytes)
+        })
+        .collect();
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let _ = f.code.0.clone().release(tag, &files);
+}
+
+/// The release `tag`, whole and with the right sum.
+fn publish(f: &Fake, tag: &str) {
+    publish_with(f, tag, &sum_line(tag));
+}
+
+/// The factory's machine holds an instance.env that ends in `block`.
+fn runs_on(f: &Fake, block: &str) {
+    f.port().file(
+        &a(),
+        &GuestPath::new(INSTANCE_ENV).unwrap(),
+        format!("TEHAS_REPO=acme/a\n{block}").as_bytes(),
+    );
+}
+
+/// The block the push writes for these four values, and the size's line.
+fn block_of(url: &str, pins: &str, cert: &str, key: &str) -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"{url}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{pins}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"{cert}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{key}\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n"
+    )
+}
+
+const URL: &str = "https://gw.example.org:8481";
+const CERT: &str = "/etc/tehas/upstream/tehas/client.pem";
+const KEY: &str = "/etc/tehas/upstream/tehas/client.key";
+
+/// The pins of [`beside_a_listener`]'s listener.
+fn pins() -> String {
+    format!("{} {}", "11".repeat(32), "22".repeat(32))
+}
+
+/// What an upgrade with the word open did: its outcome, the instance.env
+/// it pushed in order, every call and what it said. The client files of
+/// `d` outlive it.
+struct Upgraded {
+    /// The exit code and what the upgrade said it stopped on ([`outcome`]).
+    code: u8,
+    e: String,
+    envs: Vec<String>,
+    /// Every file pushed, by where it went, and what it held.
+    pushed: Vec<(String, Vec<u8>)>,
+    calls: Vec<String>,
+    said: Vec<String>,
+    d: Dirs,
+}
+
+/// An upgrade of factory `a` from `from` to `to` with the word open beside
+/// a named listener, its machine's instance.env ending in `current` when
+/// given, after `set` has prepared the fake.
+async fn upgraded(from: &str, to: &str, current: Option<&str>, set: impl Fn(&Fake)) -> Upgraded {
+    let f = upgradable(from, to);
+    publish(&f, to);
+    set(&f);
+    upgraded_on(f, to, current).await
+}
+
+/// [`upgraded`] on `f`, whose release of `to` is published already.
+async fn upgraded_on(f: Fake, to: &str, current: Option<&str>) -> Upgraded {
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    if let Some(block) = current {
+        runs_on(&f, block);
+    }
+    let (r, said) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    Upgraded {
+        code,
+        e,
+        envs: pushed_envs(&f),
+        pushed: f
+            .port()
+            .pushed()
+            .into_iter()
+            .map(|(_, to, bytes)| (to.as_str().to_owned(), bytes))
+            .collect(),
+        calls: f.calls(),
+        said,
+        d,
+    }
+}
+
+/// The calls of the root step, each as the command it ran on the machine
+/// (`sh -c` scripts as `sh -c …` and what follows the script), or a push
+/// as `push <to> <owner>`.
+fn root_step_calls(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|c| c.contains("/root/tehas-plugins."))
+        .map(|c| {
+            if let Some(rest) = c.strip_prefix("port push ") {
+                let words: Vec<&str> = rest.split(' ').collect();
+                return format!("push {}", words[1..].join(" "));
+            }
+            let cmd = c.split_once(": ").unwrap().1;
+            match cmd.strip_prefix("sh -c ") {
+                Some(script) => format!("sh -c … sh {}", script.rsplit_once(" sh ").unwrap().1),
+                None => cmd.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// The root step of an upgrade to `tag`, its plugins call given `options`.
+fn root_step_of(tag: &str, options: &str) -> Vec<String> {
+    let tarball = provision::layout::tehas_tarball(tag);
+    vec![
+        "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
+        format!("sh -c … sh {WORK} /root /"),
+        format!("push a{WORK}/{tarball} as 0:0 mode 0600"),
+        format!("sh -c … sh {WORK} {tarball} tehas-{tag}"),
+        format!("{WORK}/tehas-{tag}/bootstrap.sh plugins tehas{options}"),
+        format!("rm -rf -- {WORK}"),
+    ]
+}
+
+/// The four options for these values, each one argument.
+fn options_of(url: &str, pins: &str, cert: &str, key: &str) -> String {
+    format!(
+        " --upstream {url} --upstream-spki {pins} --upstream-cert {cert} --upstream-cert-key {key}"
+    )
+}
+
+/// Where the first call holding `part` is.
+fn at(calls: &[String], part: &str) -> usize {
+    calls
+        .iter()
+        .position(|c| c.contains(part))
+        .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+}
+
+/// On the path, an upgrade to a release that takes the upstream runs in
+/// the ruled order (decision 1312): the push before `tehas update` carries
+/// the four lines the factory runs on, byte for byte; then the update; the
+/// client's files; the root step from the checked release, in a fresh
+/// work directory, with the four options; the work directory removed; the
+/// new four lines; and the install's check.
+#[tokio::test]
+async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
+    let current = block_of(URL, &"33".repeat(32), CERT, KEY);
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&current), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(u.envs.len(), 2, "{:#?}", u.envs);
+    assert!(u.envs[0].ends_with(&current), "{}", u.envs[0]);
+    assert!(u.envs[1].ends_with(&upstream_block()), "{}", u.envs[1]);
+    let up = update_cmd("v2.31.0");
+    in_order(
+        &u.calls,
+        &[
+            "instance/instance.env",
+            up.as_str(),
+            "sh /etc/tehas /etc/tehas/upstream",
+            "install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
+            "cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/",
+            "client.pem as 0:0 mode 0644",
+            "client.key as 0:0 mode 0600",
+            "mktemp -d /root/tehas-plugins.",
+            &format!("sh {WORK} /root /"),
+            &format!("a{WORK}/tehas-v2.31.0-linux-x86_64.tar.gz as 0:0 mode 0600"),
+            &format!("sh {WORK} tehas-v2.31.0-linux-x86_64.tar.gz tehas-v2.31.0"),
+            "bootstrap.sh plugins tehas",
+            &format!("rm -rf -- {WORK}"),
+            "instance/instance.env",
+            "/bin/tehas setup ",
+        ],
+    );
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+    );
+    // The release is checked here before anything of the step: its
+    // installer and its tarball, each against the vendored key.
+    let checks: Vec<&String> = u
+        .calls
+        .iter()
+        .filter(|c| c.starts_with("minisign -q -V -p "))
+        .collect();
+    assert_eq!(checks.len(), 2, "{:#?}", u.calls);
+    assert!(checks[0].ends_with("/install.minisig"), "{}", checks[0]);
+    assert!(
+        checks[1].ends_with("/tehas-v2.31.0-linux-x86_64.tar.gz.minisig"),
+        "{}",
+        checks[1]
+    );
+    assert!(at(&u.calls, "tar.gz.minisig") < at(&u.calls, "client.pem as 0:0"));
+    // The release's installer is not run on an upgrade, nor anything from
+    // the place a factory's user can write.
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains("/var/tmp/tehas-release") || c.contains("/install --version")),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// Each change the root step is for gives the plugins call the four new
+/// values, while the push before the update carries what the factory runs
+/// on: a move onto the path (no lines yet), a change of pins, of the
+/// address, and of the client's paths.
+#[tokio::test]
+async fn the_root_step_gives_each_change_of_the_upstream_to_the_units() {
+    let new = options_of(URL, &pins(), CERT, KEY);
+    let cases = [
+        ("onto the path", Some(String::new())),
+        ("pins", Some(block_of(URL, &"44".repeat(32), CERT, KEY))),
+        (
+            "address",
+            Some(block_of("https://old.example.org:8481", &pins(), CERT, KEY)),
+        ),
+        (
+            "client paths",
+            Some(block_of(
+                URL,
+                &pins(),
+                "/etc/tehas/upstream/old/client.pem",
+                "/etc/tehas/upstream/old/client.key",
+            )),
+        ),
+    ];
+    for (case, current) in cases {
+        let u = upgraded("v2.30.0", "v2.31.0", current.as_deref(), |_| {}).await;
+        assert_eq!(u.code, 0, "{}", u.e);
+        match current.as_deref() {
+            Some("") => assert!(
+                !u.envs[0].contains("TEHAS_ADAPTER_UPSTREAM"),
+                "{case}: {}",
+                u.envs[0]
+            ),
+            Some(block) => assert!(u.envs[0].ends_with(block), "{case}: {}", u.envs[0]),
+            None => unreachable!(),
+        }
+        assert!(
+            u.envs[1].ends_with(&upstream_block()),
+            "{case}: {}",
+            u.envs[1]
+        );
+        assert_eq!(
+            root_step_calls(&u.calls),
+            root_step_of("v2.31.0", &new),
+            "{case}"
+        );
+    }
+}
+
+/// Leaving the path for a release that does not take the upstream (a
+/// rollback): the root step runs the plain plugins call, which renders no
+/// upstream line, and the client's files are removed only after it
+/// succeeded, with instance.env's new text, which has no line.
+#[tokio::test]
+async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_the_files() {
+    let u = upgraded("v2.30.0", "v2.0.0", Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
+    let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
+    let update = at(&u.calls, &update_cmd("v2.0.0"));
+    assert!(update < plugins && plugins < removed, "{:#?}", u.calls);
+    assert!(u.envs[0].ends_with(&upstream_block()), "{}", u.envs[0]);
+    assert!(
+        !u.envs[1].contains("TEHAS_ADAPTER_UPSTREAM"),
+        "{}",
+        u.envs[1]
+    );
+    assert!(
+        !u.calls.iter().any(|c| c.contains("--upstream")),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// A factory never on the path gets no root step: with the word open
+/// between two releases before the kit's, and with the word closed. Nothing
+/// is downloaded, no work directory made, and the machine's instance.env
+/// is not read.
+#[tokio::test]
+async fn never_on_the_path_an_upgrade_has_no_root_step() {
+    let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    for calls in [u.calls, f.calls()] {
+        assert!(
+            !calls.iter().any(|c| c.contains("mktemp")
+                || c.contains("bootstrap.sh")
+                || c.starts_with("minisign")
+                || c.contains("cat -- ")),
+            "{calls:#?}"
+        );
+    }
+}
+
+/// The tag of the vendored kit, at and after which a release takes the
+/// upstream (first the content beta v2.1.0-beta.3, whose part E carries
+/// the plugins slice's options).
+fn kit_tag() -> &'static str {
+    include_str!("../../../../vendor/tehas/PIN").trim()
+}
+
+/// At the kit's tag the plugins call is given the four options.
+#[tokio::test]
+async fn at_the_kit_s_tag_the_plugins_call_takes_the_four_options() {
+    let kit = kit_tag();
+    let u = upgraded("v2.0.0", kit, None, |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of(kit, &options_of(URL, &pins(), CERT, KEY))
+    );
+}
+
+/// Before the kit's tag the plugins call is never given an upstream
+/// option, which an older plugins slice refuses with 64: leaving the path
+/// for it runs plain plugins.
+#[tokio::test]
+async fn before_the_kit_s_tag_the_plugins_call_takes_no_upstream_option() {
+    let kit = kit_tag();
+    let before = "v2.1.0-alpha.1";
+    let u = upgraded(kit, before, Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(root_step_calls(&u.calls), root_step_of(before, ""));
+    assert!(
+        !u.calls.iter().any(|c| c.contains("--upstream")),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// The root step's calls that change the machine.
+fn changes_after_update(calls: &[String], tag: &str) -> Vec<String> {
+    let update = at(calls, &update_cmd(tag));
+    calls[update + 1..]
+        .iter()
+        .filter(|c| {
+            c.contains("mktemp")
+                || c.contains("/root/tehas-plugins.")
+                || c.contains("/etc/tehas/upstream")
+                || c.contains("instance/instance.env")
+        })
+        .cloned()
+        .collect()
+}
+
+/// A tarball whose sha256 is not the one its `.sha256` names, or whose
+/// signature does not hold against the vendored key, stops the upgrade
+/// before the step changes anything on the machine: no work directory, no
+/// push, and no client file.
+#[tokio::test]
+async fn a_release_that_fails_its_check_stops_before_any_change() {
+    let wrong = format!(
+        "{}  {}\n",
+        "0".repeat(64),
+        provision::layout::tehas_tarball("v2.31.0")
+    );
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish_with(&f, "v2.31.0", &wrong);
+    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(u.e.contains("SHA-256"), "{}", u.e);
+    assert_eq!(
+        changes_after_update(&u.calls, "v2.31.0"),
+        Vec::<String>::new()
+    );
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        f.fails
+            .lock()
+            .unwrap()
+            .push("tehas-v2.31.0-linux-x86_64.tar.gz.minisig".to_owned());
+    })
+    .await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(u.e.contains("signature"), "{}", u.e);
+    assert_eq!(
+        changes_after_update(&u.calls, "v2.31.0"),
+        Vec::<String>::new()
+    );
+}
+
+/// The root runs on the machine whose program is `program` and whose last
+/// argument is `last` exit 1.
+fn root_fails(f: &Fake, program: &'static str, last: &'static str) {
+    f.port().guest(move |_, run, _, _| {
+        (run.who == Who::Root
+            && run.cmd.program() == program
+            && run.cmd.args().last().is_some_and(|a| a == last))
+        .then(|| ran(1, b""))
+    });
+}
+
+/// After the root step failed at `step`: the work directory is removed,
+/// the client's previous files are put back after it, the push after the
+/// update never ran, so instance.env keeps the four lines it had, and
+/// setup never ran.
+fn put_back_after(u: &Upgraded, step: &str) {
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains("the client's files are as they were before the run"),
+        "{}",
+        u.e
+    );
+    let failed = at(&u.calls, step);
+    let removed = at(&u.calls, &format!("rm -rf -- {WORK}"));
+    let back = at(
+        &u.calls,
+        "mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas",
+    );
+    assert!(failed < removed && removed < back, "{:#?}", u.calls);
+    assert_eq!(u.envs.len(), 1, "{:#?}", u.envs);
+    assert!(u.envs[0].ends_with(&upstream_block()), "{}", u.envs[0]);
+    assert!(!u.calls.iter().any(|c| c.contains("/bin/tehas setup ")));
+}
+
+/// A work directory, or a parent of it, that is not root's alone stops the
+/// step before anything is pushed into it or unpacked, and it is removed.
+#[tokio::test]
+async fn a_work_directory_not_root_s_alone_stops_before_the_unpack() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        root_fails(f, "sh", "/");
+    })
+    .await;
+    put_back_after(&u, &format!("sh {WORK} /root /"));
+    assert!(!u.calls.iter().any(|c| c.contains(".tar.gz tehas-v2.31.0")));
+    assert!(!u.calls.iter().any(|c| c.contains("bootstrap.sh")));
+}
+
+/// An archive that holds an entry outside `tehas-<tag>/`, or one with
+/// `..`, stops the unpack, and so the step, before plugins runs.
+#[tokio::test]
+async fn an_archive_entry_outside_the_release_stops_before_plugins() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        root_fails(f, "sh", "tehas-v2.31.0");
+    })
+    .await;
+    put_back_after(&u, ".tar.gz tehas-v2.31.0");
+    assert!(!u.calls.iter().any(|c| c.contains("bootstrap.sh")));
+}
+
+/// A plugins call that fails puts the previous client files back and
+/// leaves instance.env's previous four lines; the work directory is
+/// removed before.
+#[tokio::test]
+async fn a_failed_plugins_call_puts_the_client_files_back_and_keeps_the_lines() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        f.port().guest(|_, run, _, _| {
+            (run.who == Who::Root && run.cmd.program().ends_with("/bootstrap.sh"))
+                .then(|| ran(78, b""))
+        });
+    })
+    .await;
+    put_back_after(&u, "bootstrap.sh plugins tehas");
+}
+
+/// The work directory is removed once the step succeeded too, and nothing
+/// after the step runs in it.
+#[tokio::test]
+async fn the_work_directory_is_removed_after_the_step() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let removed = at(&u.calls, &format!("rm -rf -- {WORK}"));
+    assert!(
+        !u.calls[removed + 1..].iter().any(|c| c.contains(WORK)),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// The client key's bytes, its base64 and its label are in no call, no
+/// line said and no file pushed of the upgrade, the root step among them,
+/// but the key's own push.
+#[tokio::test]
+async fn the_client_key_is_in_no_call_of_the_upgrade() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |_| {}).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    let key = std::fs::read_to_string(u.d.root.join("client/client.key")).unwrap();
+    let lines: Vec<&str> = key
+        .lines()
+        .filter(|l| !l.starts_with("-----") && !l.is_empty())
+        .collect();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = lines.concat();
+    let b64 = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(&key)
+    };
+    let leaks = |text: &str| {
+        text.contains(key.trim())
+            || text.contains(&label)
+            || text.contains(&b64)
+            || text.contains(&body)
+            || lines.iter().any(|l| text.contains(l))
+    };
+    for c in u.calls.iter().chain(&u.said) {
+        assert!(!leaks(c), "{c}");
+    }
+    for env in &u.envs {
+        assert!(!leaks(env), "{env}");
+    }
+    for (to, bytes) in &u.pushed {
+        if to != KEY {
+            assert!(
+                !leaks(&String::from_utf8_lossy(bytes)),
+                "{to} holds the key"
+            );
+        }
+    }
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains("bootstrap.sh plugins tehas"))
+    );
 }
