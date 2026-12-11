@@ -81,6 +81,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # The gateway's adapter listener (#1773): rustls's server with ring, the
 # provider hyper-rustls already brings, and TLS 1.2 for its AEAD suites.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.12"
 rustls-webpki = { version = "0.103", default-features = false, features = ["alloc", "ring"] }
 serde = { version = "1", features = ["derive"] }
 # tehas's shared ports, vendored whole by `cargo xtask tehas pull`: built as

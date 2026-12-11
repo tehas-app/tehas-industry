@@ -2395,3 +2395,83 @@ async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 0, "{text}");
 }
+
+/// Whether the settings take `cert` as the adapter listener's certificate
+/// at load: a repository of its own whose `[gateway]` names the listener
+/// `gw.example.org`, as each fixture certificate does, and gives `cert`.
+fn the_settings_take(cert: &std::path::Path) -> Result<(), String> {
+    let repo = testing::TestDir::new("gateway-adapter-settings");
+    // The industry file's name, as settings gives it (of the example tree).
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let files =
+        settings::workshop_files(&example, std::iter::empty::<(&str, &std::path::Path)>()).unwrap();
+    std::fs::write(
+        repo.join(&files[0].0),
+        format!(
+            "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"git@github.com:acme/tehas.git\"\n\n\
+             [pool.main]\nceiling = 4\nservers = [{{ url = \"http://fleet.example/v1\" }}]\n\n\
+             [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 1\n\n\
+             [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480/\"\nrecords = \"/var/lib/industry/gateway.jsonl\"\n\
+             adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\nadapter_cert = {:?}\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+            cert.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("models.json"),
+        r#"{"providers":{"local":{"baseUrl":"https://models.example/main/v1","apiKey":"$TEHAS_MODEL_KEY_MAIN"}}}"#,
+    )
+    .unwrap();
+    settings::load(&repo)
+        .map(|_| ())
+        .map_err(|p| p.0.join("; "))
+}
+
+/// The listener serves exactly the fixture keys the settings take at load
+/// (#1773): for every key of the settings' `adapter-upstream/keys`
+/// fixtures, the settings' load and the listener's server config, built
+/// from its certificate and key, give the same answer. It checks these
+/// fixtures only. The load sees only what a certificate shows, so an RSA
+/// key the listener refuses that the certificate cannot tell apart, such
+/// as one of more than two primes, is taken at load. For `adapter_cert` it
+/// is found when the gateway starts; the gateway does not load the key of
+/// `adapter_cert_next`, so for the next certificate it is found only when
+/// the gateway is moved onto it as `adapter_cert`, after factories already
+/// hold its pin. An RSA modulus one bit short of 2048, 3072 or 4096 bits
+/// is refused at load on purpose though the listener serves some of them,
+/// so for those the load fails closed. The served set is also pinned by
+/// name, so a fixture lost from the folder is caught.
+#[test]
+fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../settings/tests/fixtures/adapter-upstream/keys");
+    let mut names = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".key").map(str::to_owned)
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names.len(), 18, "{names:?}");
+    let mut served = Vec::new();
+    for name in &names {
+        let cert = dir.join(format!("{name}.pem"));
+        let settings = the_settings_take(&cert);
+        let listener = tls::read_identity(&cert, &dir.join(format!("{name}.key")))
+            .and_then(|(chain, key)| tls::server_config(chain, key, Arc::new(Pins::new())));
+        assert_eq!(
+            settings.is_ok(),
+            listener.is_ok(),
+            "{name}: settings {settings:?}, listener {:?}",
+            listener.err()
+        );
+        if listener.is_ok() {
+            served.push(name.as_str());
+        }
+    }
+    assert_eq!(
+        served,
+        ["ed25519", "p256", "p384", "rsa2048", "rsa3072", "rsa4096"]
+    );
+}

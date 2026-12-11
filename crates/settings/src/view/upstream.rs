@@ -1,0 +1,460 @@
+//! The upstream a factory is given for the gateway's adapter listener
+//! (#1773): the two lines of its instance.env, `TEHAS_ADAPTER_UPSTREAM`,
+//! the listener's host name and port as an https address, and
+//! `TEHAS_ADAPTER_UPSTREAM_SPKI`, the sha256 of the listener's server key,
+//! the current and, before a rotation, the next. A factory pins the
+//! gateway by that set and the name (the owner's ruling on #1773 of
+//! 2026-11-25).
+//!
+//! The factory's rule for each value is copied here as it is in
+//! tehas-app/tehas-factory#4665 (its `console/core/src/settings/rules.rs`),
+//! and industry checks what it writes against the copy, so it never writes
+//! a value the factory refuses. `upstream_tests.rs` holds the factory's
+//! examples, row for row.
+
+use std::path::Path;
+
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+
+use crate::Settings;
+
+/// The key of the listener's address in a factory's instance.env.
+const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
+/// The key of the listener's pins in a factory's instance.env.
+const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
+/// The port an https address leaves out.
+const HTTPS_PORT: u16 = 443;
+
+/// The upstream a factory must be given for the gateway's adapter
+/// listener, as the two exact lines of its instance.env:
+/// `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>[:<port>]` and
+/// `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>[ <next>]`, the port that of
+/// `adapter_listen` (left out when it is 443) and the pins those of
+/// `adapter_cert` and `adapter_cert_next`. It refuses, naming why:
+/// - no `[gateway]`;
+/// - a `[gateway]` with no `adapter_listen`;
+/// - an `adapter_listen` without `adapter_name`;
+/// - a name that is not a lower case host name a factory takes, or a
+///   listener port of `0`, or an address the factory's rule refuses;
+/// - no pin, two equal pins, more than two pins, or pins of a shape the
+///   factory's rule refuses.
+///
+/// Settings that load never give the last two: the load refuses each of
+/// them first.
+pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
+    let no_listener = "there is no adapter listener to give a factory";
+    let g = s
+        .gateway
+        .as_ref()
+        .ok_or_else(|| format!("industry.toml has no [gateway]: {no_listener}"))?;
+    let listen = g
+        .adapter_listen
+        .ok_or_else(|| format!("industry.toml: gateway has no adapter_listen: {no_listener}"))?;
+    let name = g.adapter_name.as_deref().ok_or_else(|| {
+        "industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address"
+            .to_owned()
+    })?;
+    let upstream = upstream_value(name, listen.port())?;
+    let pins = pins_value(&g.adapter_server_spki)?;
+    Ok([
+        format!("{UPSTREAM}={upstream}"),
+        format!("{UPSTREAM_SPKI}={pins}"),
+    ])
+}
+
+/// The sha256 of a certificate's subject public key, the whole DER of its
+/// `SubjectPublicKeyInfo` (the pin a factory holds of the gateway, and the
+/// gateway of a factory). None for a certificate, DER, that does not parse.
+pub fn spki_sha256(cert: &[u8]) -> Option<[u8; 32]> {
+    let der = rustls_pki_types::CertificateDer::from(cert);
+    let parsed = webpki::EndEntityCert::try_from(&der).ok()?;
+    let digest = ring::digest::digest(
+        &ring::digest::SHA256,
+        parsed.subject_public_key_info().as_ref(),
+    );
+    digest.as_ref().try_into().ok()
+}
+
+/// What the load reads of a server certificate: the sha256 of its key, and
+/// whether it names `host`. The file at `path` is PEM, read by
+/// [`certificates`]: every CERTIFICATE section must read, and the
+/// certificate is the first, the one the listener shows first. Its key
+/// must be of a type, curve, RSA modulus size and exponent the load takes
+/// for the listener ([`servable`]); what the certificate does not show of
+/// the key is not checked here. The load never decodes a key section: a
+/// section of any other label, a private key's among them, is passed over
+/// without being decoded, even when its text is not base64.
+/// `Err` says why the certificate cannot be taken.
+pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), String> {
+    let pem = std::fs::read(path).map_err(|e| e.to_string())?;
+    let chain = certificates(&pem)?;
+    let first = chain.first().ok_or("no certificate in it")?;
+    let parsed = webpki::EndEntityCert::try_from(first)
+        .map_err(|e| format!("its first certificate does not parse: {e}"))?;
+    servable(&parsed.subject_public_key_info())?;
+    let pin = spki_sha256(first).ok_or("its first certificate does not parse")?;
+    let mut exact = false;
+    let mut wildcard = false;
+    for name in parsed.valid_dns_names() {
+        match name.strip_prefix("*.") {
+            Some(parent) => {
+                wildcard |= host
+                    .split_once('.')
+                    .is_some_and(|(_, rest)| rest.eq_ignore_ascii_case(parent));
+            }
+            None => exact |= name.eq_ignore_ascii_case(host),
+        }
+    }
+    let names = if wildcard {
+        Names::Wildcard
+    } else if exact {
+        Names::Exact
+    } else {
+        Names::None
+    };
+    Ok((pin, names))
+}
+
+/// The CERTIFICATE sections of the PEM text `pem`, in order, each decoded
+/// alone. Sections are found by their BEGIN and END lines first, split as
+/// the listener's PEM reader splits them (rustls-pki-types `pem.rs`), and a
+/// section of any other label is passed over without its text being
+/// decoded, so no private key byte is ever decoded here. A section with no
+/// END line, or one that begins before the one before it ends, is refused,
+/// as is a BEGIN line the listener's reader refuses.
+fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut chain = Vec::new();
+    // The label of the open section and where its BEGIN line starts.
+    let mut open: Option<(&[u8], usize)> = None;
+    let mut at = 0;
+    for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
+        let start = at;
+        let end = start + line.len();
+        at = end + 1;
+        if line.starts_with(b"-----BEGIN ") {
+            if open.is_some() {
+                return Err("a section in it begins before the one before it ends".to_owned());
+            }
+            open = Some((begin_label(line)?, start));
+            continue;
+        }
+        let Some((label, begin)) = open else {
+            continue;
+        };
+        let ends = line
+            .strip_prefix(b"-----END ")
+            .and_then(|rest| rest.strip_prefix(label))
+            .is_some_and(|rest| rest.starts_with(b"-----"));
+        if !ends {
+            continue;
+        }
+        open = None;
+        if label == b"CERTIFICATE" {
+            let cert = CertificateDer::from_pem_slice(&pem[begin..end])
+                .map_err(|e| format!("a certificate in it does not read: {e}"))?;
+            chain.push(cert);
+        }
+    }
+    match open {
+        Some(_) => Err("a section in it has no END line".to_owned()),
+        None => Ok(chain),
+    }
+}
+
+/// The label of a BEGIN line, as the listener's PEM reader takes it: the
+/// text after `-----BEGIN ` up to a trailer of exactly five dashes, spaces
+/// at the end of the line passed over.
+fn begin_label(line: &[u8]) -> Result<&[u8], String> {
+    let (mut dashes, mut pos) = (0, line.len());
+    for (i, &b) in line.iter().enumerate().rev() {
+        match b {
+            b'-' => {
+                dashes += 1;
+                pos = i;
+            }
+            b' ' => continue,
+            _ => break,
+        }
+    }
+    match line.get(11..pos) {
+        Some(label) if dashes == 5 => Ok(label),
+        _ => Err("a section in it begins with a line that does not read".to_owned()),
+    }
+}
+
+/// The keys the load takes for the listener, the one list of them, said in
+/// every refusal of a certificate's key.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
+
+/// Whether the key of a certificate whose `SubjectPublicKeyInfo`, DER with
+/// its outer SEQUENCE, is `spki` is one the load takes for the adapter
+/// listener. The listener's provider is ring's in rustls (gateway
+/// `adapter/tls.rs`), whose key provider loads an RSA key of 2048, 3072 or
+/// 4096 bits ([`rsa`]) with a public exponent of 65537 to 2^33 - 1, odd, an
+/// ECDSA key on P-256 or P-384, or an Ed25519 key, and serves a certificate
+/// only when its key is that key's own, in the same encoding:
+/// rsaEncryption, an uncompressed curve point, or the 32 byte Ed25519 key.
+/// This checks what the certificate shows: the key type, the curve and its
+/// point's encoding, and the RSA modulus size and exponent. Any other is
+/// refused, naming what it is. It cannot see how an RSA key was made, so a
+/// key the listener still refuses, such as one of more than two primes, is
+/// taken here. For `adapter_cert` that key is found when the gateway
+/// starts. The gateway does not load the key of `adapter_cert_next` until
+/// it is moved onto it as `adapter_cert`, so for the next certificate that
+/// key is found only then, after factories already hold its pin.
+pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
+    use rustls_pki_types::alg_id;
+    let refuse = |kind: &str| {
+        Err(format!(
+            "its key, {kind}, is not one the load takes for the adapter listener: it takes {SERVED}"
+        ))
+    };
+    let Some((alg, key)) = der(spki, SEQUENCE)
+        .filter(|(_, rest)| rest.is_empty())
+        .and_then(|(body, _)| der(body, SEQUENCE))
+        .and_then(|(alg, rest)| Some((alg, der(rest, BIT_STRING)?)))
+        .filter(|(_, (_, rest))| rest.is_empty())
+        .and_then(|(alg, (bits, _))| Some((alg, bits.strip_prefix(&[0])?)))
+    else {
+        return refuse("one whose encoding does not read");
+    };
+    let point = |len: usize, kind: &str| {
+        if key.len() == len && key.first() == Some(&4) {
+            Ok(())
+        } else {
+            refuse(&format!("{kind} with a point not written uncompressed"))
+        }
+    };
+    if alg == alg_id::ED25519.as_ref() {
+        if key.len() == 32 {
+            Ok(())
+        } else {
+            refuse("Ed25519 of another length")
+        }
+    } else if alg == alg_id::ECDSA_P256.as_ref() {
+        point(65, "ECDSA P-256")
+    } else if alg == alg_id::ECDSA_P384.as_ref() {
+        point(97, "ECDSA P-384")
+    } else if alg == alg_id::RSA_ENCRYPTION.as_ref() {
+        rsa(key).or_else(|kind| refuse(&kind))
+    } else if alg == alg_id::ED448.as_ref() {
+        refuse("Ed448")
+    } else if alg == alg_id::ECDSA_P521.as_ref() {
+        refuse("ECDSA P-521")
+    } else if alg == alg_id::ECDSA_P256K1.as_ref() {
+        refuse("ECDSA secp256k1")
+    } else if alg.starts_with(OID_DSA) {
+        refuse("DSA")
+    } else if alg.starts_with(OID_RSA_PSS) {
+        refuse("RSA-PSS")
+    } else if alg.starts_with(OID_EC_PUBLIC_KEY) {
+        refuse("ECDSA on another curve")
+    } else {
+        refuse("of another algorithm")
+    }
+}
+
+/// Whether an RSA public key, DER, has the modulus size and exponent the
+/// load takes: a modulus of 2048, 3072 or 4096 bits and an odd public
+/// exponent of 65537 to 2^33 - 1. `Err` names the key.
+///
+/// ring 0.17 takes a private key of two primes only, with a modulus of
+/// 2048 to 4096 bits whose primes are each half its length, rounded up,
+/// and a multiple of 512 bits (`rsa/keypair.rs`, `PrivatePrime::new`), so
+/// a modulus of 2047 to 2048, 3071 to 3072 or 4095 to 4096 bits. One bit
+/// short of the round size it takes only for some primes, so those are
+/// refused here though the listener serves some of them: for those the
+/// load fails closed. The public key does not show how the key was made,
+/// so a modulus of the round size whose key the listener still refuses,
+/// one of more than two primes or of primes not each half its length, is
+/// taken here: for `adapter_cert` it is found when the gateway starts, and
+/// for `adapter_cert_next` only when the gateway is moved onto it as
+/// `adapter_cert`, after factories already hold its pin.
+fn rsa(key: &[u8]) -> Result<(), String> {
+    let unread = || "RSA whose key does not read".to_owned();
+    let (body, rest) = der(key, SEQUENCE).ok_or_else(unread)?;
+    let (n, body) = der(body, INTEGER).ok_or_else(unread)?;
+    let (e, body) = der(body, INTEGER).ok_or_else(unread)?;
+    if !rest.is_empty() || !body.is_empty() {
+        return Err(unread());
+    }
+    let n = match n {
+        [0, rest @ ..] => rest,
+        n => n,
+    };
+    let bits = match n.first() {
+        Some(top) => n.len() * 8 - top.leading_zeros() as usize,
+        None => 0,
+    };
+    if ![2048, 3072, 4096].contains(&bits) {
+        return Err(format!("RSA of {bits} bits"));
+    }
+    let e = match e {
+        [0, rest @ ..] => rest,
+        e => e,
+    };
+    let value = (e.len() <= 5).then(|| e.iter().fold(0u64, |v, b| v << 8 | u64::from(*b)));
+    match value {
+        Some(v) if (65537..1 << 33).contains(&v) && v % 2 == 1 => Ok(()),
+        _ => Err("RSA with a public exponent ring does not take".to_owned()),
+    }
+}
+
+const SEQUENCE: u8 = 0x30;
+const BIT_STRING: u8 = 0x03;
+const INTEGER: u8 = 0x02;
+/// The DER of the OID `id-dsa`, 1.2.840.10040.4.1, with its tag and length.
+const OID_DSA: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01];
+/// The DER of the OID `id-RSASSA-PSS`, 1.2.840.113549.1.1.10.
+const OID_RSA_PSS: &[u8] = &[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a,
+];
+/// The DER of the OID `id-ecPublicKey`, 1.2.840.10045.2.1.
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+
+/// The contents of the DER element of `tag` that `input` starts with, and
+/// what follows it. None when it starts with another tag or does not read.
+fn der(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&t, rest) = input.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    if t != tag {
+        return None;
+    }
+    let (len, rest) = match first {
+        0..=0x7f => (usize::from(first), rest),
+        0x81..=0x84 => {
+            let n = usize::from(first & 0x7f);
+            if rest.len() < n {
+                return None;
+            }
+            let (len, rest) = rest.split_at(n);
+            (
+                len.iter().fold(0usize, |v, b| v << 8 | usize::from(*b)),
+                rest,
+            )
+        }
+        _ => return None,
+    };
+    (rest.len() >= len).then(|| rest.split_at(len))
+}
+
+/// How a server certificate's subject alternative names hold the host: a
+/// dNSName equal to it, a wildcard over it, or neither. A common name is
+/// never read, as no client of today reads one.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Names {
+    Exact,
+    Wildcard,
+    None,
+}
+
+/// The address a factory is given for `host` and `port`, written as the
+/// factory's rule takes it: `https://<host>`, with `:<port>` unless it is
+/// 443. A host or a port the rule refuses is refused here, before anything
+/// is written.
+pub(crate) fn upstream_value(host: &str, port: u16) -> Result<String, String> {
+    if !is_host_name(host) {
+        return Err(format!(
+            "{host:?} is not a lower case host name, which a factory refuses as its upstream"
+        ));
+    }
+    if port == 0 {
+        return Err("port 0, which a factory refuses as its upstream's".to_owned());
+    }
+    let value = if port == HTTPS_PORT {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}:{port}")
+    };
+    if is_upstream(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{value:?} is a shape a factory refuses"))
+    }
+}
+
+/// The pins a factory is given, the current first: each sha256 in 64 lower
+/// case hex digits, split by one space. None, more than two, or two equal
+/// are refused here, as the factory refuses them.
+pub(crate) fn pins_value(pins: &[[u8; 32]]) -> Result<String, String> {
+    match pins {
+        [] => Err("no pin, which a factory refuses beside an upstream".to_owned()),
+        [a, b] if a == b => Err("two equal pins, which a factory refuses".to_owned()),
+        [_] | [_, _] => {
+            let value = pins.iter().map(hex).collect::<Vec<_>>().join(" ");
+            if is_pins(&value) {
+                Ok(value)
+            } else {
+                Err(format!("{value:?} is a shape a factory refuses"))
+            }
+        }
+        _ => Err(format!(
+            "{} pins, which a factory refuses: at most two, the current and the next",
+            pins.len()
+        )),
+    }
+}
+
+fn hex(pin: &[u8; 32]) -> String {
+    pin.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// The factory's rules, as tehas-app/tehas-factory#4665 wrote them.
+
+/// `https://<host>` or `https://<host>:<port>`, the port 1 to 65535 with
+/// no leading zero.
+pub(crate) fn is_upstream(v: &str) -> bool {
+    let Some(rest) = v.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    is_host_name(host) && port.is_none_or(|p| leading(p, 5) && p.parse::<u16>().is_ok())
+}
+
+/// A DNS name in lower case: 1 to 253 bytes, labels of 1 to 63 of a-z, 0-9
+/// and inner dashes. A last label of digits alone, or of `0x` and hex
+/// digits alone (none included), is a number to the URL standard's host
+/// parser and makes the host an IPv4 address, so neither is.
+pub(crate) fn is_host_name(s: &str) -> bool {
+    let number = |l: &str| {
+        all_digits(l)
+            || l.strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    (1..=253).contains(&s.len())
+        && s.split('.').all(label)
+        && s.rsplit('.').next().is_some_and(|last| !number(last))
+}
+
+/// One or two sha256 in 64 lower case hex digits, split by one space, the
+/// two different.
+pub(crate) fn is_pins(v: &str) -> bool {
+    let sha256 =
+        |p: &str| p.len() == 64 && p.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    match v.split(' ').collect::<Vec<_>>().as_slice() {
+        [a] => sha256(a),
+        [a, b] => sha256(a) && sha256(b) && a != b,
+        _ => false,
+    }
+}
+
+/// Digits alone, at least one.
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 1 to `max` digits, with no leading zero.
+fn leading(s: &str, max: usize) -> bool {
+    all_digits(s) && s.len() <= max && !s.starts_with('0')
+}
