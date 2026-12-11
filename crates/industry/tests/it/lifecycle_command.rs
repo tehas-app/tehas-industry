@@ -34,6 +34,16 @@ impl Checkout {
             &cert,
         )
         .unwrap();
+        // The factory's own client certificate and key, so an upgrade on
+        // the upstream's path does not stop on their absence: the settings'
+        // p256 pair, whose public key the pin names (#2634).
+        let keys = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/keys");
+        let client_cert = repo.join("client.pem");
+        let client_key = repo.join("client.key");
+        std::fs::copy(keys.join("p256.pem"), &client_cert).unwrap();
+        std::fs::copy(keys.join("p256.key"), &client_key).unwrap();
+        std::fs::set_permissions(&client_key, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(
             repo.join("industry.toml"),
             format!(
@@ -52,7 +62,11 @@ impl Checkout {
             r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#,
         )
         .unwrap();
-        std::fs::write(dir.join("factory.toml"), factory_toml(tag)).unwrap();
+        std::fs::write(
+            dir.join("factory.toml"),
+            factory_toml(&repo, tag),
+        )
+        .unwrap();
         std::fs::write(
             dir.join("instance.env"),
             "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
@@ -80,6 +94,11 @@ impl Checkout {
         self.root.join("journal")
     }
 
+    /// Where the client files of `release` are.
+    fn client_dir(&self) -> PathBuf {
+        self.repo.clone()
+    }
+
     /// What `factories/a/factory.toml` says now.
     fn factory(&self) -> String {
         std::fs::read_to_string(self.repo.join("factories/a/factory.toml")).unwrap()
@@ -95,8 +114,19 @@ fn key_line() -> String {
     )
 }
 
-fn factory_toml(tag: &str) -> String {
-    format!("tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n")
+/// The sha256 of the client certificate's subject public key, as the
+/// settings' p256 fixture holds it (`keys/p256.spki`).
+const CLIENT_SPKI: &str = "20b8d2e92fb4d45260518d3822246adad9202019a60c2a3d5efdabd337a51a93";
+
+/// What `factories/a/factory.toml` says for a factory at `tag`, its client
+/// files the ones `release` copies under `root`.
+fn factory_toml(root: &Path, tag: &str) -> String {
+    format!(
+        "tag = {tag:?}\npool = \"main\"\nsize = \"small\"\n\
+         adapter_spki = [\"{CLIENT_SPKI}\"]\n\
+         adapter_client_cert = \"{root}/client.pem\"\nadapter_client_key = \"{root}/client.key\"\n",
+        root = root.display()
+    )
 }
 
 /// Run the command itself against the settings of `d`: its exit code and
@@ -179,7 +209,11 @@ fn a_tag_that_is_not_a_release_tag_exits_78_and_writes_nothing() {
     let (code, err) = command(&d, "0.9");
     assert_eq!(code, 78, "{err}");
     assert!(err.contains("release tag"), "{err}");
-    assert_eq!(d.factory(), factory_toml("v2.30.0"), "nothing was written");
+    assert_eq!(
+        d.factory(),
+        factory_toml(&d.client_dir(), "v2.30.0"),
+        "nothing was written"
+    );
     let journal = std::fs::read_to_string(d.journal_path()).unwrap_or_default();
     let lines: Vec<_> = journal.lines().collect();
     assert_eq!(lines.len(), 2, "{journal}");
@@ -205,7 +239,7 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     // A person's edit that is not committed yet.
     std::fs::write(
         d.repo.join("factories/a/factory.toml"),
-        factory_toml("v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
     )
     .unwrap();
     let (code, err) = command(&d, "v2.31.0");
@@ -213,7 +247,7 @@ fn an_uncommitted_factory_toml_exits_78_and_writes_nothing() {
     assert!(err.contains("not committed"), "{err}");
     assert_eq!(
         d.factory(),
-        factory_toml("v2.31.9"),
+        factory_toml(&d.client_dir(), "v2.31.9"),
         "the edit is left to its author"
     );
 }
