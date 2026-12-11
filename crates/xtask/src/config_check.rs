@@ -476,12 +476,12 @@ mod tests {
     /// With a kit's words that keep the upstream closed a named listener
     /// changes nothing the render writes, nor with the word open for a
     /// factory whose tag is before the vendored kit's. With the word open
-    /// and the tag at or past the kit's the render writes the pair the
-    /// install pushes, between the app's line and the size's, and nothing
-    /// else changes (the render law
+    /// and the tag at or past the kit's the render writes the four lines
+    /// the install pushes, between the app's line and the size's, and
+    /// nothing else changes (the render law
     /// `the_render_writes_what_provision_pushes` with the word closed and
     /// open). The vendored kit's own words open the upstream, so the render
-    /// on them writes the pair too, as the install does.
+    /// on them writes the four lines too, as the install does.
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
         assert!(provision::kit_words().contains(&provision::ADAPTER_UPSTREAM));

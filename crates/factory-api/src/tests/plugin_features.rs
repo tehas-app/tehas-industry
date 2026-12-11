@@ -83,7 +83,7 @@ fn every_word_of_needed_is_named_once() {
 }
 
 /// The vendored v2.1.0-beta.3 kit lists the adapter upstream's word
-/// (#1773), so the push writes the two `TEHAS_ADAPTER_UPSTREAM*` lines for
+/// (#1773), so the push writes the four `TEHAS_ADAPTER_UPSTREAM*` lines for
 /// a factory that names an upstream. The word is in no list of industry's,
 /// as a factory that has it is managed on the upstream path alone and
 /// never needs it: it is not what industry holds a factory to.

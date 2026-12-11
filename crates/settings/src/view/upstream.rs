@@ -1,8 +1,9 @@
 //! The upstream a factory is given for the gateway's adapter listener
-//! (#1773): the two lines of its instance.env, `TEHAS_ADAPTER_UPSTREAM`,
-//! the listener's host name and port as an https address, and
+//! (#1773): the four lines of its instance.env, `TEHAS_ADAPTER_UPSTREAM`,
+//! the listener's host name and port as an https address,
 //! `TEHAS_ADAPTER_UPSTREAM_SPKI`, the sha256 of the listener's server key,
-//! the current and, before a rotation, the next. A factory pins the
+//! the current and, before a rotation, the next, and the paths of the
+//! factory's client certificate and key on its machine. A factory pins the
 //! gateway by that set and the name (the owner's ruling on #1773 of
 //! 2026-11-25).
 //!

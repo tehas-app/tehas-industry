@@ -714,7 +714,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     }
     // The pushes write the upstream: with the word open and no upstream to
     // give, the upgrade stops here, before anything is asked, drained or
-    // pushed, rather than after the move. Which push carries the pair is
+    // pushed, rather than after the move. Which push carries the four lines is
     // the tag's of the release that reads it (`create::upstream_push`).
     create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
@@ -837,9 +837,9 @@ fn no_drain_takes_no_upstream(words: &[&str], name: &str) -> Result<(), String> 
 
 /// Refuse a `--no-drain` move that would take a factory off the adapter
 /// upstream's path: with `words` opening it, a factory running `from`, a
-/// release that takes the pair, holds the pair and no App key, and `to`,
-/// one that does not take it, would stop on the pair with no key to fall
-/// back to, since `--no-drain` pushes nothing. A move between two
+/// release that takes the four lines, holds them and no App key, and
+/// `to`, one that does not take them, would stop with no upstream and no
+/// key to fall back to, since `--no-drain` pushes nothing. A move between two
 /// releases on the same path, or with the word closed, passes. While
 /// [`no_drain_takes_no_upstream`] runs first it refuses nothing, and it
 /// stays as the second line should that one ever let the word through.

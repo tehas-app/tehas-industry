@@ -2065,9 +2065,10 @@ impl UpgradeFiles {
             &format!("{}/.config/tehas/env", m.home()),
         )?);
         if self.upstream {
-            // Nothing is kept aside here: the pair goes only to a release
-            // that takes it, so a failed `tehas update` after this leaves
-            // the factory on a release that runs on the pair alone.
+            // Nothing is kept aside here: the four lines go only to a
+            // release that takes them, so a failed `tehas update` after
+            // this leaves the factory on a release that runs on the
+            // upstream alone.
             steps.push(app_key_removal(m, ids)?);
         }
         Ok(steps)
@@ -3558,10 +3559,12 @@ fn client_key_on_machine(user: &str) -> String {
 /// that reads the pushed file. None while the words lack
 /// [`factory_api::ADAPTER_UPSTREAM`], as a kit before v2.1.0-beta.3's do:
 /// the factory keeps the App key path. The vendored kit lists the word, so
-/// a create writes the pair. With the word, `Err` naming the
-/// factory and why there is no pair to give, whatever the release, and the
-/// create or the upgrade stops on it before anything is pushed: never half
-/// the pair, and never a fall back to the App key while the word is open.
+/// a create writes the four lines for a factory on a release at or past
+/// the kit's tag. With the word, `Err` naming the
+/// factory and why there is no upstream to give, whatever the release, and
+/// the create or the upgrade stops on it before anything is pushed: never
+/// half the lines, and never a fall back to the App key while the word is
+/// open.
 /// Then the [`Upstream`] only when `release` is at or past the vendored
 /// kit's tag ([`takes_upstream`]), and None for an older release, which
 /// would stop on it and keeps the App key path. On the path the factory's
