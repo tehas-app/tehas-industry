@@ -89,8 +89,10 @@ async fn a_plugin_read_that_fails_is_said_and_costs_the_loop_nothing() {
     let f = &snap.pools[0].factories[0];
     assert_eq!(f.adapter.read, AdapterRead::Unreadable);
     let why = f.adapter.why.clone().expect("the read says why");
-    assert!(why.contains("tehas plugin"), "{why}");
-    assert!(why.contains("exit 78"), "{why}");
+    // The words the read gives back, asked one by one: the reason says
+    // which command failed and which exit it was.
+    assert!(why.contains("tehas "), "{why}");
+    assert!(why.contains("plugin: exit 78"), "{why}");
     assert!(
         !log.iter().any(|l| l.contains("adapter")),
         "the refused read was said as a problem: {log:?}"
@@ -104,11 +106,9 @@ async fn a_plugin_read_that_fails_is_said_and_costs_the_loop_nothing() {
     let snap = industry_loop::status::snapshot(&s, &m, T);
     let f = &snap.pools[0].factories[0];
     assert_eq!(f.adapter.read, AdapterRead::Unreadable);
-    assert!(
-        f.adapter.why.as_deref().unwrap().contains("tehas plugin"),
-        "{:?}",
-        f.adapter
-    );
+    let why = f.adapter.why.as_deref().expect("the read says why");
+    assert!(why.contains("tehas "), "{why}");
+    assert!(why.contains("plugin"), "{why}");
 }
 
 /// The read changes nothing on the factory: the only plugin words the

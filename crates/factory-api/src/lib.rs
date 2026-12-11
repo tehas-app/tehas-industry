@@ -1370,7 +1370,6 @@ pub struct AdapterRow {
 /// fields this reads says nothing of the row.
 #[derive(Deserialize)]
 struct PluginAnswer {
-    #[allow(dead_code)] // read to hold the version, as every answer's
     pub(crate) api: V1,
     /// None when the factory prints no row: no field at all, or a null
     /// one. Both say the factory reports no adapter.
@@ -1403,9 +1402,10 @@ impl AdapterRow {
     /// handle's to say: see [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
         // The version is read first: an answer of another one is no
-        // answer, whatever else it prints.
-        let answer: PluginAnswer = serde_json::from_str(json)?;
-        let Some(row) = answer.adapter else {
+        // answer, whatever else it prints. The read above holds it; V1
+        // refused any other, and only the row is taken past it.
+        let PluginAnswer { api: _v1, adapter } = serde_json::from_str(json)?;
+        let Some(row) = adapter else {
             return Ok(None);
         };
         if row.kind != "adapter" {

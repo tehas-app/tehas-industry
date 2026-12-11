@@ -19,7 +19,9 @@ const ASSET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const COMPONENT: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn row() -> Value {
+/// A ready row as tehas prints it, held as its text so that the helpers
+/// below name no untyped value in what they take or give back.
+fn row() -> String {
     json!({
         "kind": "adapter",
         "tag": "v0.9.0",
@@ -28,19 +30,21 @@ fn row() -> Value {
         "component_sha256": COMPONENT,
         "state": "ready",
     })
+    .to_string()
 }
 
-/// What `tehas plugin --json` prints with an adapter row. `None` leaves the
-/// vendored sample as it is, which holds no `adapter` field at all: that is
-/// what a factory that reports no row says today.
-fn answer(adapter: Option<Value>) -> String {
+/// What `tehas plugin --json` prints with an adapter row, `adapter` the
+/// row's own text: `null` for the field a factory prints empty. `None`
+/// leaves the vendored sample as it is, which holds no `adapter` field at
+/// all: that is what a factory that reports no row says today.
+fn answer(adapter: Option<&str>) -> String {
     let mut v: Value = serde_json::from_str(PLUGIN_SAMPLE).unwrap();
     assert!(
         v.get("adapter").is_none(),
         "the sample holds no adapter row"
     );
     if let Some(a) = adapter {
-        v["adapter"] = a;
+        v["adapter"] = serde_json::from_str(a).unwrap();
     }
     v.to_string()
 }
@@ -52,7 +56,7 @@ fn the_arguments_are_the_plugin_read_the_kit_lists() {
 
 #[test]
 fn the_adapter_row_is_the_top_level_adapter_field() {
-    let got = AdapterRow::parse(&answer(Some(row())))
+    let got = AdapterRow::parse(&answer(Some(&row())))
         .unwrap()
         .expect("the row reads");
     assert_eq!(got.tag, "v0.9.0");
@@ -66,11 +70,11 @@ fn the_adapter_row_is_the_top_level_adapter_field() {
     // plugins list says nothing of it, so an answer with no plugins at all
     // reads its row the same.
     let mut empty: Value = serde_json::from_str(PLUGIN_EMPTY).unwrap();
-    empty["adapter"] = row();
+    empty["adapter"] = serde_json::from_str(&row()).unwrap();
     assert_eq!(AdapterRow::parse(&empty.to_string()).unwrap(), Some(got));
     // Bytes read as the text does, the way every typed answer of a factory
     // is taken in.
-    let bytes = AdapterRow::read("tehas plugin", answer(Some(row())).as_bytes())
+    let bytes = AdapterRow::read("tehas plugin", answer(Some(&row())).as_bytes())
         .unwrap()
         .unwrap();
     assert_eq!(bytes.tag, "v0.9.0");
@@ -83,28 +87,36 @@ fn no_adapter_field_says_no_row() {
 
 #[test]
 fn a_null_adapter_says_no_row() {
-    assert_eq!(AdapterRow::parse(&answer(Some(Value::Null))).unwrap(), None);
+    assert_eq!(
+        AdapterRow::parse(&answer(Some("null"))).unwrap(),
+        None,
+        "a null field says the factory reports no adapter"
+    );
 }
 
 #[test]
 fn an_adapter_row_with_an_unknown_state_does_not_read() {
-    let why = AdapterRow::parse(&answer(Some(json!({
-        "kind": "adapter",
-        "tag": "v0.9.0",
-        "commit": COMMIT,
-        "asset_sha256": ASSET,
-        "component_sha256": COMPONENT,
-        "state": "booting",
-    }))))
+    let why = AdapterRow::parse(&answer(Some(
+        &json!({
+            "kind": "adapter",
+            "tag": "v0.9.0",
+            "commit": COMMIT,
+            "asset_sha256": ASSET,
+            "component_sha256": COMPONENT,
+            "state": "booting",
+        })
+        .to_string(),
+    )))
     .expect_err("an unknown state read");
     assert!(why.to_string().contains("booting"), "{why}");
 }
 
 #[test]
 fn an_adapter_row_with_an_extra_field_does_not_read() {
-    let mut extra = row();
+    let mut extra: Value = serde_json::from_str(&row()).unwrap();
     extra["enabled"] = json!(true);
-    let why = AdapterRow::parse(&answer(Some(extra))).expect_err("an extra field read");
+    let why =
+        AdapterRow::parse(&answer(Some(&extra.to_string()))).expect_err("an extra field read");
     assert!(why.to_string().contains("enabled"), "{why}");
 }
 
@@ -115,9 +127,9 @@ fn an_adapter_row_with_an_extra_field_does_not_read() {
 #[test]
 fn a_row_that_is_not_the_adapter_or_is_no_hex_does_not_read() {
     let refused = |change: fn(&mut Value)| {
-        let mut v = row();
+        let mut v: Value = serde_json::from_str(&row()).unwrap();
         change(&mut v);
-        AdapterRow::parse(&answer(Some(v)))
+        AdapterRow::parse(&answer(Some(&v.to_string())))
             .expect_err("the row read")
             .to_string()
     };
@@ -159,13 +171,13 @@ fn a_plugin_read_that_fails_says_why() {
     );
     assert!(e.to_string().starts_with("tehas plugin: "), "{e}");
     // The row, read through the handle, is the row the sample says.
-    let a = answers(0, &answer(Some(row())));
+    let a = answers(0, &answer(Some(&row())));
     let got = now(Factory::new(&a, "acme-web").plugin_read())
         .unwrap()
         .expect("the handle reads the row");
     assert_eq!(
         got,
-        AdapterRow::parse(&answer(Some(row()))).unwrap().unwrap()
+        AdapterRow::parse(&answer(Some(&row()))).unwrap().unwrap()
     );
     // And an answer with no field is no row, read whole.
     let a = answers(0, &answer(None));
