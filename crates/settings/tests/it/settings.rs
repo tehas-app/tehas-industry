@@ -2289,10 +2289,19 @@ fn the_load_refuses_every_key_the_adapter_host_refuses() {
     );
     let openssh = format!("-----BEGIN OPENSSH {label}-----\n{body}-----END OPENSSH {label}-----\n");
     let dsa = format!("-----BEGIN DSA {label}-----\n{body}-----END DSA {label}-----\n");
+    // The file holds exactly one byte past the cap: 16385 bytes, written
+    // whole and asserted so a refusal that waits for more than the cap
+    // cannot pass this law.
     let mut big = String::from_utf8(c.key_bytes.clone()).unwrap();
-    while big.len() <= 16 << 10 {
-        big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef01\n");
+    while big.len() < 16 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
     }
+    big.push('0');
+    assert_eq!(big.len(), (16 << 10) + 1, "one byte past the cap written");
     let no_label = || no_readable_label(&c.key);
     let too_long = format!(
         "factories/acme-web/factory.toml: adapter_client_key {} is longer than the 16384 bytes the adapter host reads",
@@ -2346,10 +2355,19 @@ fn a_client_certificate_past_the_adapter_hosts_cap_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let c = client();
     let text = String::from_utf8(c.cert_bytes.clone()).unwrap();
+    // Exactly one byte past the cap: 65537 bytes, written whole and
+    // asserted, so a refusal that waits for more than the cap cannot
+    // pass this law.
     let mut big = text.clone();
-    while big.len() <= 64 << 10 {
-        big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef01\n");
+    while big.len() < 64 << 10 {
+        big.push(if big.len().is_multiple_of(2) {
+            '0'
+        } else {
+            '\n'
+        });
     }
+    big.push('0');
+    assert_eq!(big.len(), (64 << 10) + 1, "one byte past the cap written");
     std::fs::write(&c.cert, &big).unwrap();
     std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
     let why = c.upstream(|_| {}).unwrap_err();
