@@ -5609,6 +5609,29 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_key_back() {
     assert_eq!(fake.files_under(CONFIG), before);
 }
 
+/// A failed apply puts the key, `github-app.pem`, back, and never the copy
+/// an earlier setup was given, `github-app.pem.setup`: the install removes
+/// that copy and does not keep it, so a stray copy of the key is gone
+/// after the apply, whether it succeeds or not.
+#[test]
+fn a_failed_apply_puts_the_key_back_and_not_the_copy_given_to_setup() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    let setup_copy = format!("{CONFIG}/github-app.pem.setup");
+    fake.file(&setup_copy, APP_KEY);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CONFIG);
+    assert!(before.iter().any(|(p, _)| *p == setup_copy), "{before:#?}");
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    let after = fake.files_under(CONFIG);
+    let want: Vec<_> = before.into_iter().filter(|(p, _)| *p != setup_copy).collect();
+    assert_eq!(after, want);
+    let key = format!("{CONFIG}/github-app.pem");
+    assert!(after.contains(&(key, APP_KEY.to_owned())), "{after:#?}");
+}
+
 /// The key stays where the pair is not written: with the word closed, and
 /// with the word open for a factory whose tag is before the kit's.
 #[test]

@@ -1675,7 +1675,7 @@ pub fn app_key_for_setup(user: &str) -> String {
 /// ([`app_key_on_machine`]) and the copy it was given
 /// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
 /// through the gateway and its files carry no key.
-pub fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
     as_user(
         m,
         ids,
@@ -1960,8 +1960,8 @@ impl UpgradeFiles {
     /// concurrency for `instance.env`, the factory's own copy of the rest,
     /// then the tokens to `~/.config/tehas/env`, each mode 0600 and owned by
     /// the factory's user, and with the adapter upstream's pair the App
-    /// key's removal ([`app_key_removal`]). The steps are made and run here, while this holds
-    /// the scratch files they read from.
+    /// key's removal ([`app_key_removal`]). The steps are made and run
+    /// here, while this holds the scratch files they read from.
     pub fn run<R: Runner>(
         &self,
         runner: &R,
