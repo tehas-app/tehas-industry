@@ -182,7 +182,10 @@ fn with_the_word_a_client_the_settings_refuse_stops_the_push() {
     assert!(why.contains("adapter_client_key is not set"), "{why}");
     assert_eq!(push(&named, &open()), Err(format!("{name}: {why}")));
     assert_eq!(push_for(&named, &open(), "v2.0.0"), Ok(None));
-    assert_eq!(push(&named, &kit_words()), Ok(None));
+    // With the word closed, as on the closed fixture (the vendored kit's
+    // words before v2.1.0-beta.3 listed no upstream), the client is not
+    // read at all and nothing goes.
+    assert_eq!(push(&named, &closed()), Ok(None));
 }
 
 /// The paths on the machine hold the backend's user, so a user the
