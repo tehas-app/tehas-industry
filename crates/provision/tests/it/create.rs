@@ -5801,6 +5801,44 @@ const CLIENT_KEY: &str = "/etc/tehas/upstream/tehas/client.key";
 const CLIENT_DIR_MADE: &str =
     "port exec acme-web: install -d -m 700 -o root -g root /etc/tehas/upstream/tehas";
 
+/// The root step before it that leaves the directory's parents root's and
+/// written by root alone: each is made 0755 when it is not there, and one
+/// that is there and is not a directory of root's that only root can
+/// write stops the step, with nothing of it changed.
+pub(crate) const PARENTS_SH: &str = "for d in \"$@\"; do \
+    if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then \
+    install -d -m 755 -o root -g root -- \"$d\" || exit 1; fi; \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The parents step's arguments, as the machine gets them.
+fn parents_argv() -> Vec<String> {
+    [
+        "sh",
+        "-c",
+        PARENTS_SH,
+        "sh",
+        "/etc/tehas",
+        "/etc/tehas/upstream",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Where in `calls` the first call holding `part` is.
+fn call_at(calls: &[String], part: &str) -> usize {
+    calls
+        .iter()
+        .position(|c| c.contains(part))
+        .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+}
+
+/// The line that runs the release's installer.
+fn installer() -> String {
+    format!("port exec acme-web: sh {RELEASE_DIR}/install ")
+}
+
 /// The calls that push the client's files: by root, as root's, the
 /// certificate 0644 and the key 0600, each from a file of the run's own.
 fn client_pushes(calls: &[String]) -> Vec<String> {
@@ -5860,10 +5898,6 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
     );
     let push = |to: &str| at(&format!(" acme-web{to} as 0:0"));
     assert!(at(CLIENT_DIR_MADE) < push(CLIENT_CERT), "{calls:#?}");
-    assert!(
-        at("instance/instance.env") < push(CLIENT_CERT),
-        "{calls:#?}"
-    );
     assert!(push(CLIENT_CERT) < push(CLIENT_KEY), "{calls:#?}");
     assert!(push(CLIENT_KEY) < at(SETUP), "{calls:#?}");
     // Nothing of the client goes through the factory's home.
@@ -6017,6 +6051,148 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
         ]
     );
     assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// From a release, the client's files are in place before the release's
+/// installer runs, which refuses a credential file that is not there
+/// (tehas-app/tehas-factory#4677, part E): the parents step, root's
+/// directory, the copy of the previous files, then the certificate and the
+/// key, all before the installer, and each once.
+#[test]
+fn from_a_release_the_client_files_are_in_place_before_the_installer() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let parents = at(" sh -c for d in ");
+    let dir = at(CLIENT_DIR_MADE);
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let install = at(&installer());
+    assert!(
+        parents < dir && dir < kept && kept < cert && cert < key && key < install,
+        "{calls:#?}"
+    );
+    for once in [
+        " sh -c for d in ",
+        CLIENT_DIR_MADE,
+        "cp -a -- /etc/tehas/upstream/tehas",
+    ] {
+        assert_eq!(
+            calls.iter().filter(|c| c.contains(once)).count(),
+            1,
+            "{once}: {calls:#?}"
+        );
+    }
+    assert_eq!(argv_of(&fake, " -c for d in "), [parents_argv()]);
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// From a checkout the order is as it was: root's directory in the prepare
+/// steps, the files after the instance's, and all of it before
+/// `bootstrap.sh root`.
+#[test]
+fn from_a_checkout_the_client_files_are_in_place_before_bootstrap_root() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(upstream_open()));
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let parents = at(" sh -c for d in ");
+    let dir = at(CLIENT_DIR_MADE);
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    let env = at("instance/instance.env");
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let root = at("./bootstrap.sh root");
+    assert!(
+        parents < dir && dir < kept && kept < env && env < cert && cert < key && key < root,
+        "{calls:#?}"
+    );
+    assert_eq!(argv_of(&fake, " -c for d in "), [parents_argv()]);
+}
+
+/// A factory on the key path whose machine is not at its tag: the create
+/// downloads the release and runs its installer.
+fn on_the_key_path_to_install(d: &Dirs, holding: bool) -> (Fake, settings::Settings) {
+    let (fake, s) = on_the_key_path(d);
+    if holding {
+        holding_client_files(&fake);
+    }
+    fake.exits("sh -c test", 1, "");
+    let tag = &s.factories["acme-web"].tag;
+    let files = release_files(tag);
+    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
+    let _ = fake.code.world.clone().release(tag, &files);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    (fake, s)
+}
+
+/// An installer that fails after the client's files were pushed puts the
+/// previous ones back, or removes the new ones when there were none, as a
+/// failed apply does; the copy is gone after, and nothing of the factory's
+/// own files was touched.
+#[test]
+fn a_failed_installer_puts_the_previous_client_files_back() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, s) = on_the_key_path_to_install(&d, holding);
+        let before = fake.files_under(CLIENT_DIR);
+        assert_eq!(before.len(), if holding { 2 } else { 0 });
+        let config = fake.files_under(CONFIG);
+        fake.exits(
+            &format!("sh {RELEASE_DIR}/install"),
+            1,
+            "the installer refused",
+        );
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.contains("the client's files are as they were"), "{e}");
+        let calls = fake.calls();
+        let at = |part: &str| call_at(&calls, part);
+        assert!(
+            at(&format!(" acme-web{CLIENT_KEY} as 0:0")) < at(&installer()),
+            "{calls:#?}"
+        );
+        assert!(
+            at(&installer()) < at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas"),
+            "{calls:#?}"
+        );
+        assert_eq!(fake.files_under(CLIENT_DIR), before, "{holding}");
+        assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+        assert_eq!(fake.files_under(CONFIG), config, "{holding}");
+        assert!(!calls.iter().any(|c| c.contains(SETUP)), "{calls:#?}");
+    }
+}
+
+/// The parents step run by a shell on a directory that is not root's
+/// stops, names it, and leaves it as it was: industry changes the owner
+/// and mode of nothing it did not make.
+#[test]
+fn the_parents_step_stops_at_a_directory_that_is_not_root_s_and_changes_nothing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dirs::new();
+    let not_roots = d._root.join("tehas");
+    std::fs::create_dir(&not_roots).unwrap();
+    std::fs::set_permissions(&not_roots, std::fs::Permissions::from_mode(0o775)).unwrap();
+    // The tests are not run as root, so a directory they make is not root's.
+    assert_ne!(std::fs::metadata(&not_roots).unwrap().uid(), 0);
+    let argv = parents_argv();
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..4])
+        .arg(&not_roots)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "{} is not a directory of root's that only root can write\n",
+            not_roots.display()
+        )
+    );
+    let mode = std::fs::metadata(&not_roots).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o775);
 }
 
 // --- The upstream's options to bootstrap and the installer (#2634) ----------

@@ -2140,21 +2140,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             &instance,
         ],
     )?);
-    if src.upstream.touched() {
-        steps.push(root(
-            "make the adapter upstream's client directory, root's alone",
-            &[
-                "install",
-                "-d",
-                "-m",
-                "700",
-                "-o",
-                "root",
-                "-g",
-                "root",
-                &client_dir(m.user),
-            ],
-        )?);
+    if src.upstream.touched() && !client_first(src) {
+        steps.extend(client_dir_steps(m)?);
     }
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
@@ -2223,25 +2210,8 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         };
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
     }
-    if let UpstreamClient::On { cert, key, .. } = src.upstream {
-        // Root's, outside the factory's home: only the units' credentials
-        // read them. The certificate is public; the key is root's alone.
-        steps.extend([
-            push_root(
-                m,
-                "push the adapter upstream's client certificate",
-                cert,
-                &client_cert_on_machine(m.user),
-                0o644,
-            )?,
-            push_root(
-                m,
-                "push the adapter upstream's client key",
-                key,
-                &client_key_on_machine(m.user),
-                0o600,
-            )?,
-        ]);
+    if !client_first(src) {
+        steps.extend(client_push_steps(m, src.upstream)?);
     }
     if let UpstreamClient::Off = src.upstream {
         steps.push(client_removal(m)?);
@@ -2508,6 +2478,126 @@ const CLIENT_KEPT: &str = "/etc/tehas/upstream-kept";
 /// The directory the client directories of [`client_dir`] are in.
 const CLIENT_DIRS: &str = "/etc/tehas/upstream";
 
+/// The parents of [`client_dir`], each left root's and written by root
+/// alone.
+const CLIENT_PARENTS: [&str; 2] = ["/etc/tehas", CLIENT_DIRS];
+
+/// Make each parent named in its arguments that is not there, root's and
+/// 0755, and stop at one that is there and is not a directory of root's
+/// that only root can write. A link is not a directory here. What industry
+/// did not make keeps its owner and mode: a person decides what to do with
+/// it.
+const PARENTS_SH: &str = "for d in \"$@\"; do \
+    if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then \
+    install -d -m 755 -o root -g root -- \"$d\" || exit 1; fi; \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The root steps that make the client's directory, root's alone, in
+/// parents of root's that only root can write.
+fn client_dir_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
+    let mut parents = vec!["sh", "-c", PARENTS_SH, "sh"];
+    parents.extend(CLIENT_PARENTS);
+    Ok(vec![
+        root_step(
+            m,
+            "check the parents of the adapter upstream's client directory are root's",
+            &parents,
+        )?,
+        root_step(
+            m,
+            "make the adapter upstream's client directory, root's alone",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                &client_dir(m.user),
+            ],
+        )?,
+    ])
+}
+
+/// The pushes of the client's files on the upstream's path, none off it.
+/// Root's, outside the factory's home: only the units' credentials read
+/// them. The certificate is public; the key is root's alone.
+fn client_push_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    let UpstreamClient::On { cert, key, .. } = c else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![
+        push_root(
+            m,
+            "push the adapter upstream's client certificate",
+            cert,
+            &client_cert_on_machine(m.user),
+            0o644,
+        )?,
+        push_root(
+            m,
+            "push the adapter upstream's client key",
+            key,
+            &client_key_on_machine(m.user),
+            0o600,
+        )?,
+    ])
+}
+
+/// Whether the client's files go on before the rest of the install: from a
+/// release on the upstream's path, whose installer refuses a credential
+/// file that is not there (tehas-app/tehas-factory#4677, part E). From a
+/// checkout they go with the instance, before `bootstrap.sh root`.
+fn client_first(src: &Sources<'_>) -> bool {
+    matches!(src.from, From::Release { .. }) && src.upstream.on()
+}
+
+/// Put the client's files on the machine before the release's installer
+/// runs: the directory, a copy of the previous files, then the new ones.
+/// A failure puts the previous ones back, as [`apply`] does.
+fn client_before_installer<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    c: UpstreamClient<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    run_steps(runner, &client_dir_steps(m)?, say)?;
+    let keep = client_keep_steps(m, c)?;
+    let forget = client_forget_steps(m, c)?;
+    let push = client_push_steps(m, c)?;
+    if let Err(e) = run_steps(runner, &keep, say) {
+        // Nothing is pushed yet: the files in place are the previous ones.
+        return Err(match run_steps(runner, &forget, say) {
+            Ok(()) => e,
+            Err(f) => format!("{e}; {f}"),
+        });
+    }
+    run_steps(runner, &push, say).map_err(|e| client_put_back(runner, m, c, e, say))
+}
+
+/// After failure `e` of a run that pushed the client's files first, put
+/// the previous ones back, or remove the new ones when there were none,
+/// and say so.
+fn client_put_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    c: UpstreamClient<'_>,
+    e: String,
+    say: &mut impl FnMut(&str),
+) -> String {
+    match client_restore_steps(m, c).and_then(|r| run_steps(runner, &r, say)) {
+        Ok(()) => format!("{e}; the client's files are as they were before the run"),
+        Err(r) => format!(
+            "{e}; putting the client's files back failed too ({r}): the previous ones are in {CLIENT_KEPT} on {}",
+            m.name
+        ),
+    }
+}
+
 /// Copy the client's directory aside as root, before anything is pushed,
 /// when the install touches it ([`UpstreamClient::touched`]). A copy an
 /// earlier run left is dropped first: the files it held are the
@@ -2598,31 +2688,33 @@ fn apply<R: Runner>(
     src: &Sources<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let parts = install_parts(m, ids, src)?;
-    run_steps(runner, &parts.prepare, say)?;
-    let kept = previous(runner, m, ids)?;
-    // The steps that put the files back are made before any is pushed: a
-    // failure is put back by steps that cannot fail to be made.
-    let restore = [
-        restore_steps(m, ids, &kept)?,
-        client_restore_steps(m, src.upstream)?,
-    ]
-    .concat();
-    let forget = [
-        forget_steps(m, ids, &kept)?,
-        client_forget_steps(m, src.upstream)?,
-    ]
-    .concat();
-    let keep = [
-        keep_steps(m, ids, &kept)?,
-        client_keep_steps(m, src.upstream)?,
-    ]
-    .concat();
+    // The client's files went on first ([`client_first`]): a failure
+    // before the rest is kept puts them back.
+    let first = client_first(src);
+    let plan = match plan_apply(runner, m, ids, src, say) {
+        Ok(plan) => plan,
+        Err(e) if first => return Err(client_put_back(runner, m, src.upstream, e, say)),
+        Err(e) => return Err(e),
+    };
+    let ApplyPlan {
+        parts,
+        kept,
+        keep,
+        unkeep,
+        restore,
+        forget,
+    } = plan;
     if let Err(e) = run_steps(runner, &keep, say) {
-        // Nothing is pushed yet: the files in place are the previous ones.
-        return Err(match run_steps(runner, &forget, say) {
+        // Nothing of the rest is pushed yet: the files in place are the
+        // previous ones.
+        let e = match run_steps(runner, &unkeep, say) {
             Ok(()) => e,
             Err(f) => format!("{e}; {f}"),
+        };
+        return Err(if first {
+            client_put_back(runner, m, src.upstream, e, say)
+        } else {
+            e
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
@@ -2648,6 +2740,62 @@ fn apply<R: Runner>(
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
+}
+
+/// The steps of [`apply`], made and its prepare steps run before any file
+/// is kept.
+struct ApplyPlan {
+    parts: Parts,
+    kept: Vec<String>,
+    keep: Vec<Step>,
+    /// What drops the copies when keeping them fails.
+    unkeep: Vec<Step>,
+    restore: Vec<Step>,
+    forget: Vec<Step>,
+}
+
+/// Make [`apply`]'s steps and run its prepare steps. The steps that put
+/// the files back are made before any is pushed: a failure is put back by
+/// steps that cannot fail to be made. The client's files pushed first were
+/// kept then, and are put back and forgotten with the rest.
+fn plan_apply<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    src: &Sources<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<ApplyPlan, String> {
+    let parts = install_parts(m, ids, src)?;
+    run_steps(runner, &parts.prepare, say)?;
+    let kept = previous(runner, m, ids)?;
+    let first = client_first(src);
+    let restore = [
+        restore_steps(m, ids, &kept)?,
+        client_restore_steps(m, src.upstream)?,
+    ]
+    .concat();
+    let client_forget = client_forget_steps(m, src.upstream)?;
+    let forget = [forget_steps(m, ids, &kept)?, client_forget.clone()].concat();
+    let (keep, unkeep) = if first {
+        (keep_steps(m, ids, &kept)?, forget_steps(m, ids, &kept)?)
+    } else {
+        (
+            [
+                keep_steps(m, ids, &kept)?,
+                client_keep_steps(m, src.upstream)?,
+            ]
+            .concat(),
+            forget.clone(),
+        )
+    };
+    Ok(ApplyPlan {
+        parts,
+        kept,
+        keep,
+        unkeep,
+        restore,
+        forget,
+    })
 }
 
 /// What a step says when what it makes is there already.
@@ -3651,21 +3799,36 @@ pub fn install<R: Runner>(
             write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
-            if installed {
-                say(&format!("tehas {} is installed", f.tag));
-            } else {
-                run_steps(
-                    runner,
-                    &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
-                    say,
-                )?;
+            // The installer refuses a credential file that is not there,
+            // so on the upstream's path the client's files go on first,
+            // and anything that fails after puts them back.
+            let first = client.on();
+            if first {
+                client_before_installer(runner, &m, client, say)?;
             }
-            let ids = ids(runner, &m)?;
-            let pushed = std::fs::read_to_string(&instance_env_file)
-                .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
-            factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
-                .map_err(|e| format!("{}: {e}", repo_env.display()))?;
-            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            let ready = (|| {
+                if installed {
+                    say(&format!("tehas {} is installed", f.tag));
+                } else {
+                    run_steps(
+                        runner,
+                        &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
+                        say,
+                    )?;
+                }
+                let ids = ids(runner, &m)?;
+                let pushed = std::fs::read_to_string(&instance_env_file)
+                    .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+                factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
+                    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+                Ok(ids)
+            })();
+            let ids = match ready {
+                Ok(ids) => ids,
+                Err(e) if first => return Err(client_put_back(runner, &m, client, e, say)),
+                Err(e) => return Err(e),
+            };
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,

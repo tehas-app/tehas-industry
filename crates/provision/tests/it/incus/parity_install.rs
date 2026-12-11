@@ -996,8 +996,9 @@ fn a_run_past_its_bound_may_have_happened() {
     }
 }
 
-/// On the adapter upstream's path (#2634) the install makes root's
-/// directory for the client's files in its prepare steps and pushes both
+/// On the adapter upstream's path (#2634) the install leaves the parents
+/// of root's directory for the client's files root's, written by root
+/// alone, makes the directory in its prepare steps and pushes both
 /// files to it as root's, the certificate 0644 and the key 0600, after the
 /// instance's pushes.
 #[test]
@@ -1028,6 +1029,13 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
             .position(|(h, l)| h == how && l == line)
             .unwrap_or_else(|| panic!("{line} not in {asked:#?}"))
     };
+    let parents = at(
+        S_RUN,
+        &format!(
+            "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh /etc/tehas /etc/tehas/upstream",
+            crate::create::PARENTS_SH
+        ),
+    );
     let dir = at(
         S_RUN,
         "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
@@ -1041,13 +1049,16 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
         "incus file push /tmp/x/client.key a/etc/tehas/upstream/tehas/client.key --uid 0 --gid 0 --mode 0600",
     );
     let env = at(PUSH_RUN, &pushed("/tmp/x/env", &format!("{CONFIG}/env")));
-    assert!(dir < env && env < cert && cert < key, "{asked:#?}");
+    assert!(
+        parents < dir && dir < env && env < cert && cert < key,
+        "{asked:#?}"
+    );
     assert_eq!(
         asked
             .iter()
             .filter(|(_, l)| l.contains("/etc/tehas/upstream") && !l.contains("bootstrap.sh"))
             .count(),
-        3,
+        4,
         "{asked:#?}"
     );
     // bootstrap.sh root is given the four values after the user (the line
