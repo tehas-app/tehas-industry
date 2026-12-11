@@ -980,9 +980,10 @@ async fn move_at<R: Runner, B: Backend>(
     // The adapter upstream's four lines the factory runs on, read from its
     // machine only when the release it runs takes the upstream: the push
     // before `tehas update` gives them back byte for byte, so the units its
-    // last install rendered keep agreeing with them, and the install after
-    // the update knows the factory was on the path (decision 1312). A
-    // factory never on the path is not asked.
+    // last install rendered keep agreeing with them (decision 1312). They
+    // are read for that push alone: whether root runs the root step after
+    // the update is not decided by a file the factory's user can write
+    // (decision 1329). A factory never on the path is not asked.
     let on_machine = |ids| -> Result<Option<[String; 4]>, String> {
         let running = match (source, no_drain, from.as_deref()) {
             (settings::Source::Release { .. }, false, Some(running)) => running,
@@ -993,11 +994,6 @@ async fn move_at<R: Runner, B: Backend>(
             None => Ok(None),
         }
     };
-    let mut was = None;
-    if resume && !no_drain && matches!(source, settings::Source::Release { .. }) {
-        let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
-        was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
-    }
     // A resumed upgrade has had its `tehas update`: the machine is at the
     // tag, and the install below pushes the files and runs `tehas setup`.
     if let (settings::Source::Release { .. }, false) = (source, resume) {
@@ -1033,7 +1029,7 @@ async fn move_at<R: Runner, B: Backend>(
             // The four lines the factory runs on, unchanged: the units
             // `tehas update` leaves agree with them. One not on the path,
             // or on a release that does not take it, gets none.
-            was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
+            let was = on_machine(ids).map_err(|e| format!("{e}{stays}"))?;
             create::upgrade_files(
                 f,
                 app.id,
@@ -1074,7 +1070,6 @@ async fn move_at<R: Runner, B: Backend>(
             secrets,
             name,
             true,
-            was.is_some(),
             industry_version,
             say,
         )

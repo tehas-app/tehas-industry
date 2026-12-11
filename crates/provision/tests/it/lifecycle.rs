@@ -3913,29 +3913,75 @@ async fn leaving_the_path_for_an_older_release_runs_plain_plugins_then_removes_t
     );
 }
 
-/// A factory never on the path gets no root step: with the word open
-/// between two releases before the kit's, and with the word closed. Nothing
-/// is downloaded, no work directory made, and the machine's instance.env
-/// is not read.
+/// With the word open, an upgrade of a factory never on the path, between
+/// two releases before the kit's, runs the root step too: the plain plugins
+/// call, with no upstream option, and the machine's instance.env is not
+/// read. With the word closed nothing is downloaded, no work directory is
+/// made and no plugins call runs, as before.
 #[tokio::test]
-async fn never_on_the_path_an_upgrade_has_no_root_step() {
+async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open() {
     let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains("--upstream") || c.contains("cat -- ")),
+        "{:#?}",
+        u.calls
+    );
     let mut d = Dirs::release("v2.31.0");
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable("v2.30.0", "v2.31.0");
     publish(&f, "v2.31.0");
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
-    for calls in [u.calls, f.calls()] {
-        assert!(
-            !calls.iter().any(|c| c.contains("mktemp")
-                || c.contains("bootstrap.sh")
-                || c.starts_with("minisign")
-                || c.contains("cat -- ")),
-            "{calls:#?}"
-        );
-    }
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("mktemp")
+            || c.contains("bootstrap.sh")
+            || c.starts_with("minisign")
+            || c.contains("cat -- ")),
+        "{calls:#?}"
+    );
+}
+
+/// A resumed upgrade (the machine at the tag, the upgrade's drain still
+/// on) that leaves the path for a release before the kit's, as after a
+/// first run whose root step failed, runs the plain plugins call before
+/// it removes the client's files: whether root runs is not read from the
+/// machine's instance.env.
+#[tokio::test]
+async fn a_resumed_upgrade_leaving_the_path_runs_plain_plugins_before_the_files_go() {
+    let f = upgradable("v2.0.0", "v2.0.0");
+    f.drain_note("upgrade");
+    publish(&f, "v2.0.0");
+    let u = upgraded_on(f, "v2.0.0", Some(&upstream_block())).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.0", ""));
+    let plugins = at(&u.calls, "bootstrap.sh plugins tehas");
+    let removed = at(&u.calls, ": rm -f -- /etc/tehas/upstream/tehas/client.pem");
+    assert!(plugins < removed, "{:#?}", u.calls);
+    assert!(
+        !u.calls.iter().any(|c| c.contains("--upstream")),
+        "{:#?}",
+        u.calls
+    );
+}
+
+/// A resumed upgrade that stays on the path runs the root step with the
+/// four options.
+#[tokio::test]
+async fn a_resumed_upgrade_on_the_path_runs_the_root_step_with_the_four_options() {
+    let f = upgradable("v2.31.0", "v2.31.0");
+    f.drain_note("upgrade");
+    publish(&f, "v2.31.0");
+    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert_eq!(
+        root_step_calls(&u.calls),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
+    );
 }
 
 /// The tag of the vendored kit, at and after which a release takes the
@@ -4155,5 +4201,55 @@ async fn the_client_key_is_in_no_call_of_the_upgrade() {
         u.calls
             .iter()
             .any(|c| c.contains("bootstrap.sh plugins tehas"))
+    );
+}
+
+/// Root's `mktemp` answers `said`.
+fn mktemp_says(f: &Fake, said: &'static str) {
+    f.port().guest(move |_, run, _, _| {
+        (run.who == Who::Root && run.cmd.program() == "mktemp").then(|| ran(0, said.as_bytes()))
+    });
+}
+
+/// An answer of `mktemp` that is not the directory the template makes
+/// stops the step before anything is pushed or unpacked, and a directory
+/// of the template's shape it names is removed: here the answer with no
+/// newline after it, and one with other words before it.
+#[tokio::test]
+async fn a_work_directory_named_otherwise_than_the_template_is_removed() {
+    for said in [WORK, "made /root/tehas-plugins.k3Jd9QpX2a\n"] {
+        let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+            mktemp_says(f, said);
+        })
+        .await;
+        assert_eq!(u.code, 1, "{}", u.e);
+        assert!(u.e.contains("mktemp did not answer"), "{}", u.e);
+        assert_eq!(
+            root_step_calls(&u.calls),
+            [
+                "mktemp -d /root/tehas-plugins.XXXXXXXXXX".to_owned(),
+                format!("rm -rf -- {WORK}"),
+            ],
+            "{said:?}"
+        );
+    }
+}
+
+/// An answer of `mktemp` that names no directory of the template's shape
+/// stops the step and removes nothing: no path it gives can be named safely.
+#[tokio::test]
+async fn a_mktemp_answer_naming_no_work_directory_removes_nothing() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        mktemp_says(f, "/tmp/elsewhere\n");
+    })
+    .await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(u.e.contains("mktemp did not answer"), "{}", u.e);
+    assert!(
+        !u.calls.iter().any(|c| c.contains("rm -rf -- /root")
+            || c.contains("bootstrap.sh")
+            || c.contains("/tmp/elsewhere")),
+        "{:#?}",
+        u.calls
     );
 }

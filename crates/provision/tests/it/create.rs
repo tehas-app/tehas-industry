@@ -170,6 +170,10 @@ impl Default for Fake {
                 Who::Root if command_line(run).contains(" /etc/tehas/") => {
                     file_command(&mut g.dirs, files, run)
                 }
+                // Root makes a fresh work directory for the root step.
+                Who::Root if run.cmd.program() == "mktemp" => {
+                    Some(ran(0, format!("{WORK}\n").as_bytes(), ""))
+                }
                 Who::Root => None,
             }
         });
@@ -5556,7 +5560,44 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
 fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
     let fake = running_factory();
     fake.file(&format!("{CONFIG}/github-app.pem"), APP_KEY);
+    publish_checked(&fake);
     (fake, beside(d, named_listener()))
+}
+
+/// The work directory root's `mktemp` makes for the root step.
+const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
+
+/// The releases [`PAST_THE_KIT`] and v2.0.0 on the fake code host, each
+/// tarball with the sum its `.sha256` names: the root step a create runs
+/// at the machine's tag checks it on this side.
+fn publish_checked(fake: &Fake) {
+    use sha2::Digest;
+    for tag in [PAST_THE_KIT, "v2.0.0"] {
+        let tarball = provision::layout::tehas_tarball(tag);
+        let bytes = format!("the tarball of tehas {tag}\n").into_bytes();
+        let hex: String = sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let files: Vec<(String, Vec<u8>)> = release_files(tag)
+            .into_iter()
+            .map(|n| {
+                let b = if n == tarball {
+                    bytes.clone()
+                } else if n == format!("{tarball}.sha256") {
+                    format!("{hex}  {tarball}\n").into_bytes()
+                } else {
+                    n.clone().into_bytes()
+                };
+                (n, b)
+            })
+            .collect();
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let _ = fake.code.world.clone().release(tag, &files);
+    }
 }
 
 /// With the word open, a create that writes the pair removes the App key
@@ -5608,6 +5649,7 @@ fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_wi
     ] {
         let d = Dirs::new();
         let fake = running_factory();
+        publish_checked(&fake);
         for f in files {
             fake.file(&format!("{CONFIG}/{f}"), APP_KEY);
         }
@@ -5946,6 +5988,7 @@ fn off_the_upstream_path_a_create_pushes_no_client_file() {
 fn the_client_key_is_in_no_argument_label_input_or_other_file() {
     let d = Dirs::new();
     let fake = running_factory();
+    publish_checked(&fake);
     *fake.words.borrow_mut() = Some(upstream_open());
     let s = beside(&d, named_listener());
     let said = run_create(&fake, &d, &s).unwrap();
@@ -6121,10 +6164,6 @@ fn on_the_key_path_to_install(d: &Dirs, holding: bool) -> (Fake, settings::Setti
         holding_client_files(&fake);
     }
     fake.exits("sh -c test", 1, "");
-    let tag = &s.factories["acme-web"].tag;
-    let files = release_files(tag);
-    let files: Vec<(&str, &[u8])> = files.iter().map(|f| (f.as_str(), f.as_bytes())).collect();
-    let _ = fake.code.world.clone().release(tag, &files);
     *fake.words.borrow_mut() = Some(upstream_open());
     (fake, s)
 }
@@ -6449,4 +6488,126 @@ fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
         fake.calls()
     );
     assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+// --- A create at the machine's tag renders the root's unit (#2634) ----------
+
+/// Where in `calls` the push of the factory's instance.env is.
+fn env_push_at(calls: &[String]) -> usize {
+    calls
+        .iter()
+        .position(|c| c.starts_with("port push ") && c.contains("instance/instance.env"))
+        .unwrap_or_else(|| panic!("no push of instance.env in {calls:#?}"))
+}
+
+/// With the word open, a create on the path at the tag the machine runs
+/// already runs no installer, so the root step renders the root's unit:
+/// one plugins call from the checked release, unpacked in a fresh work
+/// directory, given the four options, each byte for byte the value of its
+/// line in the pushed instance.env; after the client's files and before
+/// the lines.
+#[test]
+fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let said = run_create(&fake, &d, &s).unwrap();
+    assert!(
+        said.iter().any(|l| l.ends_with("is installed")),
+        "{said:#?}"
+    );
+    let values = upstream_values(&Dirs::instance_env_pushed(&fake));
+    let mut want: Vec<String> = vec![
+        format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh"),
+        "plugins".to_owned(),
+        "tehas".to_owned(),
+    ];
+    want.extend(upstream_options(&values));
+    assert_eq!(argv_of(&fake, "/bootstrap.sh plugins"), [want]);
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let tarball = provision::layout::tehas_tarball(PAST_THE_KIT);
+    let checked = at(&format!("{tarball}.minisig"));
+    let made = at("mktemp -d /root/tehas-plugins.XXXXXXXXXX");
+    let pushed = at(&format!(" acme-web{WORK}/{tarball} as 0:0 mode 0600"));
+    let plugins = at("/bootstrap.sh plugins tehas");
+    let removed = at(&format!("rm -rf -- {WORK}"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    assert!(
+        checked < key && key < made && made < pushed && pushed < plugins && plugins < removed,
+        "{calls:#?}"
+    );
+    assert!(removed < env_push_at(&calls), "{calls:#?}");
+    assert!(
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open, a create at the machine's tag for a release before
+/// the kit's runs the root step too, the plain plugins call with no
+/// upstream option, whether the machine holds client files from an
+/// earlier create on the path or never held any; the files are removed
+/// only after it.
+#[test]
+fn at_its_tag_a_create_off_the_path_runs_plain_plugins_before_the_client_files_go() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        if holding {
+            holding_client_files(&fake);
+        }
+        s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        assert_eq!(
+            argv_of(&fake, "/bootstrap.sh plugins"),
+            [vec![
+                format!("{WORK}/tehas-v2.0.0/bootstrap.sh"),
+                "plugins".to_owned(),
+                "tehas".to_owned(),
+            ]],
+            "{holding}"
+        );
+        let calls = fake.calls();
+        assert!(
+            !calls.iter().any(|c| c.contains("--upstream")),
+            "{calls:#?}"
+        );
+        let plugins = call_at(&calls, "/bootstrap.sh plugins tehas");
+        assert!(plugins < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
+        assert!(plugins < env_push_at(&calls), "{calls:#?}");
+    }
+}
+
+/// With the word closed a create at the machine's tag runs no root step:
+/// no work directory, no plugins call, as before.
+#[test]
+fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("mktemp") || c.contains("bootstrap.sh") || c.contains("minisign")),
+        "{calls:#?}"
+    );
+}
+
+/// A step that fails after the root step rendered the unit says the unit
+/// carries the new release's lines until the command is run again, which
+/// is the way back.
+#[test]
+fn a_failure_after_the_root_step_says_a_run_again_puts_the_unit_right() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{e}"
+    );
 }

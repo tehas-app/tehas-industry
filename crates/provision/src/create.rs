@@ -3374,7 +3374,6 @@ pub fn create<R: Runner>(
         secrets,
         name,
         false,
-        false,
         industry_version,
         say,
     )
@@ -3602,15 +3601,18 @@ enum Plugins<'a> {
     Plain,
 }
 
-/// Whether an upgrade from a release runs the root step, and with what:
-/// `was` says the factory ran on the upstream's path before, `now` is the
-/// upstream the settings give it at the tag it moves to, and `takes` says
-/// that tag takes the upstream ([`takes_upstream`]). A factory on the path,
-/// moving onto it or changing it gets the options; one that leaves gets
-/// `--upstream direct` from a release that takes the upstream and the
-/// plain call from one before; one never on it gets no step.
-fn plugins_due(was: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
-    match (now, was, takes) {
+/// Whether a create or an upgrade from a release at the machine's tag runs
+/// the root step, and with what (decision 1329): `open` says the words open
+/// the adapter upstream, `now` is the upstream the settings give the
+/// factory at its tag, and `takes` says that tag takes the upstream
+/// ([`takes_upstream`]). With the word open every one runs it: on the path
+/// with the four options; off it with `--upstream direct` from a release
+/// that takes the upstream and the plain call from one before, which
+/// refuses any option of the upstream's. With the word closed there is no
+/// step. What the machine's `instance.env` says is not asked: a file the
+/// factory's user can write does not decide what root runs.
+fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
+    match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
         (None, true, true) => Some(Plugins::Direct),
         (None, true, false) => Some(Plugins::Plain),
@@ -3658,6 +3660,16 @@ fn work_dir(said: &[u8]) -> Option<String> {
     (fresh.len() == WORK_TEMPLATE.len() - stem.len()
         && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
     .then(|| said.to_owned())
+}
+
+/// The directories of the template's shape an answer of `mktemp` that
+/// [`work_dir`] refuses names among its words: the ones root can remove
+/// knowing it made them.
+fn named_work_dirs(said: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(said)
+        .split_ascii_whitespace()
+        .filter_map(|w| work_dir(format!("{w}\n").as_bytes()))
+        .collect()
 }
 
 /// The plugins call of the release `tag` unpacked in `work`, for `user`,
@@ -3735,9 +3747,23 @@ fn plugins_step<R: Runner>(
     if !ran.ended.ok() {
         return Err(format!("{made}: {}", ran.failure()));
     }
-    let work = work_dir(&ran.stdout).ok_or_else(|| {
-        format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}")
-    })?;
+    let Some(work) = work_dir(&ran.stdout) else {
+        let e = format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}");
+        // What root made is removed where the answer names it safely: a
+        // word of it of the template's shape, and nothing else.
+        let named = named_work_dirs(&ran.stdout);
+        if named.is_empty() {
+            return Err(e);
+        }
+        let mut argv = vec!["rm", "-rf", "--"];
+        argv.extend(named.iter().map(String::as_str));
+        let removed = root_step(m, "remove the work directory", &argv)
+            .and_then(|step| run_steps(runner, &[step], say));
+        return Err(match removed {
+            Ok(()) => e,
+            Err(r) => format!("{e}; {r}"),
+        });
+    };
     let tarball = crate::layout::tehas_tarball(tag);
     let release = format!("tehas-{tag}");
     let argv = plugins_argv(&work, tag, m.user, p);
@@ -3795,10 +3821,11 @@ fn takes_upstream(release: &str) -> bool {
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
 /// (lifecycle) and the install only applies the files and runs `tehas setup`
-/// again. On such an upgrade a factory on the adapter upstream's path, or
-/// one that was on it before (`was_upstream`), gets the root step of the
-/// release it moved to after its client files and before the new
-/// `instance.env` ([`plugins_due`]).
+/// again. From a release at the machine's tag, a create or an upgrade with
+/// the adapter upstream's word open gets the root step of that release
+/// after the client files and before the new `instance.env`
+/// ([`plugins_due`]); one that runs the installer does not, as the
+/// installer renders the root's unit itself.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
@@ -3807,7 +3834,6 @@ pub fn install<R: Runner>(
     secrets: &Path,
     name: &str,
     upgrade: bool,
-    was_upstream: bool,
     industry_version: &str,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4030,11 +4056,12 @@ pub fn install<R: Runner>(
             // installer: tehas update moved it there, or an earlier create
             // did.
             let installed = at_tag(runner, &m, &f.tag);
-            // On an upgrade `tehas update` has moved the machine, and the
-            // root step renders the root's unit from the release it moved
-            // to; a create runs the installer, which does that itself.
-            let plugins = if upgrade && installed {
-                plugins_due(was_upstream, upstream.as_ref(), takes_upstream(&f.tag))
+            // At the tag no installer runs, so with the word open the root
+            // step renders the root's unit from the release, on a create
+            // as on an upgrade (decision 1329); the installer does that
+            // itself.
+            let plugins = if installed {
+                plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag))
             } else {
                 None
             };
@@ -4067,6 +4094,10 @@ pub fn install<R: Runner>(
             if first {
                 client_before_installer(runner, &m, client, say)?;
             }
+            // Once the root step succeeded, the root's unit carries what
+            // the release rendered, and a later failure puts back the files
+            // and the lines but not the unit: the error says so.
+            let mut rendered = false;
             let ready = (|| {
                 if installed {
                     say(&format!("tehas {} is installed", f.tag));
@@ -4074,6 +4105,7 @@ pub fn install<R: Runner>(
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
                         plugins_step(runner, &m, &dir, &f.tag, p, say)?;
+                        rendered = true;
                     }
                 } else {
                     run_steps(
@@ -4090,10 +4122,22 @@ pub fn install<R: Runner>(
                 run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
                 Ok(ids)
             })();
+            let after_root = |e: String| {
+                if rendered {
+                    format!(
+                        "{e}; the root's unit carries what the plugins slice of tehas {} rendered until the create or upgrade is run again, which puts it right",
+                        f.tag
+                    )
+                } else {
+                    e
+                }
+            };
             let ids = match ready {
                 Ok(ids) => ids,
-                Err(e) if first => return Err(client_put_back(runner, &m, client, e, say)),
-                Err(e) => return Err(e),
+                Err(e) if first => {
+                    return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                }
+                Err(e) => return Err(after_root(e)),
             };
             let src = Sources {
                 from: From::Release { setup: &setup },
@@ -4107,7 +4151,7 @@ pub fn install<R: Runner>(
                 upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say)
+            apply(runner, &m, ids, &src, say).map_err(after_root)
         }
     }
 }
@@ -4333,8 +4377,8 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, plugins_argv, plugins_due,
-        work_dir,
+        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, named_work_dirs,
+        plugins_argv, plugins_due, work_dir,
     };
     use std::process::Command;
 
@@ -4353,18 +4397,19 @@ mod tests {
         }
     }
 
-    /// The plugins call each upgrade gets (decision 1311): the four
-    /// options on the path, `--upstream direct` leaving it for a release
-    /// that takes the upstream, the plain call leaving it for one before,
-    /// and no call for a factory never on it. A release before the kit's
-    /// never gets an option of the upstream's.
+    /// The plugins call each create or upgrade at the machine's tag gets
+    /// (decisions 1311 and 1329): with the word open, the four options on
+    /// the path, `--upstream direct` off it for a release that takes the
+    /// upstream, the plain call off it for one before; with the word
+    /// closed, no call. A release before the kit's never gets an option of
+    /// the upstream's.
     #[test]
-    fn each_upgrade_gets_its_plugins_call() {
+    fn each_create_or_upgrade_gets_its_plugins_call() {
         let u = upstream();
         let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p).join(" ");
         let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
-        for (was, takes) in [(false, true), (true, true)] {
-            let p = plugins_due(was, Some(&u), takes).unwrap();
+        for (open, takes) in [(false, true), (true, true)] {
+            let p = plugins_due(open, Some(&u), takes).unwrap();
             assert_eq!(
                 argv(p),
                 format!(
@@ -4383,6 +4428,35 @@ mod tests {
         assert_eq!(argv(plain), call);
         for takes in [true, false] {
             assert!(plugins_due(false, None, takes).is_none());
+        }
+    }
+
+    /// Of an answer `work_dir` refuses, only the words of the template's
+    /// shape are named for removal.
+    #[test]
+    fn only_a_word_of_the_template_s_shape_is_removed() {
+        assert_eq!(
+            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a"),
+            ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        assert_eq!(
+            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n"),
+            ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        for none in [
+            &b""[..],
+            b"/",
+            b"/root",
+            b"/tmp/tehas-plugins.k3Jd9QpX2a",
+            b"/root/tehas-plugins.k3Jd9Qp..a",
+            b"/root/tehas-plugins.k3Jd9QpX2a/..",
+            b"/root/tehas-plugins.*",
+        ] {
+            assert!(
+                named_work_dirs(none).is_empty(),
+                "{}",
+                String::from_utf8_lossy(none)
+            );
         }
     }
 
