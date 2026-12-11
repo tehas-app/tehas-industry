@@ -40,6 +40,8 @@ step "format (cargo fmt --check)" cargo fmt --all --check
 step "lints (cargo clippy -D warnings)" \
   cargo clippy --workspace --all-targets --locked -- -D warnings
 step "tests (cargo test)" cargo test --workspace --all-targets --locked
+step "the public item checks (scripts/architecture_checks_test.py)" \
+  python3 -I scripts/architecture_checks_test.py
 # After the tests, whose build gives it industry-millwright. It goes when the
 # scripts' cases are all in Rust (#850).
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
