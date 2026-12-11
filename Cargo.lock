@@ -2034,6 +2034,8 @@ dependencies = [
  "queue",
  "redact",
  "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "testing",

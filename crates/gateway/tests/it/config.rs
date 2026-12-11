@@ -281,6 +281,9 @@ fn industry(dir: &std::path::Path) -> settings::Settings {
         adapter_listen: None,
         adapter_cert: None,
         adapter_cert_key: None,
+        adapter_name: None,
+        adapter_cert_next: None,
+        adapter_server_spki: Vec::new(),
     });
     s.millwright = None;
     s.workshop = None;
