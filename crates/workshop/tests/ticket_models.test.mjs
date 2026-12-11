@@ -54,8 +54,9 @@ test("only a plain origin frames the page", () => {
   assert.ok(isOrigin("http://127.0.0.1:8080"));
   // A string is a plain origin only when the browser keeps it as it is:
   // a default port, a shorthand host and an empty port all read as
-  // something else.
-  for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b", "http://a.example.org:80", "https://a.example.org:443", "http://0", "http://a.example.org:"]) {
+  // something else. And only http and https frame: a scheme the page
+  // never runs under is refused whatever the parser makes of its origin.
+  for (const no of ["", "https://a.example.org/x", "https://u@a.example.org", "javascript:x", "https://a b", "http://a.example.org:80", "https://a.example.org:443", "http://0", "http://a.example.org:", "ws://a.test", "wss://a.test", "ftp://a.test"]) {
     assert.ok(!isOrigin(no), no);
   }
 });

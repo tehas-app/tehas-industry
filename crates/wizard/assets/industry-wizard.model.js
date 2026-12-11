@@ -49,14 +49,17 @@ export function drafts(n) {
 
 // Fail closed: without a landing origin there is nowhere to sign in, and
 // without the workshop's chat site there is no ticket page to show.
-// A string is a plain origin only when it is what the browser itself
-// makes of it: the URL's origin, byte for byte. A default port, a
+// A page runs under no scheme but http and https, so a URL of another
+// scheme is refused even when the parser gives it an origin, as ftp
+// does. A string is a plain origin only when it is what the browser
+// itself makes of it: the URL's origin, byte for byte. A default port, a
 // shorthand host like 0, an empty port or a userinfo is not one, and
 // neither is anything the URL parser refuses.
 /** @param {string} s */
 export function isOrigin(s) {
   try {
-    return new URL(s).origin === s;
+    const u = new URL(s);
+    return (u.protocol === "http:" || u.protocol === "https:") && u.origin === s;
   } catch (_) {
     return false;
   }

@@ -84,21 +84,30 @@ test("size units follow the 1024 and 1048576 bounds", () => {
   );
 });
 
-test("isOrigin accepts exactly the strings whose URL origin is the string itself", () => {
-  const rest = fc.oneof(
-    fc.string(),
-    fc.constantFrom("a.test", "a.test/", "a.test:80", "a.test:443", "a.test:8080", "a.test:", "a.test?x", "a.test#y", "a@b.test", "[::1]", "[::1]:80"),
-  );
-  const candidate = fc.tuple(fc.constantFrom("http://", "https://"), rest).map(([scheme, tail]) => scheme + tail);
+test("isOrigin takes only the plain origins of http and https", () => {
+  // An oracle said apart from the model, not a restatement of it: the
+  // parts are drawn, and whether the page may accept the built string is
+  // read off the parts. A browser holds an origin only for http and
+  // https, written as the scheme, the host and a port that is not the
+  // scheme's default, with no path, query, fragment or trailing slash.
+  // A default port goes away with its colon, so the string the person
+  // wrote is no longer what the browser keeps.
+  const DEFAULT_PORT = { http: "80", https: "443", ws: "80", wss: "443", ftp: "21" };
+  const parts = fc.record({
+    scheme: fc.constantFrom("http", "https", "ws", "wss", "ftp", "file"),
+    host: fc.constantFrom("a.test", "example.org", "127.0.0.1", "[::1]"),
+    port: fc.oneof(fc.constant(null), fc.constantFrom("80", "443", "8080", "")),
+    tail: fc.constantFrom("", "", "/", "/x", "/x/", "?x", "#y", "/x?y#z"),
+  });
   check(
-    fc.property(candidate, (s) => {
-      let plain;
-      try {
-        plain = new URL(s).origin === s;
-      } catch (_) {
-        plain = false;
-      }
-      assert.equal(isOrigin(s), plain, s);
+    fc.property(parts, ({ scheme, host, port, tail }) => {
+      const s = scheme + "://" + host + (port === null ? "" : ":" + port) + tail;
+      const accepted =
+        (scheme === "http" || scheme === "https") &&
+        tail === "" &&
+        port !== "" &&
+        port !== DEFAULT_PORT[scheme];
+      assert.equal(isOrigin(s), accepted, s);
     }),
     1000,
   );

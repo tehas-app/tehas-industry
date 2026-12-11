@@ -65,8 +65,10 @@ test("an origin is a scheme and a host, nothing more", () => {
   assert.ok(isOrigin("http://landing.test"));
   assert.ok(isOrigin("https://landing.test:8443"));
   // The browser makes a default port, a shorthand host and an empty port
-  // into something else, so none of them is a plain origin.
-  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x", "http://a.test:80", "https://a.test:443", "http://0", "http://a.test:"]) {
+  // into something else, so none of them is a plain origin. And only
+  // http and https sign in: a scheme the page never runs under is
+  // refused whatever the parser makes of its origin.
+  for (const bad of ["", "landing.test", "http://landing.test/", "http://a@b.test", "javascript:alert(1)", "http://a.test?x", "http://a.test:80", "https://a.test:443", "http://0", "http://a.test:", "ws://a.test", "wss://a.test", "ftp://a.test"]) {
     assert.ok(!isOrigin(bad), bad);
   }
   const blocks = signinBlocks("", "x");
