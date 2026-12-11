@@ -66,7 +66,7 @@ pub enum Why {
 /// Names the code has that the surface leaves out. A `*` matches any text.
 /// Each entry must match a name the generator found, so the list cannot
 /// keep an entry for a name that is gone.
-pub const NOT_PUBLIC: [(&str, Why); 56] = [
+pub const NOT_PUBLIC: [(&str, Why); 63] = [
     // Field reports from tehas-om (spec 2026-11-21-om-intake.md): deployed
     // nowhere yet.
     ("command industry om", Why::Building),
@@ -92,6 +92,20 @@ pub const NOT_PUBLIC: [(&str, Why); 56] = [
     ("factory-api fn plugin_skills_args", Why::Building),
     (
         "factory-api method factory::Factory::plugin_skills",
+        Why::Building,
+    ),
+    // The factory's adapter row, the top-level `adapter` of
+    // `tehas plugin --json` (#2506): building with the plugins until the
+    // tehas release that ships the row (docs/contract.md, "What is
+    // building"). Industry only ever reads the row.
+    ("factory-api fn plugin_args", Why::Building),
+    ("factory-api struct AdapterRow", Why::Building),
+    ("factory-api field AdapterRow::*", Why::Building),
+    ("factory-api method AdapterRow::*", Why::Building),
+    ("factory-api enum AdapterState", Why::Building),
+    ("factory-api * AdapterState::*", Why::Building),
+    (
+        "factory-api method factory::Factory::plugin_read",
         Why::Building,
     ),
     // Only industry's own wizard reads the wizard's plugin skills route
