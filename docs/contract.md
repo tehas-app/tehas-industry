@@ -993,8 +993,8 @@ generator's `NOT_PUBLIC` as building.
   and `factory upgrade` read each file once, before anything is touched,
   and stop with `78`, naming the setting and the path and never a byte of
   either file, when: a setting is not set; a file is not a regular file
-  (a link is not one) or does not read; the key file is readable by its
-  group or others; the certificate does not read as PEM, or the sha256 of
+  (a link is not one) or does not read; the key file gives its group or
+  others any permission, to read, write or run it; the certificate does not read as PEM, or the sha256 of
   its first certificate's subject public key is none of the factory's
   `adapter_spki`; or the key file holds no section whose BEGIN and END
   lines are labelled as a private key, an encrypted one not taken. Only
@@ -1005,7 +1005,13 @@ generator's `NOT_PUBLIC` as building.
   `/etc/tehas/upstream/<user>/client.pem`, mode `0644`, and
   `/etc/tehas/upstream/<user>/client.key`, mode `0600`, `<user>` the
   backend's user, in that directory of root's alone, mode `0700`, made by
-  a root step first. Nothing of them goes through the factory's home, and
+  a root step first. That step makes `/etc/tehas` and
+  `/etc/tehas/upstream` root's, mode `0755`, when they are not there, and
+  fails when one is there and is not a directory of root's that only root
+  can write, changing the owner and mode of nothing industry did not
+  make. From a release the files are pushed before the release's
+  installer runs, which refuses a credential file that is not there; from
+  a checkout, after the instance's files and before `bootstrap.sh root`. Nothing of them goes through the factory's home, and
   the factory's user can read neither. Both paths must pass the factory's
   path rule (`/`, then segments of ASCII letters, digits, `.`, `_` and
   `-`, none empty, and no `..` anywhere in the value): a backend user that
@@ -1028,7 +1034,8 @@ generator's `NOT_PUBLIC` as building.
   was. An upgrade pushes the files in the install after `tehas update`,
   never in the push before it. Before the push, root copies the
   directory aside to `/etc/tehas/upstream-kept`, puts it back when the
-  apply fails, and removes the copy when it succeeds. With the word listed,
+  installer or the apply fails, the files pushed removed when there were
+  none, and removes the copy when it succeeds. With the word listed,
   a create or an upgrade whose release does not take the upstream removes
   both files as root, kept aside first in the same way; with the word
   closed nothing under `/etc/tehas` is touched. A client certificate is
