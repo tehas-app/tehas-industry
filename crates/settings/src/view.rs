@@ -28,7 +28,7 @@ pub use disk::{Line, Section as DiskSection};
 pub use fleet::{Fleet, Industry, NO_FLEET};
 pub use names::{ObeyaNames, Sites, WizardNames, WorkshopNames};
 pub use obeya::{Gateway, Memory, Obeya, Section as ObeyaSection, Workshop};
-pub(crate) use push::apps_in_env;
+pub(crate) use push::{apps_in_env, own_refused};
 pub use push::{
     MAX_CYCLES, MCP_KEYS, Pushed, acting_app_id, files, instance_env, mcp_readers, model_key_env,
     models, providers, redacted, relay_models, secret_names, with_lines,

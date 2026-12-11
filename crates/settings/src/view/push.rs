@@ -205,22 +205,18 @@ pub struct Pushed<'a> {
 /// and nothing else is dropped, as the shell reads the file (settings'
 /// `env_lines`): a line of a here document stays. The settings refuse any
 /// other assignment of the two ([`apps_in_env`]), and [`MAX_CYCLES`], in its
-/// copy. `Err` names each adapter upstream name the factory's own text
-/// holds in a plain spelling, which this refuses as the load does
-/// (`upstream_in_env`): the pair is industry's
-/// alone. The one place the pushed text is made:
-/// `factory create`, `factory upgrade` and `cargo xtask config-check
-/// --render` all write this.
+/// copy. `Err` says what [`own_refused`] finds in the factory's own text,
+/// which the load refuses too: an adapter upstream name in a plain
+/// spelling, in the text or in its lines as this writes them, since the
+/// pair is industry's alone, and a line this would join to another. The
+/// one place the pushed text is made: `factory create`, `factory upgrade`
+/// and `cargo xtask config-check --render` all write this.
 pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
-    let refused = super::upstream_in_env(text);
+    let refused = own_refused(text);
     if !refused.is_empty() {
         return Err(refused.join("\n"));
     }
-    let mut out: String = crate::env_lines(&with_lines(text, add.models))
-        .into_iter()
-        .filter(|(_, names)| !dropped(names))
-        .map(|(l, _)| format!("{}\n", l.lines().next().unwrap_or_default()))
-        .collect();
+    let mut out = own_lines(&with_lines(text, add.models));
     out.push_str(&format!(
         "# Set by industry: the app it acts as.\n{ACTING_APP}={}\n",
         add.app_id
@@ -262,6 +258,64 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
         add.concurrency
     ));
     Ok(out)
+}
+
+/// The lines of `text` as [`instance_env`] writes them, before its own
+/// blocks: each without its line ending's carriage return, and with no line
+/// that sets the app or the millwright's app and nothing else ([`dropped`]).
+fn own_lines(text: &str) -> String {
+    crate::env_lines(text)
+        .into_iter()
+        .filter(|(_, names)| !dropped(names))
+        .map(|(l, _)| format!("{}\n", l.lines().next().unwrap_or_default()))
+        .collect()
+}
+
+/// Why [`instance_env`] refuses a factory's own `instance.env`, `text`, and
+/// the load refuses it too. First each adapter upstream name the text
+/// holds in a plain spelling (`upstream_in_env`), then each the lines as
+/// the push writes them hold ([`own_lines`]) and the text does not: the
+/// check sees what is pushed. Then each line the push would join to one it
+/// does not go on to in the text ([`joined`]), so no rewrite of the push
+/// makes two of the factory's lines one.
+pub(crate) fn own_refused(text: &str) -> Vec<String> {
+    let mut why = super::upstream_in_env(text);
+    for pushed in super::upstream_in_env(&own_lines(text)) {
+        if !why.contains(&pushed) {
+            why.push(pushed);
+        }
+    }
+    why.extend(joined(text));
+    why
+}
+
+/// Each line of `text` whose last backslash the push would make go on to
+/// another line than in `text`, named by its number: a line that ends in a
+/// backslash and a carriage return, which the push takes out, and the
+/// last line, after which the push writes industry's lines. A line that
+/// ends in a backslash newline and is not the last goes on to the same
+/// line in both: the line after it does not start a command, so the push
+/// never drops it. The shell's quotes are not read here, so a line inside
+/// a quote is refused alike, on the safe side.
+fn joined(text: &str) -> Vec<String> {
+    let lines = crate::env_lines(text);
+    let last = lines.len();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, names))| !dropped(names))
+        .filter(|(i, (l, _))| {
+            let pushed = l.lines().next().unwrap_or_default();
+            let ends = pushed.len() - pushed.trim_end_matches('\\').len();
+            ends % 2 == 1 && !(l.ends_with("\\\n") && i + 1 < last)
+        })
+        .map(|(i, _)| {
+            format!(
+                "line {} ends in a backslash, and the push, which takes out carriage returns and the lines industry sets, would join it to a line it does not go on to here; take the backslash out",
+                i + 1
+            )
+        })
+        .collect()
 }
 
 /// Whether [`instance_env`] drops a line of the factory's own that sets

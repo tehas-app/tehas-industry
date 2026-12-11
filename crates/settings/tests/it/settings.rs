@@ -8600,6 +8600,87 @@ fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
     }
 }
 
+/// What the refusal of a line the push would join to another says after
+/// its number.
+const JOINED: &str = "ends in a backslash, and the push, which takes out carriage returns and the lines industry sets, would join it to a line it does not go on to here; take the backslash out";
+
+/// The refusal sees what the push writes, not only the factory's own text.
+/// The push takes the carriage return off each line and drops a line that
+/// sets only the app, so a line ending in a backslash and a carriage
+/// return, a dropped app line and the rest of a name would give the pushed
+/// file a plain backslash newline spelling of an upstream name that the
+/// own text does not hold. The load and the push refuse it, naming the
+/// name the pushed text holds and the line the push would join.
+#[test]
+fn an_upstream_name_the_push_would_splice_from_the_factory_s_lines_is_refused() {
+    let pin = HAND_VALUES[2];
+    let text = format!(
+        "{ENV}readonly TEHAS_ADAPTER_UP\\\r\nTEHAS_GITHUB_APP_ID=5\nSTREAM=https://evil.example.org\n\
+readonly TEHAS_ADAPTER_UP\\\r\nTEHAS_GITHUB_APP_ID=5\nSTREAM_SPKI={pin}\n"
+    );
+    let first = ENV.lines().count() + 1;
+    let says = vec![
+        format!("TEHAS_ADAPTER_UPSTREAM {UPSTREAM_REFUSED}"),
+        format!("TEHAS_ADAPTER_UPSTREAM_SPKI {UPSTREAM_REFUSED}"),
+        format!("line {first} {JOINED}"),
+        format!("line {} {JOINED}", first + 3),
+    ];
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write("factories/acme-web/instance.env", &text);
+    let problems = repo.load().err().unwrap_or_default();
+    for want in &says {
+        let want = format!("factories/acme-web/instance.env: {want}");
+        assert!(problems.contains(&want), "{want:?}: {problems:#?}");
+    }
+    let push = push_upstream(&text, Some(&industry_pair()));
+    assert_eq!(push, Err(says.join("\n")));
+    for value in HAND_VALUES {
+        assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+        assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
+    }
+}
+
+/// No rewrite of the push joins two lines the factory's own text keeps
+/// apart. A line whose last backslash the push would make go on to another
+/// line is refused by the load and the push, naming its number, with no
+/// upstream name in it too: one ending in a backslash and a carriage
+/// return, before a line the push drops or before any other, and the last
+/// line of the text, after which the push writes industry's lines. A
+/// backslash newline the own text goes on with to its next line, and an
+/// escaped backslash, pass.
+#[test]
+fn a_line_the_push_would_join_to_another_is_refused() {
+    let first = ENV.lines().count() + 1;
+    for (lines, joined) in [
+        ("X=a\\\r\nTEHAS_GITHUB_APP_ID=5\nY=b\n", first),
+        ("X=a\\\r\nY=b\n", first),
+        ("Y=b\nX=a\\\n", first + 1),
+        ("Y=b\nX=a\\", first + 1),
+    ] {
+        let text = format!("{ENV}{lines}");
+        let says = format!("line {joined} {JOINED}");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        let problems = repo.load().err().unwrap_or_default();
+        assert_eq!(
+            problems,
+            vec![format!("factories/acme-web/instance.env: {says}")],
+            "{lines:?}"
+        );
+        assert_eq!(push_upstream(&text, None), Err(says), "{lines:?}");
+    }
+    for lines in ["X=a\\\nb\nY=c\n", "X=a\\\\\r\nTEHAS_GITHUB_APP_ID=5\nY=b\n"] {
+        let text = format!("{ENV}{lines}");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        assert!(repo.load().is_ok(), "{lines:?}");
+        assert!(push_upstream(&text, None).is_ok(), "{lines:?}");
+    }
+}
+
 /// The file is read as the shell reads it (#2029): a name set twice is
 /// said once, and a line of a here document sets nothing.
 #[test]
