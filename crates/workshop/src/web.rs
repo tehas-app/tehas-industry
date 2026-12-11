@@ -8085,7 +8085,7 @@ mod tests {
         assert!(manifest.lines().any(|l| l == line), "{line}");
         assert_eq!(
             include_str!("../../../vendor/tehas/PIN").trim(),
-            "v2.1.0-beta.1"
+            "v2.1.0-beta.3"
         );
         let text = std::str::from_utf8(PLUGIN_VIEW).unwrap();
         for limit in [

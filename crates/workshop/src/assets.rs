@@ -68,13 +68,13 @@ pub const PAGES_CSS: &str = "/pages.f1aa6cca.css";
 /// `parts.js` as the pages name it.
 pub const PARTS_JS: &str = "/parts.b3737527.js";
 /// `plugin-view.js` as the pages name it.
-pub const PLUGIN_VIEW_JS: &str = "/plugin-view.83d1cb33.js";
+pub const PLUGIN_VIEW_JS: &str = "/plugin-view.5a78034a.js";
 /// `press.js` as the pages name it.
 pub const PRESS_JS: &str = "/press.aa2bb391.js";
 /// `request.js` as the pages name it.
 pub const REQUEST_JS: &str = "/request.1b7f4ba3.js";
 /// `solid.js` as the pages name it.
-pub const SOLID_JS: &str = "/solid.9bbcf36b.js";
+pub const SOLID_JS: &str = "/solid.4c1e1d27.js";
 /// `state.js` as the pages name it.
 pub const STATE_JS: &str = "/state.b369a912.js";
 /// `stream.js` as the pages name it.
