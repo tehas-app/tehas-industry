@@ -5909,11 +5909,14 @@ fn gateway(
 /// (never an address), set only with `adapter_listen`, whose port a
 /// factory takes; `adapter_cert_next` an absolute path, set only with
 /// `adapter_name`; every CERTIFICATE section of each certificate file
-/// reading, with no other section decoded, so the load never reads a key,
-/// its first certificate of a key the listener serves and naming the host
-/// exactly in its subject alternative names, with no wildcard over it, and
+/// reading, with no other section decoded, so the load never decodes a key
+/// section; its first certificate of a key whose type, curve, RSA modulus
+/// size and exponent the load takes for the listener, and naming the host
+/// exactly in its subject alternative names, with no wildcard over it; and
 /// the next of another key. Each is said at load, never at a factory's
-/// first connection.
+/// first connection. How an RSA key was made the load cannot see, so a key
+/// the listener still refuses, such as one of more than two primes, is
+/// found only when the gateway starts.
 fn adapter_server(
     g: &GatewayFile,
     listen: Option<std::net::SocketAddr>,

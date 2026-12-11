@@ -2132,13 +2132,16 @@ fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
     ] {
         refused_as_current_and_next(
             &key_cert(name),
-            &format!("its key, {kind}, is not one the adapter listener serves: it serves {SERVED}"),
+            &format!(
+                "its key, {kind}, is not one the load takes for the adapter listener: it takes {SERVED}"
+            ),
         );
     }
 }
 
-/// The keys the listener serves, as each refusal says them.
-const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
+/// The keys the load takes for the listener, and what it cannot see of
+/// them, as each refusal says them.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519; the load cannot see how an RSA key was made, so one the listener still refuses, such as one of more than two primes, is found only when the gateway starts";
 
 #[test]
 fn a_certificate_of_each_key_the_listener_serves_loads() {

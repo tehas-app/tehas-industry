@@ -80,9 +80,11 @@ pub fn spki_sha256(cert: &[u8]) -> Option<[u8; 32]> {
 /// whether it names `host`. The file at `path` is PEM, read by
 /// [`certificates`]: every CERTIFICATE section must read, and the
 /// certificate is the first, the one the listener shows first. Its key
-/// must be one the listener serves ([`servable`]). The load never reads a
-/// key: a section of any other label, a private key's among them, is
-/// passed over without being decoded, even when its text is not base64.
+/// must be of a type, curve, RSA modulus size and exponent the load takes
+/// for the listener ([`servable`]); what the certificate does not show of
+/// the key is not checked here. The load never decodes a key section: a
+/// section of any other label, a private key's among them, is passed over
+/// without being decoded, even when its text is not base64.
 /// `Err` says why the certificate cannot be taken.
 pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), String> {
     let pem = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -181,23 +183,28 @@ fn begin_label(line: &[u8]) -> Result<&[u8], String> {
     }
 }
 
-/// The keys the listener serves, said in a refusal.
-const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
+/// The keys the load takes for the listener, and what it cannot see of
+/// them, said in a refusal.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519; the load cannot see how an RSA key was made, so one the listener still refuses, such as one of more than two primes, is found only when the gateway starts";
 
-/// Whether the adapter listener can serve the key of a certificate whose
-/// `SubjectPublicKeyInfo`, DER with its outer SEQUENCE, is `spki`. The
-/// listener's provider is ring's in rustls (gateway `adapter/tls.rs`),
-/// whose key provider loads an RSA key of 2048, 3072 or 4096 bits ([`rsa`])
-/// with a public exponent of 65537 to 2^33 - 1, odd, an ECDSA key on P-256
-/// or P-384, or an Ed25519 key, and serves a certificate only when its key
-/// is that key's own, in the same encoding: rsaEncryption, an uncompressed
-/// curve point, or the 32 byte Ed25519 key. Any other is refused, naming
-/// what it is.
+/// Whether the key of a certificate whose `SubjectPublicKeyInfo`, DER with
+/// its outer SEQUENCE, is `spki` is one the load takes for the adapter
+/// listener. The listener's provider is ring's in rustls (gateway
+/// `adapter/tls.rs`), whose key provider loads an RSA key of 2048, 3072 or
+/// 4096 bits ([`rsa`]) with a public exponent of 65537 to 2^33 - 1, odd, an
+/// ECDSA key on P-256 or P-384, or an Ed25519 key, and serves a certificate
+/// only when its key is that key's own, in the same encoding:
+/// rsaEncryption, an uncompressed curve point, or the 32 byte Ed25519 key.
+/// This checks what the certificate shows: the key type, the curve and its
+/// point's encoding, and the RSA modulus size and exponent. Any other is
+/// refused, naming what it is. It cannot see how an RSA key was made, so a
+/// key the listener still refuses, such as one of more than two primes, is
+/// taken here and found only when the gateway starts.
 pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
     use rustls_pki_types::alg_id;
     let refuse = |kind: &str| {
         Err(format!(
-            "its key, {kind}, is not one the adapter listener serves: it serves {SERVED}"
+            "its key, {kind}, is not one the load takes for the adapter listener: it takes {SERVED}"
         ))
     };
     let Some((alg, key)) = der(spki, SEQUENCE)
@@ -245,16 +252,20 @@ pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
     }
 }
 
-/// An RSA public key, DER, as ring's key provider loads it: a modulus of
-/// 2048, 3072 or 4096 bits and an odd public exponent of 65537 to
-/// 2^33 - 1. `Err` names the key.
+/// Whether an RSA public key, DER, has the modulus size and exponent the
+/// load takes: a modulus of 2048, 3072 or 4096 bits and an odd public
+/// exponent of 65537 to 2^33 - 1. `Err` names the key.
 ///
-/// ring 0.17 takes a modulus of 2048 to 4096 bits whose primes are each
-/// half its length, rounded up, and a multiple of 512 bits
-/// (`rsa/keypair.rs`, `PrivatePrime::new`), so a modulus of 2047 to 2048,
-/// 3071 to 3072 or 4095 to 4096 bits. One bit short of the round size it
-/// takes only for some primes, which the certificate does not show, so
-/// those are refused here too: the load fails closed.
+/// ring 0.17 takes a private key of two primes only, with a modulus of
+/// 2048 to 4096 bits whose primes are each half its length, rounded up,
+/// and a multiple of 512 bits (`rsa/keypair.rs`, `PrivatePrime::new`), so
+/// a modulus of 2047 to 2048, 3071 to 3072 or 4095 to 4096 bits. One bit
+/// short of the round size it takes only for some primes, so those are
+/// refused here though the listener serves some of them: for those the
+/// load fails closed. The public key does not show how the key was made,
+/// so a modulus of the round size whose key the listener still refuses,
+/// one of more than two primes or of primes not each half its length, is
+/// taken here and found only when the gateway starts.
 fn rsa(key: &[u8]) -> Result<(), String> {
     let unread = || "RSA whose key does not read".to_owned();
     let (body, rest) = der(key, SEQUENCE).ok_or_else(unread)?;

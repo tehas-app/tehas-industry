@@ -2,10 +2,11 @@
 # Makes one test server certificate of each key type, once, for the
 # settings' law that a certificate whose key the adapter listener cannot
 # serve is refused at load (#1773). The listener's provider is ring's in
-# rustls, which serves RSA keys of 2048, 3072 or 4096 bits with an odd
-# public exponent of 65537 to 2^33 - 1, ECDSA P-256 and P-384 written
-# uncompressed, and Ed25519; each certificate here names gw.example.org,
-# is self-signed and valid for 100 years.
+# rustls, which serves two prime RSA keys of 2048, 3072 or 4096 bits with
+# an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 and P-384
+# written uncompressed, and Ed25519; the load checks what a certificate
+# shows of these, not how an RSA key was made. Each certificate here names
+# gw.example.org, is self-signed and valid for 100 years.
 #   served:   ed25519 p256 p384 rsa2048 rsa3072 rsa4096
 #   refused:  ed448 p521 dsa secp256k1 rsa1024 rsa2047 rsa2560 rsa3584
 #             rsa8192 rsa-pss rsa-e3 p256-compressed
