@@ -72,7 +72,9 @@ pub fn config_check(settings: &Path, scratch: &Path, render: Option<&Path>) -> C
         out.refused = Some(why);
         return out;
     }
-    run(settings, scratch, render, out)
+    // Held to the vendored kit's words, as the install and the upgrade
+    // are: the render writes what provision would push.
+    run(settings, scratch, render, &provision::kit_words(), out)
 }
 
 /// Why `render` cannot take a render of `settings`, if it cannot: inside
@@ -122,7 +124,13 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-fn run(settings: &Path, scratch: &Path, render: Option<&Path>, mut out: Checked) -> Checked {
+fn run(
+    settings: &Path,
+    scratch: &Path,
+    render: Option<&Path>,
+    words: &[&str],
+    mut out: Checked,
+) -> Checked {
     let fail = |out: &mut Checked, name: &str, why: &str| {
         out.lines.push(format!("fail {name}: {why}"));
         out.failed = true;
@@ -154,7 +162,7 @@ fn run(settings: &Path, scratch: &Path, render: Option<&Path>, mut out: Checked)
     for (i, dir) in found.iter().enumerate() {
         let name = instance_name(settings, dir);
         let copy = scratch.join(i.to_string());
-        match check_one(dir, &copy, render.map(|r| (r, i))) {
+        match check_one(dir, &copy, render.map(|r| (r, i)), words) {
             Ok(Loaded {
                 changes,
                 notes,
@@ -203,8 +211,13 @@ struct Loaded {
 /// notes and the factories loaded, or the changes made before the reason
 /// it fails. With `render`, the render's directory and the instance's
 /// number, each factory's pushed form is written there once every
-/// factory's is made.
-fn check_one(dir: &Path, copy: &Path, render: Option<(&Path, usize)>) -> Result<Loaded, Failed> {
+/// factory's is made, held to the feature words `words`.
+fn check_one(
+    dir: &Path,
+    copy: &Path,
+    render: Option<(&Path, usize)>,
+    words: &[&str],
+) -> Result<Loaded, Failed> {
     let changes = settings::copy(dir, copy, true)
         .map(|r| r.map(|r| r.changes).unwrap_or_default())
         .map_err(|e| (Vec::new(), e))?;
@@ -220,7 +233,7 @@ fn check_one(dir: &Path, copy: &Path, render: Option<(&Path, usize)>) -> Result<
         let made = s
             .factories
             .values()
-            .map(|f| pushed_form(&s, f).map(|files| (f.name.clone(), files)))
+            .map(|f| pushed_form(&s, f, words).map(|files| (f.name.clone(), files)))
             .collect::<Result<Vec<_>, String>>();
         let written = made.and_then(|made| write_forms(out, i, &made));
         if let Err(why) = written {
@@ -240,20 +253,24 @@ type Form = Vec<(String, Vec<u8>)>;
 /// The files provision pushes into factory `f`'s instance, by name: those
 /// of its directory tehas reads, `instance.env` as industry pushes it, and
 /// for a factory on the gateway industry's `models.json`
-/// ([`settings::view::models`]).
-fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, String> {
+/// ([`settings::view::models`]). The plugin and upstream lines are held to
+/// the feature words `words`, the vendored kit's in the command, as the
+/// install holds them.
+fn pushed_form(
+    s: &settings::Settings,
+    f: &settings::Factory,
+    words: &[&str],
+) -> Result<Form, String> {
     let at = |e: String| format!("{}: {e}", f.name);
     let env_path = f.dir.join("instance.env");
     let text = std::fs::read_to_string(&env_path).map_err(|e| at(format!("instance.env: {e}")))?;
     let models = s.model_lines(f).map_err(at)?;
     // The record's store read joins the edge with the page (#1759).
-    let plugins = provision::create::plugin_push(
-        s,
-        f,
-        &settings::PluginState::default(),
-        &provision::kit_words(),
-    )
-    .map_err(at)?;
+    let plugins = provision::create::plugin_push(s, f, &settings::PluginState::default(), words)
+        .map_err(at)?;
+    // With the word open and no upstream to give, the render fails as the
+    // install stops: the reason names the factory already.
+    let upstream = provision::create::upstream_push(s, f, words)?;
     let app_id = settings::view::acting_app_id(s, f).map_err(at)?;
     let size = &f.limits;
     let env = settings::view::instance_env(
@@ -267,7 +284,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugins,
-            upstream: None,
+            upstream: upstream.as_ref(),
         },
     );
     // The pushed copy names a secret by its variable only; one set in it
@@ -392,4 +409,121 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The acme fixture's `[gateway]` with `keys` added, in a directory of
+    /// its own.
+    fn acme(keys: &str) -> testing::TestDir {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = testing::TestDir::new("xtask-config-check-upstream");
+        let tree = dir.join("acme");
+        settings::copy(&root.join("tests/fixtures/config-check/acme"), &tree, false).unwrap();
+        let toml = tree.join("industry.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let gateway = "url = \"http://192.0.2.1:8480\"\n";
+        assert_eq!(text.matches(gateway).count(), 1);
+        std::fs::write(&toml, text.replace(gateway, &format!("{gateway}{keys}"))).unwrap();
+        dir
+    }
+
+    /// A listener named `gw.example.org` on 8481, with the current and the
+    /// next certificate of the settings crate's fixtures.
+    fn named() -> String {
+        let certs = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream")
+            .canonicalize()
+            .unwrap();
+        format!(
+            "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+             adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n\
+             adapter_cert_next = \"{}\"\n",
+            certs.join("current.pem").display(),
+            certs.join("next.pem").display()
+        )
+    }
+
+    /// The render of `dir` held to `words`, and acme-web's instance.env.
+    fn render(dir: &Path, words: &[&str]) -> (Checked, Option<String>) {
+        let scratch = testing::TestDir::new("xtask-config-check-upstream-scratch");
+        let out = scratch.join("render");
+        let checked = run(
+            dir,
+            &scratch.join("copies"),
+            Some(&out),
+            words,
+            Checked::default(),
+        );
+        let env = std::fs::read_to_string(out.join("acme-web/instance.env")).ok();
+        (checked, env)
+    }
+
+    fn open() -> Vec<&'static str> {
+        let mut words = provision::kit_words();
+        words.push(provision::ADAPTER_UPSTREAM);
+        words
+    }
+
+    /// With the kit's words a named listener changes nothing the render
+    /// writes, and with the word open the render writes the pair the
+    /// install pushes, between the app's line and the size's, and nothing
+    /// else changes (the render law `the_render_writes_what_provision_pushes`
+    /// with the word closed and open).
+    #[test]
+    fn the_render_writes_the_upstream_only_with_the_word_open() {
+        let plain = acme("");
+        let (checked, closed_plain) = render(&plain, &provision::kit_words());
+        assert!(!checked.failed, "{:#?}", checked.lines);
+        let closed_plain = closed_plain.unwrap();
+        let with = acme(&named());
+        let (checked, closed) = render(&with, &provision::kit_words());
+        assert!(!checked.failed, "{:#?}", checked.lines);
+        assert_eq!(closed.unwrap(), closed_plain);
+        assert!(!closed_plain.contains("TEHAS_ADAPTER_UPSTREAM"));
+        let (checked, opened) = render(&with, &open());
+        assert!(!checked.failed, "{:#?}", checked.lines);
+        let pins = |name: &str| {
+            std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../settings/tests/fixtures/adapter-upstream")
+                    .join(format!("{name}.spki")),
+            )
+            .unwrap()
+            .trim()
+            .to_owned()
+        };
+        let size = "# Set by industry from the factory's size.\n";
+        let block = format!(
+            "# Set by industry: the gateway's adapter listener and its pins.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n{size}",
+            pins("current"),
+            pins("next")
+        );
+        assert_eq!(opened.unwrap(), closed_plain.replace(size, &block));
+    }
+
+    /// With the word open and no upstream to give, the instance fails with
+    /// why and nothing is written for it, as the install stops.
+    #[test]
+    fn with_the_word_open_and_no_upstream_the_render_fails() {
+        let dir = acme(
+            "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/industry/adapter/cert.pem\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        );
+        let (checked, env) = render(&dir, &open());
+        assert!(checked.failed);
+        assert!(
+            checked.lines.contains(&"fail acme: acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned()),
+            "{:#?}",
+            checked.lines
+        );
+        assert_eq!(env, None);
+        // With the kit's words the same tree renders as it did.
+        let (checked, env) = render(&dir, &provision::kit_words());
+        assert!(!checked.failed, "{:#?}", checked.lines);
+        assert!(!env.unwrap().contains("TEHAS_ADAPTER_UPSTREAM"));
+    }
 }

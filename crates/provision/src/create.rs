@@ -3002,6 +3002,30 @@ pub fn plugin_push(
     settings.plugin_lines(f, state)
 }
 
+/// The upstream lines the push writes into factory `f`'s `instance.env`
+/// ([`settings::view::adapter_upstream`]), held to the feature words
+/// `words` as [`plugin_push`] is. None while they lack
+/// [`factory_api::ADAPTER_UPSTREAM`], as every vendored kit's do so far:
+/// the factory keeps the App key path. With the word, the pair, or `Err`
+/// naming the factory and why there is none to give, and the create or
+/// the upgrade stops on it before anything is pushed: never half the pair,
+/// and never a fall back to the App key while the word is open. The
+/// install, the upgrade and `cargo xtask config-check` take the lines here
+/// alone. The push before `tehas update` writes none (the upgrade's
+/// [`upgrade_files`]).
+pub fn upstream_push(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    words: &[&str],
+) -> Result<Option<[String; 2]>, String> {
+    if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
+        return Ok(None);
+    }
+    settings::view::adapter_upstream(settings)
+        .map(Some)
+        .map_err(|why| format!("{}: {why}", f.name))
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
@@ -3054,12 +3078,14 @@ pub fn install<R: Runner>(
     // of the plugin fleet. The push is held to the vendored kit's words,
     // as to its settings rules, not to the live factory's `tehas api`:
     // while the kit's words lack the fleet word no factory gets a line.
-    let plugin_lines = plugin_push(
-        settings,
-        f,
-        &settings::PluginState::default(),
-        &runner.kit_words(),
-    )?;
+    let words = runner.kit_words();
+    let plugin_lines = plugin_push(settings, f, &settings::PluginState::default(), &words)?;
+    // The upstream, held to the same words: with the word open and no
+    // upstream to give, the create stops here, before anything is asked or
+    // touched (AGENTS.md rule 2). With the pair the factory reaches the
+    // gateway, which holds the App key, so the factory is given none.
+    let upstream = upstream_push(settings, f, &words)?;
+    let gives_key = upstream.is_none();
     let env_text = settings::view::with_lines(&repo_text, &model_lines);
     let all_tokens = tokens(secrets, repo, name)?;
     // What is refused stops the command before it touches a machine or
@@ -3112,13 +3138,16 @@ pub fn install<R: Runner>(
         None => None,
     };
     let app_key_file = work.0.join("github-app.pem");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&app_key_file)
-        .and_then(|mut file| file.write_all(app.pem.as_bytes()))
-        .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
+    if gives_key {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&app_key_file)
+            .and_then(|mut file| file.write_all(app.pem.as_bytes()))
+            .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
+    }
+    let app_key = gives_key.then_some(app_key_file.as_path());
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
@@ -3134,7 +3163,7 @@ pub fn install<R: Runner>(
                     concurrency: size.concurrency,
                     slice_containers: f.cycles,
                     plugins: &plugin_lines,
-                    upstream: None,
+                    upstream: upstream.as_ref(),
                 },
             ),
         )
@@ -3178,7 +3207,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: Some(&app_key_file),
+                app_key,
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -3194,9 +3223,12 @@ pub fn install<R: Runner>(
                     std::fs::read_to_string(&own).map_err(|e| format!("{}: {e}", own.display()))?
                 }
             };
+            // On the upstream path setup is given no key, and so no app:
+            // tehas setup takes the two together, and instance.env names
+            // the app still.
             let setup = Setup {
                 endpoint: endpoint(&models_text, &instance.provider)?,
-                app_key: Some(app_key_for_setup(user)),
+                app_key: gives_key.then(|| app_key_for_setup(user)),
                 app_id: Some(app.id),
                 instance,
             };
@@ -3239,7 +3271,7 @@ pub fn install<R: Runner>(
                 models: models_file.as_deref(),
                 instance_dir: &instance_dir,
                 env: &env,
-                app_key: Some(&app_key_file),
+                app_key,
                 mcp,
             };
             apply(runner, &m, ids, &src, say)

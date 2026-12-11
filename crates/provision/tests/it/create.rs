@@ -2708,6 +2708,26 @@ fn from_a_release_the_apps_key_is_pushed_for_setup_and_removed_after() {
         args(rm),
         "port exec acme-web: rm -f -- /home/tehas/.config/tehas/github-app.pem.setup"
     );
+    // On the upstream path setup is given no key, so none is pushed and
+    // none removed (#1773).
+    setup.app_key = None;
+    let mut src = sources(&files, From::Release { setup: &setup });
+    src.app_key = None;
+    let steps = install_steps(
+        &machine(),
+        Ids {
+            uid: 1001,
+            gid: 1002,
+        },
+        &src,
+    )
+    .unwrap();
+    assert!(
+        !steps.iter().any(|s| s.what.contains("key")),
+        "{:?}",
+        steps.iter().map(|s| &s.what).collect::<Vec<_>>()
+    );
+    assert!(!setup.args().iter().any(|a| a.starts_with("--app")));
 }
 
 #[test]
@@ -2743,6 +2763,23 @@ fn from_a_checkout_the_apps_key_goes_where_tehas_reads_it() {
 #[test]
 fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
     assert!(settings::secrets::is_industry_env(settings::GITHUB_APP_KEY));
+    // On the upstream path the key reaches the factory in no form: no file
+    // pushed holds its name, its text or its base64 (#1773).
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let pushed = fake.pushed();
+    assert!(!pushed.is_empty());
+    let body: String = APP_KEY
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    for (to, text) in pushed {
+        for key in [settings::GITHUB_APP_KEY, body.as_str(), &b64(APP_KEY)] {
+            assert!(!text.contains(key), "{to} holds the App key");
+        }
+        assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+    }
 }
 
 /// The lines `settings::view::instance_env` writes before the size's: the app
@@ -5390,5 +5427,65 @@ fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
                 .any(|c| c.ends_with("rm -f -- /home/tehas/.config/tehas/github-app.pem.setup")),
             "and removed after setup: {calls:#?}"
         );
+    }
+}
+
+/// The block the push writes with the word open beside [`named_listener`],
+/// and the size's line after it.
+const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener and its pins.\n\
+     TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+     TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
+     2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
+
+/// With the word open, a create writes the pair after the app's line and
+/// before the size's, and the App key goes nowhere: setup is given no key
+/// and no app, no key is pushed or removed, and the machine holds no key
+/// file. The app it acts as stays written: the factory still requires it.
+#[test]
+fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert!(env.contains(ID_LINES), "{env}");
+    let setup = setup_line(&fake);
+    assert!(
+        setup.ends_with("--endpoint https://models.example/v1"),
+        "{setup}"
+    );
+    assert!(!setup.contains("--app-"), "{setup}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("github-app.pem")),
+        "{calls:#?}"
+    );
+    let paths = fake.paths();
+    assert!(
+        !paths.iter().any(|p| p.contains("github-app.pem")),
+        "{paths:#?}"
+    );
+}
+
+/// With the word open and no upstream to give, a create stops with why,
+/// before anything is asked or pushed, and writes neither line: no
+/// gateway, a gateway with no adapter listener, and a listener with no
+/// name. It never falls back to the App key path.
+#[test]
+fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine() {
+    for g in [
+        None,
+        Some(adapter_gateway(None, None, &[])),
+        Some(adapter_gateway(Some("192.0.2.1:8481"), None, &[])),
+    ] {
+        let d = Dirs::new();
+        let mut s = d.release();
+        s.gateway = g;
+        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+        assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
+        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+        assert!(fake.pushed().is_empty(), "nothing pushed");
     }
 }

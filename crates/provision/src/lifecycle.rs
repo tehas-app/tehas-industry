@@ -677,6 +677,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if !unset.is_empty() {
         return Err(Stop::Settings(unset.join("\n")));
     }
+    // The install after `tehas update` writes the upstream: with the word
+    // open and no upstream to give, the upgrade stops here, before anything
+    // is asked, drained or pushed, rather than after the move. The push
+    // before the update writes none (`create::upgrade_files`).
+    create::upstream_push(settings, f, &runner.kit_words()).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).

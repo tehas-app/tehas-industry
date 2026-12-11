@@ -1476,6 +1476,21 @@ async fn factory(
                 .get(name)
                 .map_or(Ok(()), |f| lifecycle::check_supported(&f.tag))
                 .map_err(|e| lifecycle::Stop::Settings(format!("{name}: {e}")))
+                // So is an adapter upstream the push must write and cannot:
+                // the install stops on it too, but as a failure.
+                .and_then(|()| {
+                    s.factories
+                        .get(name)
+                        .map_or(Ok(None), |f| {
+                            provision::create::upstream_push(
+                                s,
+                                f,
+                                &provision::create::Runner::kit_words(&runner),
+                            )
+                        })
+                        .map(drop)
+                        .map_err(lifecycle::Stop::Settings)
+                })
                 .and_then(|()| {
                     provision::create::create(
                         &runner,

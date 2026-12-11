@@ -3247,3 +3247,91 @@ async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
         "{calls:#?}"
     );
 }
+
+/// The vendored kit's words with the adapter upstream's word opened.
+fn upstream_open() -> Vec<&'static str> {
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    words
+}
+
+/// With the word open, the push before `tehas update` carries no upstream
+/// line: the release the factory runs before the move would stop on it,
+/// and a 2.1 setting is added after the update (tehas-factory's operator
+/// spec, revision 14). The push after the update carries the pair, and
+/// setup is given no App key.
+#[tokio::test]
+async fn with_the_upstream_word_open_only_the_push_after_the_update_carries_the_pair() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let up = update_cmd("v2.31.0");
+    in_order(
+        &f.calls(),
+        &[
+            "instance/instance.env",
+            up.as_str(),
+            "instance/instance.env",
+            "/bin/tehas setup ",
+        ],
+    );
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "{envs:#?}");
+    assert!(!envs[0].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[0]);
+    assert!(
+        envs[1].ends_with(&format!(
+            "# Set by industry: the gateway's adapter listener and its pins.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
+            "11".repeat(32),
+            "22".repeat(32)
+        )),
+        "{}",
+        envs[1]
+    );
+    for env in &envs {
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    let calls = f.calls();
+    let setup = calls
+        .iter()
+        .find(|c| c.contains("/bin/tehas setup "))
+        .unwrap();
+    assert!(!setup.contains("--app-"), "{setup}");
+    assert!(
+        !calls.iter().any(|c| c.contains("github-app.pem")),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open and no upstream to give, the upgrade stops with 78
+/// and why, before the drain and before any push, and writes neither
+/// line: no gateway, a gateway with no adapter listener, and a listener
+/// with no name. It never falls back to the App key path.
+#[tokio::test]
+async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() {
+    for case in 0..3 {
+        let mut d = Dirs::release("v2.31.0");
+        match case {
+            0 => d.settings.gateway = None,
+            1 => {
+                beside_a_listener(&mut d, None);
+                let g = d.settings.gateway.as_mut().unwrap();
+                g.adapter_listen = None;
+            }
+            _ => beside_a_listener(&mut d, None),
+        }
+        let why = settings::view::adapter_upstream(&d.settings).unwrap_err();
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(upstream_open());
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (78, format!("a: {why}")));
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(f.calls(), Vec::<String>::new(), "nothing asked");
+    }
+}
