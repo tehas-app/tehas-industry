@@ -808,9 +808,39 @@ generator's `NOT_PUBLIC` as building.
   `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>` or `<current> <next>`, the
   sha256 of each certificate's subject public key in 64 lower case hex
   digits, in the shapes tehas-app/tehas-factory#4665 takes. `industry
-  settings check` says both lines once the name is set; nothing writes
-  them to a factory yet. It stays building, and may change, with the
-  listener (the generator's `NOT_PUBLIC`).
+  settings check` says both lines once the name is set. The push
+  (`factory create`, `factory upgrade` and the config check's render)
+  writes them to a factory only when the vendored kit's feature words
+  list `adapter-upstream`; the v2.1.0-beta.1 kit's do not, so it writes
+  neither, and every factory keeps the App key path. Once the words list
+  it, the pair comes as a block of its own after the plugin block and
+  before `TEHAS_MAX_CYCLES`, each value in double quotes, so a current
+  and a next pin set one value when tehas sources the file. An upgrade
+  writes the pair only in the push after `tehas update`, never in the one
+  before it: the release the factory runs before the move stops on it.
+  With the word listed and no upstream to give (no `[gateway]`, no
+  `adapter_listen`, or `adapter_listen` without `adapter_name`), `factory
+  create` and `factory upgrade` stop with `78` and the reason before
+  anything is pushed, and the render fails the instance: neither line is
+  written, and nothing falls back to the App key. A factory given the
+  pair is given no App key: `tehas setup` gets no `--app-id` and no
+  `--app-key-file`, no key file is pushed, and the factory's files carry
+  none. `TEHAS_GITHUB_APP_ID` is still written, as the factory still
+  requires it. A factory's `instance.env` may not set
+  `TEHAS_ADAPTER_UPSTREAM` or any name that begins so, the `_SPKI`,
+  `_CERT` and `_CERT_KEY` settings among them: the settings check
+  refuses it with `78`, naming the line and never its value, and the
+  push refuses it too. Rotation runs in this order: add
+  `adapter_cert_next`; push every factory again, so each holds the
+  current and the next pin; move the gateway onto the next certificate,
+  which becomes `adapter_cert`; then drop the old one. Industry keeps no
+  record of which factories hold the next pin and pushes none on its
+  own: a factory is pushed by `industry factory create`, or by `industry
+  factory upgrade` when it moves the factory to another tag (one already
+  at its tag, whose last upgrade finished, is left as it is). A factory not pushed again after
+  `adapter_cert_next` was added holds the current pin alone, and loses
+  the gateway at the move. It stays building, and may change, with the
+  listener (the generator's `NOT_PUBLIC`, which holds the word too).
 
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
