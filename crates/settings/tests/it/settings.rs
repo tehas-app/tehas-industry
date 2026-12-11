@@ -9180,7 +9180,7 @@ fn a_list_the_factorys_tehas_plugins_max_cannot_hold_is_refused() {
 }
 
 /// The plugin rows of the vendored kit's `api/settings-rules.json`: the
-/// signed tehas v2.1.0-beta.1 kit carries them, so the fixture the alpha
+/// signed tehas v2.1.0-beta.3 kit carries them, so the fixture the alpha
 /// kit needed is gone and this seam reads the kit's file (#1760). The
 /// pushed lines must hold the shapes these rules check, since the factory
 /// loads the file industry writes.
@@ -9237,7 +9237,7 @@ fn the_pushed_plugin_lines_hold_the_factorys_rule_shapes() {
     assert_eq!(rule("TEHAS_PLUGINS_OFF").0, "plugin-off");
     assert_eq!(rule("TEHAS_PLUGIN_GRANTS_<NAME>").0, "plugin-grants");
     // The origins row is still the kit's placeholder: rule `one-word`,
-    // marked building in the signed beta.1 kit, which settles nothing
+    // marked building in the signed beta.3 kit, which settles nothing
     // here. The operator spec 5.1 makes the value a list of exact origins
     // parted by single spaces, which is what industry writes; the two
     // readings agree for one origin only, and the join stays open until
