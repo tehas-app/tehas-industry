@@ -684,16 +684,15 @@ fn the_folder_rule_refuses_a_link_to_another_factorys_key() {
     assert!(!why.contains("OTHERS-KEY"), "{why}");
 }
 
-// The order of root's read (#2634, round 9): the folder rule answers
-// first, on the setting's parts, before any filesystem call. These run
-// as non-root through the [`open_client_file`] seam, the same seam
-// production's root branch uses, passing their fresh folder under
-// TMPDIR as the start and their own euid as the expected owner
-// (production passes `/` and `0`); `walk_fixture` has said that euid is
-// not 0. The folder rule itself opens nothing, so it answers the same
-// for root and for these laws: what they do not prove is what the
-// folder laws above do not prove, that `/` and the real folders of a
-// host are root's and written by root alone.
+// The order of root's read: the folder rule answers first, on the setting's
+// parts, before any filesystem call. These run as non-root through the
+// [`open_client_file`] seam, the same seam production's root branch uses,
+// passing their fresh folder under TMPDIR as the start and their own euid
+// as the expected owner (production passes `/` and `0`); `walk_fixture` has
+// said that euid is not 0. The folder rule itself opens nothing, so it
+// answers the same for root and for these laws: what they do not prove is
+// what the folder laws above do not prove, that `/` and the real folders
+// of a host are root's and written by root alone.
 
 /// The refusal of a path outside the folder: one sentence naming the
 /// setting, the path and the expected folder, the same for every case.
@@ -801,13 +800,12 @@ fn the_folder_rule_refuses_a_parent_part_with_its_own_words() {
     );
 }
 
-// The parts are read from the setting's own text (round 10, decisions
-// 1419, 1426, 1446: every part plain, not empty, not `.` nor `..`).
-// `Path::components()` drops an interior `.`, folds `//` and drops a
-// trailing slash, so these laws ask for what the words promise: the
-// text split on `/` decides, normalising nothing away. Each refusal is
-// the folder rule's one sentence, naming the setting, the value as
-// written and the expected folder, before any filesystem call.
+// The parts are read from the setting's own text: every part plain, not
+// empty, not `.` nor `..`. `Path::components()` drops an interior `.`, folds
+// `//` and drops a trailing slash, so these laws ask for what the words
+// promise: the text split on `/` decides, normalising nothing away. Each
+// refusal is the folder rule's one sentence, naming the setting, the value
+// as written and the expected folder, before any filesystem call.
 
 /// A `.` part between the folder and the file's name is refused by the
 /// folder rule as written: the file is there, and the normalised text
@@ -888,14 +886,14 @@ fn client_file_refusal(start: &std::path::Path, owner: u32, path: &str) -> Strin
     .unwrap_err()
 }
 
-// The order inside the read of the two client files (round 10, finding
-// 2): a non-root law drives the root branch of the read end to end
-// through `client_files_as` with root true, exactly as `client_files`
-// calls it when the effective uid is 0, and asks for a path outside
-// the factory's folder under the fixture's start. The folder rule must
-// answer before any look at the path, so these laws assert the rule's
-// own words, the expected folder named, and not "does not read" or "is
-// not a regular file", which are the words of a look that came first.
+// The order inside the read of the two client files: a non-root law drives
+// the root branch of the read end to end through `client_files_as` with
+// root true, exactly as `client_files` calls it when the effective uid is
+// 0, and asks for a path outside the factory's folder under the fixture's
+// start. The folder rule must answer before any look at the path, so these
+// laws assert the rule's own words, the expected folder named, and not
+// "does not read" or "is not a regular file", which are the words of a
+// look that came first.
 
 /// A factory on the upstream path with its `adapter_client_cert` at
 /// `cert` and no key set: the read answers on the certificate's
@@ -992,13 +990,12 @@ fn roots_branch_refuses_a_link_outside_the_folder_by_the_rule() {
     assert!(!why.contains("OTHERS-KEY"), "{why}");
 }
 
-/// The walk looks at the file's own part through the folder it stands
-/// in before it opens it (round 10, finding 12): a fifo put in the
-/// file's place is refused as not a regular file without being opened
-/// at all. The law must not hang: a fifo opened for read with no writer
-/// would block a reader, so the walk of this law runs on a thread of
-/// its own and the law waits for its answer a bounded time; the answer
-/// coming in finite time is part of the proof.
+/// The walk looks at the file's own part through the folder it stands in
+/// before it opens it: a fifo put in the file's place is refused as not a
+/// regular file without being opened at all. The law must not hang: a fifo
+/// opened for read with no writer would block a reader, so the walk of this
+/// law runs on a thread of its own and the law waits for its answer a
+/// bounded time; the answer coming in finite time is part of the proof.
 #[test]
 fn the_walk_refuses_a_fifo_without_opening_it() {
     use std::sync::mpsc;

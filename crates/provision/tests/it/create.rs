@@ -235,9 +235,9 @@ fn is_direct_probe(run: &Run) -> bool {
 /// `<cwd>/bootstrap.sh`, if it planted any, into a fresh folder under
 /// TMPDIR, run the script there with a real bash, and answer with
 /// bash's own exit code. The fake keeps no model of the script: a model
-/// could drift from it, as round 7's did (its 703 passing tests read a
-/// script that never inverted). With the script itself run, every law
-/// of the choice drives the bytes that ship.
+/// could drift from it and pass every law while the script it stands
+/// for answers the other way. With the script itself run, every law of
+/// the choice drives the bytes that ship.
 fn run_probe_script(script: &str, planted: Option<&[u8]>) -> Ran {
     let dir = testing::TestDir::new("provision-direct-probe");
     if let Some(bytes) = planted {
@@ -6563,8 +6563,9 @@ fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
 /// `bootstrap.sh root` runs.
 const PLATFORM: &str = "/home/tehas/tehas/platform";
 
-/// The two lines of the factory's `bootstrap.sh` at 8a645046 (part E)
-/// that carry the upstream's options into root's usage, verbatim: its
+/// The two lines of the factory's `bootstrap.sh` after part E landed
+/// (tehas-app/tehas-factory#4724) that carry the upstream's options
+/// into root's usage, verbatim: its
 /// usage line (the file's 101), which names `$up_usage`, and the option
 /// list (its 558), which opens with the direct option. The file is 89085
 /// bytes; these are the lines the probe of `bootstrap_direct_probe`
@@ -6576,10 +6577,12 @@ const BOOTSTRAP_WITH_DIRECT: &str = concat!(
     " \\\"<pin>[ <pin>]\\\" --upstream-cert <path> --upstream-cert-key <path>]\"\n",
 );
 
-/// The usage line of the factory's `bootstrap.sh` at e0b276fb (the file's
-/// 87), verbatim: root knows no option of the upstream's there; that file
-/// holds no `--upstream` at all, and its case refuses any with 64. A tree
-/// with only this does not take the option.
+/// The usage line of the factory's `bootstrap.sh` before part E
+/// (tehas-app/tehas-factory#4722, same bytes as
+/// tehas-app/tehas-factory#4699; the file's 87), verbatim: root knows
+/// no option of the upstream's there; that file holds no `--upstream`
+/// at all, and its case refuses any with 64. A tree with only this
+/// does not take the option.
 const BOOTSTRAP_NO_DIRECT: &str = concat!(
     "  local usage=\"usage: sudo ./bootstrap.sh root <user> [--root-only]",
     " [--repo <owner/name>] [--move <id> <path>]\"\n",
@@ -6700,11 +6703,11 @@ fn off_the_path_a_machine_tree_that_refuses_the_option_is_given_the_plain_call()
     assert_one_root_then_removal(&fake);
 }
 
-/// The r6 adversarial test as a real law: a tree at e0b276fb, whose
-/// features file opens the word while its `bootstrap.sh` knows none of
-/// the upstream's options, on the machine and in the clone alike, is
-/// given the plain call: its `bootstrap.sh` would refuse the option with
-/// 64. A missing line and an unreadable answer keep the plain call too,
+/// A tree before part E (tehas-app/tehas-factory#4722), whose features
+/// file opens the word while its `bootstrap.sh` knows none of the
+/// upstream's options, on the machine and in the clone alike, is given
+/// the plain call: its `bootstrap.sh` would refuse the option with 64.
+/// A missing line and an unreadable answer keep the plain call too,
 /// as does a tree whose file is no `bootstrap.sh` at all.
 #[test]
 fn off_the_path_a_tree_before_part_e_is_given_the_plain_call() {

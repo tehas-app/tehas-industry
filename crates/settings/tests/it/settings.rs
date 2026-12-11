@@ -2363,13 +2363,13 @@ fn a_key_section_holding_an_end_line_of_another_label_is_refused() {
     c.quotes_nothing(&why);
 }
 
-/// The r5 finding held as a law: no key file the factory's adapter host
-/// refuses is taken by the load. An OpenSSH key, a DSA key and a file
-/// past the host's 16 KiB cap on the key credential (`KEY_MAX`, in
-/// tehas-factory `console/adapter/src/egress/config.rs`, whose read
-/// stops one byte past the bound) each stop the load with the refusal
-/// they deserve, naming the setting, the path and, for the cap, the
-/// bound, and never a byte of the file.
+/// No key file the factory's adapter host refuses is taken by the load.
+/// An OpenSSH key, a DSA key and a file past the host's 16 KiB cap on
+/// the key credential (`KEY_MAX`, in tehas-factory
+/// `console/adapter/src/egress/config.rs`, whose read stops one byte past
+/// the bound) each stop the load with the refusal they deserve, naming the
+/// setting, the path and, for the cap, the bound, and never a byte of the
+/// file.
 #[test]
 fn the_load_refuses_every_key_the_adapter_host_refuses() {
     use rustls_pki_types::PrivateKeyDer;
