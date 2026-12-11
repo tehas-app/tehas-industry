@@ -983,6 +983,64 @@ generator's `NOT_PUBLIC` as building.
   alone, and loses the gateway at the move. It stays building, and may
   change, with the listener (the generator's `NOT_PUBLIC`, which holds
   the word too).
+- The client certificate and key a factory is given for the adapter
+  upstream (#2634), on the path the previous entry names: the vendored
+  kit's words list `adapter-upstream` and the factory's release is at or
+  past the kit's tag. The operator makes them, and industry makes none
+  and holds no CA. `factory.toml` names the two files on industry's host,
+  `adapter_client_cert` and `adapter_client_key`, each an absolute path,
+  refused at load with `78` when it is not. On the path, `factory create`
+  and `factory upgrade` read each file once, before anything is touched,
+  and stop with `78`, naming the setting and the path and never a byte of
+  either file, when: a setting is not set; a file is not a regular file
+  (a link is not one) or does not read; the key file is readable by its
+  group or others; the certificate does not read as PEM, or the sha256 of
+  its first certificate's subject public key is none of the factory's
+  `adapter_spki`; or the key file holds no section whose BEGIN and END
+  lines are labelled as a private key, an encrypted one not taken. Only
+  those labels are read, and the key is never decoded. The config check's
+  render reads and refuses alike. The bytes checked are the bytes pushed:
+  the install stages them in its own directory, each a new file only its
+  owner reads, and pushes them as root, uid 0 and gid 0, to
+  `/etc/tehas/upstream/<user>/client.pem`, mode `0644`, and
+  `/etc/tehas/upstream/<user>/client.key`, mode `0600`, `<user>` the
+  backend's user, in that directory of root's alone, mode `0700`, made by
+  a root step first. Nothing of them goes through the factory's home, and
+  the factory's user can read neither. Both paths must pass the factory's
+  path rule (`/`, then segments of ASCII letters, digits, `.`, `_` and
+  `-`, none empty, and no `..` anywhere in the value): a backend user that
+  would make one the rule refuses stops the command with `78` before
+  anything is pushed. On the path the push writes four lines in place of
+  the pair, in this order, each value double quoted, under one comment:
+  `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+  `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, the
+  last two naming the two paths. It writes all four or none: any refusal
+  stops the command with `78` before anything is pushed and writes none.
+  The same four values go to the factory's units, byte for byte the
+  values of the four lines: from a checkout, `bootstrap.sh root <user>`
+  is given `--upstream <url> --upstream-spki <pins> --upstream-cert
+  <path> --upstream-cert-key <path>` after the user, and from a release,
+  the release's installer is given the same four options before the user,
+  to pass to its `bootstrap.sh` (tehas-app/tehas-factory#4677, part E).
+  Each value is one argument, the two pins too, with no shell between.
+  `bootstrap.sh user` and `bootstrap.sh check` get none, nor does adopt,
+  and with the word closed, or off the path, every argument list is as it
+  was. An upgrade pushes the files in the install after `tehas update`,
+  never in the push before it. Before the push, root copies the
+  directory aside to `/etc/tehas/upstream-kept`, puts it back when the
+  apply fails, and removes the copy when it succeeds. With the word listed,
+  a create or an upgrade whose release does not take the upstream removes
+  both files as root, kept aside first in the same way; with the word
+  closed nothing under `/etc/tehas` is touched. A client certificate is
+  rotated in this order: add the new certificate's pin to `adapter_spki`
+  beside the old one (at most two); point `adapter_client_cert` and
+  `adapter_client_key` at the new files; push the factory again, with
+  `industry factory upgrade` when it moves the factory's tag, or else by
+  draining it, running `industry factory create` and undraining it, as
+  the previous entry says; then drop the old pin. Industry keeps no record
+  of which certificate a factory holds and pushes none on its own when
+  the files change. The two settings stay building with the listener (the
+  generator's `NOT_PUBLIC`).
 
 - An annex's view site (#2528): `<annex>-view.<suffix>`, one exact origin
   per annex with a release pinned, where the workshop answers `GET
