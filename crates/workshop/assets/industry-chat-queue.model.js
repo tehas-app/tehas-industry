@@ -130,8 +130,19 @@ function item(f, kind, n, title, s, meta, from, parts) {
   };
 }
 
+// The lists read the view by keys the orders hand over, so a key that
+// names a member every plain object carries, __proto__ among them, is
+// read only when the view holds it as its own: nothing a plain object
+// answers to on its own ever becomes a row.
+function own(map, key) {
+  if (!map || typeof map !== "object") return null;
+  const v = Object.hasOwn(map, key) ? map[key] : null;
+  return v || null;
+}
+
 function findIssue(q, n) {
-  if (q.view.loose[n]) return { item: q.view.loose[n], epic: null };
+  const loose = own(q.view.loose, n);
+  if (loose) return { item: loose, epic: null };
   for (const e of Object.values(q.view.epics)) {
     const part = (e.parts || []).find((p) => p.issue === n);
     if (part) return { item: part, epic: e.epic };
@@ -145,7 +156,7 @@ function isPinned(q, kind, n) {
 
 function pinItem(f, q, pin) {
   if (pin.epic !== undefined) {
-    const e = q.view.epics[pin.epic];
+    const e = own(q.view.epics, pin.epic);
     if (!e) return null;
     return item(f, "epic", e.epic, e.title, epicState(e), "epic", "prio", null);
   }
@@ -199,17 +210,18 @@ function workItem(f, activity, n, title, state, epic) {
 // order, then bugs and chores in theirs.
 function running(f, q, activity) {
   const out = [];
-  const epicIds = q.order.epics.filter((n) => q.view.epics[n]);
+  const epicIds = q.order.epics.filter((n) => own(q.view.epics, n));
   for (const n of Object.keys(q.view.epics).map(Number)) if (!epicIds.includes(n)) epicIds.push(n);
   for (const n of epicIds) {
-    const e = q.view.epics[n];
+    const e = own(q.view.epics, n);
+    if (!e) continue;
     for (const p of e.parts || []) if (working(p.state)) out.push(workItem(f, activity, p.issue, p.title, p.state, e));
   }
-  const looseIds = q.order.loose.filter((n) => q.view.loose[n]);
+  const looseIds = q.order.loose.filter((n) => own(q.view.loose, n));
   for (const n of Object.keys(q.view.loose).map(Number)) if (!looseIds.includes(n)) looseIds.push(n);
   for (const n of looseIds) {
-    const i = q.view.loose[n];
-    if (working(i.state)) out.push(workItem(f, activity, n, i.title, i.state, null));
+    const i = own(q.view.loose, n);
+    if (i && working(i.state)) out.push(workItem(f, activity, n, i.title, i.state, null));
   }
   return out;
 }
@@ -269,11 +281,11 @@ export function queueView(q, activity, f) {
     paused: Boolean(q.paused),
     now: running(f, q, activity || {}),
     prio: q.order.priority.map((p) => pinItem(f, q, p)).filter(Boolean),
-    epics: q.order.epics.filter((n) => q.view.epics[n] && !isPinned(q, "epic", n)).map((n) => epicItem(f, q.view.epics[n])),
+    epics: q.order.epics.filter((n) => own(q.view.epics, n) && !isPinned(q, "epic", n)).map((n) => epicItem(f, own(q.view.epics, n))),
     loose: q.order.loose
-      .filter((n) => q.view.loose[n] && !working(q.view.loose[n].state) && !isPinned(q, "issue", n))
+      .filter((n) => own(q.view.loose, n) && !working(own(q.view.loose, n).state) && !isPinned(q, "issue", n))
       .map((n) => {
-        const i = q.view.loose[n];
+        const i = own(q.view.loose, n);
         return item(f, "issue", n, i.title, stateOf(i.state), null, "loose", null);
       }),
     next: nextText(q),

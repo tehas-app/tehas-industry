@@ -57,6 +57,28 @@ test("a queue sorts its rows into the lists", () => {
   );
 });
 
+test("a list never reads what the view does not hold as its own", () => {
+  // An order may name anything, and a view is a plain object: a name
+  // every object answers to, an order alone or a key set through the
+  // prototype, must not become a row or stop the page.
+  const q = queue({ priority: [{ issue: "__proto__" }, { epic: "toString" }], epics: ["__proto__"], loose: ["__proto__", "toString"] });
+  const m = queueView(q, {}, web);
+  assert.deepEqual(m.now, []);
+  assert.deepEqual(m.prio, []);
+  assert.deepEqual(m.epics, []);
+  assert.deepEqual(m.loose, []);
+  // What the view holds as its own reads normally, the key spelled like
+  // a member of Object.prototype or not.
+  Object.defineProperty(q.view.loose, "__proto__", {
+    value: { issue: 12, title: "Kept", state: "CanStart" },
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  const withOwn = queueView({ ...q, order: { priority: [], epics: [], loose: ["__proto__"] } }, {}, web);
+  assert.deepEqual(withOwn.loose.map((r) => [r.n, r.title]), [["__proto__", "Kept"]]);
+});
+
 test("a queue not read yet or paused says so", () => {
   assert.deepEqual(queueView(null, {}, web).next, [{ text: "Reading the queue from GitHub…" }]);
   const paused = queueView({ paused: "GitHub did not answer." }, {}, web);
