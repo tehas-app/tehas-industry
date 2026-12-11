@@ -1001,11 +1001,16 @@ create`), the two files sit under the factory's own folder,
 open walks the path one part at a time from `/`, follows no link, and
 takes the file only when the path stays under that folder and every part
 of it, `/` included, is owned by root and not writable by group or
-others. A `..` part, a link anywhere on the way, and a path out of the
-folder are each refused before anything opens; a refusal stops the
-command with 78, naming the setting, the path and the expected folder,
-never a byte of either file. A process that is not root keeps the checks
-of the paragraph above exactly as they are. The paths
+others. A path outside the folder, or one holding a `.` or a `..`
+part, is refused before anything opens, naming the setting, the path
+and the expected folder; nothing of the filesystem is touched before
+that refusal, so it answers the same whether such a path is missing, a
+folder or a link. A link anywhere on the way is refused by the walk,
+which opens only root's folders above it with no link followed, and
+that refusal names the part that is a link. A refusal stops the
+command with 78 and never names a byte of either file. A process that
+is not root keeps the checks of the paragraph above exactly as they
+are. The paths
 the files go to on the machine hold the backend's user, and a user that
 would make a path the factory refuses stops the command with 78 too.
 

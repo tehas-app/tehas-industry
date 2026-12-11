@@ -1692,8 +1692,12 @@ pub enum UpstreamClient<'a> {
     /// ([`bootstrap_direct_probe`]), so the unit it renders names no
     /// upstream instead of keeping the one the installed unit carries; a
     /// link, a longer file, a missing file and any failed read give the
-    /// plain call, and a question that cannot run gives both steps, the
-    /// direct one then the plain. The removal follows the steps.
+    /// plain call, and a question that cannot run runs the direct step
+    /// first: on a part E tree it renders the unit with no upstream and
+    /// the plain step runs after it and changes nothing; on a tree
+    /// before part E its `bootstrap.sh` exits 64, the create stops
+    /// there, the kept client files are put back, and the plain step
+    /// does not run. The removal follows the steps.
     Off,
     /// The factory is on the path: its upstream, and the files of the run
     /// that hold its client certificate and key, put on the machine as
@@ -2253,12 +2257,12 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             // ([`bootstrap_direct_probe`]), as does every release of its
             // own rule ([`takes_upstream`]). The two steps are the same
             // root step of each shape. A tree question that cannot run
-            // answers nothing, so its step runs too and both steps run,
-            // the direct one then the plain: on a part E tree the second
-            // root run only keeps the unit the first rendered with no
-            // upstream, which does no harm, and on a tree before part E
-            // the direct step exits 64 before it changes anything and the
-            // kept client files are put back.
+            // answers nothing, so its step runs: the direct one first.
+            // On a part E tree it renders the unit with no upstream, and
+            // the plain step runs after it and changes nothing. On a
+            // tree before part E its `bootstrap.sh` exits 64, the create
+            // stops there, the kept client files are put back, and the
+            // plain step does not run.
             let root = |args: Vec<&str>| -> Result<Step, String> {
                 let bootstrap = Run {
                     cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
@@ -3908,9 +3912,12 @@ const BOOTSTRAP_READ_MAX: u64 = 1048576;
 /// certain: the outer shell ends 1 when the tree takes the option, so
 /// the direct step is skipped only when the tree does not take it, and
 /// the plain step is skipped only when it does. A question that cannot
-/// run at all does not hold, so both guarded steps run: the direct one,
-/// then the plain one (the comment of the off-path arm says what each
-/// tree does then).
+/// run at all does not hold, so the direct step is tried first: on a
+/// part E tree it renders the unit with no upstream and the plain step
+/// runs after it and changes nothing; on a tree before part E its
+/// `bootstrap.sh` exits 64, the create stops there, the kept client
+/// files are put back, and the plain step does not run (the comment of
+/// the off-path arm says the same).
 fn bootstrap_direct_probe(platform: &str, inverted: bool) -> Result<Run, String> {
     let max = BOOTSTRAP_READ_MAX.to_string();
     let plus = (BOOTSTRAP_READ_MAX + 1).to_string();
