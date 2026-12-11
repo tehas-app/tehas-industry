@@ -4,7 +4,9 @@
 """Tests of this repository's public item checks: the three entries of
 .tehas/architecture.toml that count public items by pattern, the
 public-items measure and the two settings checks that say they count as
-public-items counts (tehas-app/tehas-industry#2615).
+public-items counts (tehas-app/tehas-industry#2615), and the GitHub paths
+checks with the gateway adapter's one named place for its two routes
+(tehas-app/tehas-industry#2618).
 
 These tests live beside the vendored scripts/architecture_test.py rather
 than in it: that file belongs to tehas-standard, every tehas repository
@@ -67,6 +69,52 @@ class PublicItemForms(unittest.TestCase):
     def test_each_form_is_counted_and_a_restricted_one_is_not(self):
         for name, entry in sorted(entries().items()):
             self.assertEqual(counted(entry), [1, 2, 3, 4, 5], name)
+
+
+PLACE = "crates/gateway/src/adapter/paths.rs"
+
+
+def check(name):
+    """This repository's check of that id."""
+    with open(CONFIG, "rb") as f:
+        cfg = tomllib.load(f)
+    return {e["id"]: e for e in cfg.get("check", [])}[name]
+
+
+def place_text():
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    with open(os.path.join(root, PLACE), encoding="utf-8") as f:
+        return f.read()
+
+
+def places(entry, files):
+    """The places the entry counts in these files, through the script's own
+    count()."""
+    return [(p, n) for p, n, _ in architecture.count(entry, sorted(files), files.get)]
+
+
+class GithubPathsPlace(unittest.TestCase):
+    """The gateway adapter names its two forwarded routes in one place; the
+    paths check allows that place, and any other GitHub path is still
+    counted, there or anywhere else (tehas-app/tehas-industry#2618)."""
+
+    def test_the_place_holds_the_two_paths_and_the_paths_check_allows_it(self):
+        text = place_text()
+        self.assertEqual(places(check("github-rest-paths"), {PLACE: text}), [])
+        self.assertEqual(len(places(check("github-rest-paths-place"), {PLACE: text})), 2)
+
+    def test_a_github_path_outside_the_place_is_still_counted(self):
+        files = {PLACE: place_text(),
+                 "crates/gateway/src/adapter/elsewhere.rs":
+                 'const S: &str = "/search/issues";\n'}
+        self.assertEqual([p for p, _ in places(check("github-rest-paths"), files)],
+                         ["crates/gateway/src/adapter/elsewhere.rs"])
+
+    def test_a_third_github_path_in_the_place_is_counted(self):
+        files = {PLACE: place_text() + 'const R: &str = "/repos/x/y";\n'}
+        entry = check("github-rest-paths-place")
+        self.assertEqual(len(places(entry, files)), 3)
+        self.assertGreater(len(places(entry, files)), entry["max"])
 
 
 if __name__ == "__main__":
