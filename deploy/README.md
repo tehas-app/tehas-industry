@@ -994,7 +994,18 @@ never decoded. Each read stops one byte past the bound the adapter host
 reads that file at, 16384 bytes for the key and 65536 for the
 certificate, and a longer file is refused naming the bound too; a file
 of exactly the bound is taken. A refusal stops the command with 78,
-naming the setting and the path, never a byte of either file. The paths
+naming the setting and the path, never a byte of either file.
+When the command runs as root (the normal `sudo industry factory
+create`), the two files sit under the factory's own folder,
+`/etc/industry/upstream/<factory>/`, the one the example above uses: the
+open walks the path one part at a time from `/`, follows no link, and
+takes the file only when the path stays under that folder and every part
+of it, `/` included, is owned by root and not writable by group or
+others. A `..` part, a link anywhere on the way, and a path out of the
+folder are each refused before anything opens; a refusal stops the
+command with 78, naming the setting, the path and the expected folder,
+never a byte of either file. A process that is not root keeps the checks
+of the paragraph above exactly as they are. The paths
 the files go to on the machine hold the backend's user, and a user that
 would make a path the factory refuses stops the command with 78 too.
 

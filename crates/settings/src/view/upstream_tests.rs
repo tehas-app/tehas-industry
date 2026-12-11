@@ -6,7 +6,8 @@
 //! refuses. Copy the rows again when the factory's list changes.
 
 use super::{
-    is_path, is_pins, is_upstream, open_under, open_unfollowed, pins_value, upstream_value,
+    is_path, is_pins, is_upstream, open_client_under, open_under, open_unfollowed, pins_value,
+    upstream_value,
 };
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
@@ -494,4 +495,191 @@ fn the_walk_refuses_a_group_writable_file() {
         ),
         "{why}"
     );
+}
+
+// --- The folder rule of root's read of the client files (#2634) -------------
+
+/// A folder of the walk's fixture, 700 and held by the expected owner, as
+/// root's folders must be: a folder under the fixture's start, named by
+/// `rel` below it.
+fn held_folder(dir: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let at = dir.join(rel);
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+    at
+}
+
+/// A file of the walk's fixture, at `mode`, held by the expected owner.
+fn held_file(at: &std::path::Path, name: &str, text: &str, mode: u32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = at.join(name);
+    std::fs::write(&file, text).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    file
+}
+
+/// The folders `/etc/industry/upstream/<name>` under the fixture's start,
+/// each 700 and held by the expected owner, as the guide's layout puts
+/// them under root's own.
+fn factory_folder(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let etc = held_folder(dir, "etc");
+    let industry = held_folder(&etc, "industry");
+    let upstream = held_folder(&industry, "upstream");
+    held_folder(&upstream, name)
+}
+
+/// The folder rule, run as non-root on the walk's seam: these pass their
+/// fresh folder under TMPDIR as the start and their own euid as the
+/// expected owner (production passes `/`, `0` and the factory's name),
+/// and [`walk_fixture`] has said that euid is not 0. What they do not
+/// prove is what the walk's laws do not prove: that `/` and the real
+/// folders of a host are root's and written by root alone.
+
+/// As root the two files are taken from this factory's own folder
+/// `/etc/industry/upstream/acme-web/`, the guide's layout, read through
+/// the one file the walk opened.
+#[test]
+fn the_folder_rule_takes_this_factorys_own_files() {
+    use std::io::Read;
+    let (dir, owner) = walk_fixture("settings-folder-take");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.pem", "the cert\n", 0o644);
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    for (name, want) in [("client.pem", "the cert\n"), ("client.key", "the key\n")] {
+        let mut file = open_client_under(
+            dir.path(),
+            owner,
+            "acme-web",
+            &["etc", "industry", "upstream", "acme-web", name],
+        )
+        .unwrap_or_else(|why| panic!("{name}: {why}"));
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, want);
+    }
+}
+
+/// Another factory's folder is refused before anything opens, naming the
+/// path and this factory's expected folder: the industry user writes
+/// factory.toml, so it cannot steer root to another factory's key held by
+/// root in the very folder the guide recommends. The key is there and the
+/// walk would take it under its own name; only the folder rule stops it.
+#[test]
+fn the_folder_rule_refuses_another_factorys_folder() {
+    let (dir, owner) = walk_fixture("settings-folder-other");
+    let other = factory_folder(dir.path(), "other-factory");
+    held_file(&other, "client.key", "OTHERS-KEY\n", 0o600);
+    let parts = ["etc", "industry", "upstream", "other-factory", "client.key"];
+    let why = open_client_under(dir.path(), owner, "acme-web", &parts).unwrap_err();
+    assert!(why.contains("/etc/industry/upstream/acme-web/"), "{why}");
+    assert!(
+        why.contains("/etc/industry/upstream/other-factory/client.key"),
+        "{why}"
+    );
+    assert!(!why.contains("OTHERS-KEY"), "{why}");
+    assert!(
+        open_client_under(dir.path(), owner, "other-factory", &parts).is_ok(),
+        "the key is there for its own factory: the folder rule alone stops it here"
+    );
+}
+
+/// A certbot-style key, root's own and in root's own folders, is refused
+/// too: its parts do not begin `etc`, `industry`, `upstream`,
+/// `<factory's name>`.
+#[test]
+fn the_folder_rule_refuses_a_certbot_key() {
+    let (dir, owner) = walk_fixture("settings-folder-certbot");
+    let etc = held_folder(dir.path(), "etc");
+    let ca = held_folder(&etc, "letsencrypt");
+    let archive = held_folder(&ca, "archive");
+    let issued = held_folder(&archive, "acme.example");
+    held_file(&issued, "privkey1.pem", "OTHERS-KEY\n", 0o600);
+    let why = open_client_under(
+        dir.path(),
+        owner,
+        "acme-web",
+        &[
+            "etc",
+            "letsencrypt",
+            "archive",
+            "acme.example",
+            "privkey1.pem",
+        ],
+    )
+    .unwrap_err();
+    assert!(why.contains("/etc/industry/upstream/acme-web/"), "{why}");
+    assert!(why.contains("privkey1.pem"), "{why}");
+    assert!(!why.contains("OTHERS-KEY"), "{why}");
+}
+
+/// A path with a `..` that string matches the folder is refused naming
+/// the expected folder, before any open. The walk's own `..` refusal
+/// stays on top too; here the folder rule answers first and names the
+/// folder the file would have had to sit in.
+#[test]
+fn the_folder_rule_refuses_a_parent_part_that_string_matches() {
+    let (dir, owner) = walk_fixture("settings-folder-parent");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let why = open_client_under(
+        dir.path(),
+        owner,
+        "acme-web",
+        &[
+            "etc",
+            "industry",
+            "upstream",
+            "acme-web",
+            "..",
+            "acme-web",
+            "client.key",
+        ],
+    )
+    .unwrap_err();
+    assert!(why.contains("/etc/industry/upstream/acme-web/"), "{why}");
+}
+
+/// A factory name no folder can hold is refused before it joins the
+/// expected folder: not empty, no slash, not `.` nor `..`. The load
+/// checks names too; the rule is made at the open as well.
+#[test]
+fn the_folder_rule_refuses_a_name_no_folder_can_hold() {
+    let (dir, owner) = walk_fixture("settings-folder-name");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    for name in ["", "..", ".", "a/b"] {
+        let why = open_client_under(
+            dir.path(),
+            owner,
+            name,
+            &["etc", "industry", "upstream", "acme-web", "client.key"],
+        )
+        .unwrap_err();
+        assert!(
+            why.contains("is not one a folder can hold"),
+            "{name:?}: {why}"
+        );
+    }
+}
+
+/// A link inside the factory's own folder pointing at another factory's
+/// key is refused: the walk opens the last part `O_NOFOLLOW`, so root
+/// reads the folder's own file or none, never the bytes a link points at.
+#[test]
+fn the_folder_rule_refuses_a_link_to_another_factorys_key() {
+    let (dir, owner) = walk_fixture("settings-folder-key-link");
+    let other = factory_folder(dir.path(), "other-factory");
+    let key = held_file(&other, "client.key", "OTHERS-KEY\n", 0o600);
+    let own = factory_folder(dir.path(), "acme-web");
+    std::os::unix::fs::symlink(&key, own.join("client.key")).unwrap();
+    let why = open_client_under(
+        dir.path(),
+        owner,
+        "acme-web",
+        &["etc", "industry", "upstream", "acme-web", "client.key"],
+    )
+    .unwrap_err();
+    assert!(why.contains("client.key is a link"), "{why}");
+    assert!(!why.contains("OTHERS-KEY"), "{why}");
 }

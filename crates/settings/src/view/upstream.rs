@@ -147,8 +147,13 @@ pub fn adapter_upstream(
 /// `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part opened relative to the
 /// folder already open, the file and every folder on the way, `/`
 /// included, owned by root and not group or other writable, and a `..`
-/// part refused; each refusal names the setting, the path part refused
-/// and why, never a byte of the file. A process whose effective uid
+/// part refused; and the two files are taken only from under this
+/// factory's own folder `/etc/industry/upstream/<factory>/`
+/// ([`open_client_under`]), the parts the walk opens checked against
+/// that folder before any open and the factory's name checked against
+/// the name grammar before it joins it. Each refusal names the setting,
+/// the path part refused and why, or the path and the expected folder,
+/// never a byte of the file. A process whose effective uid
 /// cannot be read takes that rule too, the stricter one. When the
 /// process is not root, which is every test and the settings check run by
 /// a user, today's checks stay exactly as they are: the walk is root's
@@ -170,12 +175,13 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         if !meta.file_type().is_file() {
             return Err(not_regular());
         }
-        // Root opens the file only through root's folders ([`open_under`],
+        // Root opens the file only through root's folders, and only under
+        // this factory's own one ([`open_client_under`], [`open_under`],
         // [`effective_uid`]); a process that cannot read its effective uid
         // takes that stricter rule too. Any other process keeps today's
         // open exactly as it was.
         let mut file = if effective_uid().is_none_or(|uid| uid == 0) {
-            open_under(Path::new("/"), 0, &root_parts(&at, key, path)?)
+            open_client_under(Path::new("/"), 0, &f.name, &root_parts(&at, key, path)?)
                 .map_err(|why| format!("{at}: {key} {why}"))?
         } else {
             open_unfollowed(path).map_err(|e| match e.raw_os_error() {
@@ -370,8 +376,10 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<Strin
 /// writable (`mode & 0o022 == 0`). A `..` part is refused. Each refusal
 /// names the path part refused and why, and never a byte of the file;
 /// the bytes come through the one file this opens, which the caller reads
-/// under its own bounds. Production starts at `/` with `owner` 0 (root's
-/// rule, [`effective_uid`] taken as root when it cannot be read); a test
+/// under its own bounds. Production reaches it through
+/// [`open_client_under`], which starts it at `/` with `owner` 0 (root's
+/// rule, [`effective_uid`] taken as root when it cannot be read) after
+/// that folder rule; a test
 /// starts at its own folder under TMPDIR with its own euid, which is all
 /// a non-root process can prove: that `/` and the real folders are
 /// root's is what the root rule is for, and no law runs as root. The key
@@ -414,6 +422,58 @@ pub(crate) fn open_under(
         return Err(why);
     }
     Ok(file)
+}
+
+/// A path part the client walk may open: not empty, holding no slash,
+/// and neither `.` nor `..`.
+fn plain_part(part: &str) -> bool {
+    !part.is_empty() && !part.contains('/') && part != "." && part != ".."
+}
+
+/// Root's read of one of factory `name`'s client files, and the seam the
+/// walk's laws use: [`open_client_under`]'s folder rule first, then the
+/// walk of [`open_under`] from `start` with the expected `owner`. As root
+/// the two files sit only under this factory's own folder,
+/// `/etc/industry/upstream/<name>/`, the one the deploy guide's example
+/// uses: the parts the walk will open, each through `/proc/self/fd` with
+/// `O_NOFOLLOW`, must begin `etc`, `industry`, `upstream` and `name`, and
+/// hold at least the file's name after them, every part a plain one
+/// ([`plain_part`]). The factory name is checked against the name grammar
+/// before it is joined into the expected folder: not empty, no slash, not
+/// `.` nor `..`; with no slash the name is one path part, so the joined
+/// folder holds no dot segment either. Anything else is refused before
+/// any open, naming the path, the expected folder and never a byte of the
+/// file: root is not steered to another factory's key, or to a
+/// certificate authority's, sitting in root's own folders. The load
+/// checks names too; the rule is made here as well. Production passes `/`,
+/// `0` and the factory's name ([`client_files`]); the laws pass their own
+/// folder and euid. The walk, the owner rule and every other check stay
+/// on top, unchanged.
+pub(crate) fn open_client_under(
+    start: &Path,
+    owner: u32,
+    name: &str,
+    parts: &[&str],
+) -> Result<std::fs::File, String> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return Err(format!(
+            "the factory name {name:?} is not one a folder can hold"
+        ));
+    }
+    let expected = format!("/etc/industry/upstream/{name}/");
+    let takes = matches!(parts, [etc, industry, upstream, own, rest @ ..]
+        if *etc == "etc"
+            && *industry == "industry"
+            && *upstream == "upstream"
+            && *own == name
+            && !rest.is_empty());
+    if !takes || !parts.iter().all(|part| plain_part(part)) {
+        return Err(format!(
+            "/{} is not under {expected}: as root the client files are taken only from this factory's folder",
+            parts.join("/")
+        ));
+    }
+    open_under(start, owner, parts)
 }
 
 /// The parts of `path` under `/`, refusing a path that is not a plain

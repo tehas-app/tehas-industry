@@ -36,10 +36,10 @@ pub(crate) use push::{apps_in_env, own_refused};
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
 pub(crate) use upstream::is_host_name;
-#[cfg(test)]
-pub(crate) use upstream::open_under;
 pub(crate) use upstream::{Names as ServerNames, server_cert, upstream_in_env};
 pub use upstream::{adapter_upstream, spki_sha256};
 #[cfg(test)]
 use upstream::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
+#[cfg(test)]
+pub(crate) use upstream::{open_client_under, open_under};
 pub use workshop::{Endpoint, endpoints};
