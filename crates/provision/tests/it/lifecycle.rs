@@ -3394,6 +3394,54 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
     );
 }
 
+/// With the word open, `--no-drain` from a release that takes the
+/// upstream to one that does not is refused with 78 before anything is
+/// touched: the factory holds the pair and no App key, the release it
+/// would move to refuses the pair, and `--no-drain` pushes nothing. The
+/// refusal names the way that works, a drain and then the upgrade.
+#[tokio::test]
+async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
+    let mut d = Dirs::release("v2.0.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.0.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 78, "{e}");
+    assert!(e.contains("industry factory drain a"), "{e}");
+    assert!(e.contains("industry factory upgrade a"), "{e}");
+    assert!(
+        e.find("industry factory drain a") < e.find("industry factory upgrade a"),
+        "{e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.contains("tehas@a api --json") || c.contains("tehas@a status --json")),
+        "only asked: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+}
+
+/// `--no-drain` is not refused where the factory keeps its path: with the
+/// word open between two releases that take the upstream, and with the
+/// word closed.
+#[tokio::test]
+async fn a_no_drain_move_that_keeps_the_factory_s_path_runs() {
+    for (from, to, open) in [("v2.30.0", "v2.31.0", true), ("v2.30.0", "v2.0.0", false)] {
+        let mut d = Dirs::release(to);
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable(from, to);
+        if open {
+            *f.words.lock().unwrap() = Some(upstream_open());
+        }
+        let (r, _) = run_upgrade_with(&f, &d, true).await;
+        r.unwrap();
+        assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
+    }
+}
+
 /// With the word open and no upstream to give, the upgrade stops with 78
 /// and why, before the drain and before any push, and writes neither
 /// line: no gateway, a gateway with no adapter listener, and a listener

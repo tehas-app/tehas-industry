@@ -672,9 +672,12 @@ pub fn create_factory<R: Runner>(
 /// left as it is. Only the archive job and `tehas update --to` run, then the
 /// tag check: the archive takes no lock a cycle holds, tehas's
 /// update does not stop a cycle, and the install would run `tehas setup`
-/// under running cycles. Instance or token changes then need a `factory
-/// create`, and a release that needs a drain must not use this flag. It
-/// takes a release source only. A failure adds no drain.
+/// under running cycles. Instance or token changes then need a drain, a
+/// `factory create` and an undrain, since create runs `tehas setup` and
+/// drains nothing itself, and a release that needs a drain must not use
+/// this flag. A move off the adapter upstream's path is refused with 78
+/// before anything is touched ([`no_drain_keeps_path`]). It takes a
+/// release source only. A failure adds no drain.
 ///
 /// `clock` is read at most once, and only for the archive job.
 pub async fn upgrade<R: Runner, B: Backend>(
@@ -736,6 +739,22 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // The tag the machine will follow must be one industry manages; before
     // the bump, so a refused tag leaves factory.toml as it was.
     check_supported(tag.unwrap_or(&f.tag)).map_err(|e| Stop::Settings(format!("{name}: {e}")))?;
+    // Without a drain nothing is pushed, so a move off the upstream path is
+    // refused here, before the bump and before anything is touched.
+    let running = if target.no_drain {
+        let from = installed_tag(backend, name).await.map_err(Stop::Failed)?;
+        no_drain_keeps_path(
+            settings,
+            f,
+            &runner.kit_words(),
+            from.as_deref(),
+            tag.unwrap_or(&f.tag),
+        )
+        .map_err(Stop::Settings)?;
+        Some(from)
+    } else {
+        None
+    };
     if let Some(tag) = tag {
         bump_tag(runner, repo, name, tag, say)?;
     }
@@ -765,7 +784,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         backend,
         current,
         target,
-        to,
+        (running, to),
         job.as_ref().map(|job| (job, clock)),
         say,
     )
@@ -782,6 +801,30 @@ pub async fn upgrade<R: Runner, B: Backend>(
         ));
     }
     done
+}
+
+/// Refuse a `--no-drain` move that would take a factory off the adapter
+/// upstream's path: with `words` opening it, a factory running `from`, a
+/// release that takes the pair, holds the pair and no App key, and `to`,
+/// one that does not take it, would stop on the pair with no key to fall
+/// back to, since `--no-drain` pushes nothing. A move between two
+/// releases on the same path, or with the word closed, passes.
+fn no_drain_keeps_path(
+    settings: &settings::Settings,
+    f: &settings::Factory,
+    words: &[&str],
+    from: Option<&str>,
+    to: &str,
+) -> Result<(), String> {
+    let pair =
+        |tag: &str| create::upstream_push(settings, f, words, tag).is_ok_and(|pair| pair.is_some());
+    let name = &f.name;
+    match from {
+        Some(from) if pair(from) && !pair(to) => Err(format!(
+            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no App key, to {to}, which does not take the upstream, and pushes nothing to set it up again: drain it, then upgrade it (`industry factory drain {name}`, then `industry factory upgrade {name}` without --no-drain)"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The machine part of `upgrade`, to the tag `to`. Everything it fails on is
@@ -802,7 +845,7 @@ async fn move_at<R: Runner, B: Backend>(
     backend: &B,
     settings: &settings::Settings,
     target: Upgrade<'_>,
-    to: &str,
+    (running, to): (Option<Option<String>>, &str),
     archive: Option<(&archive::Job, impl FnOnce() -> i64)>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -824,7 +867,11 @@ async fn move_at<R: Runner, B: Backend>(
         source,
         ..
     } = &settings.backend;
-    let from = installed_tag(backend, name).await?;
+    // The release the factory runs, when the caller has read it already.
+    let from = match running {
+        Some(from) => from,
+        None => installed_tag(backend, name).await?,
+    };
     // The tag alone does not say an upgrade finished: `tehas update` moves
     // the machine to it before the install, so an upgrade that stopped in
     // `tehas setup` leaves a factory that reports the tag with the old
