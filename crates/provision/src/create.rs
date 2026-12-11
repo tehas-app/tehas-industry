@@ -1669,6 +1669,28 @@ pub fn app_key_for_setup(user: &str) -> String {
     format!("{}.setup", app_key_on_machine(user))
 }
 
+/// The step that goes with every push that writes the adapter upstream's
+/// pair, the one place it is made: it removes, as the factory's user, both
+/// files of the App key an earlier setup can leave, the key it installed
+/// ([`app_key_on_machine`]) and the copy it was given
+/// ([`app_key_for_setup`]), since a factory given the pair reaches GitHub
+/// through the gateway and its files carry no key.
+pub fn app_key_removal(m: &Machine<'_>, ids: Ids) -> Result<Step, String> {
+    as_user(
+        m,
+        ids,
+        &m.home(),
+        "remove the App key: the factory reaches GitHub through the gateway",
+        &[
+            "rm",
+            "-f",
+            "--",
+            &app_key_on_machine(m.user),
+            &app_key_for_setup(m.user),
+        ],
+    )
+}
+
 /// The directory the instance goes to on the machine.
 pub fn instance_on_machine(user: &str) -> String {
     format!("/home/{user}/.config/tehas/instance")
@@ -1848,6 +1870,9 @@ pub struct UpgradeFiles {
     work: Scratch,
     dir: PathBuf,
     files: Vec<String>,
+    /// The pushed `instance.env` carries the adapter upstream's pair, so
+    /// the pushes remove the App key with it ([`app_key_removal`]).
+    upstream: bool,
 }
 
 /// What the upgrade pushes, in the same steps the install uses (see
@@ -1926,6 +1951,7 @@ pub fn upgrade_files(
         work,
         dir: f.dir.clone(),
         files: settings::view::files(f, false),
+        upstream: upstream.is_some(),
     })
 }
 
@@ -1933,7 +1959,8 @@ impl UpgradeFiles {
     /// Run the pushes, as the install's are: the copy with the size's
     /// concurrency for `instance.env`, the factory's own copy of the rest,
     /// then the tokens to `~/.config/tehas/env`, each mode 0600 and owned by
-    /// the factory's user. The steps are made and run here, while this holds
+    /// the factory's user, and with the adapter upstream's pair the App
+    /// key's removal ([`app_key_removal`]). The steps are made and run here, while this holds
     /// the scratch files they read from.
     pub fn run<R: Runner>(
         &self,
@@ -1964,6 +1991,12 @@ impl UpgradeFiles {
             &self.work.0.join("env"),
             &format!("{}/.config/tehas/env", m.home()),
         )?);
+        if self.upstream {
+            // Nothing is kept aside here: the pair goes only to a release
+            // that takes it, so a failed `tehas update` after this leaves
+            // the factory on a release that runs on the pair alone.
+            steps.push(app_key_removal(m, ids)?);
+        }
         Ok(steps)
     }
 }
@@ -2115,17 +2148,10 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
     }
     if src.upstream {
-        // A factory moved from the App key path holds the key its earlier
-        // setup installed. The keep steps copied it aside first, so a
-        // failure before tehas has taken the new files puts it back, and
-        // a success drops the copy with the rest.
-        steps.push(as_user(
-            m,
-            ids,
-            &home,
-            "remove the App key: the factory reaches GitHub through the gateway",
-            &["rm", "-f", "--", &app_key_on_machine(m.user)],
-        )?);
+        // The keep steps copied the key aside first, so a failure before
+        // tehas has taken the new files puts it back, and a success drops
+        // the copy with the rest.
+        steps.push(app_key_removal(m, ids)?);
     }
     match &src.from {
         From::Checkout { .. } => {

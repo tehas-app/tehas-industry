@@ -5481,7 +5481,7 @@ fn with_the_upstream_word_open_a_create_writes_the_pair_and_no_app_key() {
         calls
             .iter()
             .filter(|c| c.contains("github-app.pem"))
-            .all(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+            .all(|c| c.ends_with(&key_removal())),
         "{calls:#?}"
     );
     let paths = fake.paths();
@@ -5552,9 +5552,42 @@ fn with_the_upstream_word_open_a_machine_moved_from_the_key_path_ends_with_no_ke
             .position(|c| c.contains(part))
             .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
     };
-    let rm = at(&format!(": rm -f -- {CONFIG}/github-app.pem"));
+    let rm = at(&key_removal());
     assert!(at(": cp -a --") < rm, "copied aside first: {calls:#?}");
     assert!(rm < at(SETUP), "before setup: {calls:#?}");
+}
+
+/// The step that removes the App key on the upstream path: both files an
+/// earlier setup can leave, the key it installed and the copy it was
+/// given.
+fn key_removal() -> String {
+    format!(": rm -f -- {CONFIG}/github-app.pem {CONFIG}/github-app.pem.setup")
+}
+
+/// With the word open, a machine that holds the copy of the key an
+/// earlier setup was given, alone or beside the key, ends the create
+/// with neither: the step that removes the key removes both.
+#[test]
+fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_with_none() {
+    for files in [
+        &["github-app.pem.setup"][..],
+        &["github-app.pem", "github-app.pem.setup"],
+    ] {
+        let d = Dirs::new();
+        let fake = running_factory();
+        for f in files {
+            fake.file(&format!("{CONFIG}/{f}"), APP_KEY);
+        }
+        let s = beside(&d, named_listener());
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        assert!(Dirs::instance_env_pushed(&fake).ends_with(UPSTREAM_BLOCK));
+        let left = fake.files_under(CONFIG);
+        assert!(
+            !left.iter().any(|(p, _)| p.contains("github-app.pem")),
+            "{files:?}: {left:#?}"
+        );
+    }
 }
 
 /// With the word open, a create whose setup refuses the new files puts the
@@ -5570,9 +5603,7 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_key_back() {
     let e = run_create(&fake, &d, &s).unwrap_err();
     assert!(e.contains("previous files are back"), "{e}");
     assert!(
-        fake.calls()
-            .iter()
-            .any(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+        fake.calls().iter().any(|c| c.ends_with(&key_removal())),
         "the key was removed, then put back"
     );
     assert_eq!(fake.files_under(CONFIG), before);
@@ -5600,10 +5631,8 @@ fn without_the_pair_a_create_leaves_the_app_key_in_place() {
             "{tag}: {files:#?}"
         );
         assert!(
-            !fake
-                .calls()
-                .iter()
-                .any(|c| c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
+            !fake.calls().iter().any(|c| c.contains(&key_removal())
+                || c.ends_with(&format!(": rm -f -- {CONFIG}/github-app.pem"))),
             "{tag}"
         );
     }

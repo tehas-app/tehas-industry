@@ -3317,7 +3317,9 @@ async fn from_a_release_before_the_kit_only_the_push_after_the_update_carries_th
     assert!(envs[1].ends_with(&upstream_block()), "{}", envs[1]);
     assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
     assert!(
-        !calls.iter().any(|c| c.contains("github-app.pem.setup")),
+        !calls
+            .iter()
+            .any(|c| c.contains("github-app.pem.setup") && !c.ends_with(KEY_REMOVAL)),
         "{calls:#?}"
     );
 }
@@ -3345,6 +3347,49 @@ async fn to_a_release_before_the_kit_the_push_after_the_update_writes_no_pair() 
     assert!(!envs[1].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[1]);
     assert!(
         setup_of(&calls).ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "{calls:#?}"
+    );
+}
+
+/// The step that removes both App key files on the upstream path.
+const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup";
+
+/// With the word open, from a release that takes the upstream: the push
+/// before `tehas update` writes the pair, so it removes the App key with
+/// it, before the update; the install after it removes it again.
+#[tokio::test]
+async fn the_push_before_the_update_that_writes_the_pair_removes_the_app_key() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+    let up = update_cmd("v2.31.0");
+    in_order(
+        &calls,
+        &[
+            "instance/instance.env",
+            "/.config/tehas/env as ",
+            KEY_REMOVAL,
+            up.as_str(),
+            "instance/instance.env",
+            KEY_REMOVAL,
+            "/bin/tehas setup ",
+        ],
+    );
+}
+
+/// With the word open, from a release before the kit's: the push before
+/// `tehas update` writes no pair, so it leaves the App key; only the
+/// install after the update, which writes the pair, removes it.
+#[tokio::test]
+async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
+    let (_, calls) = upgrade_open("v2.0.0", "v2.31.0").await;
+    let up = update_cmd("v2.31.0");
+    let update = calls.iter().position(|c| c.contains(&up)).unwrap();
+    assert!(
+        !calls[..update].iter().any(|c| c.contains(KEY_REMOVAL)),
+        "{calls:#?}"
+    );
+    assert!(
+        calls[update..].iter().any(|c| c.contains(KEY_REMOVAL)),
         "{calls:#?}"
     );
 }
