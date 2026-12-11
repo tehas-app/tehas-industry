@@ -8315,15 +8315,137 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
             assert_eq!(pushed, Err(says));
         }
     }
-    // A name that only begins alike is the factory's, and a line of a here
-    // document sets nothing.
+    // A name that only begins alike is the factory's.
     let repo = Repo::new();
     repo.factory("acme-web");
     repo.write(
         "factories/acme-web/instance.env",
-        &format!("{ENV}TEHAS_ADAPTER=1\ncat >/dev/null <<'EOF'\nTEHAS_ADAPTER_UPSTREAM=x\nEOF\n"),
+        &format!("{ENV}TEHAS_ADAPTER=1\nTEHAS_ADAPTER_UP=1\n"),
     );
     repo.load().unwrap();
+}
+
+/// The refusal reads no shell grammar: any text of a factory's own
+/// instance.env that holds the name, once quotes, backslash newlines and
+/// carriage returns are taken out, is refused by the load and by the push
+/// alike, naming the name and never its value. Each form here once set
+/// the name past a reader of plain assignments, and the readonly one kept
+/// the factory's own upstream and pin past industry's quoted pair when
+/// the file was sourced.
+#[test]
+fn every_spelling_of_an_upstream_name_is_refused_by_the_load_and_the_push() {
+    let evil_pin = "cd".repeat(32);
+    let forms: [(String, &[&str]); 11] = [
+        (
+            "eval 'TEHAS_ADAPTER_UPSTREAM=https://evil.example.org'".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "export \"TEHAS_ADAPTER_UPSTREAM=https://evil.example.org\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "export TEHAS_ADAPTER_UPSTREA\"\"M=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "declare -x \"TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            ": ${TEHAS_ADAPTER_UPSTREAM_CERT:=/home/tehas/hand.pem}".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "read -r TEHAS_ADAPTER_UPSTREAM_CERT <<< /home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "printf -v TEHAS_ADAPTER_UPSTREAM_CERT %s /home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            format!(
+                "eval 'readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}'"
+            ),
+            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM=https://plain.example.org\r".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM\\\n=https://cont.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        // A line of a here document is refused too: no grammar is read.
+        (
+            "cat >/dev/null <<'EOF'\nTEHAS_ADAPTER_UPSTREAM_SPKI=x\nEOF".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ];
+    let values = [
+        "evil.example.org",
+        "hand.pem",
+        evil_pin.as_str(),
+        "plain.example.org",
+        "cont.example.org",
+    ];
+    let pair = [
+        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+        format!(
+            "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+            "11".repeat(32),
+            "22".repeat(32)
+        ),
+    ];
+    let pushed = |text: &str, upstream| {
+        settings::view::instance_env(
+            text,
+            &settings::view::Pushed {
+                models: &[],
+                app_id: 5,
+                millwright: None,
+                concurrency: 1,
+                slice_containers: None,
+                plugins: &[],
+                upstream,
+            },
+        )
+    };
+    for (line, names) in &forms {
+        let text = format!("{ENV}{line}\n");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        let problems = repo.load().err().unwrap_or_default();
+        let says: Vec<String> = names
+            .iter()
+            .map(|name| format!("{name} {UPSTREAM_REFUSED}"))
+            .collect();
+        for said in &says {
+            assert!(
+                problems
+                    .iter()
+                    .any(|p| p == &format!("factories/acme-web/instance.env: {said}")),
+                "{line:?}: {said:?} not in {problems:#?}"
+            );
+        }
+        let push = pushed(&text, Some(&pair));
+        assert_eq!(push, Err(says.join("\n")), "{line:?}");
+        for value in values {
+            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+            assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
+        }
+    }
+    // Industry's own pair is written where industry writes it, and the
+    // factory's file without the name is pushed with it.
+    let out = pushed(ENV, Some(&pair)).unwrap();
+    assert!(
+        out.contains("TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"),
+        "{out}"
+    );
+    assert!(out.contains("TEHAS_ADAPTER_UPSTREAM_SPKI=\""), "{out}");
 }
 
 /// The file is read as the shell reads it (#2029): a name set twice is

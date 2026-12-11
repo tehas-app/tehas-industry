@@ -68,14 +68,28 @@ pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
 /// that begins so, one reason a name, naming it and never its value:
 /// industry writes the upstream from `[gateway]` ([`adapter_upstream`]),
 /// and the client certificate's are not a factory's to set by hand
-/// either. The file is read as the shell reads it, so a line of a here
-/// document sets nothing. The load refuses the factory for any, and so
-/// does the push ([`instance_env`](crate::view::instance_env)).
+/// either. No shell grammar is read, since the shell has more ways to set
+/// a name than any reader of it (`eval`, `readonly`, `declare`, `read`,
+/// `printf -v`, `${name:=value}`): once quotes, backslash newlines and
+/// carriage returns are taken out, the text is refused wherever it holds
+/// `TEHAS_ADAPTER_UPSTREAM`, a comment or a here document included, and
+/// the name is that and the name characters after it. The load refuses
+/// the factory for any, and so does the push
+/// ([`instance_env`](crate::view::instance_env)).
 pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
-    let names: std::collections::BTreeSet<String> = crate::env_assignments(text)
-        .into_iter()
-        .map(|(name, _)| name)
-        .filter(|name| name.starts_with(UPSTREAM))
+    let plain: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\r'))
+        .collect();
+    let plain = plain.replace("\\\n", "");
+    let names: std::collections::BTreeSet<String> = plain
+        .match_indices(UPSTREAM)
+        .map(|(at, _)| {
+            plain[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        })
         .collect();
     names
         .into_iter()
