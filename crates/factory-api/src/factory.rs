@@ -420,7 +420,12 @@ impl<'a, B: Backend> Factory<'a, B> {
         if !out.ok() {
             return Err(ReadFailure::failed(PLUGIN, out.failure()));
         }
-        crate::AdapterRow::read(PLUGIN, &out.stdout).map_err(|e| ReadFailure::unreadable(PLUGIN, e))
+        // The failure names the command once, as every typed read here
+        // does: the answer is parsed as it is, not through a reader that
+        // names it too.
+        let text = std::str::from_utf8(&out.stdout)
+            .map_err(|_| ReadFailure::unreadable(PLUGIN, "not UTF-8"))?;
+        crate::AdapterRow::parse(text.trim()).map_err(|e| ReadFailure::unreadable(PLUGIN, e))
     }
 
     /// `tehas host-message list --json`.

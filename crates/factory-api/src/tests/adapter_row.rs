@@ -186,3 +186,29 @@ fn a_plugin_read_that_fails_says_why() {
         None
     );
 }
+
+/// An answer that does not read names its command once, as every other
+/// typed read of a factory's answer does: the reason is the command, then
+/// what does not read.
+#[test]
+fn an_answer_that_does_not_read_names_its_command_once() {
+    let a = answers(0, "the plugins hold is on");
+    let e = now(Factory::new(&a, "acme-web").plugin_read()).expect_err("no answer read");
+    assert_eq!(
+        e.to_string(),
+        "tehas plugin: unreadable factory answer: expected ident at line 1 column 2"
+    );
+    let mut off: Value = serde_json::from_str(&row()).unwrap();
+    off["state"] = json!("off");
+    let a = answers(0, &answer(Some(&off.to_string())));
+    let words = now(Factory::new(&a, "acme-web").plugin_read())
+        .expect_err("an unknown state read")
+        .to_string();
+    assert!(
+        words.starts_with(
+            "tehas plugin: unreadable factory answer: unknown variant `off`, expected `ready` or `refused`"
+        ),
+        "{words}"
+    );
+    assert_eq!(words.matches("tehas plugin").count(), 1, "{words}");
+}
