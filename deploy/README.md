@@ -283,6 +283,13 @@ row can hit systemd's start limit.
 It changes the layer only: a copy that `workshop create` put in the
 workshop's container stays there.
 
+A factory's client certificate and key for the gateway's adapter upstream
+are not a layer: they are two files the operator keeps on the host, named
+by `adapter_client_cert` and `adapter_client_key` in the factory's
+`factory.toml`, and pushed to the factory's machine only (see "The adapter
+upstream's client files" under "Factories"). The key file must be readable
+by its owner alone.
+
 ### Where a key may go
 
 Industry sends a key or a token over `https://` to any host, and over plain
@@ -306,6 +313,11 @@ goes out only to a local address, after the name is looked up, so a local
 name the DNS points elsewhere sends nothing. A model server with no
 `token_env` is sent no key, and the gateway takes it in plain http to any
 host.
+
+A factory's client key for the adapter upstream goes to one place only,
+that factory's own machine, as a file pushed through Incus: never over the
+network, and never in a command's arguments, an environment, a log line or
+`instance.env`, which names its path alone.
 
 ## Factories
 
@@ -948,6 +960,65 @@ that reaches the machine, so a `COPY` of a file beside it finds nothing.
 `industry factory add`, `factory set` and `pool set` write into a settings
 checkout. Commit the change there and open a pull request on the settings
 repository.
+
+### The adapter upstream's client files
+
+This is building, and nothing below happens until the vendored kit's
+feature words list `adapter-upstream`; the signed v2.1.0-beta.1 kit's do
+not. A factory on the adapter upstream's path (the word listed, and the
+factory's release at or past the vendored kit's tag) reaches the gateway's
+adapter listener with mutual TLS, and needs a client certificate and its
+key. The operator makes them and keeps them on the industry host; industry
+makes none and holds no CA:
+
+```toml
+# factories/acme-web/factory.toml
+adapter_spki = ["<sha256 of the certificate's key, 64 lower case hex digits>"]
+adapter_client_cert = "/etc/industry/upstream/acme-web/client.pem"
+adapter_client_key = "/etc/industry/upstream/acme-web/client.key"
+```
+
+Before `create` or `upgrade` touches anything, industry reads both files
+once and checks them: each setting is set to an absolute path, each file is
+a regular file (a link is not one), the key file is readable by its owner
+alone (`chmod 600`), the certificate reads as PEM and the sha256 of its
+key is one of the factory's `adapter_spki` pins, and the key file holds a
+section labelled as a private key, not an encrypted one. Only the labels
+are read: the key is never decoded. A refusal stops the command with 78,
+naming the setting and the path, never a byte of either file. The paths
+the files go to on the machine hold the backend's user, and a user that
+would make a path the factory refuses stops the command with 78 too.
+
+The bytes checked are the bytes pushed. The install stages them in its own
+directory, each a new file only its owner reads, and pushes them as root to
+a directory of root's alone:
+
+| On the factory's machine | Owner | Mode | Who can read it |
+| --- | --- | --- | --- |
+| `/etc/tehas/upstream/<user>/` | root:root | 0700 | root |
+| `/etc/tehas/upstream/<user>/client.pem` | root:root | 0644 | root (the directory) |
+| `/etc/tehas/upstream/<user>/client.key` | root:root | 0600 | root |
+
+The factory's user cannot read either: the factory's units are to read them
+as systemd credentials (tehas-app/tehas-factory#4677). `instance.env` names the two paths in
+`TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`, beside
+`TEHAS_ADAPTER_UPSTREAM` and `TEHAS_ADAPTER_UPSTREAM_SPKI`, and the same
+four values go to `bootstrap.sh root` from a checkout, or to the release's
+installer, as `--upstream`, `--upstream-spki`, `--upstream-cert` and
+`--upstream-cert-key`. Before the push, root copies the directory aside to
+`/etc/tehas/upstream-kept`, and puts it back when the apply fails, as the
+factory's own files are. An upgrade pushes the files in the install after
+`tehas update`, never before it. With the word listed, a create or an
+upgrade whose release does not take the upstream removes both files, as
+root.
+
+To rotate a client certificate: add the new key's pin to `adapter_spki`
+beside the old one (at most two), point the two settings at the new files,
+push the factory again, then drop the old pin. To push it, run `sudo
+industry factory upgrade <project>` when its tag moves; at the tag it runs,
+an upgrade does nothing, so drain it, run `sudo industry factory create
+<project>`, then undrain it. Industry does not push the files again on its
+own when they change.
 
 ## Upgrading industry
 
