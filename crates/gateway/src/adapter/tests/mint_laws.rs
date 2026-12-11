@@ -810,6 +810,9 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
             FAR,
         ),
         post("/%67raphql"),
+        // A query string, even an empty one: the path is written exactly so.
+        post(&format!("{graphql}?x=1")),
+        post(&format!("{graphql}?")),
         post(&format!("{graphql}/x")),
         post(&format!("{graphql}/")),
         post(&format!("/api{graphql}")),
@@ -828,6 +831,167 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
     }
     assert_eq!(mints(&sup).len(), 1, "nothing more minted");
     assert_eq!(forwarded(&sup).len(), 1, "nothing more sent");
+}
+
+/// GitHub's issue search path, escaped and decoded once as [`graphql`] is.
+fn search_issues() -> String {
+    String::from_utf8(gate::percent_decoded(b"/%73earch/issues").unwrap()).unwrap()
+}
+
+/// The factory's built in adapter's blueprint search, as `gh api -X GET
+/// search/issues -f q=.. -f per_page=.. -f page=..` sends it: its q is
+/// `repo:<owner>/<repo> is:issue <in:title or in:title,body> "<word>"..`
+/// and an optional `is:open` or `is:closed`, form encoded, keys in order.
+const FACTORY_SEARCHES: [&str; 4] = [
+    "page=1&per_page=100&q=repo%3Aacme%2Fweb+is%3Aissue+in%3Atitle+%22fix%22+%22login%22+is%3Aopen",
+    "page=2&per_page=100&q=repo%3Aacme%2Fweb+is%3Aissue+in%3Atitle%2Cbody+%22d%C3%A9j%C3%A0%22",
+    "page=1&per_page=100&q=repo%3Aacme%2Fweb+is%3Aissue+in%3Atitle+%22a%28b%29%22+is%3Aclosed",
+    // The repository compared as its path is: in any case.
+    "q=repo%3AACME%2FWeb+is%3Aissue+in%3Atitle+%22x%22",
+];
+
+#[tokio::test]
+async fn the_issue_search_of_the_own_repository_alone_is_forwarded_with_the_minted_token() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let search = search_issues();
+    let get = |query: &str| adapter_get(&format!("{API}{search}?{query}"), "issues:read", FAR);
+    for query in FACTORY_SEARCHES {
+        let got = send_a(&run, &get(query)).await;
+        assert_eq!(status_of(&got), 200, "{query}: {got}");
+    }
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), FACTORY_SEARCHES.len());
+    for (sent, query) in out.iter().zip(FACTORY_SEARCHES) {
+        assert_eq!(sent.method, "GET");
+        assert_eq!(
+            sent.target,
+            format!("{search}?{query}"),
+            "forwarded as given"
+        );
+        assert_eq!(
+            sent.header("authorization"),
+            Some(format!("Bearer {MINTED}1").as_bytes()),
+            "the minted token"
+        );
+    }
+    assert_eq!(mints(&sup), [of_web(&[("issues", "read")])]);
+
+    let own = "repo%3Aacme%2Fweb";
+    let refused_queries = [
+        // No q, an empty one, or one the rule cannot read.
+        String::new(),
+        "per_page=100".into(),
+        "q=".into(),
+        "q".into(),
+        format!("q={own}+%zz"),
+        format!("q={own}+%22%FF%22"),
+        format!("q={own}+%22a%2525b%22"),
+        // Another or a second q, by any name GitHub might read as one.
+        format!("q={own}&q=repo%3Abeta%2Fweb"),
+        format!("q={own}&Q=repo%3Abeta%2Fweb"),
+        format!("q={own}&%71=repo%3Abeta%2Fweb"),
+        format!("q={own}&q%5B%5D=repo%3Abeta%2Fweb"),
+        format!("q={own}&advanced_search=true"),
+        format!("q={own}&page=1%3B"),
+        // Not the own repository first, or not it alone.
+        "q=repo%3Abeta%2Fweb".into(),
+        "q=repo%3Aacme%2Fweb2".into(),
+        "q=repo%3Aacme%2Fwe".into(),
+        "q=repo%3Aacme".into(),
+        "q=repo%3Aacme%2Fweb%2Fx".into(),
+        "q=repo%3Aacme%2Fweb%2Cbeta%2Fweb".into(),
+        "q=REPO%3Aacme%2Fweb".into(),
+        "q=Repo%3Aacme%2Fweb".into(),
+        format!("q=%22x%22+{own}"),
+        format!("q=+{own}"),
+        format!("q=is%3Aissue+{own}"),
+        // Another repo, org, user or owner qualifier, in any spelling.
+        format!("q={own}+repo%3Abeta%2Fweb"),
+        format!("q={own}+REPO%3Abeta%2Fweb"),
+        format!("q={own}+Repo%3Abeta%2Fweb"),
+        format!("q={own}+%22repo%3Abeta%2Fweb%22"),
+        format!("q={own}+repo%3A%22beta%2Fweb%22"),
+        format!("q={own}+-repo%3Abeta%2Fweb"),
+        format!("q={own}+NOT+repo%3Abeta%2Fweb"),
+        format!("q={own}+%22x%22+OR+repo%3Abeta%2Fweb"),
+        format!("q={own}+%28is%3Aissue+OR+repo%3Abeta%2Fweb%29"),
+        format!("q={own}+%28repo%3Abeta%2Fweb%29"),
+        format!("q={own}+{own}"),
+        format!("q={own}+repo%3AACME%2Fweb"),
+        format!("q={own}+org%3Abeta"),
+        format!("q={own}+ORG%3Abeta"),
+        format!("q={own}+user%3Abeta"),
+        format!("q={own}+owner%3Abeta"),
+        format!("q={own}%09org%3Abeta"),
+        format!("q={own}%0Aorg%3Abeta"),
+        format!("q={own}%C2%A0org%3Abeta"),
+        format!("q={own}%E3%80%80org%3Abeta"),
+        format!("q={own}++org%3Abeta"),
+        format!("q={own}+org%EF%BC%9Abeta"),
+        format!("q={own}+org%253Abeta"),
+        format!("q={own}+org:beta"),
+        format!("q={own}%2Borg%3Abeta"),
+        // A boolean word or a group, which could widen the search past
+        // the repository with no qualifier at all.
+        format!("q={own}+%22x%22+OR+%22y%22"),
+        format!("q={own}+%28%22x%22%29"),
+        format!("q={own}+-%22x%22"),
+        // A qualifier off the factory's list, or a word unquoted.
+        format!("q={own}+label%3Abug"),
+        format!("q={own}+is%3AIssue"),
+        format!("q={own}+fix"),
+        format!("q={own}+%22%22"),
+        format!("q={own}+%22a%22b%22"),
+        format!("q={own}+%22a%5Cb%22"),
+    ];
+    let mut refused: Vec<String> = refused_queries.iter().map(|query| get(query)).collect();
+    // A query of a search the factory is allowed, but no other path or
+    // method.
+    let good = FACTORY_SEARCHES[0];
+    for path in [
+        search.replace("issues", "code"),
+        search.replace("issues", "commits"),
+        search.replace("issues", "repositories"),
+        search.replace("issues", "users"),
+        search.replace("issues", "Issues"),
+        search.replace("issues", "issue%73"),
+        format!("{search}/"),
+        format!("{search}/x"),
+        "/%73earch/issues".into(),
+        format!("/api{search}"),
+    ] {
+        refused.push(adapter_get(
+            &format!("{API}{path}?{good}"),
+            "issues:read",
+            FAR,
+        ));
+    }
+    for method in ["POST", "PUT", "PATCH", "DELETE", "HEAD"] {
+        refused.push(request(
+            method,
+            "adapter",
+            &format!("{API}{search}?{good}"),
+            "Tehas-Permissions: issues:read\r\n",
+            "",
+            FAR,
+        ));
+    }
+    for text in refused {
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 403, "{text}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("repository"),
+            "{text}"
+        );
+    }
+    assert_eq!(mints(&sup).len(), 1, "nothing more minted");
+    assert_eq!(
+        forwarded(&sup).len(),
+        FACTORY_SEARCHES.len(),
+        "nothing more sent"
+    );
 }
 
 #[tokio::test]

@@ -28,10 +28,19 @@
 //! grant is read. An `adapter` request goes to GitHub's API alone, with
 //! that token as its `Authorization` (the factory's own is refused by the
 //! gate), and only on a path of the factory's own repository, read percent
-//! decoded and in any case ([`own_repository`]), or as `POST` to GitHub's
-//! GraphQL endpoint, the one route off a repository the spec names
-//! ([`adapter_reaches`]): every other path is refused with `403` and
-//! `repository` before any mint; a token is kept per
+//! decoded and in any case ([`own_repository`]), or on one of two routes
+//! off a repository ([`adapter_reaches`]). `POST /graphql`, written exactly
+//! so and with no query string, is forwarded with the minted token,
+//! narrowed to the one repository and the named permissions: GitHub
+//! refuses a write and any private repository other than the factory's
+//! own, but a GraphQL document can still read public repositories and
+//! public organisation data as industry's App, on its rate limit, which
+//! the REST fence refuses; nothing parses the document. `GET` of GitHub's
+//! issue search is forwarded only when its `q` starts with the factory's
+//! own `repo:<owner>/<repo>` and holds no other repository, organisation,
+//! user or owner qualifier in any spelling ([`own_search`]). Every other
+//! path, method and search is refused with `403` and `repository` before
+//! any mint; a token is kept per
 //! factory and exact permission set until ten minutes before it expires.
 //! `mint/cycle` answers the token and its expiry, as JSON, within the
 //! cycle's bound, and never keeps it. A name that is not one of GitHub's
@@ -752,28 +761,131 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
     )
 }
 
-/// Whether an `adapter` request on GitHub's API, `method` on `path`, may
-/// be forwarded: a path of `repo`, the factory's own ([`own_repository`]),
-/// or one of the routes off a repository the adapter must reach. This is
-/// the one place that lists them, and the list is one route, GitHub's
-/// GraphQL endpoint, `POST` alone and its path exactly as github-client
-/// reads it ([`Budget::of`]), never escaped, with no word after it and
-/// under no other prefix. The operator spec (revision 14, part 10.3) names
-/// it: "The built-in adapter uses `gh api graphql` widely (`ticket.rs`,
-/// `port/board.rs`, `port/blueprints/edits.rs`, `port/code_host.rs`,
-/// `releases.rs`, `port/identity.rs`), so `POST /graphql` is fenced like
-/// the routes", and its reach is bounded by the token, not by the path:
-/// "Every token the host attaches is narrowed to the instance's one
-/// repository (10.4), so GitHub itself refuses an ID of another private
-/// repository." The token minted here is narrowed to the factory's one
-/// repository and to repository permissions alone. The spec names no
-/// other route off a repository, so every other path is refused with
-/// `repository`.
-fn adapter_reaches(repo: &str, method: &hyper::Method, path: &str) -> bool {
+/// Whether an `adapter` request on GitHub's API, `method` on `path` with
+/// `query`, may be forwarded: a path of `repo`, the factory's own
+/// ([`own_repository`]), or one of the routes off a repository the adapter
+/// must reach. This is the one place that lists them, and the list is two
+/// routes.
+///
+/// GitHub's GraphQL endpoint, `POST` alone, its path exactly as
+/// github-client reads it ([`Budget::of`]), never escaped, with no word
+/// after it, under no other prefix and with no query string. The operator
+/// spec (revision 14, part 10.3) names it: "The built-in adapter uses `gh
+/// api graphql` widely (`ticket.rs`, `port/board.rs`,
+/// `port/blueprints/edits.rs`, `port/code_host.rs`, `releases.rs`,
+/// `port/identity.rs`), so `POST /graphql` is fenced like the routes", and
+/// its reach is bounded by the token, not by the path: "Every token the
+/// host attaches is narrowed to the instance's one repository (10.4), so
+/// GitHub itself refuses an ID of another private repository." The token
+/// minted here is narrowed to the factory's one repository and to the
+/// permissions named, so GitHub refuses a write and any private
+/// repository but the factory's own. Nothing here parses the document:
+/// a GraphQL document can still read public repositories and public
+/// organisation data as industry's App, on its rate limit, which the
+/// paths of the REST routes refuse.
+///
+/// GitHub's issue search, `GET` alone, its path exactly so, and its query
+/// held to the factory's own repository ([`own_search`]). The spec's
+/// `search` composite (10.1) has the host write `repo:<owner>/<repo>`
+/// first, and the factory's built in adapter searches its blueprints so.
+/// Every other path, and every other search, is refused with `repository`.
+fn adapter_reaches(repo: &str, method: &hyper::Method, path: &str, query: Option<&str>) -> bool {
     own_repository(repo, path)
-        || (method == hyper::Method::POST
-            && !path.contains(['?', '#'])
-            && Budget::of(path) == Budget::Graphql)
+        || (method == hyper::Method::POST && query.is_none() && Budget::of(path) == Budget::Graphql)
+        || (method == hyper::Method::GET && issue_search(path) && own_search(repo, query))
+}
+
+/// Whether `path` is GitHub's issue search, written exactly so: the
+/// search's own first word, as github-client reads it ([`Budget::of`]),
+/// and `issues` alone after it.
+fn issue_search(path: &str) -> bool {
+    Budget::of(path) == Budget::Search
+        && path
+            .rsplit_once('/')
+            .is_some_and(|(first, kind)| kind == "issues" && first.rfind('/') == Some(0))
+}
+
+/// Whether an issue search's `query` stays in `repo`, the factory's own,
+/// failing closed: any query this cannot read is refused.
+///
+/// Its keys are `q` once, and `page`, `per_page`, `sort` and `order` with
+/// letters and digits alone; any other key, an escaped key or a second `q`
+/// is refused. The `q`, with `+` as a space and percent decoded once, is
+/// UTF-8 with no escape left in it, and its words, each after one space,
+/// are these alone: `repo:<owner>/<repo>` first, the owner and name
+/// compared as [`own_repository`] compares them, then the qualifiers the
+/// factory sends, `is:` and `in:` with lower case letters and commas, and
+/// words in quotes that hold no quote, backslash or colon, of visible
+/// ASCII and letters and digits beyond it, as the factory quotes its
+/// words. So no other `repo`, `org`, `user` or `owner` qualifier, in any
+/// case, quoted, negated, in a group or after other white space, and no
+/// boolean word or group that could widen the search, gets through.
+fn own_search(repo: &str, query: Option<&str>) -> bool {
+    let Some((_, owner, name)) = own_words(repo) else {
+        return false;
+    };
+    let Some(query) = query else {
+        return false;
+    };
+    let mut q = None;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        match key {
+            "q" if q.is_none() => q = Some(value),
+            "page" | "per_page" | "sort" | "order"
+                if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric()) => {}
+            _ => return false,
+        }
+    }
+    let Some(text) = q.and_then(|q| {
+        let decoded = gate::percent_decoded(q.replace('+', " ").as_bytes())?;
+        String::from_utf8(decoded).ok().filter(|t| !t.contains('%'))
+    }) else {
+        return false;
+    };
+    let mut words = text.split(' ');
+    let first = words.next().and_then(|w| w.strip_prefix("repo:"));
+    let Some((o, n)) = first.and_then(|f| f.split_once('/')) else {
+        return false;
+    };
+    o.eq_ignore_ascii_case(&owner)
+        && n.eq_ignore_ascii_case(&name)
+        && words.all(|w| search_qualifier(w) || quoted_word(w))
+}
+
+/// A qualifier the factory's search sends: `is:` or `in:`, then lower
+/// case letters and commas.
+fn search_qualifier(word: &str) -> bool {
+    word.split_once(':').is_some_and(|(key, value)| {
+        matches!(key, "is" | "in")
+            && !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_lowercase() || b == b',')
+    })
+}
+
+/// A word in quotes, as the factory quotes one: no quote, backslash or
+/// colon inside, and nothing but visible ASCII and letters and digits.
+fn quoted_word(word: &str) -> bool {
+    word.strip_prefix('"')
+        .and_then(|w| w.strip_suffix('"'))
+        .is_some_and(|inner| {
+            !inner.is_empty()
+                && inner.chars().all(|c| {
+                    !matches!(c, '"' | '\\' | ':')
+                        && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
+                })
+        })
+}
+
+/// The words of `repo`'s own path as github-client writes it: its first
+/// word, the owner and the name.
+fn own_words(repo: &str) -> Option<(String, String, String)> {
+    let own = github_client::app::installation_path(repo).ok()?;
+    let own = own.strip_suffix("/installation")?;
+    let mut words = own.split('/').skip(1).map(str::to_owned);
+    Some((words.next()?, words.next()?, words.next()?))
 }
 
 /// Whether an `adapter` path on GitHub's API stays in `repo`, the
@@ -790,16 +902,7 @@ fn adapter_reaches(repo: &str, method: &hyper::Method, path: &str) -> bool {
 /// holds an escape once decoded, so a double encoding is never read one
 /// way here and another way at GitHub.
 fn own_repository(repo: &str, path: &str) -> bool {
-    let Ok(own) = github_client::app::installation_path(repo) else {
-        return false;
-    };
-    let Some(own) = own.strip_suffix("/installation") else {
-        return false;
-    };
-    let mut own_words = own.split('/').skip(1);
-    let (Some(word), Some(owner), Some(name)) =
-        (own_words.next(), own_words.next(), own_words.next())
-    else {
+    let Some((word, owner, name)) = own_words(repo) else {
         return false;
     };
     let Some(decoded) = gate::percent_decoded(path.as_bytes()) else {
@@ -819,9 +922,9 @@ fn own_repository(repo: &str, path: &str) -> bool {
         return false;
     };
     let last = under.len().saturating_sub(1);
-    w.eq_ignore_ascii_case(word)
-        && o.eq_ignore_ascii_case(owner)
-        && n.eq_ignore_ascii_case(name)
+    w.eq_ignore_ascii_case(&word)
+        && o.eq_ignore_ascii_case(&owner)
+        && n.eq_ignore_ascii_case(&name)
         && under
             .iter()
             .enumerate()
@@ -918,7 +1021,7 @@ fn answer<B>(
                 (Class::None | Class::Person, _) => Answer::Work(Work::Forward(out), line(0)),
                 (Class::Adapter, _) if bound.own_app => refuse(OWN_APP),
                 (Class::Adapter, Some(permissions)) if minter.mints() && host == minter.api() => {
-                    if adapter_reaches(&bound.repo, req.method(), path) {
+                    if adapter_reaches(&bound.repo, req.method(), path, query.as_deref()) {
                         Answer::Work(Work::Adapter(out, permissions.clone()), line(0))
                     } else {
                         refuse(REPOSITORY)
