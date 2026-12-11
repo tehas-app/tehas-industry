@@ -2401,8 +2401,12 @@ async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
 /// `gw.example.org`, as each fixture certificate does, and gives `cert`.
 fn the_settings_take(cert: &std::path::Path) -> Result<(), String> {
     let repo = testing::TestDir::new("gateway-adapter-settings");
+    // The industry file's name, as settings gives it (of the example tree).
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../example");
+    let files =
+        settings::workshop_files(&example, std::iter::empty::<(&str, &std::path::Path)>()).unwrap();
     std::fs::write(
-        repo.join("industry.toml"),
+        repo.join(&files[0].0),
         format!(
             "[github]\napp_id = 1\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\nplatform = \"git@github.com:acme/tehas.git\"\n\n\
              [pool.main]\nceiling = 4\nservers = [{{ url = \"http://fleet.example/v1\" }}]\n\n\
