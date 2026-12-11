@@ -174,7 +174,7 @@ test("a list takes nothing while blocked or of a fixed item, and exactly its tab
               }
               if (name === "prio") assert.equal(got, true);
               else if (name === "epics") assert.equal(got, kind === "epic" && (from === "epics" || from === "prio"));
-              else if (name === "loose") assert.equal(got, kind === "issue" && (from === "loose" || from === "prio") && Boolean(q.view.loose[n]));
+              else if (name === "loose") assert.equal(got, kind === "issue" && (from === "loose" || from === "prio") && Object.hasOwn(q.view.loose, n));
               else assert.equal(got, false, "what no list is takes nothing");
             }
           }
