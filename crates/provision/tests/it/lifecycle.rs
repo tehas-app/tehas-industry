@@ -3746,13 +3746,14 @@ fn tagged_onto_the_path(with_files: bool) -> (Dirs, String) {
         ));
     }
     std::fs::write(d.repo.join("factories/a/factory.toml"), toml).unwrap();
-    let loaded = provision::layout::load_settings(
-        &provision::layout::Layout::under(&d.root),
-        &d.repo,
-    )
-    .unwrap_or_else(|p| panic!("{p}"))
-    .settings;
-    assert_eq!(loaded.factories["a"].adapter_client_cert.is_some(), with_files);
+    let loaded =
+        provision::layout::load_settings(&provision::layout::Layout::under(&d.root), &d.repo)
+            .unwrap_or_else(|p| panic!("{p}"))
+            .settings;
+    assert_eq!(
+        loaded.factories["a"].adapter_client_cert.is_some(),
+        with_files
+    );
     d.settings.gateway = loaded.gateway.clone();
     let a = d.settings.factories.get_mut("a").unwrap();
     a.adapter_spki = loaded.factories["a"].adapter_spki.clone();
@@ -3789,7 +3790,11 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
     assert!(!e.contains("drained"), "the factory was never drained: {e}");
     assert_eq!(calls, Vec::<String>::new(), "nothing asked: {calls:#?}");
     assert!(f.port().pushed().is_empty(), "nothing pushed");
-    assert_eq!(std::fs::read(&file).unwrap(), before, "factory.toml not bumped");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before,
+        "factory.toml not bumped"
+    );
 }
 
 /// The same upgrade with the client files present: it proceeds, drains,
@@ -3797,8 +3802,8 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
 /// lines (the push before it carries none, as the release the factory ran
 /// before the move does not take them).
 #[tokio::test]
-async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update(
-) {
+async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update()
+ {
     let (d, _pin) = tagged_onto_the_path(true);
     let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
     publish(&f, "v2.1.0-beta.3");

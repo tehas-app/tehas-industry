@@ -712,6 +712,11 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if !unset.is_empty() {
         return Err(Stop::Settings(unset.join("\n")));
     }
+    // The pushes write the upstream: with the word open and no upstream to
+    // give, the upgrade stops here, before anything is asked, drained or
+    // pushed, rather than after the move. Which push carries the pair is
+    // the tag's of the release that reads it (`create::upstream_push`).
+    create::upstream_push(settings, f, &runner.kit_words(), &f.tag).map_err(Stop::Settings)?;
     // The archive job's settings before anything is written or asked: a
     // warehouse with no key, or an archive directory that is not there,
     // would stop the upgrade later, after the drain (AGENTS.md rule 2).
