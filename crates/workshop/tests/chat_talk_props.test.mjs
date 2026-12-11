@@ -42,12 +42,29 @@ const SEQS = fc.integer({ min: 0, max: 999999999999999 });
 // backslash.
 const PLAIN_CHARS = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,?!:;()[]{}-_/"].filter((c) => !/[<>"'`\\]/.test(c));
 const PLAIN = fc.constantFrom(...PLAIN_CHARS);
+// A string of exactly n alphabet characters that a row keeps whole. The
+// only blank the alphabet holds is the plain space, so the trim takes
+// spaces off the ends and the padding below holds the drawn length back;
+// neither end is a space, so the row's own trim is a no-op on the string.
 // No "choices:" (the marker inside a question would split the row) and no
 // "What waits:" (the heading inside a row would cut it).
+const plainOfLength = (n) =>
+  fc
+    .array(PLAIN, { minLength: n, maxLength: n, size: "max" })
+    .map((cs) => {
+      const s = cs.join("").trim();
+      return s + "_".repeat(n - s.length);
+    })
+    .filter((s) => !s.includes("choices:") && !s.includes("What waits:"));
+// A question that reads. Its length is drawn from 1 to the 160 a button
+// holds, and a share of the runs draws exactly 160, so the accepted side
+// of the bound is seen at every length, the bound itself among them.
 const plainText = fc
-  .array(PLAIN, { minLength: 1, maxLength: 60 })
-  .map((cs) => cs.join("").trim())
-  .filter((s) => s.length > 0 && s.length <= 160 && !s.includes("choices:") && !s.includes("What waits:"));
+  .oneof(
+    { weight: 1, arbitrary: fc.constant(160) },
+    { weight: 9, arbitrary: fc.integer({ min: 1, max: 159 }) },
+  )
+  .chain(plainOfLength);
 const plainOption = fc
   .array(PLAIN, { minLength: 1, maxLength: 30 })
   .map((cs) => cs.join("").trim())
@@ -138,11 +155,14 @@ test("what only looks like a row is refused, by issue, page, options, markup and
     .tuple(fc.integer({ min: 1, max: 999 }), nameWord, nameWord, fc.constantFrom("<", ">", "\"", "'", "`", "\\"))
     .map(([issue, owner, repo, mark]) => "- #" + issue + " https://github.com/" + owner + "/" + repo + "/issues/" + issue + " Which " + mark + " path " + mark + " choices: Yes");
   // A question past the 160 characters a button holds is no row: these
-  // are drawn from 161 on so the bound itself, and a raised one, is seen.
+  // are drawn from exactly 161 to 230 characters, and a share of the runs
+  // draws exactly 161, so the bound itself, and a raised one, is seen.
   const longQuestion = fc
-    .array(PLAIN, { minLength: 180, maxLength: 220 })
-    .map((cs) => cs.join("").trim())
-    .filter((q) => q.length >= 161 && q.length <= 230 && !q.includes("choices:") && !q.includes("What waits:"));
+    .oneof(
+      { weight: 1, arbitrary: fc.constant(161) },
+      { weight: 9, arbitrary: fc.integer({ min: 162, max: 230 }) },
+    )
+    .chain(plainOfLength);
   const tooLong = fc
     .tuple(fc.integer({ min: 1, max: 99999 }), nameWord, nameWord, longQuestion)
     .map(([issue, owner, repo, question]) => formRow(issue, owner, repo, question, []));
@@ -152,6 +172,18 @@ test("what only looks like a row is refused, by issue, page, options, markup and
     }),
     1000,
   );
+});
+
+test("the 160 character bound is seen from both sides", () => {
+  // The examples the draws only aim at: a question of exactly the 160 a
+  // button holds reads, its 161st character makes it no row. A lowered
+  // bound loses the first, a raised one the second.
+  const fits = "x".repeat(160);
+  const row = parseWaits(formRow(12, "a", "b", fits, ["Yes", "No"]));
+  assert.ok(row, "a question of exactly 160 characters reads");
+  assert.equal(row.question, fits, "the button holds all 160 characters");
+  const past = "x".repeat(161);
+  assert.equal(parseWaits(formRow(12, "a", "b", past, [])), null, "a question of 161 characters is no row");
 });
 
 test("the waits of a report are at most 50 rows, each issue once", () => {
