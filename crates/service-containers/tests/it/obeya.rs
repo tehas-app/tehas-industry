@@ -1182,6 +1182,39 @@ fn a_bad_setting_stops_create_before_any_machine() {
     assert!(f.every_line().is_empty(), "{:#?}", f.every_line());
 }
 
+/// The apply reads Obeya's release key from root's own copy of the
+/// settings, never from the checkout the industry user can change: a key
+/// written into the checkout after the load does not vouch for the release
+/// (#2357).
+#[test]
+fn the_release_key_is_read_from_roots_copy() {
+    let w = world();
+    let loaded = w.loaded();
+    assert_ne!(loaded.dir(), w.repo, "root loads from a copy");
+    std::fs::write(
+        w.repo.join("obeya-minisign.pub"),
+        TestKey::from_seed(13).public_text(),
+    )
+    .unwrap();
+    let f = fake();
+    fresh(&f);
+    clone_pulled(&f, &w);
+    annex_create(
+        &f,
+        &w.l,
+        &loaded,
+        &w.secrets,
+        AnnexPair {
+            industry_version: INDUSTRY_VERSION,
+            served_apis: SERVED,
+            plugin_list: &[],
+        },
+        SPEC,
+        &mut |_| {},
+    )
+    .unwrap_or_else(|e| panic!("the checkout was read after the copy: {e:?}"));
+}
+
 // --- The container -------------------------------------------------------------
 
 #[test]
