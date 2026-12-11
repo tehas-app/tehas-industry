@@ -6807,10 +6807,18 @@ fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
 /// step's question first, then the plain step's), never by their text. A
 /// step runs when its probe ends non zero (`unless_in`). The folders hold
 /// the factory's own `bootstrap.sh`, byte for byte, as test data under
-/// tests/fixtures/factory-bootstrap: part E's file, and the file from
-/// before part E; the law reads neither the factory clone nor the
-/// network. A missing file, a link and a file one byte past the bound the
-/// question reads all give the plain call.
+/// tests/fixtures/factory-bootstrap, whose README.md names the same
+/// provenance: part E's file is factory main after part E landed
+/// (tehas-app/tehas-factory#4724, "bootstrap renders the adapter host's
+/// upstream on its unit", 2026-12-11), 89085 bytes, sha256
+/// 2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e;
+/// the file from before part E is factory main before it, at "Bootstrap
+/// gives the callers of the adapter host its socket directory"
+/// (tehas-app/tehas-factory#4699, 2026-12-11), 79967 bytes, sha256
+/// a60afa9e86ada92577b96a98a6721b130cefd0004c488727c16eba0f1b93c723.
+/// The law reads neither the factory clone nor the network. A missing
+/// file, a link and a file one byte past the bound the question reads
+/// all give the plain call.
 #[test]
 fn off_the_path_the_real_probes_under_real_bash_pick_the_root_step() {
     // One byte past the bound of the question's read (create.rs's
