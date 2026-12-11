@@ -675,16 +675,15 @@ fn the_island_models_pass_their_node_tests() {
     );
 }
 
-/// The name the property files of the models end with. A property run
-/// takes every `tests/` file of the two sites whose name ends with it;
-/// the test below holds the one list of those files.
+/// The name the property files of the models end with. The test below
+/// holds the one list of those files.
 const PROPS_SUFFIX: &str = "_props.test.mjs";
 
-/// The property files beside the models are that list, in full, and every
-/// one of them is also a Node test file, so [`the_island_models_pass_their_
-/// node_tests`] runs them on every pull request.
+/// The property files beside the models are named in full, and every one
+/// of them is a Node test file, so
+/// [`the_island_models_pass_their_node_tests`] runs them on every pull request.
 #[test]
-fn the_property_files_are_the_ones_the_release_gate_runs() {
+fn the_property_files_are_named_and_are_node_tests() {
     let expected = [
         "crates/wizard/tests/wizard_props.test.mjs",
         "crates/workshop/tests/chat_bar_props.test.mjs",
@@ -711,7 +710,11 @@ fn the_property_files_are_the_ones_the_release_gate_runs() {
     found.sort();
     assert_eq!(found, expected, "the property files beside the models");
     for name in &found {
-        assert!(name.ends_with(".test.mjs"), "{name} is a Node test too");
+        let text = std::fs::read_to_string(root().join(name)).unwrap();
+        assert!(
+            text.contains("import { test } from \"node:test\""),
+            "{name} is no Node test file: it does not name the runner"
+        );
     }
 }
 
