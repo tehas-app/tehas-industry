@@ -1990,14 +1990,14 @@ mod vouched_tests {
 
     /// The version the view site serves `plugin` of the copy in `views`
     /// under, from the set beside it.
-    fn version_in(views: &Path, plugin: &str) -> String {
+    fn plugin_version(views: &Path, plugin: &str) -> String {
         super::super::annex_view::version(views, PINNED, ANNEX, plugin).unwrap()
     }
 
     /// `v` with the version its plugin has in the copy in `views`.
     fn served_in(views: &Path, v: PluginView) -> PluginView {
         PluginView {
-            version: version_in(views, &v.plugin),
+            version: plugin_version(views, &v.plugin),
             ..v
         }
     }
@@ -2014,7 +2014,7 @@ mod vouched_tests {
         // The frame loads the view's entry where the view site serves and
         // checks it: under the plugin's version, its folder, then the
         // entry (#2582).
-        let v = version_in(&views, "room");
+        let v = plugin_version(&views, "room");
         assert_eq!(v.len(), 16);
         assert_eq!(
             got.views[0].src(),
@@ -2099,7 +2099,10 @@ mod vouched_tests {
         let views = views_of(d.path(), &[("room", &room), ("wall", &wall)], PINNED);
         let got = vouched(&views, PINNED, ANNEX, ORIGIN);
         let srcs: Vec<String> = got.views.iter().map(PluginView::src).collect();
-        let (r, w) = (version_in(&views, "room"), version_in(&views, "wall"));
+        let (r, w) = (
+            plugin_version(&views, "room"),
+            plugin_version(&views, "wall"),
+        );
         assert_eq!(
             srcs,
             [
@@ -2766,7 +2769,7 @@ mod vouched_tests {
         let framed: Vec<&pages::PluginFrame> =
             bar.entries.iter().filter_map(|e| e.view.as_ref()).collect();
         assert_eq!(framed.len(), 1, "{bar:?}");
-        let v = version_in(&views, "room");
+        let v = plugin_version(&views, "room");
         assert_eq!(
             framed[0].src,
             format!("{ORIGIN}/_v/{v}/plugin/room/dist/view/index.html")
@@ -2814,7 +2817,7 @@ mod vouched_tests {
                 .clone();
             (src, shell_policy(&bar))
         };
-        let old = version_in(&views, "room");
+        let old = plugin_version(&views, "room");
         assert_eq!(
             framed(&app),
             (
@@ -2828,7 +2831,7 @@ mod vouched_tests {
         std::fs::remove_dir_all(&views).unwrap();
         let again = views_with(d.path(), &manifest, PINNED);
         assert_eq!(again, views);
-        let new = version_in(&views, "room");
+        let new = plugin_version(&views, "room");
         assert_ne!(new, old);
         assert_eq!(
             framed(&app),
