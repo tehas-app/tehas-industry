@@ -1327,3 +1327,34 @@ fn the_panel_adversarial_edits_are_caught() {
     let found = gaps(&edited);
     assert!(found.is_empty(), "the edit I was caught: {found:#?}");
 }
+
+/// The section stands on its own lines: a heading demoted one level from
+/// the guide's is refused as the section, a passing mention of the
+/// heading words is refused too, and the body keeps the line right after
+/// the heading, so an edit on the section's first body line is seen.
+#[test]
+fn the_section_is_found_at_its_own_heading_line_and_keeps_its_first_line() {
+    let heading = guide_heading();
+    let demoted = "intro text\n#### Obeya from 2.0\n\nsudo industry init\n";
+    assert!(
+        section_of(demoted, &heading).is_none(),
+        "a demoted heading was taken as the section"
+    );
+    let mention = "see ### Obeya from 2.0 for the steps\n";
+    assert!(
+        section_of(mention, &heading).is_none(),
+        "a passing mention of the heading was taken as the section"
+    );
+    let guide = guide_section();
+    assert!(
+        guide.starts_with('\n'),
+        "the section's first body line is no longer the blank line after the heading"
+    );
+    // The first body line is read: a wrong secret written on it is seen,
+    // so a body that lost its first line hands over a red test.
+    let edited = format!("INDUSTRY_OBEYA_KEYS\n{guide}");
+    assert!(
+        !gaps(&edited).is_empty(),
+        "a wrong secret on the section's first body line was not seen"
+    );
+}
