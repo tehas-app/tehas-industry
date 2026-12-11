@@ -23,17 +23,13 @@ const encodable = (name) => {
     return false;
   }
 };
-// Code points at large, lone surrogates among them: fromCodePoint keeps
-// pairs and refuses halves, and a refused draw reads as a plain name.
+// Code points at large, lone surrogates among them: fromCodePoint forms a
+// string for every code point from 0x20 to 0x10ffff, halves included, so
+// a draw can hold a lone surrogate. Nothing is refused here; the round
+// trip below is stated of the encodable names and skips the rest.
 const anyUnicode = fc
   .array(fc.integer({ min: 0x20, max: 0x10ffff }), { maxLength: 20 })
-  .map((cps) => {
-    try {
-      return String.fromCodePoint(...cps);
-    } catch (_) {
-      return "a😀b";
-    }
-  });
+  .map((cps) => String.fromCodePoint(...cps));
 const NAMES = fc.oneof(
   fc.string(),
   anyUnicode,
@@ -46,14 +42,16 @@ const SEQS = fc.integer({ min: 0, max: 999999999999999 });
 // backslash.
 const PLAIN_CHARS = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .,?!:;()[]{}-_/"].filter((c) => !/[<>"'`\\]/.test(c));
 const PLAIN = fc.constantFrom(...PLAIN_CHARS);
+// No "choices:" (the marker inside a question would split the row) and no
+// "What waits:" (the heading inside a row would cut it).
 const plainText = fc
   .array(PLAIN, { minLength: 1, maxLength: 60 })
   .map((cs) => cs.join("").trim())
-  .filter((s) => s.length > 0 && s.length <= 160 && !s.includes("choices:"));
+  .filter((s) => s.length > 0 && s.length <= 160 && !s.includes("choices:") && !s.includes("What waits:"));
 const plainOption = fc
   .array(PLAIN, { minLength: 1, maxLength: 30 })
   .map((cs) => cs.join("").trim())
-  .filter((s) => s.length > 0 && !s.includes(" | ") && !s.includes("choices:"));
+  .filter((s) => s.length > 0 && !s.includes(" | ") && !s.includes("choices:") && !s.includes("What waits:"));
 const NAME_CHARS = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_-.A".split(""));
 const nameWord = fc
   .array(NAME_CHARS, { minLength: 1, maxLength: 8 })
@@ -90,21 +88,67 @@ test("parseWaits reads back a row it was given, and only what reads", () => {
   );
   // Anything else is no row, and a row that reads always says something
   // that waits: an issue from 1 on, a page that ends in it, at most four
-  // options, a question with no markup and at most 160 characters.
+  // options, a question with no markup and at most 160 characters. Whole
+  // rows are most of the draw, and drawn with up to six options, so the
+  // checks of what reads run on most cases and the four option cap is a
+  // claim about the model, not the generator's shape. A stated share of
+  // the cases must reach parsing, or the checks above never ran.
+  const wideRowParts = fc
+    .tuple(fc.integer({ min: 1, max: 99999 }), nameWord, nameWord, plainText, fc.array(plainOption, { maxLength: 6 }))
+    .map(([issue, owner, repo, question, options]) => formRow(issue, owner, repo, question, options));
   const anyLine = fc.oneof(
-    fc.string(),
-    fc.string().map((s) => (s[0] === "-" || s[0] === "*" ? s : "- " + s)),
-    rowParts.map(({ issue, owner, repo, question, options }) => formRow(issue, owner, repo, question, options).slice(0, 40)),
+    { weight: 6, arbitrary: wideRowParts },
+    { weight: 1, arbitrary: fc.string() },
+    { weight: 1, arbitrary: fc.string().map((s) => (s[0] === "-" || s[0] === "*" ? s : "- " + s)) },
+    { weight: 1, arbitrary: wideRowParts.map((s) => s.slice(0, 40)) },
   );
+  let cases = 0;
+  let parsedCases = 0;
   check(
     fc.property(anyLine, (line) => {
+      cases++;
       const got = parseWaits(line);
       if (got === null) return;
+      parsedCases++;
       assert.ok(Number.isInteger(got.issue) && got.issue >= 1, "a row names an issue");
       assert.ok(got.link.endsWith("/" + got.issue), "the page ends in the issue");
       assert.ok(got.options.length <= 4, "a button answers at most four options");
       assert.ok(got.question.length > 0 && got.question.length <= 160, "the question reads off a button");
       assert.ok(!/[<>"'`\\]/.test(got.question), "no markup a reader could mistake for the page");
+    }),
+    1000,
+  );
+  assert.ok(parsedCases * 2 >= cases, "most cases reach parsing: " + parsedCases + " of " + cases + " read as rows");
+});
+
+test("what only looks like a row is refused, by issue, page, options, markup and length", () => {
+  const twoOptions = fc.array(plainOption, { maxLength: 2 });
+  // An issue 0 is not an issue, whatever else the row looks the part of.
+  const noIssue = fc
+    .tuple(fc.integer({ min: -9, max: 0 }), nameWord, nameWord, plainText, twoOptions)
+    .map(([issue, owner, repo, question, options]) => formRow(issue, owner, repo, question, options));
+  // The page must end in the issue the row names: one that names another
+  // is not that issue's page.
+  const wrongPage = fc
+    .tuple(fc.integer({ min: 1, max: 99999 }), nameWord, nameWord, plainText)
+    .map(([issue, owner, repo, question]) => "- #" + issue + " https://github.com/" + owner + "/" + repo + "/issues/" + (issue + 1) + " " + question + " choices: Yes");
+  // Every character the page might mistake for markup, each twice so a
+  // single kept escape does not hide the refusal.
+  const markup = fc
+    .tuple(fc.integer({ min: 1, max: 999 }), nameWord, nameWord, fc.constantFrom("<", ">", "\"", "'", "`", "\\"))
+    .map(([issue, owner, repo, mark]) => "- #" + issue + " https://github.com/" + owner + "/" + repo + "/issues/" + issue + " Which " + mark + " path " + mark + " choices: Yes");
+  // A question past the 160 characters a button holds is no row: these
+  // are drawn from 161 on so the bound itself, and a raised one, is seen.
+  const longQuestion = fc
+    .array(PLAIN, { minLength: 180, maxLength: 220 })
+    .map((cs) => cs.join("").trim())
+    .filter((q) => q.length >= 161 && q.length <= 230 && !q.includes("choices:") && !q.includes("What waits:"));
+  const tooLong = fc
+    .tuple(fc.integer({ min: 1, max: 99999 }), nameWord, nameWord, longQuestion)
+    .map(([issue, owner, repo, question]) => formRow(issue, owner, repo, question, []));
+  check(
+    fc.property(fc.oneof(noIssue, wrongPage, markup, tooLong), (line) => {
+      assert.equal(parseWaits(line), null, "what only looks like a row is refused: " + JSON.stringify(line.slice(0, 60)));
     }),
     1000,
   );
@@ -123,6 +167,27 @@ test("the waits of a report are at most 50 rows, each issue once", () => {
       const issues = rows.map((r) => r.issue);
       assert.equal(new Set(issues).size, issues.length, "a wait named twice is one wait");
       for (const r of rows) assert.ok(r.issue >= 1, "each row names an issue");
+    }),
+    500,
+  );
+  // Past the cap at all times: every drawn row reads and every issue is
+  // distinct, so exactly 50 are kept. A cap of 49 or 51, or none at all,
+  // fails here.
+  const manyRows = fc
+    .integer({ min: 51, max: 70 })
+    .chain((n) =>
+      fc
+        .uniqueArray(fc.tuple(fc.integer({ min: 1, max: 999999 }), nameWord, nameWord, plainText, fc.array(plainOption, { maxLength: 2 })), {
+          minLength: n,
+          maxLength: n,
+          selector: (p) => p[0],
+        })
+        .map((ps) => ps.map(([issue, owner, repo, question, options]) => formRow(issue, owner, repo, question, options)).join("\n")),
+    );
+  check(
+    fc.property(manyRows, (report) => {
+      const rows = waitsOf(report);
+      assert.equal(rows.length, 50, "a report with more waits than the cap keeps exactly the cap");
     }),
     500,
   );
