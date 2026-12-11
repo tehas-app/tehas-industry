@@ -801,6 +801,93 @@ fn the_folder_rule_refuses_a_parent_part_with_its_own_words() {
     );
 }
 
+// The parts are read from the setting's own text (round 10, decisions
+// 1419, 1426, 1446: every part plain, not empty, not `.` nor `..`).
+// `Path::components()` drops an interior `.`, folds `//` and drops a
+// trailing slash, so these laws ask for what the words promise: the
+// text split on `/` decides, normalising nothing away. Each refusal is
+// the folder rule's one sentence, naming the setting, the value as
+// written and the expected folder, before any filesystem call.
+
+/// A `.` part between the folder and the file's name is refused by the
+/// folder rule as written: the file is there, and the normalised text
+/// would name it exactly, yet the rule speaks first and shows the value
+/// as written, not the normalised one.
+#[test]
+fn the_folder_rule_refuses_a_dot_part_before_the_file() {
+    let (dir, owner) = walk_fixture("settings-folder-dot-before-file");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = "/etc/industry/upstream/acme-web/./client.key";
+    let why = client_file_refusal(dir.path(), owner, path);
+    assert_eq!(why, outside_refusal(path));
+}
+
+/// A doubled slash is an empty part: refused, naming the value as
+/// written with its doubled slash still in it.
+#[test]
+fn the_folder_rule_refuses_a_doubled_slash() {
+    let (dir, owner) = walk_fixture("settings-folder-double-slash");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = "/etc/industry/upstream//acme-web/client.key";
+    let why = client_file_refusal(dir.path(), owner, path);
+    assert_eq!(why, outside_refusal(path));
+}
+
+/// A trailing slash after the file's name is an empty last part:
+/// refused, although the same text without the slash names the file
+/// that is there.
+#[test]
+fn the_folder_rule_refuses_a_trailing_slash() {
+    let (dir, owner) = walk_fixture("settings-folder-trailing-slash");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = "/etc/industry/upstream/acme-web/client.key/";
+    let why = client_file_refusal(dir.path(), owner, path);
+    assert_eq!(why, outside_refusal(path));
+}
+
+/// A trailing `/.` is a `.` last part: refused, although a plain open
+/// of the same text would answer on the file itself.
+#[test]
+fn the_folder_rule_refuses_a_trailing_dot_part() {
+    let (dir, owner) = walk_fixture("settings-folder-trailing-dot");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = "/etc/industry/upstream/acme-web/client.key/.";
+    let why = client_file_refusal(dir.path(), owner, path);
+    assert_eq!(why, outside_refusal(path));
+}
+
+/// A `.` part placed so the normalised text would land inside the
+/// factory's own folder is refused too: the rule reads the parts as
+/// written and never normalises, so a path whose normalised shape
+/// matches the folder is refused with the folder named all the same.
+#[test]
+fn the_folder_rule_refuses_a_dot_part_whose_normalised_text_lands_inside() {
+    let (dir, owner) = walk_fixture("settings-folder-dot-inside");
+    let folder = factory_folder(dir.path(), "acme-web");
+    held_file(&folder, "client.key", "the key\n", 0o600);
+    let path = "/etc/industry/upstream/./acme-web/client.key";
+    let why = client_file_refusal(dir.path(), owner, path);
+    assert_eq!(why, outside_refusal(path));
+}
+
+/// Root's read of the setting `adapter_client_key` at `path`, through
+/// the seam its root branch uses.
+fn client_file_refusal(start: &std::path::Path, owner: u32, path: &str) -> String {
+    open_client_file(
+        start,
+        owner,
+        "acme-web",
+        "factories/acme-web/factory.toml",
+        "adapter_client_key",
+        std::path::Path::new(path),
+    )
+    .unwrap_err()
+}
+
 /// A refusal from the start `/` names the path as it is walked, with no
 /// doubled slash: from `/` the text reads `/etc/industry/...`, not
 /// `//etc/industry/...`. The law runs as non-root, from the real `/`

@@ -144,13 +144,14 @@ pub fn adapter_upstream(
 ///
 /// What is opened is what is read: each file opens once and its bytes
 /// come through that one open file. When the effective uid is root, the
-/// open is [`open_client_file`]: the folder rule first, on the
-/// setting's parts and before anything of the filesystem is touched, so
-/// a path outside this factory's own folder
-/// `/etc/industry/upstream/<factory>/`, and a path holding a `.` or a
-/// `..` part, is refused naming the setting, the path and the expected
-/// folder, with the same words whether that path is missing, a folder
-/// or a link. Then the walk of [`open_under`]: one part at a time from
+/// open is [`open_client_file`]: the folder rule first, on the setting's
+/// own text split on `/` and before anything of the filesystem is
+/// touched, so a path outside this factory's own folder
+/// `/etc/industry/upstream/<factory>/`, one holding a `.` or a `..`
+/// part, one holding a doubled slash and one ending in a slash or in
+/// `/.` are each refused naming the setting, the value as written and
+/// the expected folder, with the same words whether that path is
+/// missing, a folder or a link. Then the walk of [`open_under`]: one part at a time from
 /// `/`, no link followed, each folder `O_DIRECTORY | O_NOFOLLOW` and
 /// the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part opened
 /// relative to the folder already open, the file and every folder on
@@ -498,11 +499,13 @@ fn client_folder_why(name: &str, parts: &[&str]) -> Option<String> {
 /// Root's open of one of factory `name`'s client files, and the seam
 /// the order's laws use: the folder rule first, on the setting's parts,
 /// then the walk. Nothing of the filesystem is touched before the
-/// folder rule answers: the path is checked by its parts alone, so a
-/// path outside the folder is refused with the same words whether it is
-/// missing, a folder or a link, and the refusal tells nothing of what
-/// stands there. The refusal of the rule names the setting, the path
-/// and the expected folder; a link found later is refused by the walk
+/// folder rule answers: the path is checked by its own text split on
+/// `/` alone, normalised nowhere, so a path outside the folder, one
+/// holding a `.`, a `..` or an empty part, and one ending in a slash or
+/// in `/.` are refused with the same words whether the path is missing,
+/// a folder or a link, and the refusal tells nothing of what stands
+/// there. The refusal of the rule names the setting, the value as
+/// written and the expected folder; a link found later is refused by the walk
 /// of [`open_under`], which names the part that is a link, with its own
 /// words. Production passes `/`, `0` and the factory's name
 /// ([`client_files`]); the laws pass their own folder and euid, as the
@@ -546,38 +549,40 @@ pub(crate) fn open_client_under(
 
 /// The parts of `path` as root's client read takes them, or the refusal
 /// of the folder rule, with no filesystem call on the way: [`name_why`]
-/// first, before the name joins any expected folder; then the path must
-/// be absolute, and every part of it plain ([`plain_part`] says what
-/// plain is), so a `..` or a `.` in the path is a part of the result
-/// and [`client_folder_why`] refuses the path with the folder rule's
-/// own words, before the walk of [`open_under`] ever sees it. A path
-/// that is not a plain absolute one is refused the same way, naming it
-/// and the expected folder. Ok gives the parts the walk opens; every
-/// part is plain and the walk follows no link, so the walked path equals
-/// these parts (decision 1446's comparison, on the walked path, not a
-/// string prefix).
+/// first, before the name joins any expected folder; then the setting's
+/// own text, split on `/`, read as it is written and normalised
+/// nowhere: the value must begin `/`, and after it every part must be
+/// UTF-8 text and a plain one ([`plain_part`] says what plain is), so a
+/// `.` or a `..` part anywhere, a doubled slash, a trailing slash and a
+/// trailing `/.` are each refused, by [`client_folder_why`]'s own words
+/// naming the setting, the value as written and the expected folder,
+/// before the walk of [`open_under`] ever sees the path. Ok gives the
+/// parts the walk opens; every part is plain and the walk follows no
+/// link, so the walked path equals these parts (decision 1446's
+/// comparison, on the walked path, not a string prefix), and the name
+/// grammar and the prefix check of [`client_folder_why`] follow as
+/// they always did.
 fn client_walk_parts<'p>(name: &str, path: &'p Path) -> Result<Vec<&'p str>, String> {
+    use std::os::unix::ffi::OsStrExt;
     if let Some(why) = name_why(name) {
         return Err(why);
     }
+    // The refusal always names the value as written, never the parts
+    // rebuilt from it: an operator must be able to tell which setting
+    // text was wrong.
+    let written = path.display().to_string();
+    let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/") else {
+        return Err(not_under(&written, name));
+    };
     let mut parts = Vec::new();
-    let mut absolute = false;
-    for c in path.components() {
-        match c {
-            std::path::Component::RootDir => absolute = true,
-            std::path::Component::Normal(part) => {
-                let part = part
-                    .to_str()
-                    .ok_or_else(|| not_under(&path.display().to_string(), name))?;
-                parts.push(part);
-            }
-            std::path::Component::ParentDir => parts.push(".."),
-            std::path::Component::CurDir => parts.push("."),
-            _ => return Err(not_under(&path.display().to_string(), name)),
+    for raw in rest.split(|b| *b == b'/') {
+        let Ok(part) = std::str::from_utf8(raw) else {
+            return Err(not_under(&written, name));
+        };
+        if !plain_part(part) {
+            return Err(not_under(&written, name));
         }
-    }
-    if !absolute {
-        return Err(not_under(&path.display().to_string(), name));
+        parts.push(part);
     }
     if let Some(why) = client_folder_why(name, &parts) {
         return Err(why);
