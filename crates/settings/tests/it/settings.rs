@@ -8662,8 +8662,9 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
     repo.load().unwrap();
 }
 
-/// The pair industry gives beside a factory's own file in the laws below.
-fn industry_pair() -> [String; 2] {
+/// The four lines industry gives beside a factory's own file in the laws
+/// below.
+fn industry_pair() -> [String; 4] {
     [
         "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
         format!(
@@ -8671,11 +8672,13 @@ fn industry_pair() -> [String; 2] {
             "11".repeat(32),
             "22".repeat(32)
         ),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
     ]
 }
 
 /// The push of `text` as a factory's own instance.env beside `upstream`.
-fn push_upstream(text: &str, upstream: Option<&[String; 2]>) -> Result<String, String> {
+fn push_upstream(text: &str, upstream: Option<&[String; 4]>) -> Result<String, String> {
     settings::view::instance_env(
         text,
         &settings::view::Pushed {
@@ -9276,6 +9279,8 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
     let upstream = [
         "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
         format!("TEHAS_ADAPTER_UPSTREAM_SPKI={PIN_NOW} {PIN_NEXT}"),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
     ];
     let both = settings::view::instance_env(
         ENV,
@@ -9295,9 +9300,11 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             "# Set by industry from its plugin list and the record.\n\
              TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
              TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
-             # Set by industry: the gateway's adapter listener and its pins.\n\
+             # Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
              TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+             TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
              # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
         )),
         "{both}"
@@ -9358,7 +9365,8 @@ fn sourced(text: &str, names: &[&str]) -> (String, Vec<String>) {
 }
 
 /// The pushed copy with the upstream of a gateway whose listener is on
-/// `listen` with the current and the next certificate.
+/// `listen` with the current and the next certificate, and the paths of a
+/// client on the machine.
 fn pushed_upstream(listen: &str) -> String {
     let repo = Repo::new();
     with_adapter_keys(
@@ -9366,7 +9374,13 @@ fn pushed_upstream(listen: &str) -> String {
         &named_keys(listen, "gw.example.org", "current", Some("next")),
     );
     let s = repo.load().unwrap();
-    let upstream = settings::view::adapter_upstream(&s, None).unwrap().0;
+    let [address, pins] = settings::view::adapter_upstream(&s, None).unwrap().0;
+    let upstream = [
+        address,
+        pins,
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT={}", ON_MACHINE[0]),
+        format!("TEHAS_ADAPTER_UPSTREAM_CERT_KEY={}", ON_MACHINE[1]),
+    ];
     settings::view::instance_env(
         ENV,
         &settings::view::Pushed {
@@ -9391,7 +9405,12 @@ fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
     let out = pushed_upstream("192.0.2.1:8481");
     let (stderr, values) = sourced(
         &out,
-        &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        &[
+            "TEHAS_ADAPTER_UPSTREAM",
+            "TEHAS_ADAPTER_UPSTREAM_SPKI",
+            "TEHAS_ADAPTER_UPSTREAM_CERT",
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        ],
     );
     assert_eq!(stderr, "", "the sourced file ran something");
     assert_eq!(
@@ -9399,6 +9418,8 @@ fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
         [
             "https://gw.example.org:8481".to_owned(),
             format!("{} {}", server_spki("current"), server_spki("next")),
+            ON_MACHINE[0].to_owned(),
+            ON_MACHINE[1].to_owned(),
         ]
     );
 }

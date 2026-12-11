@@ -5376,8 +5376,18 @@ const PAST_THE_KIT: &str = "v2.31.0";
 fn beside(d: &Dirs, g: settings::Gateway) -> settings::Settings {
     let mut s = d.release();
     s.gateway = Some(g);
-    s.factories.get_mut("acme-web").unwrap().tag = PAST_THE_KIT.to_owned();
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
     s
+}
+
+impl Dirs {
+    /// The factory's client certificate and key for the adapter upstream,
+    /// beside the repository (#2634).
+    fn client(&self) -> common::ClientFiles {
+        common::ClientFiles::at(&self._root.join("client"))
+    }
 }
 
 /// The vendored kit's words with the adapter upstream's word opened.
@@ -5457,10 +5467,12 @@ fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
 
 /// The block the push writes with the word open beside [`named_listener`],
 /// and the size's line after it.
-const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener and its pins.\n\
+const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
      TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
      TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
      2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
      # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
 
 /// With the word open, a create writes the pair after the app's line and

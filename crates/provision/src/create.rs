@@ -1885,7 +1885,7 @@ pub fn upgrade_files(
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
-    upstream: Option<&[String; 2]>,
+    upstream: Option<&[String; 4]>,
 ) -> Result<UpgradeFiles, String> {
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
@@ -3047,6 +3047,45 @@ pub fn plugin_push(
     settings.plugin_lines(f, state)
 }
 
+/// The adapter upstream a push gives a factory on its path (#1773, #2634):
+/// the four lines of its `instance.env`, and its client certificate and
+/// key as [`settings::view::adapter_upstream`] read and checked them, which
+/// the install puts on the machine. Shown, the key is left out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Upstream {
+    /// `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+    /// `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+    /// each `NAME=value`, in that order.
+    pub lines: [String; 4],
+    cert: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Upstream")
+            .field("lines", &self.lines)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The directory a factory's client certificate and key for the adapter
+/// upstream go to on its machine: root's, mode 0700, outside the user's
+/// home, since only the units' credentials read them.
+fn client_dir(user: &str) -> String {
+    format!("/etc/tehas/upstream/{user}")
+}
+
+/// Where the client certificate goes on the machine, root's and mode 0644.
+fn client_cert_on_machine(user: &str) -> String {
+    format!("{}/client.pem", client_dir(user))
+}
+
+/// Where the client key goes on the machine, root's and mode 0600.
+fn client_key_on_machine(user: &str) -> String {
+    format!("{}/client.key", client_dir(user))
+}
+
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
@@ -3056,24 +3095,41 @@ pub fn plugin_push(
 /// factory and why there is no pair to give, whatever the release, and the
 /// create or the upgrade stops on it before anything is pushed: never half
 /// the pair, and never a fall back to the App key while the word is open.
-/// Then the pair only when `release` is at or past the vendored kit's tag
-/// ([`takes_upstream`]), and None for an older release, which would stop
-/// on it and keeps the App key path. The install, the upgrade and `cargo
-/// xtask config-check` take the lines here alone: the install and the
-/// render for the factory's tag, the push before `tehas update` for the
-/// tag the factory runs ([`upgrade_files`]).
+/// Then the [`Upstream`] only when `release` is at or past the vendored
+/// kit's tag ([`takes_upstream`]), and None for an older release, which
+/// would stop on it and keeps the App key path. On the path the factory's
+/// client certificate and key are read and checked too, and the paths
+/// they go to on the machine must pass the factory's path rule: a refusal
+/// stops it the same way, so it gives the four lines or none. The
+/// install, the upgrade and `cargo xtask config-check` take the lines here
+/// alone: the install and the render for the factory's tag, the push
+/// before `tehas update` for the tag the factory runs ([`upgrade_files`]).
 pub fn upstream_push(
     settings: &settings::Settings,
     f: &settings::Factory,
     words: &[&str],
     release: &str,
-) -> Result<Option<[String; 2]>, String> {
+) -> Result<Option<Upstream>, String> {
     if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
         return Ok(None);
     }
-    let (pair, _) = settings::view::adapter_upstream(settings, None)
-        .map_err(|why| format!("{}: {why}", f.name))?;
-    Ok(takes_upstream(release).then_some(pair))
+    let at = |why: String| format!("{}: {why}", f.name);
+    if !takes_upstream(release) {
+        settings::view::adapter_upstream(settings, None).map_err(at)?;
+        return Ok(None);
+    }
+    let settings::Backend::Incus { user, .. } = &settings.backend;
+    let (cert_at, key_at) = (client_cert_on_machine(user), client_key_on_machine(user));
+    let given =
+        settings::view::adapter_upstream(settings, Some((f, [&cert_at, &key_at]))).map_err(at)?;
+    match given {
+        ([upstream, pins], Some(([cert_line, key_line], [cert, key]))) => Ok(Some(Upstream {
+            lines: [upstream, pins, cert_line, key_line],
+            cert,
+            key,
+        })),
+        (_, None) => Err(at("the settings gave no client certificate".to_owned())),
+    }
 }
 
 /// Whether tehas `release` takes what the vendored kit's words open: it is
@@ -3175,7 +3231,7 @@ pub fn install<R: Runner>(
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugin_lines,
-            upstream: upstream.as_ref(),
+            upstream: upstream.as_ref().map(|u| &u.lines),
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;

@@ -1024,7 +1024,7 @@ async fn move_at<R: Runner, B: Backend>(
                 tokens,
                 &models,
                 &plugins,
-                upstream.as_ref(),
+                upstream.as_ref().map(|u| &u.lines),
             )
             .map_err(|e| format!("{e}{stays}"))?
             .run(runner, &m, ids, say)

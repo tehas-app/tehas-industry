@@ -3214,6 +3214,10 @@ fn beside_a_listener(d: &mut Dirs, name: Option<&str>) {
         adapter_cert_next: None,
         adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
     });
+    // Its client certificate and key, for the push on the upstream path
+    // (#2634), beside the repository.
+    let files = crate::common::ClientFiles::at(&d.root.join("client"));
+    files.give(d.settings.factories.get_mut("a").unwrap());
 }
 
 /// Every instance.env the upgrade pushed, in order.
@@ -3261,9 +3265,11 @@ fn upstream_open() -> Vec<&'static str> {
 /// line after it.
 fn upstream_block() -> String {
     format!(
-        "# Set by industry: the gateway's adapter listener and its pins.\n\
+        "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
          TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
          TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+         TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
          # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
         "11".repeat(32),
         "22".repeat(32)
