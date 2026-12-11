@@ -804,17 +804,20 @@ fn respond(
                 Some(_) => expiring(USER_TOKEN, "fake-refresh-2"),
             },
             // The web flow: `bad` and a client of another secret are
-            // refused, as GitHub refuses them, in a 200.
+            // refused, as GitHub refuses them, in a 200. `forever` is
+            // granted a token that never expires; any other code one of
+            // eight hours, as an App's user tokens are.
             _ if *secret != json!("client-secret") => {
                 reply(200, json!({"error": "incorrect_client_credentials"}))
             }
             _ if body["code"] == json!("bad") => {
                 reply(200, json!({"error": "bad_verification_code"}))
             }
-            _ => reply(
+            _ if body["code"] == json!("forever") => reply(
                 200,
                 json!({"access_token": USER_TOKEN, "token_type": "bearer"}),
             ),
+            _ => expiring(USER_TOKEN, "fake-refresh-web"),
         };
     }
     if method == Method::GET && path == "/user" {

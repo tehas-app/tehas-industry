@@ -19,6 +19,10 @@ chrono.workspace = true
 # The adapter listener's forwarding (#1773): a gzip answer is counted
 # after it is inflated.
 flate2.workspace = true
+# The adapter listener mints the factory's installation token (#1773):
+# the App's JSON web token, GitHub's mint paths and its answer, written
+# once there.
+github-client = { path = "../github-client" }
 http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
@@ -41,7 +45,11 @@ site = { path = "../site" }
 
 [dev-dependencies]
 decision = { path = "../decision" }
-testing = { path = "../testing" }
+# github-client's fake GitHub, whose web flow the sign-in exchange's laws
+# reach (#1773).
+github-client = { path = "../github-client", features = ["fake"] }
+# testing's plain web server, a web root that answers as the laws say.
+testing = { path = "../testing", features = ["fakes"] }
 # A paused clock for routes.rs's `start_paused` test.
 tokio = { workspace = true, features = ["test-util"] }
 

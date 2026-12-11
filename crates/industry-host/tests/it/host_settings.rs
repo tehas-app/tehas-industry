@@ -844,3 +844,102 @@ fn the_secrets_init_writes_keep_the_previous_layer_first() {
         .unwrap();
     assert!(cp < encrypt, "{calls:?}");
 }
+
+/// The example's gateway with its adapter listener on: the gateway then
+/// reads the App's key and the sign-in client at its start.
+fn with_adapter_listener(settings: &Path) {
+    let toml = settings.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let url = "\nurl = \"http://192.0.2.1:8480\"\n";
+    assert!(text.contains(url));
+    let text = text.replacen(
+        url,
+        &format!(
+            "{url}adapter_listen = \"192.0.2.1:8481\"\n\
+             adapter_cert = \"/etc/industry/adapter.pem\"\n\
+             adapter_cert_key = \"/etc/industry/adapter.key\"\n"
+        ),
+        1,
+    );
+    std::fs::write(toml, text).unwrap();
+}
+
+/// The example's workshop, which asks for the sign-in client.
+fn with_workshop(l: &Layout) {
+    let dir = l.settings();
+    let toml = dir.join("industry.toml");
+    let mut text = std::fs::read_to_string(&toml).unwrap();
+    text.push_str(
+        "\n[workshop]\nlisten = \"127.0.0.1:8490\"\nfactories = [\"acme-web\"]\n\
+         model = \"qwen3.8-flash-next\"\npool = \"main\"\n",
+    );
+    std::fs::write(&toml, text).unwrap();
+    std::fs::write(dir.join("factories/acme-web/millwright.env"), "").unwrap();
+}
+
+/// Every secret the example with a workshop holds, but `without`.
+fn secrets_but(without: &[&str]) -> String {
+    [
+        "INDUSTRY_GITHUB_APP_KEY=a",
+        "INDUSTRY_GITHUB_CLIENT_ID=id-1",
+        "INDUSTRY_GITHUB_CLIENT_SECRET=secret-1",
+        "INDUSTRY_MODEL_TOKEN_MAIN=b",
+        "INDUSTRY_MODEL_TOKEN_BACKUP=c",
+        "INDUSTRY_GATEWAY_KEY_ACME_WEB=0123456789abcdef0123456789abcdef0123",
+        "INDUSTRY_GATEWAY_KEY_MILLWRIGHT=0123456789abcdef0123456789abcdef4567",
+        "INDUSTRY_MCP_KEY_ACME_WEB=0123456789abcdef0123456789abcdef89ab",
+    ]
+    .iter()
+    .filter(|l| !without.iter().any(|w| l.starts_with(&format!("{w}="))))
+    .map(|l| format!("{l}\n"))
+    .collect()
+}
+
+/// Whether the settings phase, over the layer `secrets` with `given` typed
+/// in for what it lacks, left the gateway marked stale.
+fn gateway_stale_after(l: &Layout, secrets: &str, given: &[&str]) -> bool {
+    let h = Host::default();
+    absent_bridge(&h);
+    h.answer("systemd-creds decrypt", 0, secrets);
+    let mut p = Script::default();
+    p.hidden.extend(given.iter().map(|g| (*g).to_owned()));
+    run(&h, l, &answers(), &facts(), &mut p, &mut |_| {}).unwrap();
+    assert!(h.ran("systemd-creds encrypt"), "the secrets were written");
+    l.gateway_stale().exists()
+}
+
+#[test]
+fn the_apps_key_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
+    let (_root, l) = host();
+    let without = secrets_but(&["INDUSTRY_GITHUB_APP_KEY"]);
+    assert!(
+        !gateway_stale_after(&l, &without, &["a"]),
+        "without the adapter listener the gateway reads no App key"
+    );
+    let (_root, l) = host();
+    with_adapter_listener(&l.settings());
+    assert!(gateway_stale_after(&l, &without, &["a"]));
+}
+
+#[test]
+fn the_sign_in_client_changed_marks_the_gateway_stale_when_its_adapter_listener_reads_it() {
+    let (_root, l) = host();
+    with_workshop(&l);
+    let without = secrets_but(&["INDUSTRY_GITHUB_CLIENT_ID", "INDUSTRY_GITHUB_CLIENT_SECRET"]);
+    assert!(
+        !gateway_stale_after(&l, &without, &["id-2", "secret-2"]),
+        "without the adapter listener the gateway reads no sign-in client"
+    );
+    for (name, given) in [
+        ("INDUSTRY_GITHUB_CLIENT_ID", "id-2"),
+        ("INDUSTRY_GITHUB_CLIENT_SECRET", "secret-2"),
+    ] {
+        let (_root, l) = host();
+        with_workshop(&l);
+        with_adapter_listener(&l.settings());
+        assert!(
+            gateway_stale_after(&l, &secrets_but(&[name]), &[given]),
+            "{name}"
+        );
+    }
+}

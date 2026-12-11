@@ -765,9 +765,98 @@ generator's `NOT_PUBLIC` as building.
   roots;
   the supplier's answer comes back with its headers by an allow-list, a
   `3xx` unfollowed, and each failure of the gateway's own is a `502`,
-  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and the
-  core-only routes forward nothing yet: a request of theirs that passes
-  is answered `503` with `Tehas-Upstream-Error: not-served`. Each `400`
+  `503` or `504` with `Tehas-Upstream-Error`. `adapter` and
+  `mint/cycle` take an installation token the gateway mints as
+  industry's App (`[github]` in industry.toml with
+  `INDUSTRY_GITHUB_APP_KEY` in industry's secrets), narrowed to the
+  factory's one repository and to exactly the permissions
+  `Tehas-Permissions` names. Those names are GitHub's repository
+  permissions alone; an organisation's or an account's (`members`,
+  `organization_administration` and the like), a name the installation
+  does not grant, or a level above its own, is `403` with
+  `Tehas-Upstream-Error: permissions` before anything is minted. GitHub's
+  refusal or failure of a mint, an answer that does not say the token is
+  narrowed to the one repository and those permissions, or one in a
+  content coding other than identity, is `502` with `mint`, with nothing
+  sent upstream and GitHub's request id on the record.
+  `adapter` goes to GitHub's API alone, with that token as its
+  `Authorization`, and only on a path that is the factory's repository or
+  under it, read percent decoded once and compared in any case, or on one
+  of two routes off a repository. `POST /graphql`, GitHub's GraphQL
+  endpoint, written exactly so with no query string, is forwarded with
+  the minted token, narrowed to the one repository and the named
+  permissions: GitHub refuses a write outside the one repository or
+  beyond the named permissions, and a read of any private repository
+  other than the factory's own, while a write inside them goes through.
+  A GraphQL document can still read public repositories, public
+  organisation, user and account data, and GraphQL's own search across
+  them, as industry's App, on its rate limit, which the REST fence
+  refuses; nothing parses the document.
+  `GET` of GitHub's issue search is forwarded only when its query string
+  holds no raw `;`, its keys are `q` once and `page`, `per_page`, `sort`
+  and `order` alone, each of those four with a value of ASCII letters
+  and digits, and its `q`, with `+` as a space and percent decoded once,
+  is UTF-8 with no `%` left and is these words, each after one space:
+  `repo:<owner>/<repo>` first, `repo:` in lower case and the owner and
+  name of the factory's own repository compared in any case; then only
+  `is:` or `in:` qualifiers whose values are lower case ASCII letters and
+  commas, and words in quotes. A quoted word holds one or more of the
+  characters the factory's blueprint search sends inside quotes: visible
+  ASCII and non ASCII letters and digits, less a quote, a backslash, a
+  colon, `;`, `=` and `&`, so no white space, no control character and no
+  non ASCII character but a letter or a digit. Every other path (another
+  repository, a repository by its id, an organisation's, a person's,
+  GitHub's own, any other method on `/graphql` or the issue search, an
+  escaped spelling of either or a word after it, a query string on
+  `/graphql`, any other search, a path that still holds an escape once
+  decoded) and every other query (a raw `;`, another or a second `repo`,
+  `org`, `user` or `owner` qualifier in any case, quoted, negated, in a
+  group or after other white space, a boolean word, a second `q` before
+  or after the first, a word in quotes outside that class, or one that
+  does not read) is `403` with `repository`, with nothing minted or
+  forwarded, and a body that says the request is not a path of the
+  factory's own repository, a search of it alone or the GraphQL endpoint
+  written exactly so. A
+  token is kept per
+  factory and exact permission set until ten minutes before it expires.
+  `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
+  `Content-Type: application/json`, `Cache-Control: no-store` and
+  GitHub's request id of the mint as `X-GitHub-Request-Id`, within the
+  cycle's bound (`contents` and `pull_requests` write, `issues` read;
+  more is `403` with `permissions`), and never keeps the token; its
+  record names the class `mint` and GitHub's request id.
+  `signin/exchange` takes `application/json` of exactly `code` and
+  `redirect_uri` (an `https` URL, its scheme in lower case, with no
+  port or a port from 1 to 65535 and no fragment), and any other body is
+  that `400`. A
+  body of the form is exchanged with the App's sign-in client
+  (`INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET` in
+  industry's secrets, beside the App's key) at GitHub's web root alone,
+  the code and the redirect URI as given, by `Tehas-Deadline`, and
+  answered `200` with `{"token": ..., "expires_at": ...}`, the person's
+  token and its expiry, `Content-Type: application/json` and
+  `Cache-Control: no-store`. A code GitHub refuses, by its word for a
+  code wrong, past its time or used, `bad_verification_code`, in an
+  answer of success, is `502` with `code`. A deadline that cuts the
+  exchange is `504` with `deadline`, or `503` with `deadline` when no
+  time is left to make it, and the upstream's own bound `504` with
+  `timeout`. Every other failure is `502`
+  with `signin`: a status not of success, read before any error word;
+  GitHub's refusal of the gateway's own client
+  (`incorrect_client_credentials`), of the redirect URI
+  (`redirect_uri_mismatch`) or any other error word; an answer that does
+  not read; and a token that never expires. The record of each exchange,
+  good, refused or failed, names the class `signin` and GitHub's request
+  id, of 1 to 128 visible bytes as on the other routes, beside
+  `Tehas-Request-Id`; the record of an exchange cut before GitHub
+  answered has no request id. The client secret never appears in an
+  answer, and neither the secret, the code nor the token in a record.
+  The fetch route, `adapter` to any host but GitHub's API, `adapter` and
+  `mint/cycle` with no App, and `signin/exchange` with no sign-in client
+  are answered `503` with `Tehas-Upstream-Error: not-served`. A factory
+  with an App of its own (`[github]` in its factory.toml) is answered
+  `503` with
+  `own-app` on `adapter`, `mint/cycle` and `signin/exchange`. Each `400`
   the listener answers itself, a request not of the protocol's form,
   carries `Tehas-Upstream-Error: protocol`: a refusal of its gate, a
   request body it does not take (over the cap, an encoding other than

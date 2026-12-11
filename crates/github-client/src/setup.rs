@@ -7,10 +7,13 @@
 //! industry-host's `github_setup.rs`, by raw requests through provision.
 //!
 //! Each call is one request, for a program that is not async, at the API
-//! root `api`. The App's JSON Web Token goes in a request's header alone,
-//! and the manifest's code in its path alone, never on a command line
-//! (AGENTS.md rule 5). An answer that holds the App's key is never said in
-//! a reason.
+//! root `api`; the sign-in's code exchange alone is async, at GitHub's web
+//! root, for the gateway's `/v1/signin/exchange` (#1773), which bounds it
+//! by the factory's deadline. The App's JSON Web Token goes in a request's
+//! header alone, the manifest's code in its path alone, and the sign-in's
+//! client secret and code in its body alone, never on a command line
+//! (AGENTS.md rule 5). An answer that holds the App's key or a token is
+//! never said in a reason.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -251,5 +254,117 @@ pub fn owner_kind(api: &str, agent: &'static str, owner: &str) -> Option<OwnerKi
         "Organization" => Some(OwnerKind::Organisation),
         "User" => Some(OwnerKind::Person),
         _ => None,
+    }
+}
+
+/// What GitHub's web flow answers a code's exchange: the person's user
+/// token and its time, or an error named in the answer.
+#[derive(serde::Deserialize)]
+struct Exchanged {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<i64>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// GitHub's error word for a code it does not take: "If the verification
+/// code you pass is incorrect, expired, or doesn't match what you received
+/// in the first request for authorization you will receive this error"
+/// (docs.github.com, "Troubleshooting OAuth app access token request
+/// errors", "Bad verification code"). A code used once already is that
+/// code, no longer valid. GitHub's docs give the web flow no other word for
+/// the code itself.
+const CODE_REFUSED: &str = "bad_verification_code";
+
+/// The sign-in's code exchange made for a factory by the gateway, its
+/// `POST /v1/signin/exchange` (#1773): "takes the person's authorisation
+/// code and the redirect URI, makes the code exchange with the client
+/// secret the upstream holds, and answers the person's short-lived token
+/// and its expiry" (tehas-factory's operator spec, revision 14, part
+/// 10.4). `code` and `redirect_uri` go to GitHub as given, with the
+/// client's id and secret, in the body of one `POST` to the web flow's
+/// exchange at `web`, GitHub's web root, and nowhere else; no redirect is
+/// followed.
+///
+/// It gives the outcome with GitHub's request id, `X-GitHub-Request-Id`,
+/// of the answer when GitHub answered with one, whatever the outcome, so
+/// the caller can record it. The outcome is the person's token and when
+/// it expires, in seconds since the epoch; or None when GitHub refused the
+/// code itself: a `2xx` whose error word is `bad_verification_code` alone,
+/// a code wrong, past its time or used. Every other answer is an error:
+/// a status not of success, read before any error word in the body; an
+/// error word of the client's or the request's (`incorrect_client_credentials`,
+/// the gateway's own client refused, `redirect_uri_mismatch`,
+/// `unverified_user_email`) or any other; an answer that does not read;
+/// and a token with no time, which is no short-lived token. No error
+/// holds the secret, the code, the redirect URI or a token.
+pub async fn sign_in_exchange(
+    web: &str,
+    agent: &'static str,
+    (client_id, client_secret): (&str, &str),
+    code: &str,
+    redirect_uri: &str,
+) -> (Result<Option<(String, u64)>, String>, Option<String>) {
+    let what = "the sign-in's code exchange";
+    let body = serde_json::json!({
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "code": code,
+        "redirect_uri": redirect_uri,
+    })
+    .to_string();
+    let url = format!("{}/login/oauth/access_token", web.trim_end_matches('/'));
+    let http = crate::Http::new(agent);
+    let req = http
+        .request(Method::POST, &url, "application/json")
+        .header(hyper::header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(body)));
+    let Ok(req) = req else {
+        return (Err(format!("{what}: the request could not be made")), None);
+    };
+    let answer = match http.exchange(req).await {
+        Ok(answer) => answer,
+        Err(f) => return (Err(failed(what, f)), None),
+    };
+    let id = answer
+        .headers
+        .get("x-github-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned);
+    (exchanged(what, answer.status, &answer.body), id)
+}
+
+/// The outcome of the exchange's answer, `status` and `body`: the status
+/// first, then GitHub's error word, then the token and its time.
+fn exchanged(what: &str, status: u16, body: &[u8]) -> Result<Option<(String, u64)>, String> {
+    if !(200..300).contains(&status) {
+        return Err(format!("{what}: GitHub answered {status}"));
+    }
+    let read: Option<Exchanged> = serde_json::from_slice(body).ok();
+    match read {
+        Some(Exchanged {
+            error: Some(word), ..
+        }) if word == CODE_REFUSED => Ok(None),
+        Some(Exchanged { error: Some(_), .. }) => Err(format!(
+            "{what}: GitHub refused the exchange by an error word other than the code's"
+        )),
+        Some(Exchanged {
+            access_token: Some(token),
+            expires_in,
+            error: None,
+        }) if !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()) => {
+            let Some(left) = expires_in
+                .and_then(|s| u64::try_from(s).ok())
+                .filter(|s| *s > 0)
+            else {
+                return Err(format!("{what}: GitHub's token has no expiry"));
+            };
+            let now = u64::try_from(net::now()).unwrap_or(0);
+            Ok(Some((token, now.saturating_add(left))))
+        }
+        _ => Err(format!("{what}: GitHub's answer has no token")),
     }
 }
