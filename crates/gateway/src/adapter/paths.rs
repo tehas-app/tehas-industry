@@ -3,9 +3,9 @@
 //! them: the adapter's `adapter_reaches` forwards on these alone, and
 //! `tests/mint_laws.rs` sends them as given. Every other path of GitHub is
 //! github-client's, and the `github-rest-paths` check of
-//! `.tehas/architecture.toml` allows this file alone outside the adapter.
+//! `.tehas/architecture.toml` allows this file alone outside github-client.
 //! Its companion `github-rest-paths-place` counts the paths here, so a
-//! third GitHub path written in this file is a rise the ratchet refuses.
+//! third line holding a GitHub path in this file is a rise the ratchet refuses.
 
 /// GitHub's GraphQL endpoint. The adapter forwards a `POST` on it alone,
 /// its path written exactly as this holds it: never escaped, with no word
