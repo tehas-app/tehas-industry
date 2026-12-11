@@ -3620,7 +3620,8 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
 /// `tehas update`, runs the root step from the checked release with the
 /// four options, and gives setup no App key.
 #[tokio::test]
-async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs() {
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs()
+{
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {

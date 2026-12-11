@@ -62,11 +62,7 @@ impl Checkout {
             r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#,
         )
         .unwrap();
-        std::fs::write(
-            dir.join("factory.toml"),
-            factory_toml(&repo, tag),
-        )
-        .unwrap();
+        std::fs::write(dir.join("factory.toml"), factory_toml(&repo, tag)).unwrap();
         std::fs::write(
             dir.join("instance.env"),
             "TEHAS_REPO=acme/a\nTEHAS_CONTROL_ISSUE=7\nTEHAS_ALLOWED_LABELERS=\"alice\"\n\
