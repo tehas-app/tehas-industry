@@ -206,8 +206,9 @@ pub struct Pushed<'a> {
 /// `env_lines`): a line of a here document stays. The settings refuse any
 /// other assignment of the two ([`apps_in_env`]), and [`MAX_CYCLES`], in its
 /// copy. `Err` names each adapter upstream name the factory's own text
-/// holds, in any spelling, which this refuses as the load does: the pair
-/// is industry's alone. The one place the pushed text is made:
+/// holds in a plain spelling, which this refuses as the load does
+/// (`upstream_in_env`): the pair is industry's
+/// alone. The one place the pushed text is made:
 /// `factory create`, `factory upgrade` and `cargo xtask config-check
 /// --render` all write this.
 pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {

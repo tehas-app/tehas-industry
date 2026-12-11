@@ -63,32 +63,48 @@ pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
     ])
 }
 
+/// The upstream names a factory may not set, the longest first, so a
+/// refusal names the longest of them the text holds where it matched.
+const REFUSED_NAMES: [&str; 4] = [
+    "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    "TEHAS_ADAPTER_UPSTREAM_CERT",
+    UPSTREAM_SPKI,
+    UPSTREAM,
+];
+
 /// Why a factory's own `instance.env` may not carry what it sets of the
 /// adapter upstream's settings, `TEHAS_ADAPTER_UPSTREAM` and every name
 /// that begins so, one reason a name, naming it and never its value:
 /// industry writes the upstream from `[gateway]` ([`adapter_upstream`]),
 /// and the client certificate's are not a factory's to set by hand
-/// either. No shell grammar is read, since the shell has more ways to set
-/// a name than any reader of it (`eval`, `readonly`, `declare`, `read`,
-/// `printf -v`, `${name:=value}`): once quotes, backslash newlines and
-/// carriage returns are taken out, the text is refused wherever it holds
-/// `TEHAS_ADAPTER_UPSTREAM`, a comment or a here document included, and
-/// the name is that and the name characters after it. The load refuses
-/// the factory for any, and so does the push
-/// ([`instance_env`](crate::view::instance_env)).
+/// either.
+///
+/// The threat model is the factory's own for this file (tehas-factory
+/// `console/ops/src/config.rs`): instance.env is the operator's own code,
+/// and the check guards against a mistake, not against a file crafted to
+/// pass it. So it refuses every plain spelling, and reads no shell
+/// grammar to do so: once quotes, backslash newlines and carriage returns
+/// are taken out, any text that holds `TEHAS_ADAPTER_UPSTREAM` is refused,
+/// an assignment, an `export`, a `declare` or a `readonly` naming it, an
+/// `eval`, a value, a comment and a here document alike. A name the shell
+/// builds from pieces the text does not hold whole (a backslash inside it,
+/// an ANSI-C string, a variable) is a crafted file, and passes. The
+/// refusal names the longest of [`REFUSED_NAMES`] the text holds where it
+/// matched, and nothing after it. The load refuses the factory for any,
+/// and so does the push ([`instance_env`](crate::view::instance_env)).
 pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
     let plain: String = text
         .chars()
         .filter(|c| !matches!(c, '\'' | '"' | '\r'))
         .collect();
     let plain = plain.replace("\\\n", "");
-    let names: std::collections::BTreeSet<String> = plain
+    let names: std::collections::BTreeSet<&str> = plain
         .match_indices(UPSTREAM)
         .map(|(at, _)| {
-            plain[at..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect()
+            REFUSED_NAMES
+                .into_iter()
+                .find(|name| plain[at..].starts_with(name))
+                .unwrap_or(UPSTREAM)
         })
         .collect();
     names

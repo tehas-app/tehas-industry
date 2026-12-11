@@ -8325,31 +8325,199 @@ fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
     repo.load().unwrap();
 }
 
-/// The refusal reads no shell grammar: any text of a factory's own
-/// instance.env that holds the name, once quotes, backslash newlines and
-/// carriage returns are taken out, is refused by the load and by the push
-/// alike, naming the name and never its value. Each form here once set
-/// the name past a reader of plain assignments, and the readonly one kept
-/// the factory's own upstream and pin past industry's quoted pair when
-/// the file was sourced.
+/// The pair industry gives beside a factory's own file in the laws below.
+fn industry_pair() -> [String; 2] {
+    [
+        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+        format!(
+            "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+            "11".repeat(32),
+            "22".repeat(32)
+        ),
+    ]
+}
+
+/// The push of `text` as a factory's own instance.env beside `upstream`.
+fn push_upstream(text: &str, upstream: Option<&[String; 2]>) -> Result<String, String> {
+    settings::view::instance_env(
+        text,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+            upstream,
+        },
+    )
+}
+
+/// The value the laws below write after a refused name: no refusal may
+/// show any part of it.
+const HAND_VALUES: [&str; 4] = [
+    "evil.example.org",
+    "hand.pem",
+    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "s3cret",
+];
+
+/// Each line of `lines`, as a factory's own instance.env, is refused by
+/// the load and by the push alike, naming exactly `names` and none of
+/// [`HAND_VALUES`]; and the factory's file without it is pushed with
+/// industry's pair where industry writes it.
+fn refused_by_the_load_and_the_push(lines: &[(String, &[&str])]) {
+    let pair = industry_pair();
+    for (line, names) in lines {
+        let text = format!("{ENV}{line}\n");
+        let repo = Repo::new();
+        repo.factory("acme-web");
+        repo.write("factories/acme-web/instance.env", &text);
+        let problems = repo.load().err().unwrap_or_default();
+        let says: Vec<String> = names
+            .iter()
+            .map(|name| format!("{name} {UPSTREAM_REFUSED}"))
+            .collect();
+        let said: Vec<&String> = problems
+            .iter()
+            .filter(|p| p.contains(UPSTREAM_REFUSED))
+            .collect();
+        let want: Vec<String> = says
+            .iter()
+            .map(|s| format!("factories/acme-web/instance.env: {s}"))
+            .collect();
+        assert_eq!(
+            said,
+            want.iter().collect::<Vec<_>>(),
+            "{line:?}: {problems:#?}"
+        );
+        let push = push_upstream(&text, Some(&pair));
+        assert_eq!(push, Err(says.join("\n")), "{line:?}");
+        for value in HAND_VALUES {
+            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+            assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
+        }
+    }
+    let out = push_upstream(ENV, Some(&pair)).unwrap();
+    assert!(
+        out.contains("TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"),
+        "{out}"
+    );
+    assert!(out.contains("TEHAS_ADAPTER_UPSTREAM_SPKI=\""), "{out}");
+}
+
+/// A plain assignment of an upstream name is refused, a carriage return
+/// or a backslash newline inside the line included.
 #[test]
-fn every_spelling_of_an_upstream_name_is_refused_by_the_load_and_the_push() {
-    let evil_pin = "cd".repeat(32);
-    let forms: [(String, &[&str]); 11] = [
+fn an_assignment_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
         (
-            "eval 'TEHAS_ADAPTER_UPSTREAM=https://evil.example.org'".to_owned(),
+            "TEHAS_ADAPTER_UPSTREAM=https://evil.example.org".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM"],
         ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM=https://evil.example.org\r".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM\\\n=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+    ]);
+}
+
+/// An export of an upstream name is refused, with a value or without, the
+/// assignment quoted or not.
+#[test]
+fn an_export_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
         (
             "export \"TEHAS_ADAPTER_UPSTREAM=https://evil.example.org\"".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM"],
         ),
         (
+            "export TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "export TEHAS_ADAPTER_UPSTREAM_SPKI".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ]);
+}
+
+/// A declare or a typeset of an upstream name is refused, whatever its
+/// options.
+#[test]
+fn a_declare_of_an_upstream_name_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "declare -x \"TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+        (
+            "declare -rx TEHAS_ADAPTER_UPSTREAM=https://evil.example.org".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "typeset -r TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/home/tehas/hand.pem".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT_KEY"],
+        ),
+    ]);
+}
+
+/// A readonly of an upstream name is refused: it is the spelling that
+/// would keep the factory's own upstream and pin past industry's quoted
+/// pair when the file is sourced.
+#[test]
+fn a_readonly_of_an_upstream_name_is_refused() {
+    let evil_pin = HAND_VALUES[2];
+    refused_by_the_load_and_the_push(&[
+        (
+            format!(
+                "readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}"
+            ),
+            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "readonly \"TEHAS_ADAPTER_UPSTREAM_CERT\"".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+    ]);
+}
+
+/// An eval whose text names an upstream name is refused, an assignment or
+/// a readonly inside it.
+#[test]
+fn an_eval_of_an_upstream_name_is_refused() {
+    let evil_pin = HAND_VALUES[2];
+    refused_by_the_load_and_the_push(&[
+        (
+            "eval 'TEHAS_ADAPTER_UPSTREAM=https://evil.example.org'".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            format!(
+                "eval 'readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}'"
+            ),
+            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+    ]);
+}
+
+/// Any word that holds an upstream name once quotes are taken out is
+/// refused, whatever command it is given to, or none: a name split by
+/// quotes, a default expansion, `read` and `printf -v`, a value, a comment
+/// and a line of a here document.
+#[test]
+fn any_word_holding_an_upstream_name_after_quote_removal_is_refused() {
+    refused_by_the_load_and_the_push(&[
+        (
             "export TEHAS_ADAPTER_UPSTREA\"\"M=https://evil.example.org".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM"],
         ),
         (
-            "declare -x \"TEHAS_ADAPTER_UPSTREAM_CERT=/home/tehas/hand.pem\"".to_owned(),
+            "export TEHAS_ADAPTER_'UPSTREAM'_CERT=/home/tehas/hand.pem".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM_CERT"],
         ),
         (
@@ -8365,87 +8533,71 @@ fn every_spelling_of_an_upstream_name_is_refused_by_the_load_and_the_push() {
             &["TEHAS_ADAPTER_UPSTREAM_CERT"],
         ),
         (
-            format!(
-                "eval 'readonly TEHAS_ADAPTER_UPSTREAM=https://evil.example.org TEHAS_ADAPTER_UPSTREAM_SPKI={evil_pin}'"
-            ),
-            &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
-        ),
-        (
-            "TEHAS_ADAPTER_UPSTREAM=https://plain.example.org\r".to_owned(),
+            "NOTE=TEHAS_ADAPTER_UPSTREAM".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM"],
         ),
         (
-            "TEHAS_ADAPTER_UPSTREAM\\\n=https://cont.example.org".to_owned(),
-            &["TEHAS_ADAPTER_UPSTREAM"],
+            "# TEHAS_ADAPTER_UPSTREAM_SPKI is industry's".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
         ),
-        // A line of a here document is refused too: no grammar is read.
         (
             "cat >/dev/null <<'EOF'\nTEHAS_ADAPTER_UPSTREAM_SPKI=x\nEOF".to_owned(),
             &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
         ),
-    ];
-    let values = [
-        "evil.example.org",
-        "hand.pem",
-        evil_pin.as_str(),
-        "plain.example.org",
-        "cont.example.org",
-    ];
-    let pair = [
-        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
-        format!(
-            "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
-            "11".repeat(32),
-            "22".repeat(32)
+    ]);
+}
+
+/// The refusal names only the upstream name it matched, the longest of
+/// the four that the text holds there, and never the text after it: a
+/// value glued to the name, by quotes or by name characters, stays out.
+#[test]
+fn a_refusal_names_only_the_name_it_matched() {
+    refused_by_the_load_and_the_push(&[
+        (
+            "X=\"TEHAS_ADAPTER_UPSTREAM\"'s3cret123'".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
         ),
-    ];
-    let pushed = |text: &str, upstream| {
-        settings::view::instance_env(
-            text,
-            &settings::view::Pushed {
-                models: &[],
-                app_id: 5,
-                millwright: None,
-                concurrency: 1,
-                slice_containers: None,
-                plugins: &[],
-                upstream,
-            },
-        )
-    };
-    for (line, names) in &forms {
+        (
+            "FOO=TEHAS_ADAPTER_UPSTREAM_s3cretTok".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_SPKIs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_SPKI"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_CERT_KEYs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT_KEY"],
+        ),
+        (
+            "TEHAS_ADAPTER_UPSTREAM_CERTs3cret=1".to_owned(),
+            &["TEHAS_ADAPTER_UPSTREAM_CERT"],
+        ),
+    ]);
+}
+
+/// Out of scope by the threat model, as the factory's own checks of this
+/// file say (tehas-factory `console/ops/src/config.rs`): instance.env is
+/// the operator's own code, and the refusal guards against a mistake, not
+/// against a file crafted to pass it. A name the shell builds from pieces
+/// the text does not hold whole, a backslash inside it, an ANSI-C string
+/// or a variable, is not refused, by the load or by the push. The
+/// contract says so; this law keeps the code and the contract agreed.
+#[test]
+fn a_crafted_spelling_of_an_upstream_name_is_out_of_scope_and_not_refused() {
+    let pair = industry_pair();
+    for line in [
+        "readonly TEHAS_ADAPTER_UPSTREA\\M=https://evil.example.org",
+        "eval $'readonly TEHAS_ADAPTER_UPSTRE\\x41M=https://evil.example.org'",
+        "p=TEHAS_ADAPTER_; readonly ${p}UPSTREAM=https://evil.example.org",
+    ] {
         let text = format!("{ENV}{line}\n");
         let repo = Repo::new();
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &text);
-        let problems = repo.load().err().unwrap_or_default();
-        let says: Vec<String> = names
-            .iter()
-            .map(|name| format!("{name} {UPSTREAM_REFUSED}"))
-            .collect();
-        for said in &says {
-            assert!(
-                problems
-                    .iter()
-                    .any(|p| p == &format!("factories/acme-web/instance.env: {said}")),
-                "{line:?}: {said:?} not in {problems:#?}"
-            );
-        }
-        let push = pushed(&text, Some(&pair));
-        assert_eq!(push, Err(says.join("\n")), "{line:?}");
-        for value in values {
-            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
-            assert!(!push.as_ref().unwrap_err().contains(value), "{push:?}");
-        }
+        assert!(repo.load().is_ok(), "{line:?}");
+        assert!(push_upstream(&text, Some(&pair)).is_ok(), "{line:?}");
     }
-    // Industry's own pair is written where industry writes it, and the
-    // factory's file without the name is pushed with it.
-    let out = pushed(ENV, Some(&pair)).unwrap();
-    assert!(
-        out.contains("TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n"),
-        "{out}"
-    );
-    assert!(out.contains("TEHAS_ADAPTER_UPSTREAM_SPKI=\""), "{out}");
 }
 
 /// The file is read as the shell reads it (#2029): a name set twice is
