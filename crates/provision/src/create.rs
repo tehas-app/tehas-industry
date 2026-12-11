@@ -1686,7 +1686,11 @@ pub enum UpstreamClient<'a> {
     Closed,
     /// The words open it and the factory's release does not take it: the
     /// client files a factory on the path held are removed, as the App key
-    /// is on the path ([`client_removal`]).
+    /// is on the path ([`client_removal`]). On the checkout route its root
+    /// step is first given the direct option, when the checkout's own tree
+    /// opens the word ([`checkout_takes_upstream`]), so the unit it renders
+    /// names no upstream instead of keeping the one the installed unit
+    /// carries.
     Off,
     /// The factory is on the path: its upstream, and the files of the run
     /// that hold its client certificate and key, put on the machine as
@@ -2225,13 +2229,25 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.push(app_key_removal(m, ids)?);
     }
     match &src.from {
-        From::Checkout { .. } => {
+        From::Checkout { platform: from, .. } => {
             let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
             // On the upstream's path the units are given it by bootstrap,
-            // with the values the pushed instance.env names.
+            // with the values the pushed instance.env names. Off it, a
+            // checkout whose own tree opens the word is given the direct
+            // option, which its bootstrap reads as no upstream on the
+            // unit: kept as it is, the root step would keep the upstream
+            // the installed unit carries, and the run would stop once the
+            // client files are gone (tehas-app/tehas-factory#4677, part
+            // E). A tree without the word refuses the option and keeps
+            // the plain call, as does every release of its own rule
+            // ([`takes_upstream`]).
             let mut root_args = vec!["root", m.user];
-            if let UpstreamClient::On { upstream, .. } = src.upstream {
-                root_args.extend(upstream.options());
+            match src.upstream {
+                UpstreamClient::On { upstream, .. } => root_args.extend(upstream.options()),
+                UpstreamClient::Off if checkout_takes_upstream(from) => {
+                    root_args.extend(["--upstream", "direct"]);
+                }
+                _ => {}
             }
             let bootstrap = Run {
                 cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
@@ -3821,6 +3837,22 @@ fn takes_upstream(release: &str) -> bool {
     }
 }
 
+/// Whether the platform checkout at `dir` counts as taking the upstream:
+/// its own tree opens the word `adapter-upstream`, which only a tree with
+/// factory part E carries (tehas-app/tehas-factory#4677, and its
+/// bootstrap.sh: `--upstream direct` means the unit names no upstream).
+/// The tag of a checkout is no release, so [`takes_upstream`] cannot say
+/// it of one, and the tree is at hand instead. A tree that does not open
+/// the word refuses any option of the upstream's with 64 and keeps the
+/// plain call, as does a features file that cannot be read.
+fn checkout_takes_upstream(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("api").join("features.txt")).is_ok_and(|text| {
+        text.lines()
+            .map(str::trim)
+            .any(|word| word == factory_api::ADAPTER_UPSTREAM)
+    })
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
@@ -3829,7 +3861,9 @@ fn takes_upstream(release: &str) -> bool {
 /// the adapter upstream's word open gets the root step of that release
 /// after the client files and before the new `instance.env`
 /// ([`plugins_due`]); one that runs the installer does not, as the
-/// installer renders the root's unit itself.
+/// installer renders the root's unit itself. A create from a checkout off
+/// the path gives its `bootstrap.sh root` the direct option when the
+/// checkout's own tree opens the word ([`checkout_takes_upstream`]).
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,

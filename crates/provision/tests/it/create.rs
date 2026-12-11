@@ -77,6 +77,9 @@ struct Fake {
     /// The kit's feature words the push is held to, when a test opens one
     /// the vendored kit does not list; the kit's own otherwise.
     words: RefCell<Option<Vec<&'static str>>>,
+    /// The words of the checkout's own `api/features.txt`, which the fake
+    /// clone writes into the checkout it makes, when a test says them.
+    clone_features: RefCell<Option<Vec<&'static str>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -186,6 +189,7 @@ impl Default for Fake {
             port,
             guest,
             words: RefCell::default(),
+            clone_features: RefCell::default(),
         }
     }
 }
@@ -420,6 +424,13 @@ impl Fake {
             .map(|(_, i)| i.clone())
     }
 
+    /// The words of the checkout's own `api/features.txt`, which the fake
+    /// clone writes into the checkout it makes: what the tree of the tag
+    /// carries, told from the kit's words the push is held to.
+    fn clone_words(&self, words: &[&'static str]) {
+        *self.clone_features.borrow_mut() = Some(words.to_vec());
+    }
+
     /// Put a file on the machine, as an earlier create left it.
     fn file(&self, path: &str, text: &str) {
         self.port
@@ -468,9 +479,18 @@ impl Fake {
     }
 
     fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
-        // The clone makes the checkout, as git would.
+        // The clone makes the checkout, as git would, with the words of
+        // its own features file when a test says them.
         if line.starts_with("git clone") {
-            std::fs::create_dir_all(args.last().unwrap())?;
+            let at = Path::new(args.last().unwrap());
+            std::fs::create_dir_all(at)?;
+            if let Some(words) = self.clone_features.borrow().clone() {
+                std::fs::create_dir_all(at.join("api"))?;
+                std::fs::write(
+                    at.join("api").join("features.txt"),
+                    format!("{}\n", words.join("\n")),
+                )?;
+            }
         }
         let answer = self
             .answers
@@ -6488,6 +6508,112 @@ fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
         fake.calls()
     );
     assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+/// A create from a checkout whose tag is no release, of a factory
+/// formerly on the path (its machine holds the client's files of an
+/// earlier create), the kit's words open and the words of the checkout's
+/// own tree given by `features`.
+fn checkout_off_path(d: &Dirs, features: &[&'static str]) -> Fake {
+    let fake = running_factory();
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.clone_words(features);
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = "main".to_owned();
+    d.client().give(f);
+    run_create(&fake, d, &s).unwrap();
+    fake
+}
+
+/// With the word open, a create from a checkout at a tag that is no
+/// release, of a factory formerly on the path, whose own tree opens the
+/// word: the checkout counts as taking the upstream, so `bootstrap.sh
+/// root` is given the direct option after the user, which part E reads as
+/// no upstream on the unit. Nothing of the client is pushed, and the
+/// removal of the files an earlier create left runs once.
+#[test]
+fn off_the_path_a_checkout_whose_tree_carries_the_word_is_given_the_direct_option() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, &["status", factory_api::ADAPTER_UPSTREAM]);
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh root"),
+        [[
+            "./bootstrap.sh".to_owned(),
+            "root".to_owned(),
+            "tehas".to_owned(),
+            "--upstream".to_owned(),
+            "direct".to_owned(),
+        ]],
+    );
+    let calls = fake.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == CLIENT_REMOVAL)
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+    assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
+}
+
+/// A checkout whose own tree does not open the word keeps the plain call,
+/// with the user alone: its `bootstrap.sh` refuses any option of the
+/// upstream's with 64. A tree of a release before part E is one such
+/// checkout, whatever the kit's words and the factory's tag say.
+#[test]
+fn off_the_path_a_checkout_before_part_e_is_given_no_option() {
+    for features in [&[][..], &["status", "plugins"][..]] {
+        let d = Dirs::new();
+        let fake = checkout_off_path(&d, features);
+        assert_eq!(
+            argv_of(&fake, "./bootstrap.sh root"),
+            [["./bootstrap.sh", "root", "tehas"]
+                .map(str::to_owned)
+                .to_vec()],
+            "{features:?}"
+        );
+        assert!(
+            !fake.calls().iter().any(|c| c.contains("--upstream")),
+            "{features:?}: {:#?}",
+            fake.calls()
+        );
+    }
+}
+
+/// A guard for the release route, green before any change of this round:
+/// a create from a release at a tag before the vendored kit's, with the
+/// word open, is given the installer as today, the plain call with no
+/// option of the upstream's. That release's installer refuses every
+/// unknown argument with 64, so it must keep the plain call.
+#[test]
+fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+    r.unwrap();
+    let install = format!("{RELEASE_DIR}/install");
+    assert_eq!(
+        argv_of(&fake, &install),
+        [[
+            "sh".to_owned(),
+            install,
+            "--version".to_owned(),
+            "v2.0.0".to_owned(),
+            "--from".to_owned(),
+            RELEASE_DIR.to_owned(),
+            "tehas".to_owned(),
+        ]],
+    );
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("--upstream")),
+        "{:#?}",
+        fake.calls()
+    );
 }
 
 // --- A create at the machine's tag renders the root's unit (#2634) ----------
