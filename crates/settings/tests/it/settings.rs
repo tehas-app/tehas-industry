@@ -2195,6 +2195,66 @@ fn a_client_key_with_no_private_key_label_is_refused() {
     }
 }
 
+/// The three labels the adapter host reads of a key credential are taken:
+/// PKCS#8, SEC1 and PKCS#1, what its `PrivateKeyDer::from_pem_slice` takes
+/// (tehas-factory `console/adapter/src/egress/config.rs`). Labels only:
+/// the text between them is never decoded (ruling 1286).
+#[test]
+fn the_three_labels_the_adapter_host_reads_are_taken() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["", "EC ", "RSA "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(c.upstream(|_| {}).is_ok(), "{named}");
+    }
+}
+
+/// A key file whose section carries any other label is refused as one
+/// with no private key at all is: the adapter host reads its credential
+/// only as PKCS#8, SEC1 or PKCS#1, so an OpenSSH key (what ssh-keygen
+/// makes), a DSA key, an encrypted one and any other label would stop the
+/// factory's unit at start with 78.
+#[test]
+fn a_client_key_with_another_label_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let section =
+        |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    for kind in ["OPENSSH ", "DSA ", "ENCRYPTED ", "PGP "] {
+        let named = format!("{kind}{label}");
+        std::fs::write(&c.key, section(&named, &named)).unwrap();
+        std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let why = c.upstream(|_| {}).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "factories/acme-web/factory.toml: adapter_client_key {} holds no PEM section labelled as a private key",
+                c.key.display()
+            ),
+            "{kind}"
+        );
+        c.quotes_nothing(&why);
+    }
+}
+
 /// A path on the machine the factory's rule refuses is refused before a
 /// file is read, naming the line it would be.
 #[test]

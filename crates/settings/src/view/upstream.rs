@@ -68,7 +68,8 @@ type Client = ([String; 2], [Vec<u8>; 2]);
 ///   write or execute;
 /// - a certificate whose key's sha256 is not one of the factory's
 ///   `adapter_spki`, or that does not read;
-/// - a key file with no section labelled as a private key.
+/// - a key file whose key section carries none of the three labels the
+///   adapter host reads ([`private_key_labelled`]).
 pub fn adapter_upstream(
     s: &Settings,
     client: Option<(&Factory, [&str; 2])>,
@@ -116,8 +117,8 @@ pub fn adapter_upstream(
 /// not set; either file not a regular file (a link is not one) or not
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
-/// first certificate's key is not one of `f`'s pins; a key file with no
-/// section labelled as a private key
+/// first certificate's key is not one of `f`'s pins; a key file whose key
+/// section carries none of the three labels the adapter host reads
 /// ([`private_key_labelled`]). The key is never decoded, and no error
 /// quotes a byte of either file: a reader's own error can, so none is
 /// passed on.
@@ -201,11 +202,21 @@ pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// Whether the PEM text `pem` holds a section labelled as a private key: a
-/// BEGIN line whose label ends in the words of one (`PRIVATE KEY`, alone or
-/// after the key's type) and is not an encrypted one, which a unit cannot
-/// load unattended, closed by the END line of the same label. Only the
-/// BEGIN and END lines are read, never the text between them.
+/// The whole labels of a key section the adapter host reads as its
+/// credential: PKCS#8, SEC1 and PKCS#1, the three its
+/// `PrivateKeyDer::from_pem_slice` takes (tehas-factory
+/// `console/adapter/src/egress/config.rs`, "The credential of its key,
+/// PEM: PKCS#8, SEC1 or PKCS#1"). Any other label, an OpenSSH one, a DSA
+/// one and an encrypted one among them, names a credential the host
+/// refuses, and the factory's unit stops with 78 at start on it.
+const READABLE_LABELS: [&[u8]; 3] = [b"PRIVATE KEY", b"EC PRIVATE KEY", b"RSA PRIVATE KEY"];
+
+/// Whether the PEM text `pem` holds a key section the adapter host can
+/// read: a line opening one whose label is whole one of
+/// [`READABLE_LABELS`], closed by the END line of the same label. Only
+/// the opening and closing lines are read, never the text between them
+/// (ruling 1286): the key is never decoded here, and a label the host
+/// does not read is refused as a missing one is.
 fn private_key_labelled(pem: &[u8]) -> bool {
     let mut open: Option<&[u8]> = None;
     for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
@@ -221,7 +232,7 @@ fn private_key_labelled(pem: &[u8]) -> bool {
             .and_then(|rest| rest.strip_prefix(label))
             .is_some_and(|rest| rest.starts_with(b"-----"));
         if ends {
-            if label.ends_with(b"PRIVATE KEY") && !label.starts_with(b"ENCRYPTED") {
+            if READABLE_LABELS.contains(&label) {
                 return true;
             }
             open = None;

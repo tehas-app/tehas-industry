@@ -986,8 +986,11 @@ and checks them: each setting is set to an absolute path, each file is
 a regular file (a link is not one), the key file gives its group and
 others no permission at all (`chmod 600`), the certificate reads as PEM and the sha256 of its
 key is one of the factory's `adapter_spki` pins, and the key file holds a
-section labelled as a private key, not an encrypted one. Only the labels
-are read: the key is never decoded. A refusal stops the command with 78,
+key section labelled as one of the three names the adapter host reads:
+PKCS#8, SEC1 and PKCS#1, the labels `PRIVATE KEY`, `EC PRIVATE KEY` and
+`RSA PRIVATE KEY`. Any other label, an encrypted one, an OpenSSH one and
+a DSA one among them, is refused. Only the labels are read: the key is
+never decoded. A refusal stops the command with 78,
 naming the setting and the path, never a byte of either file. The paths
 the files go to on the machine hold the backend's user, and a user that
 would make a path the factory refuses stops the command with 78 too.
