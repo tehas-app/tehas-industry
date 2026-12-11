@@ -157,6 +157,12 @@ test("a list takes what it can hold, and nothing while blocked", () => {
   assert.equal(takes("epics", epic, q, false), true);
   assert.equal(takes("epics", issue, q, false), false);
   assert.equal(takes("prio", null, q, false), false);
+  // Bugs and chores read the view by its own keys, as the lists do: a
+  // name every plain object answers to on its own never opens a drop,
+  // and the list opens for it only when the view holds it as its own.
+  assert.equal(takes("loose", { kind: "issue", n: "__proto__", from: "loose", fixed: false }, q, false), false);
+  Object.defineProperty(q.view.loose, "__proto__", { value: { issue: 7, title: "P", state: "CanStart" }, enumerable: true, writable: true, configurable: true });
+  assert.equal(takes("loose", { kind: "issue", n: "__proto__", from: "loose", fixed: false }, q, false), true);
 });
 
 test("a drop makes one move", () => {

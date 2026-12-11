@@ -308,7 +308,9 @@ export function takes(name, d, q, blocked) {
   if (name === "prio") return true;
   if (name === "epics") return d.kind === "epic" && (d.from === "epics" || d.from === "prio");
   if (name === "loose") {
-    return d.kind === "issue" && (d.from === "loose" || d.from === "prio") && Boolean(q && q.view && q.view.loose[d.n]);
+    // The same own key reader the lists use: what the object carries on
+    // its own, __proto__ among them, is not an issue the view holds.
+    return d.kind === "issue" && (d.from === "loose" || d.from === "prio") && Boolean(q && q.view && own(q.view.loose, d.n));
   }
   return false;
 }
