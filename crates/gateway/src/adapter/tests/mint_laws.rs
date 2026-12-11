@@ -53,6 +53,9 @@ enum Goes {
     Every,
     /// A token, in an answer of a content coding other than identity.
     Gzip,
+    /// The installation's look up answered in a content coding other than
+    /// identity.
+    LookupGzip,
 }
 
 /// The test App: github-client's test key.
@@ -114,12 +117,11 @@ fn github(goes: Goes) -> Script {
                 .map(|(n, l)| ((*n).to_owned(), json!(l)))
                 .collect();
             let body = json!({"id": id, "permissions": granted});
-            return (
-                200,
-                json_headers("LOOKUP:1"),
-                body.to_string().into_bytes(),
-                now,
-            );
+            let mut headers = json_headers("LOOKUP:1");
+            if let Goes::LookupGzip = goes {
+                headers.push(("content-encoding", "gzip".into()));
+            }
+            return (200, headers, body.to_string().into_bytes(), now);
         }
         if is_mint(got) {
             let id = if got.target.contains("/77/") { 77 } else { 88 };
@@ -885,6 +887,98 @@ async fn a_mint_answered_in_another_content_coding_is_the_mint_word() {
 }
 
 #[tokio::test]
+async fn an_installation_look_up_answered_in_another_content_coding_mints_nothing() {
+    let sup = fake("supplier", github(Goes::LookupGzip)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    let got = send_a(&run, &cycle("contents:write", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    assert!(mints(&sup).is_empty(), "no mint asked");
+    assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
+    // GitHub's request id of the look up is kept on each line.
+    for (l, _) in lines(&run.records, 2).await {
+        assert_eq!(l.supplier_request_id.as_deref(), Some("LOOKUP:1"));
+    }
+}
+
+#[tokio::test]
+async fn mint_cycle_refuses_a_permission_that_is_not_a_repositorys_by_that_reason() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    // The cycle's bound would refuse these too, by its own reason: the
+    // repository rule is read first, on mint/cycle as on adapter.
+    for permissions in ["members:read", "contents:write members:read"] {
+        let got = send_a(&run, &cycle(permissions, FAR)).await;
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
+        assert!(
+            body_of(&got).contains("not a repository's"),
+            "{permissions}: {got}"
+        );
+    }
+    assert!(
+        sup.got.lock().unwrap().is_empty(),
+        "nothing asked of GitHub"
+    );
+}
+
+#[test]
+fn a_path_of_the_own_repository_fails_closed_on_an_escape_a_hollow_word_and_a_dot_word() {
+    let own = |rest: &str| own_repository("acme/web", &repo_path("acme/web", rest));
+    for good in [
+        "",
+        "/issues",
+        "/issues/",
+        "/contents/a.txt",
+        "/contents/.github",
+    ] {
+        assert!(own(good), "{good}");
+    }
+    for bad in [
+        // An escape left once decoded: `%` or `\` itself.
+        "/contents/a%2525b",
+        "/contents/a%25",
+        "/contents/a%5Cb",
+        "/contents/a%5cb",
+        "/contents/a\\b",
+        // An empty word before the last.
+        "/issues//1",
+        "//issues",
+        // A dot word under the repository, raw or escaped.
+        "/issues/./1",
+        "/issues/../1",
+        "/.",
+        "/..",
+        "/issues/%2e/1",
+        "/issues/%2E%2E/1",
+    ] {
+        assert!(!own(bad), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_path_that_holds_an_escape_once_decoded_is_refused_on_the_wire() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    for rest in ["/contents/a%2525b", "/contents/a%25"] {
+        let target = format!("{API}{}", repo_path("acme/web", rest));
+        let got = send_a(&run, &adapter_get(&target, "contents:read", FAR)).await;
+        assert_eq!(status_of(&got), 403, "{rest}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
+    }
+    // An escaped backslash never reaches the repository check: the gate's
+    // path rules refuse it first.
+    let target = format!("{API}{}", repo_path("acme/web", "/contents/a%5Cb"));
+    let got = send_a(&run, &adapter_get(&target, "contents:read", FAR)).await;
+    assert_eq!(status_of(&got), 400, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"));
+    assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
+}
+
+#[tokio::test]
 async fn adapter_to_a_host_that_is_not_githubs_api_mints_nothing() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
@@ -1047,6 +1141,14 @@ async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
         (
             "application/json",
             "{\"code\":\"c0de\",\"redirect_uri\":\"/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test:99999/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test:0/cb\"}",
         ),
         (
             "application/x-www-form-urlencoded",

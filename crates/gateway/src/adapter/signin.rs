@@ -12,8 +12,8 @@
 //! most [`BODY_MAX`] bytes, one object of exactly `code` and
 //! `redirect_uri`, each once, the code a word of letters, digits, `_` and
 //! `-` (as github-client takes one) and the URI an absolute `https` URL
-//! with a host and no user. Anything else is a `400` with
-//! `Tehas-Upstream-Error: protocol`.
+//! with a host, no user, and no port or a port in range. Anything else is
+//! a `400` with `Tehas-Upstream-Error: protocol`.
 //!
 //! A body of the form is exchanged by github-client
 //! ([`app::sign_in_exchange`]) with the App's sign-in client, its id and
@@ -270,15 +270,28 @@ fn is_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// An absolute `https` URL with a host and no user.
+/// An absolute `https` URL with a host, no user, and no port or a port in
+/// range, 1 to 65535.
 fn is_redirect(text: &str) -> bool {
     let Ok(uri) = text.parse::<Uri>() else {
         return false;
     };
     uri.scheme_str() == Some("https")
-        && uri
-            .authority()
-            .is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty())
+        && uri.authority().is_some_and(|a| {
+            let port = a.as_str().strip_prefix(a.host());
+            !a.as_str().contains('@') && !a.host().is_empty() && port.is_some_and(is_port)
+        })
+}
+
+/// What follows an authority's host: nothing, or `:` and a port in range,
+/// in digits alone.
+fn is_port(rest: &str) -> bool {
+    let Some(digits) = rest.strip_prefix(':') else {
+        return rest.is_empty();
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
 #[cfg(test)]
@@ -291,8 +304,22 @@ mod tests {
         for bad in ["", "c 0", "c/0", "c%30", &"a".repeat(CODE_MAX + 1)] {
             assert!(!is_code(bad), "{bad}");
         }
-        assert!(is_redirect("https://a.test/cb?x=1"));
+        for good in [
+            "https://a.test/cb?x=1",
+            "https://a.test:8443/cb",
+            "https://a.test:1/cb",
+            "https://a.test:65535/cb",
+            "https://[::1]:443/cb",
+            "https://[::1]/cb",
+        ] {
+            assert!(is_redirect(good), "{good}");
+        }
         for bad in [
+            "https://a.test:99999/cb",
+            "https://a.test:65536/cb",
+            "https://a.test:0/cb",
+            "https://a.test:/cb",
+            "https://[::1]:70000/cb",
             "http://a.test/cb",
             "https://u@a.test/cb",
             "/cb",
