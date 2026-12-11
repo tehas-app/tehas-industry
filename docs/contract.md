@@ -991,17 +991,22 @@ generator's `NOT_PUBLIC` as building.
   and holds no CA. `factory.toml` names the two files on industry's host,
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. On the path, `factory create`
-  and `factory upgrade` read each file once, before anything is touched,
-  and stop with `78`, naming the setting and the path and never a byte of
-  either file, when: a setting is not set; a file is not a regular file
-  (a link is not one) or does not read; the key file gives its group or
+  and `factory upgrade` read and check each file before anything is
+  touched, and stop with `78`, naming the setting and the path and never
+  a byte of either file, when: a setting is not set; a file is not a
+  regular file (a link is not one, and the open refuses one) or does not
+  read; the key file gives its group or
   others any permission, to read, write or run it; the certificate does not read as PEM, or the sha256 of
   its first certificate's subject public key is none of the factory's
   `adapter_spki`; or the key file holds no section whose BEGIN and END
   lines are labelled as a private key, an encrypted one not taken. Only
   those labels are read, and the key is never decoded. The config check's
-  render reads and refuses alike. The bytes checked are the bytes pushed:
-  the install stages them in its own directory, each a new file only its
+  render reads and refuses alike. An upgrade reads and checks both files
+  again in its install, after `tehas update`, and the bytes staged and
+  pushed are that read's: a file changed between the reads is pushed as
+  it is then, and one that fails a check then stops the upgrade with that
+  check's error, the factory left drained. The bytes checked are the
+  bytes pushed: the install stages them in its own directory, each a new file only its
   owner reads, and pushes them as root, uid 0 and gid 0, to
   `/etc/tehas/upstream/<user>/client.pem`, mode `0644`, and
   `/etc/tehas/upstream/<user>/client.key`, mode `0600`, `<user>` the
@@ -1031,29 +1036,42 @@ generator's `NOT_PUBLIC` as building.
   to pass to its `bootstrap.sh` (tehas-app/tehas-factory#4677, part E).
   Each value is one argument, the two pins too, with no shell between.
   `bootstrap.sh user` and `bootstrap.sh check` get none, nor does adopt,
-  and with the word closed, or off the path, every argument list is as it
-  was. An upgrade pushes the files in the install after `tehas update`,
-  never in the push before it. An upgrade from a release of a factory
-  on the path, moving onto it, changing its address, pins or client
-  paths, or leaving it, runs in this order: the push before `tehas
-  update` carries the four lines the factory's `instance.env` holds
-  then, byte for byte, read from the machine as the factory's user, and
-  none when it holds none, so the units it runs keep agreeing with them;
-  a file that sets some of the four and not the others, or one
-  otherwise than the push writes it, stops the upgrade. Then `tehas
+  and with the word closed every argument list is as it was; off the
+  path the installer and `bootstrap.sh root` are given none of the four.
+  An upgrade pushes the files in the install after `tehas update`, never
+  in the push before it. With the word listed, every create and every
+  upgrade from a release that finds the machine at its tag runs the root
+  step below: an upgrade after `tehas update`, a resumed one alike, and a
+  create at the tag the machine runs already, which runs no installer.
+  This holds whether the factory is on the path, moves onto it, changes
+  its address, pins or client paths, leaves it, or was never on it. A
+  create that runs the release's installer runs no root step: the
+  installer renders the root's unit itself, given the four options on
+  the path. A create at its tag runs the client files, then the root
+  step, then the new four lines. An upgrade runs in this order: the push
+  before `tehas update` carries the four lines the factory's
+  `instance.env` holds then, byte for byte, read from the machine as the
+  factory's user, and none when it holds none, so the units it runs keep
+  agreeing with them; a file that sets some of the four and not the
+  others, or one otherwise than the push writes it, stops the upgrade.
+  Those lines are read for that push alone: whether root runs the root
+  step is never read from that file, which the factory's user can
+  write. Then `tehas
   update`; then the client files; then the root step; then the new four
   lines, or none when the factory leaves the path; then the install's
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
   an upgrade, so the root step renders it. Industry downloads the
-  release the factory moves to, as `factory create` does, and checks on
+  release of the factory's tag, as `factory create` does, and checks on
   its own side that the tarball's sha256 is the one its `.sha256` names
   and that its signature holds against the vendored tehas key, before
   anything of the step is touched. Root makes a fresh work directory
   with `mktemp -d /root/tehas-plugins.XXXXXXXXXX`, and the step stops,
   changing nothing, when it is not root's with mode `0700` or when
   `/root` or `/` is not root's or is written by its group or others.
-  The tarball is pushed into it as root's, mode `0600`, never read from
+  When `mktemp` answers with anything but a directory of that template,
+  the step stops before anything is pushed, and root removes each
+  directory of the template's shape the answer names. The tarball is pushed into it as root's, mode `0600`, never read from
   a place the factory's user can write, and root unpacks it there with
   `tar --no-same-owner` once every entry is `tehas-<tag>` or under it
   with no `..`, refusing the archive whole otherwise. Root then runs
@@ -1061,26 +1079,34 @@ generator's `NOT_PUBLIC` as building.
   own, with no shell between: on the path it is given `--upstream
   <url> --upstream-spki <pins> --upstream-cert <path>
   --upstream-cert-key <path>`, the values of the four lines, and a
-  factory leaving the path for a release that takes the upstream is
-  given `--upstream direct`. Those options are in a plugins slice only
+  factory off the path at a release that takes the upstream is given
+  `--upstream direct`. Those options are in a plugins slice only
   from the release that carries part E (first the content beta
   v2.1.0-beta.3), and an older one refuses them with `64`, so a release
-  before the vendored kit's tag is never given one: a factory leaving
-  the path for it gets the plain `bootstrap.sh plugins <user>`, which
-  renders no upstream line, and a factory never on the path gets no
-  root step. The work directory is removed whether the step succeeds or
+  before the vendored kit's tag is never given one: a factory off the
+  path at it, whether it leaves the path or was never on it, gets the
+  plain `bootstrap.sh plugins <user>`, which renders no upstream line.
+  The work directory is removed whether the step succeeds or
   fails. A failed step, the plugins call among them, puts the previous
   client files back, leaves `instance.env`'s previous four lines, since
-  the new ones are pushed only after the step, and stops the upgrade with
-  the step's error, never a byte of the key. A factory leaving the path
-  has its client files removed only after the step succeeds. With the
-  word closed, and for a factory never on the path, every step and
-  argument of the upgrade is as it was. Before the push, root copies the
+  the new ones are pushed only after the step, and stops the command
+  with the step's error, never a byte of the key. A factory leaving the
+  path has its client files removed only after the step succeeds. A step
+  that fails after the root step succeeded puts back the client files
+  and the lines as well, but not the unit: the root's unit carries what
+  the plugins slice of the factory's tag rendered until the create or
+  upgrade is run again, which renders it once more, and the error says
+  so. With the word closed every step and argument of a create and of an
+  upgrade is as it was, and there is no root step. Before the push, root copies the
   directory aside to `/etc/tehas/upstream-kept`, puts it back when the
   installer or the apply fails, the files pushed removed when there were
   none, and removes the copy when it succeeds. With the word listed,
   a create or an upgrade whose release does not take the upstream removes
-  both files as root, kept aside first in the same way; with the word
+  both files as root if they are there, kept aside first in the same
+  way, for a factory never on the path too: the step before it checks or
+  makes `/etc/tehas` and `/etc/tehas/upstream` as above, so one that is
+  not root's or is written by its group or others stops the command, and
+  makes `/etc/tehas/upstream/<user>` root's with mode `0700`; with the word
   closed nothing under `/etc/tehas` is touched. A client certificate is
   rotated in this order: add the new certificate's pin to `adapter_spki`
   beside the old one (at most two); point `adapter_client_cert` and
