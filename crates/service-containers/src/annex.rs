@@ -83,6 +83,8 @@ mod clear_tests;
 #[cfg(test)]
 mod recipe_tests;
 #[cfg(test)]
+mod recorded_tests;
+#[cfg(test)]
 mod unpack_tests;
 
 /// The packages every plant industry runs gets, and the probe that says
