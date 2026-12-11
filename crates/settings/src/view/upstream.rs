@@ -28,8 +28,17 @@ const HTTPS_PORT: u16 = 443;
 /// `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>[:<port>]` and
 /// `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>[ <next>]`, the port that of
 /// `adapter_listen` (left out when it is 443) and the pins those of
-/// `adapter_cert` and `adapter_cert_next`. A refusal names what is
-/// missing: no `[gateway]`, no listener, or a listener without a name.
+/// `adapter_cert` and `adapter_cert_next`. It refuses, naming why:
+/// - no `[gateway]`;
+/// - a `[gateway]` with no `adapter_listen`;
+/// - an `adapter_listen` without `adapter_name`;
+/// - a name that is not a lower case host name a factory takes, or a
+///   listener port of `0`, or an address the factory's rule refuses;
+/// - no pin, two equal pins, more than two pins, or pins of a shape the
+///   factory's rule refuses.
+///
+/// Settings that load never give the last two: the load refuses each of
+/// them first.
 pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
     let no_listener = "there is no adapter listener to give a factory";
     let g = s
