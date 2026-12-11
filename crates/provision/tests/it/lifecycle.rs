@@ -3398,7 +3398,9 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
 /// upstream to one that does not is refused with 78 before anything is
 /// touched: the factory holds the pair and no App key, the release it
 /// would move to refuses the pair, and `--no-drain` pushes nothing. The
-/// refusal names the way that works, a drain and then the upgrade.
+/// refusal names the way that works, the upgrade without `--no-drain`,
+/// which drains and undrains on its own. It names no drain of a person's:
+/// the upgrade keeps that one, and the factory would stay drained.
 #[tokio::test]
 async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
     let mut d = Dirs::release("v2.0.0");
@@ -3408,12 +3410,11 @@ async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
     let (r, _) = run_upgrade_with(&f, &d, true).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 78, "{e}");
-    assert!(e.contains("industry factory drain a"), "{e}");
-    assert!(e.contains("industry factory upgrade a"), "{e}");
     assert!(
-        e.find("industry factory drain a") < e.find("industry factory upgrade a"),
+        e.contains("upgrade it without --no-drain (`industry factory upgrade a`), which drains and undrains it on its own"),
         "{e}"
     );
+    assert!(!e.contains("industry factory drain"), "{e}");
     let calls = f.calls();
     assert!(
         calls

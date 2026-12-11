@@ -822,7 +822,7 @@ fn no_drain_keeps_path(
     let name = &f.name;
     match from {
         Some(from) if pair(from) && !pair(to) => Err(format!(
-            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no App key, to {to}, which does not take the upstream, and pushes nothing to set it up again: drain it, then upgrade it (`industry factory drain {name}`, then `industry factory upgrade {name}` without --no-drain)"
+            "{name}: upgrade --no-drain would move it from {from}, which runs on the adapter upstream with no App key, to {to}, which does not take the upstream, and pushes nothing to set it up again: upgrade it without --no-drain (`industry factory upgrade {name}`), which drains and undrains it on its own"
         )),
         _ => Ok(()),
     }
