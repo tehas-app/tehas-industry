@@ -5916,7 +5916,10 @@ fn gateway(
 /// the next of another key. Each is said at load, never at a factory's
 /// first connection. How an RSA key was made the load cannot see, so a key
 /// the listener still refuses, such as one of more than two primes, is
-/// found only when the gateway starts.
+/// taken. For `adapter_cert` it is found when the gateway starts. The
+/// gateway does not load the key of `adapter_cert_next` until it is moved
+/// onto it as `adapter_cert`, so for the next certificate such a key is
+/// found only then, after factories already hold its pin.
 fn adapter_server(
     g: &GatewayFile,
     listen: Option<std::net::SocketAddr>,
