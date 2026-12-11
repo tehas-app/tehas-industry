@@ -1687,8 +1687,9 @@ pub enum UpstreamClient<'a> {
     /// The words open it and the factory's release does not take it: the
     /// client files a factory on the path held are removed, as the App key
     /// is on the path ([`client_removal`]). On the checkout route its root
-    /// step is first given the direct option, when the checkout's own tree
-    /// opens the word ([`checkout_takes_upstream`]), so the unit it renders
+    /// step is first given the direct option, when the machine's own
+    /// `bootstrap.sh` advertises the upstream options in root's usage
+    /// ([`bootstrap_direct_probe`]), so the unit it renders
     /// names no upstream instead of keeping the one the installed unit
     /// carries, and the removal follows that step.
     Off,
@@ -2234,35 +2235,56 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.push(app_key_removal(m, ids)?);
     }
     match &src.from {
-        From::Checkout { platform: from, .. } => {
+        From::Checkout { .. } => {
             let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
             // On the upstream's path the units are given it by bootstrap,
-            // with the values the pushed instance.env names. Off it, a
-            // checkout whose own tree opens the word is given the direct
-            // option, which its bootstrap reads as no upstream on the
-            // unit: kept as it is, the root step would keep the upstream
-            // the installed unit carries, and the run would stop once the
-            // client files are gone (tehas-app/tehas-factory#4677, part
-            // E). A tree without the word refuses the option and keeps
-            // the plain call, as does every release of its own rule
-            // ([`takes_upstream`]).
-            let mut root_args = vec!["root", m.user];
-            match src.upstream {
-                UpstreamClient::On { upstream, .. } => root_args.extend(upstream.options()),
-                UpstreamClient::Off if checkout_takes_upstream(from) => {
-                    root_args.extend(["--upstream", "direct"]);
-                }
-                _ => {}
-            }
-            let bootstrap = Run {
-                cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
-                ..root_ask("./bootstrap.sh", &root_args)?
+            // with the values the pushed instance.env names. Off it the
+            // machine's own tree decides, at run time: a tree whose
+            // `bootstrap.sh` advertises the upstream options in root's
+            // usage is given the direct option, which part E reads as no
+            // upstream on the unit; kept as it is, the root step would
+            // keep the upstream the installed unit carries, and the run
+            // would stop once the client files are gone
+            // (tehas-app/tehas-factory#4677, part E). A tree whose
+            // bootstrap knows none of them refuses any option with 64 and
+            // keeps the plain call ([`bootstrap_direct_probe`]), as does
+            // every release of its own rule ([`takes_upstream`]). The two
+            // steps are the same root step of each shape, each skipped
+            // when the other's tree question says it is the one to run.
+            let root = |args: Vec<&str>| -> Result<Step, String> {
+                let bootstrap = Run {
+                    cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
+                    ..root_ask("./bootstrap.sh", &args)?
+                };
+                Ok(Step::machine(
+                    "bootstrap.sh root",
+                    m.name,
+                    MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
+                ))
             };
-            steps.push(Step::machine(
-                "bootstrap.sh root",
-                m.name,
-                MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
-            ));
+            match src.upstream {
+                UpstreamClient::On { upstream, .. } => {
+                    let mut root_args = vec!["root", m.user];
+                    root_args.extend(upstream.options());
+                    steps.push(root(root_args)?);
+                }
+                UpstreamClient::Off => {
+                    let mut direct = vec!["root", m.user];
+                    direct.extend(["--upstream", "direct"]);
+                    steps.push(
+                        root(direct)?.unless_in(m.name, bootstrap_direct_probe(&platform, true)?),
+                    );
+                    steps.push(
+                        root(vec!["root", m.user])?
+                            .unless_in(m.name, bootstrap_direct_probe(&platform, false)?),
+                    );
+                }
+                UpstreamClient::Closed => {
+                    // The word closed: the plain call, exactly as before,
+                    // with no question to the tree.
+                    steps.push(root(vec!["root", m.user])?);
+                }
+            }
             if let UpstreamClient::Off = src.upstream {
                 // The rendered unit names no upstream, so the files a
                 // factory that left the path held can go now: the kept
@@ -3850,19 +3872,51 @@ fn takes_upstream(release: &str) -> bool {
     }
 }
 
-/// Whether the platform checkout at `dir` counts as taking the upstream:
-/// its own tree opens the word `adapter-upstream`, which only a tree with
-/// factory part E carries (tehas-app/tehas-factory#4677, and its
-/// bootstrap.sh: `--upstream direct` means the unit names no upstream).
-/// The tag of a checkout is no release, so [`takes_upstream`] cannot say
-/// it of one, and the tree is at hand instead. A tree that does not open
-/// the word refuses any option of the upstream's with 64 and keeps the
-/// plain call, as does a features file that cannot be read.
-fn checkout_takes_upstream(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("api").join("features.txt")).is_ok_and(|text| {
-        text.lines()
-            .map(str::trim)
-            .any(|word| word == factory_api::ADAPTER_UPSTREAM)
+/// The most bytes of the machine tree's `./bootstrap.sh` the question of
+/// the direct option reads: 1 MiB, ample for a file far below it (89085
+/// bytes at the factory's part-E commit), read with one byte past it so a
+/// longer file counts as not taking the option.
+const BOOTSTRAP_READ_MAX: u64 = 1048576;
+
+/// The question to the machine's tree, run as root with `platform` as its
+/// working directory: the same tree, and the same `./bootstrap.sh`, the
+/// root step runs. It reads the file refusing a link as its last part,
+/// and at most [`BOOTSTRAP_READ_MAX`] plus one byte; it ends 0 when the
+/// file holds a line that begins, after leading blanks, with the root
+/// usage line that names `$up_usage`, and a line that begins with the
+/// option list opened by the direct option, as the factory's part-E
+/// bootstrap does (tehas-app/tehas-factory `bootstrap.sh`: its root usage
+/// is `local usage="usage: sudo ./bootstrap.sh root <user> ...
+/// $up_usage"`, and `up_usage="[--upstream direct ...`). A link, a file
+/// longer than the bound, a missing file and any failed read all answer
+/// that the tree does not take the option, which keeps the plain call:
+/// such a `bootstrap.sh` refuses any option of the upstream's with 64.
+/// The two root steps of an off-path checkout ask this one question,
+/// built here alone so they cannot drift: `inverted` asks it the other
+/// way round, so the direct step is skipped unless the tree takes the
+/// option, and the plain step is skipped when it does.
+fn bootstrap_direct_probe(platform: &str, inverted: bool) -> Result<Run, String> {
+    let max = BOOTSTRAP_READ_MAX.to_string();
+    let plus = (BOOTSTRAP_READ_MAX + 1).to_string();
+    let take = format!(
+        r#"f=./bootstrap.sh
+if [ -L "$f" ]; then exit 1; fi
+n=$(head -c {plus} "$f" 2>/dev/null | wc -c)
+if [ "$n" -gt {max} ] || [ "$n" -eq 0 ]; then exit 1; fi
+if ! head -c {max} "$f" | grep -qE '^[[:blank:]]*local usage="usage: sudo \./bootstrap\.sh root <user> .*\$up_usage"$'; then exit 1; fi
+if ! head -c {max} "$f" | grep -qE '^up_usage="\[--upstream direct '; then exit 1; fi
+exit 0
+"#
+    );
+    let ask = if inverted {
+        format!("if {take}then exit 1; else exit 0; fi")
+    } else {
+        take
+    };
+    let probe = root_ask("bash", &["-c", ask.as_str()])?;
+    Ok(Run {
+        cwd: Some(GuestPath::new(platform).map_err(|e| e.to_string())?),
+        ..probe
     })
 }
 
@@ -3876,8 +3930,9 @@ fn checkout_takes_upstream(dir: &Path) -> bool {
 /// ([`plugins_due`]); one that runs the installer does not, as the
 /// installer renders the root's unit itself. A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
-/// checkout's own tree opens the word ([`checkout_takes_upstream`]), and
-/// removes the client files after that step.
+/// machine's own `bootstrap.sh` advertises the upstream options in root's
+/// usage ([`bootstrap_direct_probe`]), and removes the client files after
+/// that step.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,

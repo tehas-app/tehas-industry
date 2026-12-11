@@ -157,6 +157,24 @@ impl Default for Fake {
             {
                 return Some(r.clone());
             }
+            // The question of the direct option reads the machine tree's
+            // own `./bootstrap.sh`: answered from the file the test
+            // planted there, not from the local clone's features file.
+            if let Some(inverted) = is_direct_probe(run) {
+                let at = run
+                    .cwd
+                    .as_ref()
+                    .map(|cwd| format!("{}/bootstrap.sh", cwd.as_str()));
+                let taken = at
+                    .as_deref()
+                    .and_then(|p| GuestPath::new(p).ok())
+                    .and_then(|p| files.get(&p))
+                    .is_some_and(|bytes| tree_takes_direct(bytes));
+                // The plain step's probe ends 0 when the tree takes the
+                // option; the direct step's asks the other way round.
+                let holds = taken != inverted;
+                return Some(ran(if holds { 0 } else { 1 }, b"", ""));
+            }
             // The release prints its settings rules and takes every value,
             // unless a test answers otherwise.
             if line.ends_with(RULES_ASKED) {
@@ -200,6 +218,41 @@ fn command_line(run: &Run) -> String {
         .chain(run.cmd.args().iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether this run is the question of the direct option that
+/// `create::bootstrap_direct_probe` builds, and whether it asks it the
+/// other way round: its script reads the tree's own `./bootstrap.sh`, the
+/// inverted one inside an `if`.
+fn is_direct_probe(run: &Run) -> Option<bool> {
+    (run.cmd.program() == "bash"
+        && matches!(run.cmd.args(), [flag, script]
+            if flag == "-c" && script.contains("f=./bootstrap.sh")))
+    .then(|| run.cmd.args()[1].starts_with("if "))
+}
+
+/// What the machine tree's `./bootstrap.sh` answers that question with:
+/// the tree takes the direct option when the file is no longer than the
+/// bound the question reads (create.rs's `BOOTSTRAP_READ_MAX`), and holds
+/// a line that begins, after leading blanks, with the root usage line
+/// naming `$up_usage`, and a line opening the option list with the direct
+/// option. A longer file, and any file without both lines, does not take
+/// it, as the read in the probe reads it.
+fn tree_takes_direct(bytes: &[u8]) -> bool {
+    const MAX: u64 = 1048576;
+    if bytes.len() as u64 > MAX {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let line = line.trim_start_matches([' ', '\t']);
+        line.starts_with("local usage=\"usage: sudo ./bootstrap.sh root <user> ")
+            && line.ends_with("$up_usage\"")
+    }) && text
+        .lines()
+        .any(|line| line.starts_with("up_usage=\"[--upstream direct "))
 }
 
 /// The factory user's file commands on the machine, run on its files and
@@ -6510,15 +6563,44 @@ fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
     assert_eq!(fake.files_under(CLIENT_DIR), before);
 }
 
+/// The machine tree's path, where a kept checkout lives and where its
+/// `bootstrap.sh root` runs.
+const PLATFORM: &str = "/home/tehas/tehas/platform";
+
+/// The two lines of the factory's `bootstrap.sh` at 8a645046 (part E)
+/// that carry the upstream's options into root's usage, verbatim: its
+/// usage line (the file's 101), which names `$up_usage`, and the option
+/// list (its 558), which opens with the direct option. The file is 89085
+/// bytes; these are the lines the probe of `bootstrap_direct_probe`
+/// reads. A tree with them takes the option.
+const BOOTSTRAP_WITH_DIRECT: &str = concat!(
+    "  local usage=\"usage: sudo ./bootstrap.sh root <user> [--root-only]",
+    " [--repo <owner/name>] [--move <id> <path>] $up_usage\"\n",
+    "up_usage=\"[--upstream direct | --upstream <https url> --upstream-spki",
+    " \\\"<pin>[ <pin>]\\\" --upstream-cert <path> --upstream-cert-key <path>]\"\n",
+);
+
+/// The usage line of the factory's `bootstrap.sh` at e0b276fb (the file's
+/// 87), verbatim: root knows no option of the upstream's there; that file
+/// holds no `--upstream` at all, and its case refuses any with 64. A tree
+/// with only this does not take the option.
+const BOOTSTRAP_NO_DIRECT: &str = concat!(
+    "  local usage=\"usage: sudo ./bootstrap.sh root <user> [--root-only]",
+    " [--repo <owner/name>] [--move <id> <path>]\"\n",
+);
+
 /// A create from a checkout whose tag is no release, of a factory
 /// formerly on the path (its machine holds the client's files of an
-/// earlier create), the kit's words open and the words of the checkout's
-/// own tree given by `features`.
-fn checkout_off_path(d: &Dirs, features: &[&'static str]) -> Fake {
+/// earlier create), the kit's words open, the machine's kept checkout
+/// planted with `bootstrap` as its `./bootstrap.sh`, and the words of the
+/// local clone's own `api/features.txt` given by `clone`. The machine
+/// keeps its checkout, so the root step runs the planted file.
+fn checkout_off_path(d: &Dirs, bootstrap: &str, clone: &[&'static str]) -> Fake {
     let fake = running_factory();
     holding_client_files(&fake);
     *fake.words.borrow_mut() = Some(upstream_open());
-    fake.clone_words(features);
+    fake.clone_words(clone);
+    fake.file(&format!("{PLATFORM}/bootstrap.sh"), bootstrap);
     let mut s = d.settings();
     s.gateway = Some(named_listener());
     let f = s.factories.get_mut("acme-web").unwrap();
@@ -6528,27 +6610,42 @@ fn checkout_off_path(d: &Dirs, features: &[&'static str]) -> Fake {
     fake
 }
 
-/// With the word open, a create from a checkout at a tag that is no
-/// release, of a factory formerly on the path, whose own tree opens the
-/// word: the checkout counts as taking the upstream, so `bootstrap.sh
-/// root` is given the direct option after the user, which part E reads as
-/// no upstream on the unit. Nothing of the client is pushed, and the
-/// removal of the files an earlier create left runs once.
-#[test]
-fn off_the_path_a_checkout_whose_tree_carries_the_word_is_given_the_direct_option() {
-    let d = Dirs::new();
-    let fake = checkout_off_path(&d, &["status", factory_api::ADAPTER_UPSTREAM]);
-    assert_eq!(
-        argv_of(&fake, "./bootstrap.sh root"),
-        [[
-            "./bootstrap.sh".to_owned(),
-            "root".to_owned(),
-            "tehas".to_owned(),
-            "--upstream".to_owned(),
-            "direct".to_owned(),
-        ]],
-    );
+/// The arguments of each machine run whose program is the tree's
+/// `./bootstrap.sh` and whose first argument is `part`: the root, user
+/// and check steps, never the question the create asks the tree about it
+/// (whose own line holds the words as patterns).
+fn bootstrap_steps_of(fake: &Fake, part: &str) -> Vec<Vec<String>> {
+    fake.port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _)
+                if run.cmd.program() == "./bootstrap.sh"
+                    && run.cmd.args().first().is_some_and(|a| a == part) =>
+            {
+                Some(
+                    std::iter::once(run.cmd.program().to_owned())
+                        .chain(run.cmd.args().iter().cloned())
+                        .collect(),
+                )
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// In each law of the choice: exactly one `./bootstrap.sh root` ran, and
+/// the removal of the client's files comes after it in the run order.
+fn assert_one_root_then_removal(fake: &Fake) {
     let calls = fake.calls();
+    let roots: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains("./bootstrap.sh root tehas"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(roots.len(), 1, "{calls:#?}");
+    assert!(roots[0] < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
     assert_eq!(
         calls
             .iter()
@@ -6560,15 +6657,97 @@ fn off_the_path_a_checkout_whose_tree_carries_the_word_is_given_the_direct_optio
     assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
 }
 
-/// With the word open, a create from a checkout that carries the word
-/// removes the client files after its root step: the installed unit loads
-/// them until that step renders a unit naming no upstream, so the removal
-/// must not run ahead of it. A root step that fails in between puts the
-/// previous files back, as a failed apply does anywhere else.
+/// The plain root step's arguments.
+fn root_argv() -> Vec<String> {
+    ["./bootstrap.sh", "root", "tehas"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// With the word open, a create from a checkout at a tag that is no
+/// release, of a factory formerly on the path, whose machine keeps a tree
+/// whose `bootstrap.sh` carries part E's lines: the machine decides, so
+/// `bootstrap.sh root` is given the direct option after the user, which
+/// part E reads as no upstream on the unit, whatever the local clone's
+/// features file holds. Nothing of the client is pushed.
+#[test]
+fn off_the_path_a_machine_tree_that_takes_the_option_is_given_the_direct_option() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
+    assert_eq!(
+        bootstrap_steps_of(&fake, "root"),
+        [[
+            "./bootstrap.sh".to_owned(),
+            "root".to_owned(),
+            "tehas".to_owned(),
+            "--upstream".to_owned(),
+            "direct".to_owned(),
+        ]],
+    );
+    assert_one_root_then_removal(&fake);
+}
+
+/// A machine tree whose `bootstrap.sh` knows no option of the upstream's
+/// keeps the plain call, with the user alone, even when the local clone's
+/// features file opens the word: the choice reads the machine's
+/// `bootstrap.sh`, never the clone's words. That `bootstrap.sh` refuses
+/// any option of the upstream's with 64.
+#[test]
+fn off_the_path_a_machine_tree_that_refuses_the_option_is_given_the_plain_call() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(
+        &d,
+        BOOTSTRAP_NO_DIRECT,
+        &["status", factory_api::ADAPTER_UPSTREAM],
+    );
+    assert_eq!(bootstrap_steps_of(&fake, "root"), [root_argv()]);
+    assert_one_root_then_removal(&fake);
+}
+
+/// The r6 adversarial test as a real law: a tree at e0b276fb, whose
+/// features file opens the word while its `bootstrap.sh` knows none of
+/// the upstream's options, on the machine and in the clone alike, is
+/// given the plain call: its `bootstrap.sh` would refuse the option with
+/// 64. A missing line and an unreadable answer keep the plain call too,
+/// as does a tree whose file is no `bootstrap.sh` at all.
+#[test]
+fn off_the_path_a_tree_before_part_e_is_given_the_plain_call() {
+    for bootstrap in [BOOTSTRAP_NO_DIRECT, "", "echo not a bootstrap\n"] {
+        for clone in [
+            &[][..],
+            &["status", "plugins"][..],
+            &["status", factory_api::ADAPTER_UPSTREAM][..],
+        ] {
+            let d = Dirs::new();
+            let fake = checkout_off_path(&d, bootstrap, clone);
+            assert_eq!(
+                bootstrap_steps_of(&fake, "root"),
+                [root_argv()],
+                "{bootstrap:?} {clone:?}"
+            );
+            for part in ["root", "user", "check"] {
+                for argv in bootstrap_steps_of(&fake, part) {
+                    assert!(
+                        !argv.iter().any(|a| a == "--upstream"),
+                        "{argv:?}: {bootstrap:?} {clone:?}"
+                    );
+                }
+            }
+            assert_one_root_then_removal(&fake);
+        }
+    }
+}
+
+/// With the word open, a create from a checkout whose machine tree takes
+/// the option removes the client files after its root step: the installed
+/// unit loads them until that step renders a unit naming no upstream, so
+/// the removal must not run ahead of it. A root step that fails in
+/// between puts the previous files back, as a failed apply does anywhere
+/// else.
 #[test]
 fn off_the_path_a_create_from_a_checkout_removes_the_client_files_after_the_root_step() {
     let d = Dirs::new();
-    let fake = checkout_off_path(&d, &["status", factory_api::ADAPTER_UPSTREAM]);
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
     let calls = fake.calls();
     let root = call_at(&calls, "./bootstrap.sh root tehas --upstream direct");
     assert!(root < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
@@ -6579,7 +6758,8 @@ fn off_the_path_a_create_from_a_checkout_removes_the_client_files_after_the_root
     let before = fake.files_under(CLIENT_DIR);
     assert_eq!(before.len(), 2);
     *fake.words.borrow_mut() = Some(upstream_open());
-    fake.clone_words(&["status", factory_api::ADAPTER_UPSTREAM]);
+    fake.clone_words(&["status"]);
+    fake.file(&format!("{PLATFORM}/bootstrap.sh"), BOOTSTRAP_WITH_DIRECT);
     fake.exits("./bootstrap.sh root", 1, "the root step refused");
     let mut s = d2.settings();
     s.gateway = Some(named_listener());
@@ -6589,30 +6769,6 @@ fn off_the_path_a_create_from_a_checkout_removes_the_client_files_after_the_root
     let e = run_create(&fake, &d2, &s).unwrap_err();
     assert!(e.contains("previous files are back"), "{e}");
     assert_eq!(fake.files_under(CLIENT_DIR), before);
-}
-
-/// A checkout whose own tree does not open the word keeps the plain call,
-/// with the user alone: its `bootstrap.sh` refuses any option of the
-/// upstream's with 64. A tree of a release before part E is one such
-/// checkout, whatever the kit's words and the factory's tag say.
-#[test]
-fn off_the_path_a_checkout_before_part_e_is_given_no_option() {
-    for features in [&[][..], &["status", "plugins"][..]] {
-        let d = Dirs::new();
-        let fake = checkout_off_path(&d, features);
-        assert_eq!(
-            argv_of(&fake, "./bootstrap.sh root"),
-            [["./bootstrap.sh", "root", "tehas"]
-                .map(str::to_owned)
-                .to_vec()],
-            "{features:?}"
-        );
-        assert!(
-            !fake.calls().iter().any(|c| c.contains("--upstream")),
-            "{features:?}: {:#?}",
-            fake.calls()
-        );
-    }
 }
 
 /// A guard for the release route, green before any change of this round:
