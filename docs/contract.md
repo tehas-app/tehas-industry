@@ -776,20 +776,26 @@ generator's `NOT_PUBLIC` as building.
   `[gateway]` `adapter_name` in industry.toml, the host name factories
   reach the listener by, and `adapter_cert_next`, the absolute path of the
   certificate the listener moves to at its next rotation, which is read
-  for its pin alone while the listener serves `adapter_cert`. The name is
-  checked at load to the factory's shape (lower case labels of letters,
-  digits and inner hyphens, 1 to 253 bytes, never an IP address in any
-  spelling) and is set only with `adapter_listen`, whose port may not be
-  `0`; `adapter_cert_next` is set only with the name. `adapter_cert`, and
+  at load, as `adapter_cert` is, for its name, its key type and its pin,
+  while the listener serves `adapter_cert`. The name is checked at load
+  to the factory's shape (lower case labels of letters, digits and inner
+  hyphens, 1 to 253 bytes, never an IP address in any spelling) and is
+  set only with `adapter_listen`, whose port may not be `0`;
+  `adapter_cert_next` is set only with the name. `adapter_cert`, and
   `adapter_cert_next` when set, must hold the name as a subject
   alternative name, exactly and with no wildcard over it, and the next
-  must be of another key. Each file is read as the listener reads it:
-  every certificate block must read, and its first certificate is the one
-  checked and pinned, whose key must be one the listener serves, RSA of
-  2048 to 4096 bits, ECDSA P-256 or P-384, or Ed25519. Each refusal stops
-  the command with `78` at load. From them industry gives a factory two instance.env lines,
-  `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with `:<port>` of
-  `adapter_listen` unless it is `443`, and
+  must be of another key. In each file the sections are found by their
+  BEGIN and END lines and only CERTIFICATE sections are decoded: every
+  one must read, a section with no END line or begun inside another is
+  refused, and a section of any other label, a private key's among them,
+  is passed over undecoded, so the load never reads a key. The first
+  certificate is the one checked and pinned, and its key must be one the
+  listener serves: RSA of 2048, 3072 or 4096 bits whose public exponent
+  is odd and 65537 to 2^33 - 1, ECDSA P-256 or P-384 whose point is
+  written uncompressed, or Ed25519. Each refusal stops the command with
+  `78` at load. From them industry gives a factory two instance.env
+  lines, `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with
+  `:<port>` of `adapter_listen` unless it is `443`, and
   `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>` or `<current> <next>`, the
   sha256 of each certificate's subject public key in 64 lower case hex
   digits, in the shapes tehas-app/tehas-factory#4665 takes. `industry
