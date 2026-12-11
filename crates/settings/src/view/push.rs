@@ -187,11 +187,20 @@ pub struct Pushed<'a> {
     /// line per plugin the record holds. Each value is one word or more,
     /// so the block writes them quoted: tehas reads the file as shell.
     pub plugins: &'a [(String, String)],
+    /// The factory's upstream for the gateway's adapter listener, the two
+    /// lines of [`adapter_upstream`](crate::view::adapter_upstream), when
+    /// the push writes them: only once the vendored kit's words open the
+    /// upstream, and never in the push before `tehas update`. Written
+    /// quoted, as the plugin block is, so a value of two pins sets both
+    /// when tehas sources the file as shell.
+    pub upstream: Option<&'a [String; 2]>,
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
-/// `[models]` ([`with_lines`]), then the app it acts as, then the size's
-/// [`MAX_CYCLES`]. tehas sources the file as shell, so a later line wins.
+/// `[models]` ([`with_lines`]), then the app it acts as, then the plugin
+/// block and the adapter upstream's ([`Pushed::upstream`]) when given,
+/// then the size's [`MAX_CYCLES`]. tehas sources the file as shell, so a
+/// later line wins.
 /// Any line of the factory's own that sets the app or the millwright's app
 /// and nothing else is dropped, as the shell reads the file (settings'
 /// `env_lines`): a line of a here document stays. The settings refuse any
@@ -227,6 +236,17 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
     if !add.plugins.is_empty() {
         out.push_str("# Set by industry from its plugin list and the record.\n");
         for (name, value) in add.plugins {
+            out.push_str(&format!("{name}=\"{value}\"\n"));
+        }
+    }
+    // The upstream's pins are two words before a rotation, so the pair is
+    // quoted as the plugin block is. Each value passed the factory's rule
+    // in `adapter_upstream`, which takes no quote, `$`, backtick or
+    // backslash.
+    if let Some(lines) = add.upstream {
+        out.push_str("# Set by industry: the gateway's adapter listener and its pins.\n");
+        for line in lines {
+            let (name, value) = line.split_once('=').unwrap_or((line, ""));
             out.push_str(&format!("{name}=\"{value}\"\n"));
         }
     }

@@ -1870,6 +1870,12 @@ pub fn upgrade_files(
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins,
+            // The push before `tehas update` reaches the release the
+            // factory runs before the move, which loads the upstream's
+            // settings first and stops on them: a 2.1 setting is added
+            // after the update (tehas-factory's operator spec, revision
+            // 14). The pair is written by the install after it alone.
+            upstream: None,
         },
     );
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
@@ -3128,6 +3134,7 @@ pub fn install<R: Runner>(
                     concurrency: size.concurrency,
                     slice_containers: f.cycles,
                     plugins: &plugin_lines,
+                    upstream: None,
                 },
             ),
         )

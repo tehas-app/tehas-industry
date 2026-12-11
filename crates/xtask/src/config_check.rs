@@ -267,6 +267,7 @@ fn pushed_form(s: &settings::Settings, f: &settings::Factory) -> Result<Form, St
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugins,
+            upstream: None,
         },
     );
     // The pushed copy names a secret by its variable only; one set in it

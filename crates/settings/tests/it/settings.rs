@@ -1176,6 +1176,7 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
             concurrency: 4,
             slice_containers: Some(4),
             plugins: &[],
+            upstream: None,
         },
     );
     assert!(
@@ -7397,6 +7398,7 @@ fn pushed(
             concurrency,
             slice_containers: None,
             plugins: &[],
+            upstream: None,
         },
     )
 }
@@ -8497,6 +8499,7 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             concurrency: 1,
             slice_containers: None,
             plugins: &lines,
+            upstream: None,
         },
     );
     assert!(
@@ -8508,6 +8511,40 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
         "{out}"
     );
     assert!(out.ends_with("TEHAS_MAX_CYCLES=1\n"), "{out}");
+    assert!(!out.contains("TEHAS_ADAPTER_UPSTREAM"), "{out}");
+    // The upstream's block comes after the plugin block, set by industry
+    // and quoted as it is, and the size's line stays the last (#1773).
+    let upstream = [
+        "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+        format!("TEHAS_ADAPTER_UPSTREAM_SPKI={PIN_NOW} {PIN_NEXT}"),
+    ];
+    let both = settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &lines,
+            upstream: Some(&upstream),
+        },
+    );
+    assert!(
+        both.ends_with(&format!(
+            "# Set by industry from its plugin list and the record.\n\
+             TEHAS_PLUGINS=\"review=https://github.com/tehas-app/tehas-plugin-review@0123456789abcdef0123456789abcdef01234567\"\n\
+             TEHAS_PLUGIN_GRANTS_REVIEW=\"0123456789abcdef0123456789abcdef01234567 view\"\n\
+             # Set by industry: the gateway's adapter listener and its pins.\n\
+             TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+             TEHAS_ADAPTER_UPSTREAM_SPKI=\"{PIN_NOW} {PIN_NEXT}\"\n\
+             # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n"
+        )),
+        "{both}"
+    );
+    // The app it acts as stays written on the upstream path: the factory
+    // still requires it.
+    assert!(both.contains("\nTEHAS_GITHUB_APP_ID=5\n"), "{both}");
     // No lines, no block: what a factory without a list gets is what it got.
     let plain = settings::view::instance_env(
         ENV,
@@ -8518,9 +8555,109 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             concurrency: 1,
             slice_containers: None,
             plugins: &[],
+            upstream: None,
         },
     );
     assert!(!plain.contains("plugin"), "{plain}");
+}
+
+/// Two pins in the shape the factory's rule takes, for the block laws.
+const PIN_NOW: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const PIN_NEXT: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// `text` sourced by `sh` with no PATH and an empty environment, then the
+/// values of `names` printed one a line: what the shell's stderr said, and
+/// the values. A line that would run a command says so on stderr.
+fn sourced(text: &str, names: &[&str]) -> (String, Vec<String>) {
+    let dir = testing::TestDir::new("settings-sourced");
+    let file = dir.join("instance.env");
+    std::fs::write(&file, text).unwrap();
+    let print: String = names
+        .iter()
+        .map(|n| format!("printf '%s\\n' \"${n}\"; "))
+        .collect();
+    let out = std::process::Command::new("/bin/sh")
+        .env_clear()
+        .env("PATH", "/nonexistent")
+        .arg("-c")
+        .arg(format!(". \"$1\" && {print}"))
+        .arg("sh")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    (
+        String::from_utf8(out.stderr).unwrap(),
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+/// The pushed copy with the upstream of a gateway whose listener is on
+/// `listen` with the current and the next certificate.
+fn pushed_upstream(listen: &str) -> String {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys(listen, "gw.example.org", "current", Some("next")),
+    );
+    let s = repo.load().unwrap();
+    let upstream = settings::view::adapter_upstream(&s).unwrap();
+    settings::view::instance_env(
+        ENV,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 5,
+            millwright: None,
+            concurrency: 1,
+            slice_containers: None,
+            plugins: &[],
+            upstream: Some(&upstream),
+        },
+    )
+}
+
+/// A current and a next pin are written quoted, so tehas, which sources
+/// the file as shell, reads both pins in the one setting, and the line
+/// runs nothing: unquoted, the shell would take the next pin for a
+/// command to run with the current one in its environment.
+#[test]
+fn a_current_and_a_next_pin_source_as_one_value_and_run_nothing() {
+    let out = pushed_upstream("192.0.2.1:8481");
+    let (stderr, values) = sourced(
+        &out,
+        &["TEHAS_ADAPTER_UPSTREAM", "TEHAS_ADAPTER_UPSTREAM_SPKI"],
+    );
+    assert_eq!(stderr, "", "the sourced file ran something");
+    assert_eq!(
+        values,
+        [
+            "https://gw.example.org:8481".to_owned(),
+            format!("{} {}", server_spki("current"), server_spki("next")),
+        ]
+    );
+}
+
+/// A listener on 443 is named with no port, as the factory reads an https
+/// address; any other port is named after the host.
+#[test]
+fn the_upstream_names_a_port_other_than_443_and_leaves_443_out() {
+    for (listen, want) in [
+        ("192.0.2.1:443", "https://gw.example.org"),
+        ("192.0.2.1:8481", "https://gw.example.org:8481"),
+    ] {
+        let out = pushed_upstream(listen);
+        let (stderr, values) = sourced(&out, &["TEHAS_ADAPTER_UPSTREAM"]);
+        assert_eq!(stderr, "");
+        assert_eq!(values, [want], "{out}");
+        assert!(
+            out.contains(&format!("\nTEHAS_ADAPTER_UPSTREAM=\"{want}\"\n")),
+            "{out}"
+        );
+    }
 }
 
 /// The list is industry's, but its size is the factory's bound: tehas
