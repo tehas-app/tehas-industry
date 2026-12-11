@@ -768,10 +768,14 @@ generator's `NOT_PUBLIC` as building.
   sent upstream and GitHub's request id on the record.
   `adapter` goes to GitHub's API alone, with that token as its
   `Authorization`, and only on a path that is the factory's repository or
-  under it, read percent decoded once and compared in any case; every
-  other path (another repository, a repository by its id, an
-  organisation's, a person's, GitHub's own, a path that still holds an
-  escape once decoded) is `403` with `repository`. A token is kept per
+  under it, read percent decoded once and compared in any case, or as
+  `POST /graphql`, GitHub's GraphQL endpoint, written exactly so, which
+  the operator spec fences like the routes and whose reach the token
+  bounds to the one repository; every other path (another repository, a
+  repository by its id, an organisation's, a person's, GitHub's own, any
+  other method on `/graphql`, an escaped spelling of it or a word after
+  it, a path that still holds an escape once decoded) is `403` with
+  `repository`. A token is kept per
   factory and exact permission set until ten minutes before it expires.
   `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
   `Content-Type: application/json`, `Cache-Control: no-store` and
@@ -780,16 +784,24 @@ generator's `NOT_PUBLIC` as building.
   more is `403` with `permissions`), and never keeps the token; its
   record names the class `mint` and GitHub's request id.
   `signin/exchange` takes `application/json` of exactly `code` and
-  `redirect_uri` (an `https` URL), and any other body is that `400`. A
+  `redirect_uri` (an `https` URL with no port or a port from 1 to
+  65535), and any other body is that `400`. A
   body of the form is exchanged with the App's sign-in client
   (`INDUSTRY_GITHUB_CLIENT_ID` and `INDUSTRY_GITHUB_CLIENT_SECRET` in
   industry's secrets, beside the App's key) at GitHub's web root alone,
   the code and the redirect URI as given, by `Tehas-Deadline`, and
   answered `200` with `{"token": ..., "expires_at": ...}`, the person's
   token and its expiry, `Content-Type: application/json` and
-  `Cache-Control: no-store`; a code GitHub refuses is `502` with `code`,
-  and an exchange GitHub fails, or answers with a token that never
-  expires, is `502` with `signin`. The client secret never appears in an
+  `Cache-Control: no-store`. A code GitHub refuses, by its word for a
+  code wrong, past its time or used, `bad_verification_code`, in an
+  answer of success, is `502` with `code`. Every other failure is `502`
+  with `signin`: a status not of success, read before any error word;
+  GitHub's refusal of the gateway's own client
+  (`incorrect_client_credentials`), of the redirect URI
+  (`redirect_uri_mismatch`) or any other error word; an answer that does
+  not read; and a token that never expires. The record of each exchange,
+  good, refused or failed, names the class `signin` and GitHub's request
+  id beside `Tehas-Request-Id`. The client secret never appears in an
   answer, and neither the secret, the code nor the token in a record.
   The fetch route, `adapter` to any host but GitHub's API, `adapter` and
   `mint/cycle` with no App, and `signin/exchange` with no sign-in client
