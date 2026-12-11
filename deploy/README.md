@@ -393,7 +393,10 @@ factory then reports. It does not run the
 install again, because `tehas setup` under running cycles is not proven safe,
 so a change to the instance or the tokens needs `industry factory create`.
 Use it only for a release that updates without a drain, and only for a factory
-installed from a release. A failed upgrade adds no drain.
+installed from a release. A failed upgrade adds no drain. While the vendored
+kit's feature words list `adapter-upstream`, `--no-drain` is refused with 64
+before anything is asked or touched (see the adapter upstream's client files
+below).
 
 ### Moving a standalone factory in
 
@@ -1032,10 +1035,16 @@ finds the machine at its tag runs the root step, below: an upgrade after
 `tehas update`, a resumed one alike, and a create at the tag the machine
 runs already, which runs no installer. This holds whether the factory is
 on the path, moves onto it, changes its address, pins or client paths,
-leaves it, or was never on it. A create that runs the release's installer
-needs no root step, since the installer renders the unit itself, given the
-four options on the path. A create at its tag runs the client files, the
-root step, then the new four lines. An upgrade runs in this order:
+leaves it, or was never on it. With the word listed `factory upgrade
+--no-drain` is refused with 64 before anything is asked or touched, since
+it runs `tehas update` alone and so no root step: run the upgrade without
+`--no-drain`, which drains and undrains on its own. A create that runs
+the release's installer needs no root step, since the installer renders
+the unit itself, given the four options on the path. On the path a create at its tag puts on the
+client files, runs the root step, then writes the new four lines. Off the
+path it runs the root step, then pushes `instance.env` with none of the
+four lines, then removes the client files if they are there. An upgrade
+runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
    `instance.env` holds now, unchanged, so the units it runs keep agreeing
@@ -1050,13 +1059,13 @@ root step, then the new four lines. An upgrade runs in this order:
 6. The install's check and restart, as before.
 
 `tehas update` runs as the factory's user and does not render the unit
-root owns, so the root step does. Industry downloads the release the
-factory moves to and checks its tarball's sha256 and signature against the
-vendored tehas key before anything is touched. Root makes a fresh
-directory with `mktemp` under `/root`, checks that it is root's with mode
-0700 and that `/root` and `/` are root's and written by root alone, takes
-the tarball into it as root's, unpacks it there with `tar
---no-same-owner` after refusing any entry outside `tehas-<tag>/` or with
+root owns, so the root step does. Industry downloads the release of the
+factory's tag, as `factory create` does, and checks its tarball's sha256
+and signature against the vendored tehas key before anything is touched.
+Root makes a fresh directory with `mktemp` under `/root`, checks that it
+is root's with mode 0700 and that `/root` and `/` are root's and written
+by root alone, takes the tarball into it as root's, unpacks it there with
+`tar --no-same-owner` after refusing any entry outside `tehas-<tag>/` or with
 `..`, and runs that release's `bootstrap.sh plugins <user>`, each argument
 its own. On the path the call is given `--upstream`, `--upstream-spki`,
 `--upstream-cert` and `--upstream-cert-key`, and a factory off the path at
@@ -1070,12 +1079,18 @@ and root removes any directory of the template's shape the answer names.
 The directory is removed whether the step succeeds or not. A failed step
 puts the previous client files back, leaves `instance.env`'s previous four
 lines and stops the command with the step's error, an upgrade leaving the
-factory drained. A factory that leaves the path has its client files
+factory drained. When only the directory's removal fails, after a plugins
+call that succeeded, the error says too that the root's unit keeps what
+the new release rendered. A factory that leaves the path has its client files
 removed only after the step. A step that fails after the root step
-succeeded puts back the files and the lines too, but the root's unit keeps
-what the new release rendered, and the error says so: run the command
-again, which renders it once more. An upgrade runs neither the release's
-installer nor anything from `/var/tmp/tehas-release`.
+succeeded, and before `tehas setup` has taken the new files, puts back the
+client files and the lines too, but the root's unit keeps what the new
+release rendered, and the error says so. Once setup has taken them, the
+kept copies are dropped, so a later failure (the slice check, or starting
+the units and the router) leaves the new client files and lines in place,
+beside the unit the new release rendered, and the error says so too. In
+both cases run the command again, which puts it right. An upgrade runs
+neither the release's installer nor anything from `/var/tmp/tehas-release`.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki`
 beside the old one (at most two), point the two settings at the new files,
