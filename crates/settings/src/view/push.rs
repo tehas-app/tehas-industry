@@ -205,10 +205,16 @@ pub struct Pushed<'a> {
 /// and nothing else is dropped, as the shell reads the file (settings'
 /// `env_lines`): a line of a here document stays. The settings refuse any
 /// other assignment of the two ([`apps_in_env`]), and [`MAX_CYCLES`], in its
-/// copy. The one place the pushed text is made:
+/// copy. `Err` names each line of the factory's own that sets an adapter
+/// upstream setting, which this refuses as the load does: the pair is
+/// industry's alone. The one place the pushed text is made:
 /// `factory create`, `factory upgrade` and `cargo xtask config-check
 /// --render` all write this.
-pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
+pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
+    let refused = super::upstream_in_env(text);
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
     let mut out: String = crate::env_lines(&with_lines(text, add.models))
         .into_iter()
         .filter(|(_, names)| !dropped(names))
@@ -254,7 +260,7 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> String {
         "# Set by industry from the factory's size.\n{MAX_CYCLES}={}\n",
         add.concurrency
     ));
-    out
+    Ok(out)
 }
 
 /// Whether [`instance_env`] drops a line of the factory's own that sets

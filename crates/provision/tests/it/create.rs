@@ -933,6 +933,24 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         e.contains("TEHAS_MAX_CYCLES") && e.contains("take it out"),
         "{e}"
     );
+    // A line of the adapter upstream's is industry's to write, after the
+    // update alone: the factory's own is refused by its name, never its
+    // value, before the copy reaches the machine (#1773).
+    for (name, value) in UPSTREAM_LINES {
+        std::fs::write(dir.join("instance.env"), format!("{ENV}{name}={value}\n")).unwrap();
+        let e = match upgrade_files(&f, &size, APP_ID, None, "TEHAS_X=1\n", &[], &[]) {
+            Ok(_) => panic!("{name} set by the factory is refused"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            e,
+            format!(
+                "{}: {name} {UPSTREAM_REFUSED}",
+                dir.join("instance.env").display()
+            )
+        );
+        assert!(!e.contains(value), "{e}");
+    }
 }
 
 #[test]
@@ -5385,7 +5403,7 @@ fn setup_line(fake: &Fake) -> String {
     fake.calls()
         .into_iter()
         .find(|c| c.contains("/bin/tehas setup "))
-        .expect("tehas setup ran")
+        .expect("setup ran")
 }
 
 /// With the word closed, as on the vendored v2.1.0-beta.1 kit, a named
@@ -5487,5 +5505,45 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
         assert!(fake.pushed().is_empty(), "nothing pushed");
+    }
+}
+
+/// The adapter upstream's four names, each with a value a refusal must
+/// never show.
+const UPSTREAM_LINES: [(&str, &str); 4] = [
+    ("TEHAS_ADAPTER_UPSTREAM", "https://hand.example.org:9443"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "abababababababababababababababababababababababababababababababab",
+    ),
+    ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/tehas/hand-cert.pem"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        "/home/tehas/hand-key.pem",
+    ),
+];
+
+/// What the refusal of a factory's own upstream line says after its name.
+const UPSTREAM_REFUSED: &str =
+    "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
+
+/// A factory's own instance.env that sets any of the adapter upstream's
+/// names stops a create before anything is asked or pushed, naming the
+/// line and never its value, with the word closed or open.
+#[test]
+fn a_create_refuses_a_hand_written_upstream_line_by_name() {
+    for (name, value) in UPSTREAM_LINES {
+        for words in [None, Some(upstream_open())] {
+            let d = Dirs::new();
+            let env = d.repo.join("factories/acme-web/instance.env");
+            std::fs::write(&env, format!("{ENV}{name}={value}\n")).unwrap();
+            let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), words);
+            assert_eq!(
+                r.unwrap_err(),
+                format!("{}: {name} {UPSTREAM_REFUSED}", env.display())
+            );
+            assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+            assert!(fake.pushed().is_empty(), "nothing pushed");
+        }
     }
 }

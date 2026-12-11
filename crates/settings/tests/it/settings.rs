@@ -1178,7 +1178,8 @@ fn the_pushed_env_carries_the_slice_containers_of_cycles() {
             plugins: &[],
             upstream: None,
         },
-    );
+    )
+    .unwrap();
     assert!(
         with.ends_with(
             "# Set by industry from the factory's cycles.\nTEHAS_SLICE_CONTAINERS=4\n\
@@ -7401,6 +7402,7 @@ fn pushed(
             upstream: None,
         },
     )
+    .unwrap()
 }
 
 /// The app lines for app 5, and the size's lines for `n` cycles.
@@ -8260,6 +8262,70 @@ fn a_hand_written_plugin_line_is_refused() {
     repo.load().unwrap();
 }
 
+/// The adapter upstream's four names, each with a value the refusal must
+/// never show (#1773).
+const UPSTREAM_LINES: [(&str, &str); 4] = [
+    ("TEHAS_ADAPTER_UPSTREAM", "https://hand.example.org:9443"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "abababababababababababababababababababababababababababababababab",
+    ),
+    ("TEHAS_ADAPTER_UPSTREAM_CERT", "/home/tehas/hand-cert.pem"),
+    (
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+        "/home/tehas/hand-key.pem",
+    ),
+];
+
+/// What the refusal of a factory's own upstream line says after its name.
+const UPSTREAM_REFUSED: &str =
+    "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
+
+/// A factory's own instance.env may not set any of the adapter upstream's
+/// names, exported or not: the load refuses it, naming the line and never
+/// its value, so every command stops with 78 before it touches a machine,
+/// and the pushed copy is refused too, so no caller writes it.
+#[test]
+fn a_hand_written_upstream_line_is_refused_by_name_never_by_value() {
+    for (name, value) in UPSTREAM_LINES {
+        for line in [
+            format!("{name}={value}"),
+            format!("export {name}=\"{value}\""),
+        ] {
+            let text = format!("{ENV}{line}\n");
+            let repo = Repo::new();
+            repo.factory("acme-web");
+            repo.write("factories/acme-web/instance.env", &text);
+            let says = format!("{name} {UPSTREAM_REFUSED}");
+            refused_in(&repo, "factories/acme-web/instance.env: ", &says);
+            let problems = repo.load().err().unwrap();
+            assert!(!problems.iter().any(|p| p.contains(value)), "{problems:#?}");
+            let pushed = settings::view::instance_env(
+                &text,
+                &settings::view::Pushed {
+                    models: &[],
+                    app_id: 5,
+                    millwright: None,
+                    concurrency: 1,
+                    slice_containers: None,
+                    plugins: &[],
+                    upstream: None,
+                },
+            );
+            assert_eq!(pushed, Err(says));
+        }
+    }
+    // A name that only begins alike is the factory's, and a line of a here
+    // document sets nothing.
+    let repo = Repo::new();
+    repo.factory("acme-web");
+    repo.write(
+        "factories/acme-web/instance.env",
+        &format!("{ENV}TEHAS_ADAPTER=1\ncat >/dev/null <<'EOF'\nTEHAS_ADAPTER_UPSTREAM=x\nEOF\n"),
+    );
+    repo.load().unwrap();
+}
+
 /// The file is read as the shell reads it (#2029): a name set twice is
 /// said once, and a line of a here document sets nothing.
 #[test]
@@ -8501,7 +8567,8 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             plugins: &lines,
             upstream: None,
         },
-    );
+    )
+    .unwrap();
     assert!(
         out.contains(
             "# Set by industry from its plugin list and the record.\n\
@@ -8529,7 +8596,8 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             plugins: &lines,
             upstream: Some(&upstream),
         },
-    );
+    )
+    .unwrap();
     assert!(
         both.ends_with(&format!(
             "# Set by industry from its plugin list and the record.\n\
@@ -8557,7 +8625,8 @@ fn the_plugin_block_comes_from_industry_and_the_size_line_stays_last() {
             plugins: &[],
             upstream: None,
         },
-    );
+    )
+    .unwrap();
     assert!(!plain.contains("plugin"), "{plain}");
 }
 
@@ -8618,6 +8687,7 @@ fn pushed_upstream(listen: &str) -> String {
             upstream: Some(&upstream),
         },
     )
+    .unwrap()
 }
 
 /// A current and a next pin are written quoted, so tehas, which sources

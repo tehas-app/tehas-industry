@@ -1877,7 +1877,8 @@ pub fn upgrade_files(
             // 14). The pair is written by the install after it alone.
             upstream: None,
         },
-    );
+    )
+    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let work = Scratch::new(&f.name).map_err(|e| format!("a scratch directory: {e}"))?;
     let env_file = work.0.join("instance.env");
     std::fs::write(&env_file, &sized).map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -3098,6 +3099,21 @@ pub fn install<R: Runner>(
     // tehas setup, after the machine.
     let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
     let app = apps.app.clone();
+    // The copy pushed as instance.env, made before anything is asked or
+    // touched: a line of the factory's own it refuses stops the create.
+    let pushed_env = settings::view::instance_env(
+        &repo_text,
+        &settings::view::Pushed {
+            models: &model_lines,
+            app_id: app.id,
+            millwright: apps.millwright.as_deref(),
+            concurrency: size.concurrency,
+            slice_containers: f.cycles,
+            plugins: &plugin_lines,
+            upstream: upstream.as_ref(),
+        },
+    )
+    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
     let tokens = env_tokens(
         settings,
         name,
@@ -3152,22 +3168,8 @@ pub fn install<R: Runner>(
     // Written once the platform is at hand and before the machine is
     // touched.
     let write_instance_env = || {
-        std::fs::write(
-            &instance_env_file,
-            settings::view::instance_env(
-                &repo_text,
-                &settings::view::Pushed {
-                    models: &model_lines,
-                    app_id: app.id,
-                    millwright: apps.millwright.as_deref(),
-                    concurrency: size.concurrency,
-                    slice_containers: f.cycles,
-                    plugins: &plugin_lines,
-                    upstream: upstream.as_ref(),
-                },
-            ),
-        )
-        .map_err(|e| format!("{}: {e}", instance_env_file.display()))
+        std::fs::write(&instance_env_file, &pushed_env)
+            .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
     match source {

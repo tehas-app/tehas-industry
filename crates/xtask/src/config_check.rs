@@ -286,7 +286,8 @@ fn pushed_form(
             plugins: &plugins,
             upstream: upstream.as_ref(),
         },
-    );
+    )
+    .map_err(|e| at(format!("instance.env: {e}")))?;
     // The pushed copy names a secret by its variable only; one set in it
     // would land in the render, and in the factory.
     let secrets = settings::secrets_in_env(&env);
@@ -415,50 +416,32 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The acme fixture's `[gateway]` with `keys` added, in a directory of
-    /// its own.
-    fn acme(keys: &str) -> testing::TestDir {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    /// The acme fixture, rewritten and loaded in a directory of its own.
+    fn acme() -> (testing::TestDir, settings::Settings) {
         let dir = testing::TestDir::new("xtask-config-check-upstream");
         let tree = dir.join("acme");
-        settings::copy(&root.join("tests/fixtures/config-check/acme"), &tree, false).unwrap();
-        let toml = tree.join("industry.toml");
-        let text = std::fs::read_to_string(&toml).unwrap();
-        let gateway = "url = \"http://192.0.2.1:8480\"\n";
-        assert_eq!(text.matches(gateway).count(), 1);
-        std::fs::write(&toml, text.replace(gateway, &format!("{gateway}{keys}"))).unwrap();
-        dir
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config-check/acme");
+        settings::copy(&fixture, &tree, true).unwrap();
+        let s = settings::load(&tree).unwrap();
+        (dir, s)
     }
 
-    /// A listener named `gw.example.org` on 8481, with the current and the
-    /// next certificate of the settings crate's fixtures.
-    fn named() -> String {
-        let certs = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../settings/tests/fixtures/adapter-upstream")
-            .canonicalize()
-            .unwrap();
-        format!(
-            "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
-             adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n\
-             adapter_cert_next = \"{}\"\n",
-            certs.join("current.pem").display(),
-            certs.join("next.pem").display()
-        )
+    /// `s` with its gateway's adapter listener on 8481, named `name`, with
+    /// a current and a next pin.
+    fn listener(mut s: settings::Settings, name: Option<&str>) -> settings::Settings {
+        let g = s.gateway.as_mut().unwrap();
+        g.adapter_listen = Some("192.0.2.1:8481".parse().unwrap());
+        g.adapter_name = name.map(str::to_owned);
+        g.adapter_server_spki = vec![[0x11; 32], [0x22; 32]];
+        s
     }
 
-    /// The render of `dir` held to `words`, and acme-web's instance.env.
-    fn render(dir: &Path, words: &[&str]) -> (Checked, Option<String>) {
-        let scratch = testing::TestDir::new("xtask-config-check-upstream-scratch");
-        let out = scratch.join("render");
-        let checked = run(
-            dir,
-            &scratch.join("copies"),
-            Some(&out),
-            words,
-            Checked::default(),
-        );
-        let env = std::fs::read_to_string(out.join("acme-web/instance.env")).ok();
-        (checked, env)
+    /// acme-web's rendered instance.env, held to `words`.
+    fn env(s: &settings::Settings, words: &[&str]) -> Result<String, String> {
+        let form = pushed_form(s, &s.factories["acme-web"], words)?;
+        let (_, bytes) = form.into_iter().find(|(n, _)| n == "instance.env").unwrap();
+        Ok(String::from_utf8(bytes).unwrap())
     }
 
     fn open() -> Vec<&'static str> {
@@ -474,56 +457,34 @@ mod tests {
     /// with the word closed and open).
     #[test]
     fn the_render_writes_the_upstream_only_with_the_word_open() {
-        let plain = acme("");
-        let (checked, closed_plain) = render(&plain, &provision::kit_words());
-        assert!(!checked.failed, "{:#?}", checked.lines);
-        let closed_plain = closed_plain.unwrap();
-        let with = acme(&named());
-        let (checked, closed) = render(&with, &provision::kit_words());
-        assert!(!checked.failed, "{:#?}", checked.lines);
-        assert_eq!(closed.unwrap(), closed_plain);
-        assert!(!closed_plain.contains("TEHAS_ADAPTER_UPSTREAM"));
-        let (checked, opened) = render(&with, &open());
-        assert!(!checked.failed, "{:#?}", checked.lines);
-        let pins = |name: &str| {
-            std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../settings/tests/fixtures/adapter-upstream")
-                    .join(format!("{name}.spki")),
-            )
-            .unwrap()
-            .trim()
-            .to_owned()
-        };
+        let (_dir, s) = acme();
+        let plain = env(&s, &provision::kit_words()).unwrap();
+        assert!(!plain.contains("TEHAS_ADAPTER_UPSTREAM"), "{plain}");
+        let named = listener(s, Some("gw.example.org"));
+        assert_eq!(env(&named, &provision::kit_words()).unwrap(), plain);
         let size = "# Set by industry from the factory's size.\n";
         let block = format!(
             "# Set by industry: the gateway's adapter listener and its pins.\n\
              TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
              TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n{size}",
-            pins("current"),
-            pins("next")
+            "11".repeat(32),
+            "22".repeat(32)
         );
-        assert_eq!(opened.unwrap(), closed_plain.replace(size, &block));
+        assert_eq!(env(&named, &open()).unwrap(), plain.replace(size, &block));
     }
 
-    /// With the word open and no upstream to give, the instance fails with
-    /// why and nothing is written for it, as the install stops.
+    /// With the word open and no upstream to give, the render of the
+    /// factory fails with why, as the install stops; with the kit's words
+    /// the same settings render as they did.
     #[test]
     fn with_the_word_open_and_no_upstream_the_render_fails() {
-        let dir = acme(
-            "adapter_listen = \"192.0.2.1:8481\"\nadapter_cert = \"/etc/industry/adapter/cert.pem\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        let (_dir, s) = acme();
+        let plain = env(&s, &provision::kit_words()).unwrap();
+        let unnamed = listener(s, None);
+        assert_eq!(
+            env(&unnamed, &open()),
+            Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        let (checked, env) = render(&dir, &open());
-        assert!(checked.failed);
-        assert!(
-            checked.lines.contains(&"fail acme: acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned()),
-            "{:#?}",
-            checked.lines
-        );
-        assert_eq!(env, None);
-        // With the kit's words the same tree renders as it did.
-        let (checked, env) = render(&dir, &provision::kit_words());
-        assert!(!checked.failed, "{:#?}", checked.lines);
-        assert!(!env.unwrap().contains("TEHAS_ADAPTER_UPSTREAM"));
+        assert_eq!(env(&unnamed, &provision::kit_words()).unwrap(), plain);
     }
 }

@@ -63,6 +63,30 @@ pub fn adapter_upstream(s: &Settings) -> Result<[String; 2], String> {
     ])
 }
 
+/// Why a factory's own `instance.env` may not carry what it sets of the
+/// adapter upstream's settings, `TEHAS_ADAPTER_UPSTREAM` and every name
+/// that begins so, one reason a name, naming it and never its value:
+/// industry writes the upstream from `[gateway]` ([`adapter_upstream`]),
+/// and the client certificate's are not a factory's to set by hand
+/// either. The file is read as the shell reads it, so a line of a here
+/// document sets nothing. The load refuses the factory for any, and so
+/// does the push ([`instance_env`](crate::view::instance_env)).
+pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
+    let names: std::collections::BTreeSet<String> = crate::env_assignments(text)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.starts_with(UPSTREAM))
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            format!(
+                "{name} is industry's to write for the gateway's adapter listener, never a factory's own; take it out"
+            )
+        })
+        .collect()
+}
+
 /// The sha256 of a certificate's subject public key, the whole DER of its
 /// `SubjectPublicKeyInfo` (the pin a factory holds of the gateway, and the
 /// gateway of a factory). None for a certificate, DER, that does not parse.
