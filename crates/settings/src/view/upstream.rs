@@ -183,9 +183,9 @@ fn begin_label(line: &[u8]) -> Result<&[u8], String> {
     }
 }
 
-/// The keys the load takes for the listener, and what it cannot see of
-/// them, said in a refusal.
-const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519; the load cannot see how an RSA key was made, so one the listener still refuses, such as one of more than two primes, is found only when the gateway starts";
+/// The keys the load takes for the listener, the one list of them, said in
+/// every refusal of a certificate's key.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
 
 /// Whether the key of a certificate whose `SubjectPublicKeyInfo`, DER with
 /// its outer SEQUENCE, is `spki` is one the load takes for the adapter
@@ -199,7 +199,10 @@ const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent
 /// point's encoding, and the RSA modulus size and exponent. Any other is
 /// refused, naming what it is. It cannot see how an RSA key was made, so a
 /// key the listener still refuses, such as one of more than two primes, is
-/// taken here and found only when the gateway starts.
+/// taken here. For `adapter_cert` that key is found when the gateway
+/// starts. The gateway does not load the key of `adapter_cert_next` until
+/// it is moved onto it as `adapter_cert`, so for the next certificate that
+/// key is found only then, after factories already hold its pin.
 pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
     use rustls_pki_types::alg_id;
     let refuse = |kind: &str| {
@@ -265,7 +268,9 @@ pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
 /// load fails closed. The public key does not show how the key was made,
 /// so a modulus of the round size whose key the listener still refuses,
 /// one of more than two primes or of primes not each half its length, is
-/// taken here and found only when the gateway starts.
+/// taken here: for `adapter_cert` it is found when the gateway starts, and
+/// for `adapter_cert_next` only when the gateway is moved onto it as
+/// `adapter_cert`, after factories already hold its pin.
 fn rsa(key: &[u8]) -> Result<(), String> {
     let unread = || "RSA whose key does not read".to_owned();
     let (body, rest) = der(key, SEQUENCE).ok_or_else(unread)?;

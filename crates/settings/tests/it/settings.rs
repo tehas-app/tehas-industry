@@ -2139,9 +2139,8 @@ fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
     }
 }
 
-/// The keys the load takes for the listener, and what it cannot see of
-/// them, as each refusal says them.
-const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519; the load cannot see how an RSA key was made, so one the listener still refuses, such as one of more than two primes, is found only when the gateway starts";
+/// The keys the load takes for the listener, as each refusal says them.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
 
 #[test]
 fn a_certificate_of_each_key_the_listener_serves_loads() {
