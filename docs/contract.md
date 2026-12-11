@@ -802,7 +802,8 @@ generator's `NOT_PUBLIC` as building.
   or after the first, a word in quotes outside that class, or one that
   does not read) is `403` with `repository`, with nothing minted or
   forwarded, and a body that says the request is not a path of the
-  factory's own repository, a search of it alone or `POST /graphql`. A
+  factory's own repository, a search of it alone or the GraphQL endpoint
+  written exactly so. A
   token is kept per
   factory and exact permission set until ten minutes before it expires.
   `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
