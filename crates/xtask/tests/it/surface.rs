@@ -1607,20 +1607,29 @@ fn machine_setup_is_building_not_public() {
 }
 
 /// The gateway's adapter listener is building (#1773): its settings leave
-/// the surface, and the generator reads no route of its module.
+/// the surface, each by a `NOT_PUBLIC` entry marked building, and the
+/// generator reads no route of its module.
 #[test]
 fn the_adapter_listener_is_building_not_public() {
     let surface = names(&listed());
     for line in [
         "setting industry.toml [gateway] adapter_listen",
+        "setting industry.toml [gateway] adapter_name",
         "setting industry.toml [gateway] adapter_cert",
         "setting industry.toml [gateway] adapter_cert_key",
+        "setting industry.toml [gateway] adapter_cert_next",
         "setting factory.toml adapter_spki",
         "section factory.toml [[adapter_origins]]",
         "setting factory.toml [[adapter_origins]] origin",
         "setting factory.toml [[adapter_origins]] credential",
     ] {
         assert!(!surface.contains(line), "{line} is on the surface");
+        assert!(
+            NOT_PUBLIC
+                .iter()
+                .any(|(p, why)| glob(p, line) && *why == Why::Building),
+            "{line} is not left out as building"
+        );
     }
     assert!(
         !surface

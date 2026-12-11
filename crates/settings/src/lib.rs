@@ -1422,6 +1422,20 @@ pub struct Gateway {
     /// `adapter_cert_key`: the absolute path of that certificate's private
     /// key, PEM. A path only: the key is never in the settings.
     pub adapter_cert_key: Option<PathBuf>,
+    /// `adapter_name`: the host name factories reach the adapter listener
+    /// by, which [`Gateway::adapter_cert`] names; a factory refuses an
+    /// address. Optional: without it no factory is given the listener
+    /// ([`view::adapter_upstream`]).
+    pub adapter_name: Option<String>,
+    /// `adapter_cert_next`: the absolute path of the certificate the
+    /// listener moves to at its next rotation, PEM, of another key. It is
+    /// read at load for its name, its key type and its pin, as
+    /// `adapter_cert` is; the listener serves `adapter_cert`.
+    pub adapter_cert_next: Option<PathBuf>,
+    /// The sha256 of the listener's server keys, read at load from
+    /// `adapter_cert` and then `adapter_cert_next`, the pins a factory
+    /// holds. Empty without `adapter_name`.
+    pub adapter_server_spki: Vec<[u8; 32]>,
 }
 
 /// The part of a `models.json` that names its models: providers, each with
@@ -2552,6 +2566,8 @@ struct GatewayFile {
     adapter_listen: Option<String>,
     adapter_cert: Option<PathBuf>,
     adapter_cert_key: Option<PathBuf>,
+    adapter_name: Option<String>,
+    adapter_cert_next: Option<PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -5870,6 +5886,7 @@ fn gateway(
         }
     };
     let adapter_listen = adapter_listener(&g, problems);
+    let adapter_server_spki = adapter_server(&g, adapter_listen, problems);
     Some(Gateway {
         listen: listen.ok()?,
         url,
@@ -5880,7 +5897,88 @@ fn gateway(
         adapter_listen,
         adapter_cert: g.adapter_cert,
         adapter_cert_key: g.adapter_cert_key,
+        adapter_name: g.adapter_name,
+        adapter_cert_next: g.adapter_cert_next,
+        adapter_server_spki,
     })
+}
+
+/// `[gateway]`'s name for the adapter listener and its next certificate,
+/// checked (#1773), and the pins a factory is given, read from the
+/// certificates: `adapter_name` a host name of the shape a factory takes
+/// (never an address), set only with `adapter_listen`, whose port a
+/// factory takes; `adapter_cert_next` an absolute path, set only with
+/// `adapter_name`; every CERTIFICATE section of each certificate file
+/// reading, with no other section decoded, so the load never decodes a key
+/// section; its first certificate of a key whose type, curve, RSA modulus
+/// size and exponent the load takes for the listener, and naming the host
+/// exactly in its subject alternative names, with no wildcard over it; and
+/// the next of another key. Each is said at load, never at a factory's
+/// first connection. How an RSA key was made the load cannot see, so a key
+/// the listener still refuses, such as one of more than two primes, is
+/// taken. For `adapter_cert` it is found when the gateway starts. The
+/// gateway does not load the key of `adapter_cert_next` until it is moved
+/// onto it as `adapter_cert`, so for the next certificate such a key is
+/// found only then, after factories already hold its pin.
+fn adapter_server(
+    g: &GatewayFile,
+    listen: Option<std::net::SocketAddr>,
+    problems: &mut Vec<String>,
+) -> Vec<[u8; 32]> {
+    let next = g.adapter_cert_next.as_ref();
+    if let Some(p) = next.filter(|p| !p.is_absolute()) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_cert_next {p:?} is not an absolute path"
+        ));
+    }
+    let Some(name) = &g.adapter_name else {
+        if next.is_some() {
+            problems.push(
+                "industry.toml: gateway adapter_cert_next is set without adapter_name".to_owned(),
+            );
+        }
+        return Vec::new();
+    };
+    if g.adapter_listen.is_none() {
+        problems
+            .push("industry.toml: gateway adapter_name is set without adapter_listen".to_owned());
+        return Vec::new();
+    }
+    if !view::is_host_name(name) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_name {name:?} is not a host name a factory takes: lower case labels of letters, digits and inner hyphens, never an address"
+        ));
+        return Vec::new();
+    }
+    if let Some(a) = listen.filter(|a| a.port() == 0) {
+        problems.push(format!(
+            "industry.toml: gateway adapter_listen \"{a}\" has port 0, which a factory refuses"
+        ));
+    }
+    let mut pins = Vec::new();
+    let certs = [
+        ("adapter_cert", g.adapter_cert.as_ref()),
+        ("adapter_cert_next", next),
+    ];
+    for (key, path) in certs {
+        let Some(path) = path.filter(|p| p.is_absolute()) else {
+            continue;
+        };
+        match view::server_cert(path, name) {
+            Ok((_, view::ServerNames::Wildcard)) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} holds a wildcard over {name}; a factory pins the listener by its exact name"
+            )),
+            Ok((_, view::ServerNames::None)) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} does not name {name} in its subject alternative names"
+            )),
+            Ok((pin, view::ServerNames::Exact)) if pins.contains(&pin) => problems.push(format!(
+                "industry.toml: gateway {key} {path:?} has the key of adapter_cert; the next certificate needs a key of its own"
+            )),
+            Ok((pin, view::ServerNames::Exact)) => pins.push(pin),
+            Err(e) => problems.push(format!("industry.toml: gateway {key} {path:?}: {e}")),
+        }
+    }
+    pins
 }
 
 /// `[gateway]`'s adapter listener keys, checked (issue #1773, building): an

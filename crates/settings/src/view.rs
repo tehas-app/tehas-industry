@@ -18,6 +18,9 @@ mod names;
 mod obeya;
 mod push;
 mod sandbox;
+mod upstream;
+#[cfg(test)]
+mod upstream_tests;
 mod workshop;
 
 pub use archive::{Section as ArchiveSection, WAREHOUSE_ARCHIVE_KEY, Warehouse};
@@ -32,4 +35,9 @@ pub use push::{
 };
 pub use sandbox::Sandbox;
 pub(crate) use sandbox::{IDLE_DEFAULT as SANDBOX_IDLE_DEFAULT, Section as SandboxSection};
+pub(crate) use upstream::is_host_name;
+pub(crate) use upstream::{Names as ServerNames, server_cert};
+pub use upstream::{adapter_upstream, spki_sha256};
+#[cfg(test)]
+use upstream::{is_pins, is_upstream, pins_value, upstream_value};
 pub use workshop::{Endpoint, endpoints};

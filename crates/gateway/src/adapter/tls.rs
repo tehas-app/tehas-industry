@@ -21,7 +21,6 @@ use rustls::server::{NoServerSessionStorage, ServerConfig};
 use rustls::{
     CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme, version,
 };
-use sha2::{Digest, Sha256};
 
 /// The one application protocol the listener speaks.
 pub(crate) const ALPN: &[u8] = b"http/1.1";
@@ -44,10 +43,11 @@ pub(crate) struct Bound {
 pub(crate) type Pins = BTreeMap<[u8; 32], Bound>;
 
 /// The sha256 of a certificate's subject public key, the whole DER of its
-/// `SubjectPublicKeyInfo`. None for a certificate that does not parse.
+/// `SubjectPublicKeyInfo`. None for a certificate that does not parse. The
+/// settings' one reading, which also gives a factory the listener's own
+/// pins (#1773).
 pub(crate) fn spki_sha256(cert: &CertificateDer<'_>) -> Option<[u8; 32]> {
-    let parsed = webpki::EndEntityCert::try_from(cert).ok()?;
-    Some(Sha256::digest(parsed.subject_public_key_info().as_ref()).into())
+    settings::view::spki_sha256(cert)
 }
 
 /// The provider the listener runs: ring's, with its suites narrowed to
