@@ -374,6 +374,17 @@ async fn a_tag_of_whitespace_does_not_read() {
     }
 }
 
+/// A cut at the cap never lands inside an escape: the line holds whole
+/// shown characters, then the ellipsis.
+#[tokio::test]
+async fn a_cut_reason_ends_on_a_whole_escape() {
+    let state = format!("{}{}", "g".repeat(100), "\u{1b}".repeat(50));
+    let (why, _) = kept_reason(changed_row(|r| r["state"] = state.into())).await;
+    one_clean_line(&why);
+    let kept = why.strip_suffix('\u{2026}').expect("the reason is cut");
+    assert!(kept.ends_with("\\u{1b}"), "{why}");
+}
+
 /// A factory that leaves the settings leaves no adapter row behind, as it
 /// leaves nothing else the loop keeps of it.
 #[tokio::test]

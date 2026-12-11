@@ -329,28 +329,32 @@ const WHY_MAX: usize = 200;
 /// what the factory printed, so each character [`crate::view_list::hides_char`]
 /// refuses (a control character, a format character, a line or paragraph
 /// separator) is shown as its escape, and the line is cut to [`WHY_MAX`]
-/// characters, its last an ellipsis when cut. No byte of the factory's
-/// can then forge a line of `industry status`, of `status.json` or of a
-/// log, or make the row any longer.
+/// characters, its last an ellipsis when cut. An escape is one unit: the
+/// cut falls between whole shown characters, never inside an escape. No
+/// byte of the factory's can then forge a line of `industry status`, of
+/// `status.json` or of a log, or make the row any longer.
 fn kept_reason(why: &str) -> String {
     let mut shown = String::with_capacity(why.len().min(WHY_MAX * 4));
     let mut count = 0;
+    // Where the line is cut if it must be: the end of the last whole
+    // shown character that leaves room for the ellipsis.
+    let mut cut = 0;
     for ch in why.chars() {
         let piece = if crate::view_list::hides_char(ch) {
             ch.escape_default().collect::<String>()
         } else {
             ch.to_string()
         };
-        for p in piece.chars() {
-            if count == WHY_MAX {
-                // One past the cap: the line is cut, and says so in place
-                // of its last character.
-                shown.pop();
-                shown.push('\u{2026}');
-                return shown;
-            }
-            shown.push(p);
-            count += 1;
+        let n = piece.chars().count();
+        if count + n > WHY_MAX {
+            shown.truncate(cut);
+            shown.push('\u{2026}');
+            return shown;
+        }
+        shown.push_str(&piece);
+        count += n;
+        if count < WHY_MAX {
+            cut = shown.len();
         }
     }
     shown

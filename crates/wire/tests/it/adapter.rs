@@ -176,6 +176,20 @@ fn an_unreadable_reason_is_cut_to_its_cap() {
     assert_eq!(AdapterRow::unreadable(at.clone()).why, Some(at));
     // The escapes count toward the cap, so the cut line is still short.
     let escaped = AdapterRow::unreadable("\u{1b}".repeat(1000)).why.unwrap();
-    assert_eq!(escaped.chars().count(), 200);
+    assert!(escaped.chars().count() <= 200, "{escaped}");
     assert!(!escaped.contains('\u{1b}'));
+}
+
+/// An escape is one unit: the cut falls between whole shown characters,
+/// never inside an escape, and the ellipsis follows.
+#[test]
+fn an_unreadable_reason_is_never_cut_inside_an_escape() {
+    // 195 characters, then an escape of six that would end past the cap.
+    let why = AdapterRow::unreadable(format!("{}{}", "g".repeat(195), "\u{1b}".repeat(10)))
+        .why
+        .unwrap();
+    assert_eq!(why, format!("{}\u{2026}", "g".repeat(195)));
+    // 1000 escapes keep 33 whole ones, then the ellipsis.
+    let escaped = AdapterRow::unreadable("\u{1b}".repeat(1000)).why.unwrap();
+    assert_eq!(escaped, format!("{}\u{2026}", "\\u{1b}".repeat(33)));
 }
