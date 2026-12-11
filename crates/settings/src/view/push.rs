@@ -187,13 +187,15 @@ pub struct Pushed<'a> {
     /// line per plugin the record holds. Each value is one word or more,
     /// so the block writes them quoted: tehas reads the file as shell.
     pub plugins: &'a [(String, String)],
-    /// The factory's upstream for the gateway's adapter listener, the two
-    /// lines of [`adapter_upstream`](crate::view::adapter_upstream), when
-    /// the push writes them: only once the vendored kit's words open the
-    /// upstream, and never in the push before `tehas update`. Written
-    /// quoted, as the plugin block is, so a value of two pins sets both
-    /// when tehas sources the file as shell.
-    pub upstream: Option<&'a [String; 2]>,
+    /// The factory's upstream for the gateway's adapter listener, the four
+    /// lines of [`adapter_upstream`](crate::view::adapter_upstream) in
+    /// order: the address, the pins, and the paths of the factory's client
+    /// certificate and key on its machine. Given when the push writes
+    /// them: only once the vendored kit's words open the upstream, and
+    /// only to a release that takes it. Written quoted, as the plugin
+    /// block is, so a value of two pins sets both when tehas sources the
+    /// file as shell. Four or none: never some of them.
+    pub upstream: Option<&'a [String; 4]>,
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
@@ -242,12 +244,14 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
             out.push_str(&format!("{name}=\"{value}\"\n"));
         }
     }
-    // The upstream's pins are two words before a rotation, so the pair is
-    // quoted as the plugin block is. Each value passed the factory's rule
-    // in `adapter_upstream`, which takes no quote, `$`, backtick or
+    // The upstream's pins are two words before a rotation, so the lines
+    // are quoted as the plugin block is. Each value passed the factory's
+    // rule in `adapter_upstream`, which takes no quote, `$`, backtick or
     // backslash.
     if let Some(lines) = add.upstream {
-        out.push_str("# Set by industry: the gateway's adapter listener and its pins.\n");
+        out.push_str(
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n",
+        );
         for line in lines {
             let (name, value) = line.split_once('=').unwrap_or((line, ""));
             out.push_str(&format!("{name}=\"{value}\"\n"));

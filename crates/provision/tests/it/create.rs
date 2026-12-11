@@ -77,6 +77,9 @@ struct Fake {
     /// The kit's feature words the push is held to, when a test opens one
     /// the vendored kit does not list; the kit's own otherwise.
     words: RefCell<Option<Vec<&'static str>>>,
+    /// The words of the checkout's own `api/features.txt`, which the fake
+    /// clone writes into the checkout it makes, when a test says them.
+    clone_features: RefCell<Option<Vec<&'static str>>>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -154,6 +157,23 @@ impl Default for Fake {
             {
                 return Some(r.clone());
             }
+            // The question of the direct option reads the machine tree's
+            // own `./bootstrap.sh`: the fake does not model it, it runs
+            // the very script the create built in a real bash, so the
+            // answer can say nothing the shipped script does not say.
+            if is_direct_probe(run) {
+                let at = run
+                    .cwd
+                    .as_ref()
+                    .map(|cwd| format!("{}/bootstrap.sh", cwd.as_str()));
+                let planted = at
+                    .as_deref()
+                    .and_then(|p| GuestPath::new(p).ok())
+                    .and_then(|p| files.get(&p))
+                    .cloned();
+                let script = run.cmd.args()[1].to_owned();
+                return Some(run_probe_script(&script, planted.as_deref()));
+            }
             // The release prints its settings rules and takes every value,
             // unless a test answers otherwise.
             if line.ends_with(RULES_ASKED) {
@@ -165,6 +185,15 @@ impl Default for Fake {
             }
             match run.who {
                 Who::User { .. } => file_command(&mut g.dirs, files, run),
+                // Root's file commands on the adapter upstream's client
+                // files, which are root's (#2634).
+                Who::Root if command_line(run).contains(" /etc/tehas/") => {
+                    file_command(&mut g.dirs, files, run)
+                }
+                // Root makes a fresh work directory for the root step.
+                Who::Root if run.cmd.program() == "mktemp" => {
+                    Some(ran(0, format!("{WORK}\n").as_bytes(), ""))
+                }
                 Who::Root => None,
             }
         });
@@ -177,6 +206,7 @@ impl Default for Fake {
             port,
             guest,
             words: RefCell::default(),
+            clone_features: RefCell::default(),
         }
     }
 }
@@ -187,6 +217,38 @@ fn command_line(run: &Run) -> String {
         .chain(run.cmd.args().iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether this run is the question of the direct option that
+/// `create::bootstrap_direct_probe` builds: its script reads the tree's
+/// own `./bootstrap.sh`. Nothing else is asked of it: whether it was
+/// built the plain way or the inverted one is the script's own business,
+/// which the bash below reads, not the fake.
+fn is_direct_probe(run: &Run) -> bool {
+    run.cmd.program() == "bash"
+        && matches!(run.cmd.args(), [flag, script]
+            if flag == "-c" && script.contains("f=./bootstrap.sh"))
+}
+
+/// Answer a question of the direct option the way the machine would:
+/// write the bytes the test planted at the machine's
+/// `<cwd>/bootstrap.sh`, if it planted any, into a fresh folder under
+/// TMPDIR, run the script there with a real bash, and answer with
+/// bash's own exit code. The fake keeps no model of the script: a model
+/// could drift from it and pass every law while the script it stands
+/// for answers the other way. With the script itself run, every law of
+/// the choice drives the bytes that ship.
+fn run_probe_script(script: &str, planted: Option<&[u8]>) -> Ran {
+    let dir = testing::TestDir::new("provision-direct-probe");
+    if let Some(bytes) = planted {
+        std::fs::write(dir.join("bootstrap.sh"), bytes).expect("the probe folder takes the file");
+    }
+    let status = std::process::Command::new("bash")
+        .args(["-c", script])
+        .current_dir(&dir)
+        .status()
+        .expect("bash runs the probe script");
+    ran(status.code().unwrap_or(1), b"", "")
 }
 
 /// The factory user's file commands on the machine, run on its files and
@@ -411,6 +473,13 @@ impl Fake {
             .map(|(_, i)| i.clone())
     }
 
+    /// The words of the checkout's own `api/features.txt`, which the fake
+    /// clone writes into the checkout it makes: what the tree of the tag
+    /// carries, told from the kit's words the push is held to.
+    fn clone_words(&self, words: &[&'static str]) {
+        *self.clone_features.borrow_mut() = Some(words.to_vec());
+    }
+
     /// Put a file on the machine, as an earlier create left it.
     fn file(&self, path: &str, text: &str) {
         self.port
@@ -459,9 +528,18 @@ impl Fake {
     }
 
     fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
-        // The clone makes the checkout, as git would.
+        // The clone makes the checkout, as git would, with the words of
+        // its own features file when a test says them.
         if line.starts_with("git clone") {
-            std::fs::create_dir_all(args.last().unwrap())?;
+            let at = Path::new(args.last().unwrap());
+            std::fs::create_dir_all(at)?;
+            if let Some(words) = self.clone_features.borrow().clone() {
+                std::fs::create_dir_all(at.join("api"))?;
+                std::fs::write(
+                    at.join("api").join("features.txt"),
+                    format!("{}\n", words.join("\n")),
+                )?;
+            }
         }
         let answer = self
             .answers
@@ -701,7 +779,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         app_key: None,
-        upstream: false,
+        upstream: provision::create::UpstreamClient::Closed,
         mcp: false,
     }
 }
@@ -762,6 +840,8 @@ fn the_upgrade_pushes_what_the_install_pushes_and_nothing_else() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_client_cert: None,
+        adapter_client_key: None,
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
@@ -880,6 +960,8 @@ fn an_upgrade_refuses_an_instance_env_it_cannot_account_for() {
         om_outbox: None,
         sandbox: None,
         adapter_spki: Vec::new(),
+        adapter_client_cert: None,
+        adapter_client_key: None,
         adapter_origins: std::collections::BTreeMap::new(),
         app: None,
     };
@@ -1216,7 +1298,13 @@ fn the_release_key_from_the_pull_step_is_pinned() {
 
 #[test]
 fn the_release_is_pushed_in_and_its_installer_run_as_root() {
-    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0").unwrap();
+    let steps = release_steps(
+        &machine(),
+        Path::new("/tmp/x/tehas-release"),
+        "v0.10.0",
+        None,
+    )
+    .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     assert_eq!(
         lines,
@@ -1360,6 +1448,8 @@ impl Dirs {
                 om_outbox: None,
                 sandbox: None,
                 adapter_spki: Vec::new(),
+                adapter_client_cert: None,
+                adapter_client_key: None,
                 adapter_origins: std::collections::BTreeMap::new(),
                 app: None,
             },
@@ -2787,7 +2877,11 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
         for key in [settings::GITHUB_APP_KEY, body.as_str(), &b64(APP_KEY)] {
             assert!(!text.contains(key), "{to} holds the App key");
         }
-        assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+        // The one key a factory on the path is given is its client key, to
+        // root's file for it alone (#2634).
+        if to != format!("acme-web{CLIENT_KEY}") {
+            assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+        }
     }
 }
 
@@ -5370,8 +5464,18 @@ const PAST_THE_KIT: &str = "v2.31.0";
 fn beside(d: &Dirs, g: settings::Gateway) -> settings::Settings {
     let mut s = d.release();
     s.gateway = Some(g);
-    s.factories.get_mut("acme-web").unwrap().tag = PAST_THE_KIT.to_owned();
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
     s
+}
+
+impl Dirs {
+    /// The factory's client certificate and key for the adapter upstream,
+    /// beside the repository (#2634).
+    fn client(&self) -> common::ClientFiles {
+        common::ClientFiles::at(&self._root.join("client"))
+    }
 }
 
 /// The vendored kit's words with the adapter upstream's word opened.
@@ -5451,10 +5555,12 @@ fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
 
 /// The block the push writes with the word open beside [`named_listener`],
 /// and the size's line after it.
-const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener and its pins.\n\
+const UPSTREAM_BLOCK: &str = "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n\
      TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
      TEHAS_ADAPTER_UPSTREAM_SPKI=\"1111111111111111111111111111111111111111111111111111111111111111 \
      2222222222222222222222222222222222222222222222222222222222222222\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT=\"/etc/tehas/upstream/tehas/client.pem\"\n\
+     TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"/etc/tehas/upstream/tehas/client.key\"\n\
      # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=1\n";
 
 /// With the word open, a create writes the pair after the app's line and
@@ -5523,7 +5629,44 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
 fn on_the_key_path(d: &Dirs) -> (Fake, settings::Settings) {
     let fake = running_factory();
     fake.file(&format!("{CONFIG}/github-app.pem"), APP_KEY);
+    publish_checked(&fake);
     (fake, beside(d, named_listener()))
+}
+
+/// The work directory root's `mktemp` makes for the root step.
+const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
+
+/// The releases [`PAST_THE_KIT`] and v2.0.0 on the fake code host, each
+/// tarball with the sum its `.sha256` names: the root step a create runs
+/// at the machine's tag checks it on this side.
+fn publish_checked(fake: &Fake) {
+    use sha2::Digest;
+    for tag in [PAST_THE_KIT, "v2.0.0"] {
+        let tarball = provision::layout::tehas_tarball(tag);
+        let bytes = format!("the tarball of tehas {tag}\n").into_bytes();
+        let hex: String = sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let files: Vec<(String, Vec<u8>)> = release_files(tag)
+            .into_iter()
+            .map(|n| {
+                let b = if n == tarball {
+                    bytes.clone()
+                } else if n == format!("{tarball}.sha256") {
+                    format!("{hex}  {tarball}\n").into_bytes()
+                } else {
+                    n.clone().into_bytes()
+                };
+                (n, b)
+            })
+            .collect();
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let _ = fake.code.world.clone().release(tag, &files);
+    }
 }
 
 /// With the word open, a create that writes the pair removes the App key
@@ -5575,6 +5718,7 @@ fn with_the_upstream_word_open_a_machine_holding_either_key_file_or_both_ends_wi
     ] {
         let d = Dirs::new();
         let fake = running_factory();
+        publish_checked(&fake);
         for f in files {
             fake.file(&format!("{CONFIG}/{f}"), APP_KEY);
         }
@@ -5678,7 +5822,7 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         let d = Dirs::new();
         let mut s = d.release();
         s.gateway = g;
-        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let why = settings::view::adapter_upstream(&s, None).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
@@ -5694,7 +5838,7 @@ fn with_the_upstream_word_open_and_no_upstream_the_command_s_create_exits_78() {
     let d = Dirs::new();
     let mut s = d.release();
     s.gateway = None;
-    let why = settings::view::adapter_upstream(&s).unwrap_err();
+    let why = settings::view::adapter_upstream(&s, None).unwrap_err();
     let fake = fresh_release_machine();
     *fake.words.borrow_mut() = Some(upstream_open());
     let r = provision::lifecycle::create_factory(
@@ -5754,4 +5898,1173 @@ fn a_create_refuses_a_hand_written_upstream_line_by_name() {
             assert!(fake.pushed().is_empty(), "nothing pushed");
         }
     }
+}
+
+// --- The adapter upstream's client certificate and key (#2634) --------------
+
+/// Where a factory's client certificate and key go on its machine: root's,
+/// in a directory of root's alone.
+const CLIENT_DIR: &str = "/etc/tehas/upstream/tehas";
+const CLIENT_CERT: &str = "/etc/tehas/upstream/tehas/client.pem";
+const CLIENT_KEY: &str = "/etc/tehas/upstream/tehas/client.key";
+
+/// The root step that makes the client's directory, root's and mode 0700.
+const CLIENT_DIR_MADE: &str =
+    "port exec acme-web: install -d -m 700 -o root -g root /etc/tehas/upstream/tehas";
+
+/// The root step before it that leaves the directory's parents root's and
+/// written by root alone: each is made 0755 when it is not there, and one
+/// that is there and is not a directory of root's that only root can
+/// write stops the step, with nothing of it changed.
+pub(crate) const PARENTS_SH: &str = "for d in \"$@\"; do \
+    if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then \
+    install -d -m 755 -o root -g root -- \"$d\" || exit 1; fi; \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The parents step's arguments, as the machine gets them.
+fn parents_argv() -> Vec<String> {
+    [
+        "sh",
+        "-c",
+        PARENTS_SH,
+        "sh",
+        "/etc/tehas",
+        "/etc/tehas/upstream",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Where in `calls` the first call holding `part` is.
+fn call_at(calls: &[String], part: &str) -> usize {
+    calls
+        .iter()
+        .position(|c| c.contains(part))
+        .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+}
+
+/// The line that runs the release's installer.
+fn installer() -> String {
+    format!("port exec acme-web: sh {RELEASE_DIR}/install ")
+}
+
+/// The calls that push the client's files: by root, as root's, the
+/// certificate 0644 and the key 0600, each from a file of the run's own.
+fn client_pushes(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|c| c.starts_with("port push ") && c.contains(" acme-web/etc/tehas/upstream/"))
+        .map(|c| {
+            // The host side is the run's scratch directory.
+            let (_, to) = c.trim_start_matches("port push ").split_once(' ').unwrap();
+            to.to_owned()
+        })
+        .collect()
+}
+
+/// With the word open, a create pushes the factory's client certificate
+/// and key as root's, to root's directory for them, made 0700 first: the
+/// certificate 0644 and the key 0600, the bytes as read from the files
+/// `adapter_client_cert` and `adapter_client_key` name, never through the
+/// factory's home. Both go after the instance and before setup.
+#[test]
+fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        client_pushes(&calls),
+        [
+            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
+            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+        ],
+        "{calls:#?}"
+    );
+    let client = d.client();
+    let pushed = fake.pushed();
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_CERT}")].as_bytes(),
+        client.cert_bytes
+    );
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_KEY}")].as_bytes(),
+        client.key_bytes
+    );
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == CLIENT_DIR_MADE)
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+    let push = |to: &str| at(&format!(" acme-web{to} as 0:0"));
+    assert!(at(CLIENT_DIR_MADE) < push(CLIENT_CERT), "{calls:#?}");
+    assert!(push(CLIENT_CERT) < push(CLIENT_KEY), "{calls:#?}");
+    assert!(push(CLIENT_KEY) < at(SETUP), "{calls:#?}");
+    // Nothing of the client goes through the factory's home.
+    assert!(
+        !pushed
+            .keys()
+            .any(|p| p.contains("/home/") && p.contains("client")),
+        "{pushed:#?}"
+    );
+    let files = fake.files_under(CLIENT_DIR);
+    assert_eq!(files.len(), 2, "{files:#?}");
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// With the word closed, and with the word open for a release before the
+/// kit's, a create touches nothing under `/etc/tehas`.
+#[test]
+fn off_the_upstream_path_a_create_pushes_no_client_file() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let mut s = beside(&d, named_listener());
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        let (fake, r) = create_held_to(&d, &s, words.clone());
+        r.unwrap();
+        let calls = fake.calls();
+        if words.is_none() {
+            assert!(
+                !calls.iter().any(|c| c.contains("/etc/tehas")),
+                "{tag}: {calls:#?}"
+            );
+        }
+        assert!(client_pushes(&calls).is_empty(), "{tag}: {calls:#?}");
+        assert!(
+            !Dirs::instance_env_pushed(&fake).contains("TEHAS_ADAPTER_UPSTREAM"),
+            "{tag}"
+        );
+    }
+}
+
+/// The client key reaches the factory in one form only, the file pushed
+/// to root's place for it: its bytes, its base64, a line of it and its
+/// label are in no call's arguments, no run's input, no step's label, no
+/// other pushed file and no instance.env, and a refusal names its path
+/// alone.
+#[test]
+fn the_client_key_is_in_no_argument_label_input_or_other_file() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    publish_checked(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let s = beside(&d, named_listener());
+    let said = run_create(&fake, &d, &s).unwrap();
+    let client = d.client();
+    let key = String::from_utf8(client.key_bytes.clone()).unwrap();
+    let lines: Vec<&str> = key
+        .lines()
+        .filter(|l| !l.starts_with("-----") && !l.is_empty())
+        .collect();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = lines.concat();
+    let leaks = |text: &str| {
+        text.contains(key.trim())
+            || text.contains(&label)
+            || text.contains(&b64(&key))
+            || text.contains(&body)
+            || lines.iter().any(|l| text.contains(l))
+    };
+    for c in fake.calls() {
+        assert!(!leaks(&c), "{c}");
+    }
+    for l in &said {
+        assert!(!leaks(l), "{l}");
+    }
+    for (_, input) in fake.guest.lock().unwrap().inputs.iter() {
+        assert!(!leaks(&String::from_utf8_lossy(input)), "an input holds it");
+    }
+    for (to, text) in fake.pushed() {
+        if to != format!("acme-web{CLIENT_KEY}") {
+            assert!(!leaks(&text), "{to} holds the client key");
+        }
+    }
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.contains(&format!(
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{CLIENT_KEY}\"\n"
+    )));
+    assert!(!leaks(&env));
+    // A key file the settings refuse stops the create naming its path.
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    let refused = d._root.join("client/client.key");
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o644)).unwrap();
+    s.factories.get_mut("acme-web").unwrap().adapter_client_key = Some(refused.clone());
+    let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+    let e = r.unwrap_err();
+    assert!(e.contains(&refused.display().to_string()), "{e}");
+    assert!(!leaks(&e), "{e}");
+    assert!(fake.pushed().is_empty(), "nothing pushed");
+}
+
+/// A machine that holds a client's files from an earlier create.
+fn holding_client_files(fake: &Fake) {
+    fake.file(CLIENT_CERT, "the certificate that works\n");
+    fake.file(CLIENT_KEY, "the key that works\n");
+}
+
+/// With the word open, a create whose setup refuses the new files puts
+/// the client's previous files back as they were, with the rest: the kept
+/// copies are root's, and gone after. A create that succeeds drops them.
+#[test]
+fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    assert!(kept < at(CLIENT_KEY), "{calls:#?}");
+    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    assert!(at(SETUP) < back, "{calls:#?}");
+    // Run again, it succeeds: the new files stay and the copies go.
+    let d2 = Dirs::new();
+    let (fake, s) = on_the_key_path(&d2);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    run_create(&fake, &d2, &s).unwrap();
+    let client = d2.client();
+    let now = fake.files_under(CLIENT_DIR);
+    assert_eq!(
+        now,
+        [
+            (
+                CLIENT_KEY.to_owned(),
+                String::from_utf8(client.key_bytes).unwrap()
+            ),
+            (
+                CLIENT_CERT.to_owned(),
+                String::from_utf8(client.cert_bytes).unwrap()
+            ),
+        ]
+    );
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// From a release, the client's files are in place before the release's
+/// installer runs, which refuses a credential file that is not there
+/// (tehas-app/tehas-factory#4677, part E): the parents step, root's
+/// directory, the copy of the previous files, then the certificate and the
+/// key, all before the installer, and each once.
+#[test]
+fn from_a_release_the_client_files_are_in_place_before_the_installer() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let parents = at(" sh -c for d in ");
+    let dir = at(CLIENT_DIR_MADE);
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let install = at(&installer());
+    assert!(
+        parents < dir && dir < kept && kept < cert && cert < key && key < install,
+        "{calls:#?}"
+    );
+    for once in [
+        " sh -c for d in ",
+        CLIENT_DIR_MADE,
+        "cp -a -- /etc/tehas/upstream/tehas",
+    ] {
+        assert_eq!(
+            calls.iter().filter(|c| c.contains(once)).count(),
+            1,
+            "{once}: {calls:#?}"
+        );
+    }
+    assert_eq!(argv_of(&fake, " -c for d in "), [parents_argv()]);
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// From a checkout the order is as it was: root's directory in the prepare
+/// steps, the files after the instance's, and all of it before
+/// `bootstrap.sh root`.
+#[test]
+fn from_a_checkout_the_client_files_are_in_place_before_bootstrap_root() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(upstream_open()));
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let parents = at(" sh -c for d in ");
+    let dir = at(CLIENT_DIR_MADE);
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    let env = at("instance/instance.env");
+    let cert = at(&format!(" acme-web{CLIENT_CERT} as 0:0"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    let root = at("./bootstrap.sh root");
+    assert!(
+        parents < dir && dir < kept && kept < env && env < cert && cert < key && key < root,
+        "{calls:#?}"
+    );
+    assert_eq!(argv_of(&fake, " -c for d in "), [parents_argv()]);
+}
+
+/// A factory on the key path whose machine is not at its tag: the create
+/// downloads the release and runs its installer.
+fn on_the_key_path_to_install(d: &Dirs, holding: bool) -> (Fake, settings::Settings) {
+    let (fake, s) = on_the_key_path(d);
+    if holding {
+        holding_client_files(&fake);
+    }
+    fake.exits("sh -c test", 1, "");
+    *fake.words.borrow_mut() = Some(upstream_open());
+    (fake, s)
+}
+
+/// An installer that fails after the client's files were pushed puts the
+/// previous ones back, or removes the new ones when there were none, as a
+/// failed apply does; the copy is gone after, and nothing of the factory's
+/// own files was touched.
+#[test]
+fn a_failed_installer_puts_the_previous_client_files_back() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, s) = on_the_key_path_to_install(&d, holding);
+        let before = fake.files_under(CLIENT_DIR);
+        assert_eq!(before.len(), if holding { 2 } else { 0 });
+        let config = fake.files_under(CONFIG);
+        fake.exits(
+            &format!("sh {RELEASE_DIR}/install"),
+            1,
+            "the installer refused",
+        );
+        let e = run_create(&fake, &d, &s).unwrap_err();
+        assert!(e.contains("the client's files are as they were"), "{e}");
+        let calls = fake.calls();
+        let at = |part: &str| call_at(&calls, part);
+        assert!(
+            at(&format!(" acme-web{CLIENT_KEY} as 0:0")) < at(&installer()),
+            "{calls:#?}"
+        );
+        assert!(
+            at(&installer()) < at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas"),
+            "{calls:#?}"
+        );
+        assert_eq!(fake.files_under(CLIENT_DIR), before, "{holding}");
+        assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+        assert_eq!(fake.files_under(CONFIG), config, "{holding}");
+        assert!(!calls.iter().any(|c| c.contains(SETUP)), "{calls:#?}");
+    }
+}
+
+/// The parents step run by a shell on a directory that is not root's
+/// stops, names it, and leaves it as it was: industry changes the owner
+/// and mode of nothing it did not make.
+#[test]
+fn the_parents_step_stops_at_a_directory_that_is_not_root_s_and_changes_nothing() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dirs::new();
+    let not_roots = d._root.join("tehas");
+    std::fs::create_dir(&not_roots).unwrap();
+    std::fs::set_permissions(&not_roots, std::fs::Permissions::from_mode(0o775)).unwrap();
+    // The tests are not run as root, so a directory they make is not root's.
+    assert_ne!(std::fs::metadata(&not_roots).unwrap().uid(), 0);
+    let argv = parents_argv();
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..4])
+        .arg(&not_roots)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "{} is not a directory of root's that only root can write\n",
+            not_roots.display()
+        )
+    );
+    let mode = std::fs::metadata(&not_roots).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o775);
+}
+
+// --- The upstream's options to bootstrap and the installer (#2634) ----------
+
+/// The arguments of each run on the machine whose command line holds
+/// `part`, in the order they ran: each argument as the machine got it.
+fn argv_of(fake: &Fake, part: &str) -> Vec<Vec<String>> {
+    fake.port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _) if command_line(run).contains(part) => Some(
+                std::iter::once(run.cmd.program().to_owned())
+                    .chain(run.cmd.args().iter().cloned())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The values of the four upstream lines of the pushed `instance.env`, in
+/// their order, as the shell reads each double quoted value.
+fn upstream_values(env: &str) -> Vec<String> {
+    [
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    ]
+    .iter()
+    .map(|name| {
+        let line = env
+            .lines()
+            .find(|l| l.starts_with(&format!("{name}=\"")))
+            .unwrap_or_else(|| panic!("{name} not in {env}"));
+        line[name.len() + 2..line.len() - 1].to_owned()
+    })
+    .collect()
+}
+
+/// The options the factory's units are given the upstream by, each value
+/// one argument, from the four values.
+fn upstream_options(values: &[String]) -> Vec<String> {
+    let names = [
+        "--upstream",
+        "--upstream-spki",
+        "--upstream-cert",
+        "--upstream-cert-key",
+    ];
+    names
+        .iter()
+        .zip(values)
+        .flat_map(|(n, v)| [(*n).to_owned(), v.clone()])
+        .collect()
+}
+
+/// The pins of [`named_listener`] as one value.
+fn both_pins() -> String {
+    format!("{} {}", "11".repeat(32), "22".repeat(32))
+}
+
+/// With the word open, a create from a release gives the release's
+/// installer the upstream, its pins (one argument) and the paths of the
+/// client's certificate and key, before the user, each value byte for byte
+/// the value of its line in the pushed instance.env; `bootstrap.sh user`
+/// gets none of them.
+#[test]
+fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    let values = upstream_values(&env);
+    assert_eq!(
+        values,
+        [
+            "https://gw.example.org:8481".to_owned(),
+            both_pins(),
+            CLIENT_CERT.to_owned(),
+            CLIENT_KEY.to_owned(),
+        ]
+    );
+    let install = format!("{RELEASE_DIR}/install");
+    let ran = argv_of(&fake, &install);
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    let mut want: Vec<String> = [
+        "sh",
+        install.as_str(),
+        "--version",
+        PAST_THE_KIT,
+        "--from",
+        RELEASE_DIR,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    want.extend(upstream_options(&values));
+    want.push("tehas".to_owned());
+    assert_eq!(ran[0], want);
+    for user in argv_of(&fake, "./bootstrap.sh") {
+        assert!(
+            !user.iter().any(|a| a.starts_with("--upstream")),
+            "{user:?}"
+        );
+    }
+}
+
+/// With the word closed, and with the word open for a release before the
+/// kit's, the installer's arguments are today's, byte for byte.
+#[test]
+fn off_the_upstream_path_the_installer_is_given_no_option() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let mut s = beside(&d, named_listener());
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        let (fake, r) = create_held_to(&d, &s, words);
+        r.unwrap();
+        let install = format!("{RELEASE_DIR}/install");
+        assert_eq!(
+            argv_of(&fake, &install),
+            [[
+                "sh",
+                install.as_str(),
+                "--version",
+                tag,
+                "--from",
+                RELEASE_DIR,
+                "tehas"
+            ]
+            .map(str::to_owned)
+            .to_vec()],
+            "{tag}"
+        );
+    }
+}
+
+/// A create from a checkout, the push held to `words`, of a factory at
+/// [`PAST_THE_KIT`] beside a named listener, with its client files.
+fn checkout_create(d: &Dirs, words: Option<Vec<&'static str>>) -> Fake {
+    let fake = fresh_machine();
+    *fake.words.borrow_mut() = words;
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    run_create(&fake, d, &s).unwrap();
+    fake
+}
+
+/// With the word open, a create from a checkout gives `bootstrap.sh root`
+/// the same four options after the user, each value byte for byte its
+/// line's in the pushed instance.env; `bootstrap.sh user` and `check` get
+/// none.
+#[test]
+fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(upstream_open()));
+    let values = upstream_values(&Dirs::instance_env_pushed(&fake));
+    let mut want: Vec<String> = ["./bootstrap.sh", "root", "tehas"]
+        .map(str::to_owned)
+        .to_vec();
+    want.extend(upstream_options(&values));
+    assert_eq!(argv_of(&fake, "./bootstrap.sh root"), [want]);
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh user"),
+        [["./bootstrap.sh", "user"].map(str::to_owned).to_vec()]
+    );
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh check"),
+        [["./bootstrap.sh", "check"].map(str::to_owned).to_vec()]
+    );
+}
+
+/// With the word closed, `bootstrap.sh root` is given the user alone, as
+/// today.
+#[test]
+fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, None);
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh root"),
+        [["./bootstrap.sh", "root", "tehas"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
+}
+
+// --- Leaving the upstream path (#2634) --------------------------------------
+
+/// The root step that removes the client's files off the path.
+const CLIENT_REMOVAL: &str = "port exec acme-web: rm -f -- /etc/tehas/upstream/tehas/client.pem /etc/tehas/upstream/tehas/client.key";
+
+/// With the word open, a create of a factory at a release before the
+/// kit's, which does not take the upstream, removes the client files an
+/// earlier create on the path left, as root, and pushes none: the machine
+/// ends with neither. On a machine that holds none, the same step removes
+/// nothing; the create pushes nothing of the client either way.
+#[test]
+fn off_the_path_with_the_word_open_a_create_removes_the_client_files() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        if holding {
+            holding_client_files(&fake);
+        }
+        s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        let calls = fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.as_str() == CLIENT_REMOVAL)
+                .count(),
+            1,
+            "{holding}: {calls:#?}"
+        );
+        assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
+        assert!(fake.files_under(CLIENT_DIR).is_empty(), "{holding}");
+        assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+    }
+}
+
+/// Off the path, a create whose setup refuses the new files puts the
+/// client's files back: the factory keeps the path that works.
+#[test]
+fn off_the_path_a_failed_apply_gets_its_client_files_back() {
+    let d = Dirs::new();
+    let (fake, mut s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert!(fake.calls().iter().any(|c| c == CLIENT_REMOVAL));
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+/// With the word closed nothing of the client is touched, even on a
+/// machine that holds its files.
+#[test]
+fn with_the_word_closed_a_create_leaves_the_client_files_alone() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    let before = fake.files_under(CLIENT_DIR);
+    run_create(&fake, &d, &s).unwrap();
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("/etc/tehas")),
+        "{:#?}",
+        fake.calls()
+    );
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+/// The machine tree's path, where a kept checkout lives and where its
+/// `bootstrap.sh root` runs.
+const PLATFORM: &str = "/home/tehas/tehas/platform";
+
+/// The two lines of the factory's `bootstrap.sh` after part E landed
+/// (tehas-app/tehas-factory#4724) that carry the upstream's options
+/// into root's usage, verbatim: its
+/// usage line (the file's 101), which names `$up_usage`, and the option
+/// list (its 558), which opens with the direct option. The file is 89085
+/// bytes; these are the lines the probe of `bootstrap_direct_probe`
+/// reads. A tree with them takes the option.
+const BOOTSTRAP_WITH_DIRECT: &str = concat!(
+    "  local usage=\"usage: sudo ./bootstrap.sh root <user> [--root-only]",
+    " [--repo <owner/name>] [--move <id> <path>] $up_usage\"\n",
+    "up_usage=\"[--upstream direct | --upstream <https url> --upstream-spki",
+    " \\\"<pin>[ <pin>]\\\" --upstream-cert <path> --upstream-cert-key <path>]\"\n",
+);
+
+/// The usage line of the factory's `bootstrap.sh` before part E
+/// (tehas-app/tehas-factory#4722, same bytes as
+/// tehas-app/tehas-factory#4699; the file's 87), verbatim: root knows
+/// no option of the upstream's there; that file holds no `--upstream`
+/// at all, and its case refuses any with 64. A tree with only this
+/// does not take the option.
+const BOOTSTRAP_NO_DIRECT: &str = concat!(
+    "  local usage=\"usage: sudo ./bootstrap.sh root <user> [--root-only]",
+    " [--repo <owner/name>] [--move <id> <path>]\"\n",
+);
+
+/// A create from a checkout whose tag is no release, of a factory
+/// formerly on the path (its machine holds the client's files of an
+/// earlier create), the kit's words open, the machine's kept checkout
+/// planted with `bootstrap` as its `./bootstrap.sh`, and the words of the
+/// local clone's own `api/features.txt` given by `clone`. The machine
+/// keeps its checkout, so the root step runs the planted file.
+fn checkout_off_path(d: &Dirs, bootstrap: &str, clone: &[&'static str]) -> Fake {
+    let fake = running_factory();
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.clone_words(clone);
+    fake.file(&format!("{PLATFORM}/bootstrap.sh"), bootstrap);
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = "main".to_owned();
+    d.client().give(f);
+    run_create(&fake, d, &s).unwrap();
+    fake
+}
+
+/// The arguments of each machine run whose program is the tree's
+/// `./bootstrap.sh` and whose first argument is `part`: the root, user
+/// and check steps, never the question the create asks the tree about it
+/// (whose own line holds the words as patterns).
+fn bootstrap_steps_of(fake: &Fake, part: &str) -> Vec<Vec<String>> {
+    fake.port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _)
+                if run.cmd.program() == "./bootstrap.sh"
+                    && run.cmd.args().first().is_some_and(|a| a == part) =>
+            {
+                Some(
+                    std::iter::once(run.cmd.program().to_owned())
+                        .chain(run.cmd.args().iter().cloned())
+                        .collect(),
+                )
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// In each law of the choice: exactly one `./bootstrap.sh root` ran, and
+/// the removal of the client's files comes after it in the run order.
+fn assert_one_root_then_removal(fake: &Fake) {
+    let calls = fake.calls();
+    let roots: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains("./bootstrap.sh root tehas"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(roots.len(), 1, "{calls:#?}");
+    assert!(roots[0] < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == CLIENT_REMOVAL)
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+    assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
+}
+
+/// The plain root step's arguments.
+fn root_argv() -> Vec<String> {
+    ["./bootstrap.sh", "root", "tehas"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// With the word open, a create from a checkout at a tag that is no
+/// release, of a factory formerly on the path, whose machine keeps a tree
+/// whose `bootstrap.sh` carries part E's lines: the machine decides, so
+/// `bootstrap.sh root` is given the direct option after the user, which
+/// part E reads as no upstream on the unit, whatever the local clone's
+/// features file holds. Nothing of the client is pushed.
+#[test]
+fn off_the_path_a_machine_tree_that_takes_the_option_is_given_the_direct_option() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
+    assert_eq!(
+        bootstrap_steps_of(&fake, "root"),
+        [[
+            "./bootstrap.sh".to_owned(),
+            "root".to_owned(),
+            "tehas".to_owned(),
+            "--upstream".to_owned(),
+            "direct".to_owned(),
+        ]],
+    );
+    assert_one_root_then_removal(&fake);
+}
+
+/// A machine tree whose `bootstrap.sh` knows no option of the upstream's
+/// keeps the plain call, with the user alone, even when the local clone's
+/// features file opens the word: the choice reads the machine's
+/// `bootstrap.sh`, never the clone's words. That `bootstrap.sh` refuses
+/// any option of the upstream's with 64.
+#[test]
+fn off_the_path_a_machine_tree_that_refuses_the_option_is_given_the_plain_call() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(
+        &d,
+        BOOTSTRAP_NO_DIRECT,
+        &["status", factory_api::ADAPTER_UPSTREAM],
+    );
+    assert_eq!(bootstrap_steps_of(&fake, "root"), [root_argv()]);
+    assert_one_root_then_removal(&fake);
+}
+
+/// A tree before part E (tehas-app/tehas-factory#4722), whose features
+/// file opens the word while its `bootstrap.sh` knows none of the
+/// upstream's options, on the machine and in the clone alike, is given
+/// the plain call: its `bootstrap.sh` would refuse the option with 64.
+/// A missing line and an unreadable answer keep the plain call too,
+/// as does a tree whose file is no `bootstrap.sh` at all.
+#[test]
+fn off_the_path_a_tree_before_part_e_is_given_the_plain_call() {
+    for bootstrap in [BOOTSTRAP_NO_DIRECT, "", "echo not a bootstrap\n"] {
+        for clone in [
+            &[][..],
+            &["status", "plugins"][..],
+            &["status", factory_api::ADAPTER_UPSTREAM][..],
+        ] {
+            let d = Dirs::new();
+            let fake = checkout_off_path(&d, bootstrap, clone);
+            assert_eq!(
+                bootstrap_steps_of(&fake, "root"),
+                [root_argv()],
+                "{bootstrap:?} {clone:?}"
+            );
+            for part in ["root", "user", "check"] {
+                for argv in bootstrap_steps_of(&fake, part) {
+                    assert!(
+                        !argv.iter().any(|a| a == "--upstream"),
+                        "{argv:?}: {bootstrap:?} {clone:?}"
+                    );
+                }
+            }
+            assert_one_root_then_removal(&fake);
+        }
+    }
+}
+
+/// With the word open, a create from a checkout whose machine tree takes
+/// the option removes the client files after its root step: the installed
+/// unit loads them until that step renders a unit naming no upstream, so
+/// the removal must not run ahead of it. A root step that fails in
+/// between puts the previous files back, as a failed apply does anywhere
+/// else.
+#[test]
+fn off_the_path_a_create_from_a_checkout_removes_the_client_files_after_the_root_step() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
+    let calls = fake.calls();
+    let root = call_at(&calls, "./bootstrap.sh root tehas --upstream direct");
+    assert!(root < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
+    // A failure in between puts the kept files back.
+    let d2 = Dirs::new();
+    let fake = running_factory();
+    holding_client_files(&fake);
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.clone_words(&["status"]);
+    fake.file(&format!("{PLATFORM}/bootstrap.sh"), BOOTSTRAP_WITH_DIRECT);
+    fake.exits("./bootstrap.sh root", 1, "the root step refused");
+    let mut s = d2.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = "main".to_owned();
+    d2.client().give(f);
+    let e = run_create(&fake, &d2, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
+/// A guard for the release route, green before any change of this round:
+/// a create from a release at a tag before the vendored kit's, with the
+/// word open, is given the installer as today, the plain call with no
+/// option of the upstream's. That release's installer refuses every
+/// unknown argument with 64, so it must keep the plain call.
+#[test]
+fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+    r.unwrap();
+    let install = format!("{RELEASE_DIR}/install");
+    assert_eq!(
+        argv_of(&fake, &install),
+        [[
+            "sh".to_owned(),
+            install,
+            "--version".to_owned(),
+            "v2.0.0".to_owned(),
+            "--from".to_owned(),
+            RELEASE_DIR.to_owned(),
+            "tehas".to_owned(),
+        ]],
+    );
+    assert!(
+        !fake.calls().iter().any(|c| c.contains("--upstream")),
+        "{:#?}",
+        fake.calls()
+    );
+}
+
+/// The tree question in a real bash, on the machine's own files: the two
+/// `bash -c` scripts the create really built, taken from the fake's
+/// recorded calls, each run by bash with a fresh folder under TMPDIR as
+/// its working directory. The scripts are paired with the steps they
+/// guard by the order the create pushes them (create.rs pushes the direct
+/// step's question first, then the plain step's), never by their text. A
+/// step runs when its probe ends non zero (`unless_in`). The folders hold
+/// the factory's own `bootstrap.sh`, byte for byte, as test data under
+/// tests/fixtures/factory-bootstrap, whose README.md names the same
+/// provenance: part E's file is factory main after part E landed
+/// (tehas-app/tehas-factory#4724, "bootstrap renders the adapter host's
+/// upstream on its unit", 2026-12-11), 89085 bytes, sha256
+/// 2ed03c460be6f303ffd3b398589ee0e67b8e7be67c1d48b8565387edc4e68e3e;
+/// the file from before part E is factory main before it, at "Bootstrap
+/// gives the callers of the adapter host its socket directory"
+/// (tehas-app/tehas-factory#4699, 2026-12-11), 79967 bytes, sha256
+/// a60afa9e86ada92577b96a98a6721b130cefd0004c488727c16eba0f1b93c723.
+/// The law reads neither the factory clone nor the network. A missing
+/// file, a link and a file one byte past the bound the question reads
+/// all give the plain call.
+#[test]
+fn off_the_path_the_real_probes_under_real_bash_pick_the_root_step() {
+    // One byte past the bound of the question's read (create.rs's
+    // BOOTSTRAP_READ_MAX): a longer file counts as not taking the option.
+    const READ_MAX: u64 = 1048576;
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
+    let scripts: Vec<String> = argv_of(&fake, "f=./bootstrap.sh")
+        .into_iter()
+        .filter(|a| a.len() == 3 && a[0] == "bash" && a[1] == "-c")
+        .map(|a| a[2].clone())
+        .collect();
+    assert_eq!(scripts.len(), 2, "{scripts:#?}");
+    let (direct_probe, plain_probe) = (&scripts[0], &scripts[1]);
+    let factory_file = |tree: &str| {
+        let at = format!(
+            "{}/tests/fixtures/factory-bootstrap/{tree}/bootstrap.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&at).unwrap_or_else(|e| panic!("the {tree} fixture does not read: {e}"))
+    };
+    // (does the direct step run, does the plain step run, bytes of the
+    // bootstrap.sh on disk) with `setup` making the folder's file.
+    let answers = |setup: &dyn Fn(&std::path::Path)| -> (bool, bool, u64) {
+        let dir = testing::TestDir::new("industry-probe-pair");
+        setup(&dir);
+        let probe = |script: &str| {
+            std::process::Command::new("bash")
+                .args(["-c", script])
+                .current_dir(&dir)
+                .status()
+                .expect("bash runs the probe")
+                .code()
+                .expect("the probe ends")
+        };
+        let direct_runs = probe(direct_probe) != 0;
+        let plain_runs = probe(plain_probe) != 0;
+        let written = std::fs::metadata(dir.join("bootstrap.sh"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (direct_runs, plain_runs, written)
+    };
+    for tree in ["part-e", "pre-part-e"] {
+        let bytes = factory_file(tree);
+        let takes = tree == "part-e";
+        let (direct_runs, plain_runs, written) =
+            answers(&|dir| std::fs::write(dir.join("bootstrap.sh"), &bytes).unwrap());
+        assert_eq!(
+            written,
+            bytes.len() as u64,
+            "the {tree} fixture is written whole"
+        );
+        assert_eq!(
+            (direct_runs, plain_runs),
+            (takes, !takes),
+            "the factory's bootstrap.sh at {tree}: the direct step must run only on the \
+             part E tree, and the plain step only on the tree before part E"
+        );
+    }
+    let (direct_runs, plain_runs, _) = answers(&|_dir| {});
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a missing bootstrap.sh runs the plain step only"
+    );
+    let part_e = factory_file("part-e");
+    let (direct_runs, plain_runs, _) = answers(&|dir| {
+        std::fs::write(dir.join("real-bootstrap.sh"), &part_e).unwrap();
+        std::os::unix::fs::symlink(dir.join("real-bootstrap.sh"), dir.join("bootstrap.sh"))
+            .unwrap();
+    });
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a linked bootstrap.sh runs the plain step only"
+    );
+    let padded = {
+        let mut bytes = factory_file("part-e");
+        bytes.push(b'\n');
+        bytes.extend(std::iter::repeat_n(
+            b'#',
+            (READ_MAX + 1) as usize - bytes.len(),
+        ));
+        bytes
+    };
+    assert_eq!(padded.len() as u64, READ_MAX + 1);
+    let (direct_runs, plain_runs, written) =
+        answers(&|dir| std::fs::write(dir.join("bootstrap.sh"), &padded).unwrap());
+    assert_eq!(
+        written,
+        READ_MAX + 1,
+        "the padded file is one byte past the bound"
+    );
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a bootstrap.sh past the bound runs the plain step only"
+    );
+}
+
+// --- A create at the machine's tag renders the root's unit (#2634) ----------
+
+/// Where in `calls` the push of the factory's instance.env is.
+fn env_push_at(calls: &[String]) -> usize {
+    calls
+        .iter()
+        .position(|c| c.starts_with("port push ") && c.contains("instance/instance.env"))
+        .unwrap_or_else(|| panic!("no push of instance.env in {calls:#?}"))
+}
+
+/// With the word open, a create on the path at the tag the machine runs
+/// already runs no installer, so the root step renders the root's unit:
+/// one plugins call from the checked release, unpacked in a fresh work
+/// directory, given the four options, each byte for byte the value of its
+/// line in the pushed instance.env; after the client's files and before
+/// the lines.
+#[test]
+fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let said = run_create(&fake, &d, &s).unwrap();
+    assert!(
+        said.iter().any(|l| l.ends_with("is installed")),
+        "{said:#?}"
+    );
+    let values = upstream_values(&Dirs::instance_env_pushed(&fake));
+    let mut want: Vec<String> = vec![
+        format!("{WORK}/tehas-{PAST_THE_KIT}/bootstrap.sh"),
+        "plugins".to_owned(),
+        "tehas".to_owned(),
+    ];
+    want.extend(upstream_options(&values));
+    assert_eq!(argv_of(&fake, "/bootstrap.sh plugins"), [want]);
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let tarball = provision::layout::tehas_tarball(PAST_THE_KIT);
+    let checked = at(&format!("{tarball}.minisig"));
+    let made = at("mktemp -d /root/tehas-plugins.XXXXXXXXXX");
+    let pushed = at(&format!(" acme-web{WORK}/{tarball} as 0:0 mode 0600"));
+    let plugins = at("/bootstrap.sh plugins tehas");
+    let removed = at(&format!("rm -rf -- {WORK}"));
+    let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
+    assert!(
+        checked < key && key < made && made < pushed && pushed < plugins && plugins < removed,
+        "{calls:#?}"
+    );
+    assert!(removed < env_push_at(&calls), "{calls:#?}");
+    assert!(
+        !calls.iter().any(|c| c.contains("/install --version")),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open, a create at the machine's tag for a release before
+/// the kit's runs the root step too, the plain plugins call with no
+/// upstream option, whether the machine holds client files from an
+/// earlier create on the path or never held any; the files are removed
+/// only after it.
+#[test]
+fn at_its_tag_a_create_off_the_path_runs_plain_plugins_before_the_client_files_go() {
+    for holding in [true, false] {
+        let d = Dirs::new();
+        let (fake, mut s) = on_the_key_path(&d);
+        if holding {
+            holding_client_files(&fake);
+        }
+        s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+        *fake.words.borrow_mut() = Some(upstream_open());
+        run_create(&fake, &d, &s).unwrap();
+        assert_eq!(
+            argv_of(&fake, "/bootstrap.sh plugins"),
+            [vec![
+                format!("{WORK}/tehas-v2.0.0/bootstrap.sh"),
+                "plugins".to_owned(),
+                "tehas".to_owned(),
+            ]],
+            "{holding}"
+        );
+        let calls = fake.calls();
+        assert!(
+            !calls.iter().any(|c| c.contains("--upstream")),
+            "{calls:#?}"
+        );
+        let plugins = call_at(&calls, "/bootstrap.sh plugins tehas");
+        assert!(plugins < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
+        assert!(plugins < env_push_at(&calls), "{calls:#?}");
+    }
+}
+
+/// With the word closed a create at the machine's tag runs no root step:
+/// no work directory, no plugins call, as before.
+#[test]
+fn at_its_tag_a_create_with_the_word_closed_runs_no_root_step() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("mktemp") || c.contains("bootstrap.sh") || c.contains("minisign")),
+        "{calls:#?}"
+    );
+}
+
+/// A step that fails after the root step rendered the unit says the unit
+/// carries the new release's lines until the command is run again, which
+/// is the way back.
+#[test]
+fn a_failure_after_the_root_step_says_a_run_again_puts_the_unit_right() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(
+        e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{e}"
+    );
+}
+
+/// A plugins call that succeeded rendered the unit even when removing the
+/// work directory after it fails: the error says the unit carries the new
+/// release's lines until the command is run again, and the client's files
+/// are put back as for any failure before the new lines.
+#[test]
+fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.exits(&format!("rm -rf -- {WORK}"), 1, "busy");
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("remove the work directory"), "{e}");
+    assert!(
+        e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "{calls:#?}"
+    );
 }

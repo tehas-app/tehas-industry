@@ -868,6 +868,21 @@ fn push_tree(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step,
     push_step(m, what, from, to, None, true)
 }
 
+/// `from`, a file of the host, put at `to` on the machine, root's and of
+/// `mode`.
+fn push_root(
+    m: &Machine<'_>,
+    what: &str,
+    from: &Path,
+    to: &str,
+    mode: u32,
+) -> Result<Step, String> {
+    push_step(m, what, from, to, Some((ROOT_IDS, mode)), false)
+}
+
+/// Root's ids on every machine.
+const ROOT_IDS: Ids = Ids { uid: 0, gid: 0 };
+
 /// `from`, a file of the host, put at `to` on the machine, the factory
 /// user's and mode 0600.
 fn push_private(
@@ -877,7 +892,7 @@ fn push_private(
     from: &Path,
     to: &str,
 ) -> Result<Step, String> {
-    push_step(m, what, from, to, Some(ids), false)
+    push_step(m, what, from, to, Some((ids, 0o600)), false)
 }
 
 fn push_step(
@@ -885,14 +900,17 @@ fn push_step(
     what: &str,
     from: &Path,
     to: &str,
-    owner: Option<Ids>,
+    owner: Option<(Ids, u32)>,
     tree: bool,
 ) -> Result<Step, String> {
     let bad = |e: Invalid| format!("{what}: {e}");
     let to = GuestFile {
         path: GuestPath::new(to).map_err(bad)?,
-        owner,
-        mode: owner.map(|_| Mode::new(0o600)).transpose().map_err(bad)?,
+        owner: owner.map(|(ids, _)| ids),
+        mode: owner
+            .map(|(_, mode)| Mode::new(mode))
+            .transpose()
+            .map_err(bad)?,
     };
     let from = HostPath::new(from).map_err(bad)?;
     Ok(Step::machine(
@@ -1474,9 +1492,29 @@ pub fn check_step(dir: &Path, key: &Path) -> Step {
 /// Put the release's files on the machine and run its installer as root: it
 /// checks the tarball, makes the user and prepares the machine with that
 /// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
-/// with `~/tehas/current` pointing at it.
-pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>, String> {
+/// with `~/tehas/current` pointing at it. On the adapter upstream's path,
+/// `upstream`, the installer is given its options before the user, which it
+/// passes to `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
+/// none.
+pub fn release_steps(
+    m: &Machine<'_>,
+    dir: &Path,
+    tag: &str,
+    upstream: Option<&Upstream>,
+) -> Result<Vec<Step>, String> {
     let install = format!("{RELEASE_DIR}/install");
+    let mut installer = vec![
+        "sh",
+        install.as_str(),
+        "--version",
+        tag,
+        "--from",
+        RELEASE_DIR,
+    ];
+    if let Some(u) = upstream {
+        installer.extend(u.options());
+    }
+    installer.push(m.user);
     Ok(vec![
         root_step(
             m,
@@ -1488,20 +1526,7 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
         root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
             .within(APT_BOUND)?,
         push_tree(m, "push the release", dir, "/var/tmp/")?,
-        root_step(
-            m,
-            &format!("install tehas {tag}"),
-            &[
-                "sh",
-                &install,
-                "--version",
-                tag,
-                "--from",
-                RELEASE_DIR,
-                m.user,
-            ],
-        )?
-        .within(INSTALL_BOUND)?,
+        root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
     ])
 }
 
@@ -1642,13 +1667,59 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// The pushed `instance.env` carries the adapter upstream's pair: the
-    /// factory reaches GitHub through the gateway, and the App key an
-    /// earlier setup installed is removed with the push.
-    pub upstream: bool,
+    /// What the install does with the adapter upstream: on its path the
+    /// pushed `instance.env` carries the four lines, the factory reaches
+    /// GitHub through the gateway, the App key an earlier setup installed
+    /// is removed with the push, and the client's files are pushed.
+    pub upstream: UpstreamClient<'a>,
     /// Switch the factory's MCP server on: it is in `[workshop]`, and its
     /// tokens carry the switch and the key.
     pub mcp: bool,
+}
+
+/// What an install does with the adapter upstream's client certificate and
+/// key on the machine (#2634).
+#[derive(Clone, Copy, Debug)]
+pub enum UpstreamClient<'a> {
+    /// The vendored kit's words do not open the upstream: nothing of it is
+    /// touched.
+    Closed,
+    /// The words open it and the factory's release does not take it: the
+    /// client files a factory on the path held are removed, as the App key
+    /// is on the path ([`client_removal`]). On the checkout route its root
+    /// step is first given the direct option, only when the machine's own
+    /// `bootstrap.sh` advertises the upstream options in root's usage
+    /// ([`bootstrap_direct_probe`]), so the unit it renders names no
+    /// upstream instead of keeping the one the installed unit carries; a
+    /// link, a longer file, a missing file and any failed read give the
+    /// plain call, and a question that cannot run runs the direct step
+    /// first: on a part E tree it renders the unit with no upstream and
+    /// the plain step runs after it and changes nothing; on a tree
+    /// before part E its `bootstrap.sh` exits 64, the command stops
+    /// there, the kept client files are put back, and the plain step
+    /// does not run. The removal follows the steps.
+    Off,
+    /// The factory is on the path: its upstream, and the files of the run
+    /// that hold its client certificate and key, put on the machine as
+    /// root's.
+    On {
+        upstream: &'a Upstream,
+        cert: &'a Path,
+        key: &'a Path,
+    },
+}
+
+impl UpstreamClient<'_> {
+    /// Whether the factory is on the upstream path.
+    fn on(&self) -> bool {
+        matches!(self, UpstreamClient::On { .. })
+    }
+
+    /// Whether the client's files on the machine are touched at all, so
+    /// kept aside first and put back on a failure.
+    fn touched(&self) -> bool {
+        !matches!(self, UpstreamClient::Closed)
+    }
 }
 
 /// Where an upgrade from a checkout stages the new checkout and keeps the
@@ -1885,7 +1956,7 @@ pub fn upgrade_files(
     tokens: &str,
     models: &[(String, String)],
     plugins: &[(String, String)],
-    upstream: Option<&[String; 2]>,
+    upstream: Option<&[String; 4]>,
 ) -> Result<UpgradeFiles, String> {
     let size = &f.limits;
     let repo_env = f.dir.join("instance.env");
@@ -1901,10 +1972,12 @@ pub fn upgrade_files(
             slice_containers: f.cycles,
             plugins,
             // The push before `tehas update` reaches the release the
-            // factory runs before the move: the caller gives the pair only
-            // when that release takes it ([`upstream_push`] for its tag),
-            // since an older one loads the upstream's settings first and
-            // stops on them (tehas-factory's operator spec, revision 14).
+            // factory runs before the move: the caller gives the lines only
+            // when that release takes them, since an older one loads the
+            // upstream's settings first and stops on them (tehas-factory's
+            // operator spec, revision 14), and then the lines the machine
+            // carries now ([`upstream_on_machine`]), which its units agree
+            // with (decision 1312).
             upstream,
         },
     )
@@ -2080,6 +2153,9 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             &instance,
         ],
     )?);
+    if src.upstream.touched() && !client_first(src) {
+        steps.extend(client_dir_steps(m)?);
+    }
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
@@ -2147,7 +2223,18 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         };
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
     }
-    if src.upstream {
+    if !client_first(src) {
+        steps.extend(client_push_steps(m, src.upstream)?);
+    }
+    if let UpstreamClient::Off = src.upstream {
+        // From a release the files go here, before any step that can run
+        // a unit. From a checkout they go after its `bootstrap.sh root`,
+        // so no unit loads a file that is gone while it still names it.
+        if !matches!(src.from, From::Checkout { .. }) {
+            steps.push(client_removal(m)?);
+        }
+    }
+    if src.upstream.on() {
         // The keep steps copied the key aside first, so a failure before
         // tehas has taken the new files puts it back, and a success drops
         // the copy with the rest.
@@ -2156,16 +2243,67 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     match &src.from {
         From::Checkout { .. } => {
             let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
-            let bootstrap = Run {
-                cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
-                ..root_ask("./bootstrap.sh", &["root", m.user])?
-            };
-            steps.extend([
-                Step::machine(
+            // On the upstream's path the units are given it by bootstrap,
+            // with the values the pushed instance.env names. Off it the
+            // machine's own tree decides, at run time: the direct step
+            // runs only when the machine's `bootstrap.sh` advertises the
+            // upstream options in root's usage, which part E reads as no
+            // upstream on the unit; the plain step runs when it does not.
+            // Kept as it is, the plain root step would keep the upstream
+            // the installed unit carries, and the run would stop once the
+            // client files are gone (tehas-app/tehas-factory#4677, part
+            // E). A tree whose bootstrap knows none of them refuses any
+            // option with 64 and keeps the plain call
+            // ([`bootstrap_direct_probe`]), as does every release of its
+            // own rule ([`takes_upstream`]). The two steps are the same
+            // root step of each shape. A tree question that cannot run
+            // answers nothing, so its step runs: the direct one first.
+            // On a part E tree it renders the unit with no upstream, and
+            // the plain step runs after it and changes nothing. On a
+            // tree before part E its `bootstrap.sh` exits 64, the command
+            // stops there, the kept client files are put back, and the
+            // plain step does not run.
+            let root = |args: Vec<&str>| -> Result<Step, String> {
+                let bootstrap = Run {
+                    cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
+                    ..root_ask("./bootstrap.sh", &args)?
+                };
+                Ok(Step::machine(
                     "bootstrap.sh root",
                     m.name,
                     MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
-                ),
+                ))
+            };
+            match src.upstream {
+                UpstreamClient::On { upstream, .. } => {
+                    let mut root_args = vec!["root", m.user];
+                    root_args.extend(upstream.options());
+                    steps.push(root(root_args)?);
+                }
+                UpstreamClient::Off => {
+                    let mut direct = vec!["root", m.user];
+                    direct.extend(["--upstream", "direct"]);
+                    steps.push(
+                        root(direct)?.unless_in(m.name, bootstrap_direct_probe(&platform, true)?),
+                    );
+                    steps.push(
+                        root(vec!["root", m.user])?
+                            .unless_in(m.name, bootstrap_direct_probe(&platform, false)?),
+                    );
+                }
+                UpstreamClient::Closed => {
+                    // The word closed: the plain call, exactly as before,
+                    // with no question to the tree.
+                    steps.push(root(vec!["root", m.user])?);
+                }
+            }
+            if let UpstreamClient::Off = src.upstream {
+                // The rendered unit names no upstream, so the files a
+                // factory that left the path held can go now: the kept
+                // copies put them back when anything before fails.
+                steps.push(client_removal(m)?);
+            }
+            steps.extend([
                 user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND)?,
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"])?
                     .within(BOOTSTRAP_BOUND)?,
@@ -2395,10 +2533,217 @@ pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<St
     )?])
 }
 
+/// Where a create keeps the adapter upstream's previous client files, as
+/// root, until tehas has taken the new ones: beside root's directory for
+/// them, never in the factory's home.
+const CLIENT_KEPT: &str = "/etc/tehas/upstream-kept";
+
+/// The directory the client directories of [`client_dir`] are in.
+const CLIENT_DIRS: &str = "/etc/tehas/upstream";
+
+/// The parents of [`client_dir`], each left root's and written by root
+/// alone.
+const CLIENT_PARENTS: [&str; 2] = ["/etc/tehas", CLIENT_DIRS];
+
+/// Make each parent named in its arguments that is not there, root's and
+/// 0755, and stop at one that is there and is not a directory of root's
+/// that only root can write. A link is not a directory here. What industry
+/// did not make keeps its owner and mode: a person decides what to do with
+/// it.
+const PARENTS_SH: &str = "for d in \"$@\"; do \
+    if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then \
+    install -d -m 755 -o root -g root -- \"$d\" || exit 1; fi; \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The root steps that make the client's directory, root's alone, in
+/// parents of root's that only root can write.
+fn client_dir_steps(m: &Machine<'_>) -> Result<Vec<Step>, String> {
+    let mut parents = vec!["sh", "-c", PARENTS_SH, "sh"];
+    parents.extend(CLIENT_PARENTS);
+    Ok(vec![
+        root_step(
+            m,
+            "check the parents of the adapter upstream's client directory are root's",
+            &parents,
+        )?,
+        root_step(
+            m,
+            "make the adapter upstream's client directory, root's alone",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                &client_dir(m.user),
+            ],
+        )?,
+    ])
+}
+
+/// The pushes of the client's files on the upstream's path, none off it.
+/// Root's, outside the factory's home: only the units' credentials read
+/// them. The certificate is public; the key is root's alone.
+fn client_push_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    let UpstreamClient::On { cert, key, .. } = c else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![
+        push_root(
+            m,
+            "push the adapter upstream's client certificate",
+            cert,
+            &client_cert_on_machine(m.user),
+            0o644,
+        )?,
+        push_root(
+            m,
+            "push the adapter upstream's client key",
+            key,
+            &client_key_on_machine(m.user),
+            0o600,
+        )?,
+    ])
+}
+
+/// Whether the client's files go on before the rest of the install: from a
+/// release on the upstream's path, whose installer refuses a credential
+/// file that is not there (tehas-app/tehas-factory#4677, part E). From a
+/// checkout they go with the instance, before `bootstrap.sh root`.
+fn client_first(src: &Sources<'_>) -> bool {
+    matches!(src.from, From::Release { .. }) && src.upstream.on()
+}
+
+/// Put the client's files on the machine before the release's installer
+/// runs: the directory, a copy of the previous files, then the new ones.
+/// A failure puts the previous ones back, as [`apply`] does.
+fn client_before_installer<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    c: UpstreamClient<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    run_steps(runner, &client_dir_steps(m)?, say)?;
+    let keep = client_keep_steps(m, c)?;
+    let forget = client_forget_steps(m, c)?;
+    let push = client_push_steps(m, c)?;
+    if let Err(e) = run_steps(runner, &keep, say) {
+        // Nothing is pushed yet: the files in place are the previous ones.
+        return Err(match run_steps(runner, &forget, say) {
+            Ok(()) => e,
+            Err(f) => format!("{e}; {f}"),
+        });
+    }
+    run_steps(runner, &push, say).map_err(|e| client_put_back(runner, m, c, e, say))
+}
+
+/// After failure `e` of a run that pushed the client's files first, put
+/// the previous ones back, or remove the new ones when there were none,
+/// and say so.
+fn client_put_back<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    c: UpstreamClient<'_>,
+    e: String,
+    say: &mut impl FnMut(&str),
+) -> String {
+    match client_restore_steps(m, c).and_then(|r| run_steps(runner, &r, say)) {
+        Ok(()) => format!("{e}; the client's files are as they were before the run"),
+        Err(r) => format!(
+            "{e}; putting the client's files back failed too ({r}): the previous ones are in {CLIENT_KEPT} on {}",
+            m.name
+        ),
+    }
+}
+
+/// Copy the client's directory aside as root, before anything is pushed,
+/// when the install touches it ([`UpstreamClient::touched`]). A copy an
+/// earlier run left is dropped first: the files it held are the
+/// operator's, which the push gives again. The directory is there
+/// already, made in the prepare steps.
+fn client_keep_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        root_step(
+            m,
+            "drop an earlier copy of the client's files",
+            &["rm", "-rf", "--", CLIENT_KEPT],
+        )?,
+        root_step(
+            m,
+            "make the place for the client's previous files",
+            &["mkdir", "-m", "700", "--", CLIENT_KEPT],
+        )?,
+        root_step(
+            m,
+            "keep the client's previous files",
+            &[
+                "cp",
+                "-a",
+                "--",
+                &client_dir(m.user),
+                &format!("{CLIENT_KEPT}/"),
+            ],
+        )?,
+    ])
+}
+
+/// Remove the client files this run pushed and put the kept ones back, as
+/// root.
+fn client_restore_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        root_step(
+            m,
+            "remove the client files this run pushed",
+            &["rm", "-rf", "--", &client_dir(m.user)],
+        )?,
+        root_step(
+            m,
+            "put the client's previous files back",
+            &[
+                "mv",
+                "-t",
+                CLIENT_DIRS,
+                "--",
+                &format!("{CLIENT_KEPT}/{}", m.user),
+            ],
+        )?,
+        root_step(
+            m,
+            "remove the empty place they were kept",
+            &["rmdir", "--", CLIENT_KEPT],
+        )?,
+    ])
+}
+
+/// Remove the copy of the client's files once tehas has taken the new
+/// ones.
+fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![root_step(
+        m,
+        "remove the copy of the client's previous files",
+        &["rm", "-rf", "--", CLIENT_KEPT],
+    )?])
+}
+
 /// Run the install, keeping the factory's previous files until tehas has
 /// taken the new ones, and putting them back when it does not: tehas reads
 /// the instance on every command, so a refused one left in place stops the
-/// factory.
+/// factory. The adapter upstream's client files, root's, are kept and put
+/// back with them.
 fn apply<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -2406,18 +2751,33 @@ fn apply<R: Runner>(
     src: &Sources<'_>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
-    let parts = install_parts(m, ids, src)?;
-    run_steps(runner, &parts.prepare, say)?;
-    let kept = previous(runner, m, ids)?;
-    // The steps that put the files back are made before any is pushed: a
-    // failure is put back by steps that cannot fail to be made.
-    let restore = restore_steps(m, ids, &kept)?;
-    let forget = forget_steps(m, ids, &kept)?;
-    if let Err(e) = run_steps(runner, &keep_steps(m, ids, &kept)?, say) {
-        // Nothing is pushed yet: the files in place are the previous ones.
-        return Err(match run_steps(runner, &forget, say) {
+    // The client's files went on first ([`client_first`]): a failure
+    // before the rest is kept puts them back.
+    let first = client_first(src);
+    let plan = match plan_apply(runner, m, ids, src, say) {
+        Ok(plan) => plan,
+        Err(e) if first => return Err(client_put_back(runner, m, src.upstream, e, say)),
+        Err(e) => return Err(e),
+    };
+    let ApplyPlan {
+        parts,
+        kept,
+        keep,
+        unkeep,
+        restore,
+        forget,
+    } = plan;
+    if let Err(e) = run_steps(runner, &keep, say) {
+        // Nothing of the rest is pushed yet: the files in place are the
+        // previous ones.
+        let e = match run_steps(runner, &unkeep, say) {
             Ok(()) => e,
             Err(f) => format!("{e}; {f}"),
+        };
+        return Err(if first {
+            client_put_back(runner, m, src.upstream, e, say)
+        } else {
+            e
         });
     }
     if let Err(e) = run_steps(runner, &parts.apply, say) {
@@ -2443,6 +2803,62 @@ fn apply<R: Runner>(
     say("check tehas.slice against the size");
     check_slice(runner, m)?;
     run_steps(runner, &parts.finish, say)
+}
+
+/// The steps of [`apply`], made and its prepare steps run before any file
+/// is kept.
+struct ApplyPlan {
+    parts: Parts,
+    kept: Vec<String>,
+    keep: Vec<Step>,
+    /// What drops the copies when keeping them fails.
+    unkeep: Vec<Step>,
+    restore: Vec<Step>,
+    forget: Vec<Step>,
+}
+
+/// Make [`apply`]'s steps and run its prepare steps. The steps that put
+/// the files back are made before any is pushed: a failure is put back by
+/// steps that cannot fail to be made. The client's files pushed first were
+/// kept then, and are put back and forgotten with the rest.
+fn plan_apply<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    src: &Sources<'_>,
+    say: &mut impl FnMut(&str),
+) -> Result<ApplyPlan, String> {
+    let parts = install_parts(m, ids, src)?;
+    run_steps(runner, &parts.prepare, say)?;
+    let kept = previous(runner, m, ids)?;
+    let first = client_first(src);
+    let restore = [
+        restore_steps(m, ids, &kept)?,
+        client_restore_steps(m, src.upstream)?,
+    ]
+    .concat();
+    let client_forget = client_forget_steps(m, src.upstream)?;
+    let forget = [forget_steps(m, ids, &kept)?, client_forget.clone()].concat();
+    let (keep, unkeep) = if first {
+        (keep_steps(m, ids, &kept)?, forget_steps(m, ids, &kept)?)
+    } else {
+        (
+            [
+                keep_steps(m, ids, &kept)?,
+                client_keep_steps(m, src.upstream)?,
+            ]
+            .concat(),
+            forget.clone(),
+        )
+    };
+    Ok(ApplyPlan {
+        parts,
+        kept,
+        keep,
+        unkeep,
+        restore,
+        forget,
+    })
 }
 
 /// What a step says when what it makes is there already.
@@ -3047,6 +3463,95 @@ pub fn plugin_push(
     settings.plugin_lines(f, state)
 }
 
+/// The adapter upstream a push gives a factory on its path (#1773, #2634):
+/// the four lines of its `instance.env`, and its client certificate and
+/// key as [`settings::view::adapter_upstream`] read and checked them, which
+/// the install puts on the machine. Shown, the key is left out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Upstream {
+    /// `TEHAS_ADAPTER_UPSTREAM`, `TEHAS_ADAPTER_UPSTREAM_SPKI`,
+    /// `TEHAS_ADAPTER_UPSTREAM_CERT` and `TEHAS_ADAPTER_UPSTREAM_CERT_KEY`,
+    /// each `NAME=value`, in that order.
+    pub lines: [String; 4],
+    cert: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl std::fmt::Debug for Upstream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Upstream")
+            .field("lines", &self.lines)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Upstream {
+    /// The value of each line, in their order: what `bootstrap.sh root`
+    /// and the release installer are given, byte for byte what
+    /// `instance.env` says.
+    fn values(&self) -> [&str; 4] {
+        self.lines
+            .each_ref()
+            .map(|l| l.split_once('=').map_or("", |(_, v)| v))
+    }
+
+    /// The options that give a factory's units the upstream, its pins and
+    /// the paths of its client certificate and key (tehas-app/tehas-factory
+    /// #4677, part E), each value one argument.
+    fn options(&self) -> [&str; 8] {
+        let [upstream, pins, cert, key] = self.values();
+        [
+            "--upstream",
+            upstream,
+            "--upstream-spki",
+            pins,
+            "--upstream-cert",
+            cert,
+            "--upstream-cert-key",
+            key,
+        ]
+    }
+}
+
+/// The step that goes with every install off the adapter upstream's path
+/// while the words open it: it removes, as root, the client certificate
+/// and key a factory on the path was given, since the release it runs
+/// does not take the upstream, and nothing should hold a key no unit uses.
+/// The keep steps copied them aside first, so a failed apply puts them
+/// back. The release route runs it before its steps. The checkout route
+/// runs it after `bootstrap.sh root`, which renders the unit that named
+/// the files: none is loaded away while a unit still names it.
+fn client_removal(m: &Machine<'_>) -> Result<Step, String> {
+    root_step(
+        m,
+        "remove the adapter upstream's client files: the release does not take the upstream",
+        &[
+            "rm",
+            "-f",
+            "--",
+            &client_cert_on_machine(m.user),
+            &client_key_on_machine(m.user),
+        ],
+    )
+}
+
+/// The directory a factory's client certificate and key for the adapter
+/// upstream go to on its machine: root's, mode 0700, outside the user's
+/// home, since only the units' credentials read them.
+fn client_dir(user: &str) -> String {
+    format!("/etc/tehas/upstream/{user}")
+}
+
+/// Where the client certificate goes on the machine, root's and mode 0644.
+fn client_cert_on_machine(user: &str) -> String {
+    format!("{}/client.pem", client_dir(user))
+}
+
+/// Where the client key goes on the machine, root's and mode 0600.
+fn client_key_on_machine(user: &str) -> String {
+    format!("{}/client.key", client_dir(user))
+}
+
 /// The upstream lines the push writes into factory `f`'s `instance.env`
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
@@ -3056,24 +3561,312 @@ pub fn plugin_push(
 /// factory and why there is no pair to give, whatever the release, and the
 /// create or the upgrade stops on it before anything is pushed: never half
 /// the pair, and never a fall back to the App key while the word is open.
-/// Then the pair only when `release` is at or past the vendored kit's tag
-/// ([`takes_upstream`]), and None for an older release, which would stop
-/// on it and keeps the App key path. The install, the upgrade and `cargo
-/// xtask config-check` take the lines here alone: the install and the
-/// render for the factory's tag, the push before `tehas update` for the
-/// tag the factory runs ([`upgrade_files`]).
+/// Then the [`Upstream`] only when `release` is at or past the vendored
+/// kit's tag ([`takes_upstream`]), and None for an older release, which
+/// would stop on it and keeps the App key path. On the path the factory's
+/// client certificate and key are read and checked too, and the paths
+/// they go to on the machine must pass the factory's path rule: a refusal
+/// stops it the same way, so it gives the four lines or none. The
+/// install, the upgrade and `cargo xtask config-check` take the lines here
+/// alone: the install and the render for the factory's tag, the push
+/// before `tehas update` for the tag the factory runs ([`upgrade_files`]).
 pub fn upstream_push(
     settings: &settings::Settings,
     f: &settings::Factory,
     words: &[&str],
     release: &str,
-) -> Result<Option<[String; 2]>, String> {
+) -> Result<Option<Upstream>, String> {
     if !words.contains(&factory_api::ADAPTER_UPSTREAM) {
         return Ok(None);
     }
-    let pair =
-        settings::view::adapter_upstream(settings).map_err(|why| format!("{}: {why}", f.name))?;
-    Ok(takes_upstream(release).then_some(pair))
+    let at = |why: String| format!("{}: {why}", f.name);
+    if !takes_upstream(release) {
+        settings::view::adapter_upstream(settings, None).map_err(at)?;
+        return Ok(None);
+    }
+    let settings::Backend::Incus { user, .. } = &settings.backend;
+    let (cert_at, key_at) = (client_cert_on_machine(user), client_key_on_machine(user));
+    let given =
+        settings::view::adapter_upstream(settings, Some((f, [&cert_at, &key_at]))).map_err(at)?;
+    match given {
+        ([upstream, pins], Some(([cert_line, key_line], [cert, key]))) => Ok(Some(Upstream {
+            lines: [upstream, pins, cert_line, key_line],
+            cert,
+            key,
+        })),
+        (_, None) => Err(at("the settings gave no client certificate".to_owned())),
+    }
+}
+
+/// The adapter upstream's four lines the machine's `instance.env` carries
+/// now, each `NAME=value` as [`Upstream::lines`] has them, read as the
+/// factory's user: what the units its last install rendered agree with,
+/// and so what the push before `tehas update` gives back byte for byte
+/// (decision 1312). `names` is any [`Upstream`] the settings give, read
+/// only for the four names. None when the file sets none of them. A file
+/// that sets some of them and not the others, one more than once, or one
+/// otherwise than the push writes it, stops the upgrade: industry would
+/// not give the factory back what it runs on.
+pub(crate) fn upstream_on_machine<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    ids: Ids,
+    names: &Upstream,
+) -> Result<Option<[String; 4]>, String> {
+    let path = format!("{}/instance.env", instance_on_machine(m.user));
+    let what = "read the adapter upstream the factory runs on";
+    let text = ask_as_user(runner, m, ids, &m.home(), what, &["cat", "--", &path])?;
+    let text = String::from_utf8(text).map_err(|_| format!("{what}: {path} is not text"))?;
+    let set = settings::env_assignments(&text);
+    let mut lines = Vec::new();
+    for line in &names.lines {
+        let name = line.split_once('=').map_or(line.as_str(), |(n, _)| n);
+        let values: Vec<&str> = set
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        match values.as_slice() {
+            [] => {}
+            [v] if !v.contains(['"', '\'', '$', '`', '\\'])
+                && text.lines().any(|l| l == format!("{name}=\"{v}\"")) =>
+            {
+                lines.push(format!("{name}={v}"));
+            }
+            _ => {
+                return Err(format!(
+                    "{what}: {path} sets {name} otherwise than industry writes it, so the upgrade cannot give it back as it is"
+                ));
+            }
+        }
+    }
+    match <[String; 4]>::try_from(lines) {
+        Ok(lines) => Ok(Some(lines)),
+        Err(lines) if lines.is_empty() => Ok(None),
+        Err(_) => Err(format!(
+            "{what}: {path} sets some of the adapter upstream's four lines and not the others"
+        )),
+    }
+}
+
+/// What the upgrade's root step gives the release's `bootstrap.sh plugins`
+/// (decision 1311): the plugins slice renders the root's unit, and only it
+/// does, since `tehas update` runs as the factory's user.
+#[derive(Clone, Copy, Debug)]
+enum Plugins<'a> {
+    /// On the path: the upstream, its pins and the client's two paths.
+    Upstream(&'a Upstream),
+    /// Leaving the path for a release that takes the upstream:
+    /// `--upstream direct`.
+    Direct,
+    /// Leaving the path for a release before the kit's, whose plugins
+    /// slice refuses the options with 64 and renders no upstream line.
+    Plain,
+}
+
+/// Whether a create or an upgrade from a release at the machine's tag runs
+/// the root step, and with what (decision 1329): `open` says the words open
+/// the adapter upstream, `now` is the upstream the settings give the
+/// factory at its tag, and `takes` says that tag takes the upstream
+/// ([`takes_upstream`]). With the word open every one runs it: on the path
+/// with the four options; off it with `--upstream direct` from a release
+/// that takes the upstream and the plain call from one before, which
+/// refuses any option of the upstream's. With the word closed there is no
+/// step. What the machine's `instance.env` says is not asked: a file the
+/// factory's user can write does not decide what root runs.
+fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
+    match (now, open, takes) {
+        (Some(u), _, _) => Some(Plugins::Upstream(u)),
+        (None, true, true) => Some(Plugins::Direct),
+        (None, true, false) => Some(Plugins::Plain),
+        (None, false, _) => None,
+    }
+}
+
+/// Where root makes the work directory of the upgrade's root step: root's
+/// home, root's alone on every image, so no other user can reach what is
+/// unpacked in it.
+const WORK_IN: &str = "/root";
+
+/// The `mktemp` template of that directory: a fresh name on every run.
+const WORK_TEMPLATE: &str = "/root/tehas-plugins.XXXXXXXXXX";
+
+/// The check of the work directory, `$1`, and of each of its parents after
+/// it: the directory is root's with mode 0700, each parent root's and
+/// written by root alone, none of them a link. Nothing is changed.
+const WORK_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
+    { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
+/// The unpack of the release's tarball, `$2`, in the work directory, `$1`,
+/// as the release installer does: every entry must be the release's
+/// directory, `$3`, or under it, with no `..`, or nothing is unpacked; the
+/// files are root's, whoever the archive names.
+const UNPACK_SH: &str = "set -eu; cd -- \"$1\"; list=$(tar -tzf \"$2\"); \
+    printf '%s\\n' \"$list\" | while IFS= read -r e; do \
+    case \"$e\" in \"$3\" | \"$3\"/*) ;; \
+    *) echo \"$2 holds $e, outside $3/\" >&2; exit 1 ;; esac; \
+    case \"/$e/\" in */../*) echo \"$2 holds $e, with ..\" >&2; exit 1 ;; esac; \
+    done; \
+    tar -xzf \"$2\" --no-same-owner";
+
+/// The machine's answer to `mktemp`, if it is a directory the template
+/// makes: the template with its `X`s made letters and digits.
+fn work_dir(said: &[u8]) -> Option<String> {
+    let said = std::str::from_utf8(said).ok()?.strip_suffix('\n')?;
+    let stem = WORK_TEMPLATE.trim_end_matches('X');
+    let fresh = said.strip_prefix(stem)?;
+    (fresh.len() == WORK_TEMPLATE.len() - stem.len()
+        && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then(|| said.to_owned())
+}
+
+/// The directories of the template's shape an answer of `mktemp` that
+/// [`work_dir`] refuses names among its words: the ones root can remove
+/// knowing it made them.
+fn named_work_dirs(said: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(said)
+        .split_ascii_whitespace()
+        .filter_map(|w| work_dir(format!("{w}\n").as_bytes()))
+        .collect()
+}
+
+/// The plugins call of the release `tag` unpacked in `work`, for `user`,
+/// each value one argument.
+fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> Vec<String> {
+    let mut argv = vec![
+        format!("{work}/tehas-{tag}/bootstrap.sh"),
+        "plugins".to_owned(),
+        user.to_owned(),
+    ];
+    match p {
+        Plugins::Upstream(u) => argv.extend(u.options().map(str::to_owned)),
+        Plugins::Direct => argv.extend(["--upstream".to_owned(), "direct".to_owned()]),
+        Plugins::Plain => {}
+    }
+    argv
+}
+
+/// Check the tarball of `tag` in `dir`, as [`fetch_release`] left it, on
+/// this side: its SHA-256 is the one its `.sha256` names, and its signature
+/// holds against `key`, a file holding [`RELEASE_KEY`]. Root unpacks it
+/// and runs what it holds, so it is checked before anything is touched.
+fn check_tarball<R: Runner>(
+    runner: &R,
+    dir: &Path,
+    key: &Path,
+    tag: &str,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let tarball = crate::layout::tehas_tarball(tag);
+    let read = |name: &str| {
+        let path = dir.join(name);
+        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    crate::layout::sum_matches(
+        &read(&format!("{tarball}.sha256"))?,
+        &tarball,
+        &read(&tarball)?,
+    )?;
+    let check = Step::new(
+        "check the release's signature",
+        "minisign",
+        strings(&[
+            "-q",
+            "-V",
+            "-p",
+            &key.display().to_string(),
+            "-m",
+            &dir.join(&tarball).display().to_string(),
+            "-x",
+            &dir.join(format!("{tarball}.minisig")).display().to_string(),
+        ]),
+    );
+    run_steps(runner, &[check], say)
+}
+
+/// The upgrade's root step (decision 1311): root makes a fresh work
+/// directory, checks it and its parents are root's alone, takes the
+/// checked tarball of `tag` from `dir` into it as root's, unpacks it there
+/// and runs that release's `bootstrap.sh plugins` with `p`'s options. The
+/// directory is removed whether the step succeeds or not. `rendered` is set
+/// once the plugins call succeeded, so a removal that fails after it still
+/// counts the unit as rendered.
+fn plugins_step<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    dir: &Path,
+    tag: &str,
+    p: Plugins<'_>,
+    rendered: &mut bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let made = "make the root step's work directory";
+    say(made);
+    let ran = m
+        .ask_root(runner, "mktemp", &["-d", WORK_TEMPLATE])
+        .map_err(|e| format!("{made}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{made}: {}", ran.failure()));
+    }
+    let Some(work) = work_dir(&ran.stdout) else {
+        let e = format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}");
+        // What root made is removed where the answer names it safely: a
+        // word of it of the template's shape, and nothing else.
+        let named = named_work_dirs(&ran.stdout);
+        if named.is_empty() {
+            return Err(e);
+        }
+        let mut argv = vec!["rm", "-rf", "--"];
+        argv.extend(named.iter().map(String::as_str));
+        let removed = root_step(m, "remove the work directory", &argv)
+            .and_then(|step| run_steps(runner, &[step], say));
+        return Err(match removed {
+            Ok(()) => e,
+            Err(r) => format!("{e}; {r}"),
+        });
+    };
+    let tarball = crate::layout::tehas_tarball(tag);
+    let release = format!("tehas-{tag}");
+    let argv = plugins_argv(&work, tag, m.user, p);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let steps = (|| {
+        Ok::<_, String>(vec![
+            root_step(
+                m,
+                "check the work directory and its parents are root's alone",
+                &["sh", "-c", WORK_SH, "sh", &work, WORK_IN, "/"],
+            )?,
+            push_root(
+                m,
+                "push the checked release into the work directory",
+                &dir.join(&tarball),
+                &format!("{work}/{tarball}"),
+                0o600,
+            )?,
+            root_step(
+                m,
+                "unpack the release in the work directory",
+                &["sh", "-c", UNPACK_SH, "sh", &work, &tarball, &release],
+            )?,
+            root_step(m, &format!("bootstrap.sh plugins from {tag}"), &argv)?
+                .within(BOOTSTRAP_BOUND)?,
+        ])
+    })();
+    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    *rendered = done.is_ok();
+    let removed = root_step(m, "remove the work directory", &["rm", "-rf", "--", &work])
+        .and_then(|step| run_steps(runner, &[step], say));
+    match (done, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(r)) => Err(r),
+        (Err(e), Err(r)) => Err(format!("{e}; {r}")),
+    }
 }
 
 /// Whether tehas `release` takes what the vendored kit's words open: it is
@@ -3091,11 +3884,78 @@ fn takes_upstream(release: &str) -> bool {
     }
 }
 
+/// The most bytes of the machine tree's `./bootstrap.sh` the question of
+/// the direct option reads: 1 MiB, ample for a file far below it (89085
+/// bytes at the factory's part-E commit), read with one byte past it so a
+/// longer file counts as not taking the option.
+const BOOTSTRAP_READ_MAX: u64 = 1048576;
+
+/// The question to the machine's tree, run as root with `platform` as its
+/// working directory: the same tree, and the same `./bootstrap.sh`, the
+/// root step runs. It reads the file refusing a link as its last part,
+/// and at most [`BOOTSTRAP_READ_MAX`] plus one byte; it ends 0 when the
+/// file holds a line that begins, after leading blanks, with the root
+/// usage line that names `$up_usage`, and a line that begins with the
+/// option list opened by the direct option, as the factory's part-E
+/// bootstrap does (tehas-app/tehas-factory `bootstrap.sh`: its root usage
+/// is `local usage="usage: sudo ./bootstrap.sh root <user> ...
+/// $up_usage"`, and `up_usage="[--upstream direct ...`). A link, a file
+/// longer than the bound, a missing file and any failed read all answer
+/// that the tree does not take the option, which keeps the plain call:
+/// such a `bootstrap.sh` refuses any option of the upstream's with 64.
+/// The two root steps of an off-path checkout ask this one question,
+/// built here alone so they cannot drift. The script ends every path
+/// with an `exit` of its own, so the inverted form runs it in a
+/// subshell: an `exit` inside an `if` condition would end the whole
+/// shell with the script's own status and the inversion would never
+/// happen. `inverted` then asks the question the other way round for
+/// certain: the outer shell ends 1 when the tree takes the option, so
+/// the direct step is skipped only when the tree does not take it, and
+/// the plain step is skipped only when it does. A question that cannot
+/// run at all does not hold, so the direct step is tried first: on a
+/// part E tree it renders the unit with no upstream and the plain step
+/// runs after it and changes nothing; on a tree before part E its
+/// `bootstrap.sh` exits 64, the command stops there, the kept client
+/// files are put back, and the plain step does not run (the comment of
+/// the off-path arm says the same).
+fn bootstrap_direct_probe(platform: &str, inverted: bool) -> Result<Run, String> {
+    let max = BOOTSTRAP_READ_MAX.to_string();
+    let plus = (BOOTSTRAP_READ_MAX + 1).to_string();
+    let take = format!(
+        r#"f=./bootstrap.sh
+if [ -L "$f" ]; then exit 1; fi
+n=$(head -c {plus} "$f" 2>/dev/null | wc -c)
+if [ "$n" -gt {max} ] || [ "$n" -eq 0 ]; then exit 1; fi
+if ! head -c {max} "$f" | grep -qE '^[[:blank:]]*local usage="usage: sudo \./bootstrap\.sh root <user> .*\$up_usage"$'; then exit 1; fi
+if ! head -c {max} "$f" | grep -qE '^up_usage="\[--upstream direct '; then exit 1; fi
+exit 0
+"#
+    );
+    let ask = if inverted {
+        format!("if ( {take}); then exit 1; else exit 0; fi")
+    } else {
+        take
+    };
+    let probe = root_ask("bash", &["-c", ask.as_str()])?;
+    Ok(Run {
+        cwd: Some(GuestPath::new(platform).map_err(|e| e.to_string())?),
+        ..probe
+    })
+}
+
 /// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
 /// the checkout at the factory's tag is put in place of the one on the
 /// machine; from a release, `tehas update --to` has moved the machine already
 /// (lifecycle) and the install only applies the files and runs `tehas setup`
-/// again.
+/// again. From a release at the machine's tag, a create or an upgrade with
+/// the adapter upstream's word open gets the root step of that release
+/// after the client files and before the new `instance.env`
+/// ([`plugins_due`]); one that runs the installer does not, as the
+/// installer renders the root's unit itself. A create from a checkout off
+/// the path gives its `bootstrap.sh root` the direct option when the
+/// machine's own `bootstrap.sh` advertises the upstream options in root's
+/// usage ([`bootstrap_direct_probe`]), and removes the client files after
+/// that step.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
@@ -3175,7 +4035,7 @@ pub fn install<R: Runner>(
             concurrency: size.concurrency,
             slice_containers: f.cycles,
             plugins: &plugin_lines,
-            upstream: upstream.as_ref(),
+            upstream: upstream.as_ref().map(|u| &u.lines),
         },
     )
     .map_err(|e| format!("{}: {e}", repo_env.display()))?;
@@ -3229,6 +4089,28 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     }
     let app_key = gives_key.then_some(app_key_file.as_path());
+    // The client's files as read and checked, staged where only the owner
+    // can read them, before the machine is touched: the bytes pushed are
+    // the bytes the settings checked against the pins.
+    let client_files = match &upstream {
+        Some(u) => {
+            let cert = work.0.join("client.pem");
+            let key = work.0.join("client.key");
+            write_private(&cert, &u.cert)?;
+            write_private(&key, &u.key)?;
+            Some((u, cert, key))
+        }
+        None => None,
+    };
+    let client = match &client_files {
+        Some((upstream, cert, key)) => UpstreamClient::On {
+            upstream,
+            cert,
+            key,
+        },
+        None if words.contains(&factory_api::ADAPTER_UPSTREAM) => UpstreamClient::Off,
+        None => UpstreamClient::Closed,
+    };
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
@@ -3275,7 +4157,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
-                upstream: upstream.is_some(),
+                upstream: client,
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -3304,8 +4186,17 @@ pub fn install<R: Runner>(
             // installer: tehas update moved it there, or an earlier create
             // did.
             let installed = at_tag(runner, &m, &f.tag);
+            // At the tag no installer runs, so with the word open the root
+            // step renders the root's unit from the release, on a create
+            // as on an upgrade (decision 1329); the installer does that
+            // itself.
+            let plugins = if installed {
+                plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag))
+            } else {
+                None
+            };
             let dir = work.0.join("tehas-release");
-            if !installed {
+            if !installed || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 let key = work.0.join("minisign.pub");
                 std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
@@ -3316,21 +4207,67 @@ pub fn install<R: Runner>(
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
                 fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
+                // Root runs what the tarball holds in the root step, so it
+                // is checked here too, before anything is touched; the
+                // installer checks it itself.
+                if plugins.is_some() {
+                    check_tarball(runner, &dir, &key, &f.tag, say)?;
+                }
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
-            if installed {
-                say(&format!("tehas {} is installed", f.tag));
-            } else {
-                run_steps(runner, &release_steps(&m, &dir, &f.tag)?, say)?;
+            // The installer refuses a credential file that is not there,
+            // so on the upstream's path the client's files go on first,
+            // and anything that fails after puts them back.
+            let first = client.on();
+            if first {
+                client_before_installer(runner, &m, client, say)?;
             }
-            let ids = ids(runner, &m)?;
-            let pushed = std::fs::read_to_string(&instance_env_file)
-                .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
-            factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
-                .map_err(|e| format!("{}: {e}", repo_env.display()))?;
-            run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            // Once the root step succeeded, the root's unit carries what
+            // the release rendered, and a later failure puts back the files
+            // and the lines but not the unit: the error says so.
+            let mut rendered = false;
+            let ready = (|| {
+                if installed {
+                    say(&format!("tehas {} is installed", f.tag));
+                    // After the client's files, which the plugins slice
+                    // refuses to be without, and before the new lines.
+                    if let Some(p) = plugins {
+                        plugins_step(runner, &m, &dir, &f.tag, p, &mut rendered, say)?;
+                    }
+                } else {
+                    run_steps(
+                        runner,
+                        &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
+                        say,
+                    )?;
+                }
+                let ids = ids(runner, &m)?;
+                let pushed = std::fs::read_to_string(&instance_env_file)
+                    .map_err(|e| format!("{}: {e}", instance_env_file.display()))?;
+                factory_settings_check(runner, &m, ids, &f.tag, &pushed, say)
+                    .map_err(|e| format!("{}: {e}", repo_env.display()))?;
+                run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+                Ok(ids)
+            })();
+            let after_root = |e: String| {
+                if rendered {
+                    format!(
+                        "{e}; the root's unit carries what the plugins slice of tehas {} rendered until the create or upgrade is run again, which puts it right",
+                        f.tag
+                    )
+                } else {
+                    e
+                }
+            };
+            let ids = match ready {
+                Ok(ids) => ids,
+                Err(e) if first => {
+                    return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                }
+                Err(e) => return Err(after_root(e)),
+            };
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
@@ -3340,12 +4277,24 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
-                upstream: upstream.is_some(),
+                upstream: client,
                 mcp,
             };
-            apply(runner, &m, ids, &src, say)
+            apply(runner, &m, ids, &src, say).map_err(after_root)
         }
     }
+}
+
+/// Write `bytes` to a new file at `path` only its owner can read. An error
+/// names the path, never the bytes.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The factory's own check of the `instance.env` it is about to be given
@@ -3556,7 +4505,184 @@ impl Drop for Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plain_path;
+    use super::{
+        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, named_work_dirs,
+        plugins_argv, plugins_due, work_dir,
+    };
+    use std::process::Command;
+
+    /// An upstream as the push gives it, with no client bytes.
+    fn upstream() -> Upstream {
+        Upstream {
+            lines: [
+                "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481",
+                "TEHAS_ADAPTER_UPSTREAM_SPKI=aa bb",
+                "TEHAS_ADAPTER_UPSTREAM_CERT=/etc/tehas/upstream/tehas/client.pem",
+                "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=/etc/tehas/upstream/tehas/client.key",
+            ]
+            .map(str::to_owned),
+            cert: Vec::new(),
+            key: Vec::new(),
+        }
+    }
+
+    /// The plugins call each create or upgrade at the machine's tag gets
+    /// (decisions 1311 and 1329): with the word open, the four options on
+    /// the path, `--upstream direct` off it for a release that takes the
+    /// upstream, the plain call off it for one before; with the word
+    /// closed, no call. A release before the kit's never gets an option of
+    /// the upstream's.
+    #[test]
+    fn each_create_or_upgrade_gets_its_plugins_call() {
+        let u = upstream();
+        let argv = |p| plugins_argv("/root/tehas-plugins.a", "v9.0.0", "tehas", p).join(" ");
+        let call = "/root/tehas-plugins.a/tehas-v9.0.0/bootstrap.sh plugins tehas";
+        for (open, takes) in [(false, true), (true, true)] {
+            let p = plugins_due(open, Some(&u), takes).unwrap();
+            assert_eq!(
+                argv(p),
+                format!(
+                    "{call} --upstream https://gw.example.org:8481 --upstream-spki aa bb \
+                     --upstream-cert /etc/tehas/upstream/tehas/client.pem \
+                     --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
+                )
+            );
+            let one = plugins_argv("/w", "v9.0.0", "tehas", p);
+            assert_eq!(one[6], "aa bb", "the pins are one argument");
+        }
+        let direct = plugins_due(true, None, true).unwrap();
+        assert!(matches!(direct, Plugins::Direct));
+        assert_eq!(argv(direct), format!("{call} --upstream direct"));
+        let plain = plugins_due(true, None, false).unwrap();
+        assert_eq!(argv(plain), call);
+        for takes in [true, false] {
+            assert!(plugins_due(false, None, takes).is_none());
+        }
+    }
+
+    /// Of an answer `work_dir` refuses, only the words of the template's
+    /// shape are named for removal.
+    #[test]
+    fn only_a_word_of_the_template_s_shape_is_removed() {
+        assert_eq!(
+            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a"),
+            ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        assert_eq!(
+            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n"),
+            ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        for none in [
+            &b""[..],
+            b"/",
+            b"/root",
+            b"/tmp/tehas-plugins.k3Jd9QpX2a",
+            b"/root/tehas-plugins.k3Jd9Qp..a",
+            b"/root/tehas-plugins.k3Jd9QpX2a/..",
+            b"/root/tehas-plugins.*",
+        ] {
+            assert!(
+                named_work_dirs(none).is_empty(),
+                "{}",
+                String::from_utf8_lossy(none)
+            );
+        }
+    }
+
+    /// Only a directory the template makes is taken from `mktemp`'s answer.
+    #[test]
+    fn the_work_directory_is_one_the_template_makes() {
+        assert_eq!(
+            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n").as_deref(),
+            Some("/root/tehas-plugins.k3Jd9QpX2a")
+        );
+        for no in [
+            &b"/root/tehas-plugins.k3Jd9QpX2a"[..],
+            b"/tmp/tehas-plugins.k3Jd9QpX2a\n",
+            b"/root/tehas-plugins.k3Jd9Qp/2a\n",
+            b"/root/tehas-plugins.k3Jd9QpX2\n",
+            b"/root/tehas-plugins.k3Jd9QpX2ab\n",
+            b"/root/tehas-plugins.k3Jd9Qp..a\n",
+            b"",
+        ] {
+            assert!(work_dir(no).is_none(), "{no:?}");
+        }
+    }
+
+    /// `script` run by `sh` with `args`: whether it exited 0, and its
+    /// standard error.
+    fn sh(script: &str, args: &[&str]) -> (bool, String) {
+        let out = Command::new("sh")
+            .args(["-c", script, "sh"])
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// `tar` with `args` in `dir`.
+    fn tar(dir: &std::path::Path, args: &[&str]) {
+        let ok = Command::new("tar")
+            .current_dir(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "tar {args:?}");
+    }
+
+    /// The unpack, run for real: a release whose entries are all under its
+    /// directory is unpacked; one with an entry outside it, or with `..`,
+    /// is refused and nothing of it is unpacked.
+    #[test]
+    fn the_unpack_takes_the_release_s_directory_alone() {
+        let scratch = Scratch::new("unpack").unwrap();
+        let src = scratch.0.join("src");
+        std::fs::create_dir_all(src.join("tehas-v9/host")).unwrap();
+        std::fs::create_dir_all(src.join("other")).unwrap();
+        std::fs::write(src.join("tehas-v9/bootstrap.sh"), "true\n").unwrap();
+        std::fs::write(src.join("other/x"), "x\n").unwrap();
+        tar(&src, &["-czf", "../good.tgz", "tehas-v9"]);
+        tar(&src, &["-czf", "../outside.tgz", "tehas-v9", "other"]);
+        tar(&src, &["-czPf", "../dotdot.tgz", "tehas-v9/../other/x"]);
+        for bad in ["outside.tgz", "dotdot.tgz"] {
+            let work = scratch.0.join(format!("work-{bad}"));
+            std::fs::create_dir(&work).unwrap();
+            std::fs::rename(scratch.0.join(bad), work.join(bad)).unwrap();
+            let (ok, said) = sh(UNPACK_SH, &[work.to_str().unwrap(), bad, "tehas-v9"]);
+            assert!(!ok, "{bad}");
+            assert!(said.contains(&format!("{bad} holds ")), "{bad}: {said}");
+            let left: Vec<_> = std::fs::read_dir(&work).unwrap().collect();
+            assert_eq!(left.len(), 1, "{bad}: nothing unpacked");
+        }
+        let work = scratch.0.join("work-good");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::rename(scratch.0.join("good.tgz"), work.join("good.tgz")).unwrap();
+        let (ok, said) = sh(UNPACK_SH, &[work.to_str().unwrap(), "good.tgz", "tehas-v9"]);
+        assert!(ok, "{said}");
+        assert!(work.join("tehas-v9/bootstrap.sh").is_file());
+        assert!(!work.join("other").exists());
+    }
+
+    /// The check of the work directory, run for real, refuses one that is
+    /// not root's with mode 0700 and changes nothing.
+    #[test]
+    fn the_work_directory_check_refuses_one_not_root_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("work").unwrap();
+        let work = scratch.0.join("w");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let w = work.to_str().unwrap();
+        let (ok, said) = sh(WORK_SH, &[w, "/"]);
+        assert!(!ok);
+        assert_eq!(said, format!("{w} is not a directory of root's alone\n"));
+        let mode = std::fs::metadata(&work).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
 
     #[test]
     fn a_plain_path_is_absolute_unquoted_and_more_than_the_root() {

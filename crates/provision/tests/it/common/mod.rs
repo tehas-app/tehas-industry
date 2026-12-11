@@ -254,3 +254,97 @@ pub fn api_needed(without: &[&str]) -> String {
     serde_json::json!({"api": 1, "tehas": "v2.0.0", "repo": "acme/web", "features": features})
         .to_string()
 }
+
+/// A factory's client certificate and key for the adapter upstream
+/// (#2634): the p256 fixture of the settings' `adapter-upstream/keys`,
+/// copied into a directory (the key mode 0600), and the sha256 of its key,
+/// which the factory pins.
+pub struct ClientFiles {
+    _dir: Option<testing::TestDir>,
+    pub cert: std::path::PathBuf,
+    pub key: std::path::PathBuf,
+    pub cert_bytes: Vec<u8>,
+    pub key_bytes: Vec<u8>,
+    pub pin: [u8; 32],
+}
+
+impl ClientFiles {
+    /// The files in a directory of their own, removed when dropped.
+    pub fn new() -> ClientFiles {
+        let dir = testing::TestDir::new("provision-client-files");
+        let mut files = ClientFiles::at(&dir);
+        files._dir = Some(dir);
+        files
+    }
+
+    /// The files in `dir`, which outlives them.
+    pub fn at(dir: &std::path::Path) -> ClientFiles {
+        use std::os::unix::fs::PermissionsExt;
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/keys");
+        let read = |ext: &str| std::fs::read(fixtures.join(format!("p256.{ext}"))).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let cert = dir.join("client.pem");
+        let key = dir.join("client.key");
+        let (cert_bytes, key_bytes) = (read("pem"), read("key"));
+        std::fs::write(&cert, &cert_bytes).unwrap();
+        std::fs::write(&key, &key_bytes).unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let hex = String::from_utf8(read("spki")).unwrap();
+        let mut pin = [0u8; 32];
+        for (i, b) in pin.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex.trim()[2 * i..2 * i + 2], 16).unwrap();
+        }
+        ClientFiles {
+            _dir: None,
+            cert,
+            key,
+            cert_bytes,
+            key_bytes,
+            pin,
+        }
+    }
+
+    /// Factory `f` given these files and their pin.
+    pub fn give(&self, f: &mut settings::Factory) {
+        f.adapter_spki = vec![self.pin];
+        f.adapter_client_cert = Some(self.cert.clone());
+        f.adapter_client_key = Some(self.key.clone());
+    }
+}
+
+/// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
+/// `gw.example.org`, with a current and a next pin of the listener's.
+pub fn named_gateway() -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: Default::default(),
+        models: r#"{"providers":{}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+        adapter_cert: None,
+        adapter_cert_key: None,
+        adapter_name: Some("gw.example.org".to_owned()),
+        adapter_cert_next: None,
+        adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
+    }
+}
+
+/// The upstream the push gives the example's first factory beside
+/// [`named_gateway`], with the word open and a release past the kit's, and
+/// the client files it read, which must outlive it.
+pub fn example_upstream() -> (ClientFiles, provision::create::Upstream) {
+    let files = ClientFiles::new();
+    let mut s = loaded();
+    s.gateway = Some(named_gateway());
+    let name = s.factories.keys().next().unwrap().clone();
+    files.give(s.factories.get_mut(&name).unwrap());
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    let up = provision::create::upstream_push(&s, &s.factories[&name], &words, "v2.31.0")
+        .unwrap()
+        .unwrap();
+    (files, up)
+}

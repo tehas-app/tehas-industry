@@ -82,7 +82,7 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 }
 
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0").unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None).unwrap()
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn sources<'a>(from: From<'a>, files: &'a [String], mcp: bool) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/tmp/x/env"),
         app_key: Some(Path::new("/tmp/x/github-app.pem")),
-        upstream: false,
+        upstream: provision::create::UpstreamClient::Closed,
         mcp,
     }
 }
@@ -994,4 +994,98 @@ fn a_run_past_its_bound_may_have_happened() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// On the adapter upstream's path (#2634) the install leaves the parents
+/// of root's directory for the client's files root's, written by root
+/// alone, makes the directory in its prepare steps and pushes both
+/// files to it as root's, the certificate 0644 and the key 0600, after the
+/// instance's pushes.
+#[test]
+fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
+    let (_files, up) = crate::common::example_upstream();
+    let files = files();
+    let mut src = sources(
+        From::Checkout {
+            platform: Path::new("/tmp/x/platform"),
+            replace: false,
+        },
+        &files,
+        false,
+    );
+    src.app_key = None;
+    src.upstream = create::UpstreamClient::On {
+        upstream: &up,
+        cert: Path::new("/tmp/x/client.pem"),
+        key: Path::new("/tmp/x/client.key"),
+    };
+    let parts = create::install_parts(&m(), IDS, &src).unwrap();
+    let r = Rec::answering(&[(NO_CHECKOUT, 1, "")]);
+    run_parts(&r, &parts);
+    let asked: Vec<(String, String)> = r.take().into_iter().map(|(h, l, _)| (h, l)).collect();
+    let at = |how: &str, line: &str| {
+        asked
+            .iter()
+            .position(|(h, l)| h == how && l == line)
+            .unwrap_or_else(|| panic!("{line} not in {asked:#?}"))
+    };
+    let parents = at(
+        S_RUN,
+        &format!(
+            "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh /etc/tehas /etc/tehas/upstream",
+            crate::create::PARENTS_SH
+        ),
+    );
+    let dir = at(
+        S_RUN,
+        "incus exec a -- timeout --kill-after=30s 1710 install -d -m 700 -o root -g root /etc/tehas/upstream/tehas",
+    );
+    let cert = at(
+        PUSH_RUN,
+        "incus file push /tmp/x/client.pem a/etc/tehas/upstream/tehas/client.pem --uid 0 --gid 0 --mode 0644",
+    );
+    let key = at(
+        PUSH_RUN,
+        "incus file push /tmp/x/client.key a/etc/tehas/upstream/tehas/client.key --uid 0 --gid 0 --mode 0600",
+    );
+    let env = at(PUSH_RUN, &pushed("/tmp/x/env", &format!("{CONFIG}/env")));
+    assert!(
+        parents < dir && dir < env && env < cert && cert < key,
+        "{asked:#?}"
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|(_, l)| l.contains("/etc/tehas/upstream") && !l.contains("bootstrap.sh"))
+            .count(),
+        4,
+        "{asked:#?}"
+    );
+    // bootstrap.sh root is given the four values after the user (the line
+    // shows the two pins, one argument, unquoted); user and check are
+    // given none.
+    let pins = format!("{} {}", "11".repeat(32), "22".repeat(32));
+    at(
+        L_RUN,
+        &format!(
+            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 7110 \
+             ./bootstrap.sh root tehas --upstream https://gw.example.org:8481 \
+             --upstream-spki {pins} --upstream-cert /etc/tehas/upstream/tehas/client.pem \
+             --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
+        ),
+    );
+    at(
+        L_RUN,
+        &user(
+            PLATFORM,
+            "timeout --kill-after=30s 7110 ./bootstrap.sh user",
+        ),
+    );
+    at(
+        L_RUN,
+        &user(
+            PLATFORM,
+            "timeout --kill-after=30s 7110 ./bootstrap.sh check",
+        ),
+    );
 }
