@@ -21,15 +21,31 @@
 //! `Tehas-Upstream-Error: destination`; an empty list refuses everything.
 //! A `none` or `person` request that passes is forwarded ([`forward`]),
 //! and the supplier's answer, or the upstream's own failure, goes back.
-//! `adapter` and the core-only routes still forward nothing: a request of
-//! theirs that passes is answered with the gateway's own `503` and
-//! `Tehas-Upstream-Error: not-served`.
+//!
+//! `adapter` and `mint/cycle` take a token the listener mints as industry's
+//! App ([`mint`]): narrowed to the factory's one repository and to exactly
+//! the permissions `Tehas-Permissions` names, after the installation's own
+//! grant is read. An `adapter` request goes to GitHub's API alone, with
+//! that token as its `Authorization` (the factory's own is refused by the
+//! gate), and a path of a repository other than the factory's is refused
+//! with `403` and `repository` before any mint; a token is kept per
+//! factory and exact permission set until ten minutes before it expires.
+//! `mint/cycle` answers the token and its expiry, as JSON, within the
+//! cycle's bound, and never keeps it. A permission the installation does
+//! not grant, or a level above its own, is `403` with `permissions`, and
+//! GitHub's refusal or failure of a mint is `502` with `mint`: nothing is
+//! forwarded without a token. `signin/exchange` and the fetch route are
+//! not served yet. With no App in the settings, or to a host that is not GitHub's API,
+//! a request that needs a mint is answered `503` and `not-served`, and a
+//! factory that acts as an App of its own (`[github]` in its factory.toml),
+//! whose key the listener does not read, is answered `503` and `own-app`
+//! on all three routes.
 //!
 //! Each request is one line of `adapter.jsonl` beside the records file:
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
-//! one, and the status. Never another header's value, a credential or a
-//! body. The records file and its lines are not touched. A forwarded
+//! one (GitHub's answer to the mint, for `mint/cycle`), and the status.
+//! Never another header's value, a credential, a token or a body. The records file and its lines are not touched. A forwarded
 //! request whose factory closes its connection before the answer is known
 //! still leaves its line, with the status [`FACTORY_GONE`], since the
 //! supplier may have had it.
@@ -66,7 +82,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::Full;
-use hyper::header::{CONTENT_TYPE, HeaderValue};
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -77,8 +93,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
 
-use forward::{Outgoing, Supplier};
-use gate::{Class, Route};
+use forward::{Failure, Outgoing, Supplier};
+use gate::{Class, Permissions, Route};
+use mint::{Minted, Minter};
 use tls::{Bound, Pins};
 
 /// The answer header naming an error of the gateway's own.
@@ -113,14 +130,24 @@ pub(crate) struct Setup {
 }
 
 impl Setup {
-    /// The adapter listener `settings` set up, or None without
-    /// `[gateway] adapter_listen`. The settings check has refused an
-    /// address without its certificate and key, and a pin two factories
-    /// share.
-    pub(crate) fn of(settings: &settings::Settings) -> Option<Setup> {
+    /// The adapter listener `settings` set up, with industry's App when
+    /// `[github]` names it and `secret`, industry's secrets, holds its key
+    /// ([`settings::GITHUB_APP_KEY`]); or None without `[gateway]
+    /// adapter_listen`. The settings check has refused an address without
+    /// its certificate and key, and a pin two factories share. A key that
+    /// is there and is not an App's key is an error; with no key, or no
+    /// `[github]`, nothing is minted.
+    pub(crate) fn of(
+        settings: &settings::Settings,
+        secret: impl Fn(&str) -> Option<String>,
+    ) -> Option<Result<Setup, String>> {
         let g = settings.gateway.as_ref()?;
         let listen = g.adapter_listen?;
         let (cert, key) = (g.adapter_cert.clone()?, g.adapter_cert_key.clone()?);
+        let app = match app_of(settings.github, secret) {
+            Ok(app) => app,
+            Err(e) => return Some(Err(e)),
+        };
         let mut pins = Pins::new();
         for f in settings.factories.values() {
             for pin in &f.adapter_spki {
@@ -135,13 +162,13 @@ impl Setup {
                 );
             }
         }
-        Some(Setup {
+        Some(Ok(Setup {
             listen,
             cert,
             key,
             pins,
-            app: None,
-        })
+            app,
+        }))
     }
 
     /// Ready to serve: the certificate and key read, the TLS config made
@@ -170,9 +197,32 @@ impl Setup {
             pins,
             records,
             supplier: Arc::new(supplier),
-            minter: Arc::new(mint::Minter::new(None, "")),
+            minter: Arc::new(Minter::new(self.app, api_host())),
         })
     }
+}
+
+/// Industry's App, `github` with its key in `secret`
+/// ([`settings::GITHUB_APP_KEY`]): None without either, an error for a key
+/// that is not an App's, said by the secret's name and never its value.
+fn app_of(
+    github: Option<settings::Github>,
+    secret: impl Fn(&str) -> Option<String>,
+) -> Result<Option<github_client::App>, String> {
+    let key = secret(settings::GITHUB_APP_KEY).filter(|k| !k.trim().is_empty());
+    match (github, key) {
+        (Some(github), Some(b64)) => github_client::App::from(github.app_id, &b64)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", settings::GITHUB_APP_KEY)),
+        _ => Ok(None),
+    }
+}
+
+/// The host of GitHub's API, as github-client names its root.
+fn api_host() -> &'static str {
+    github_client::API
+        .strip_prefix("https://")
+        .unwrap_or(github_client::API)
 }
 
 /// An adapter listener ready to serve.
@@ -182,7 +232,7 @@ pub(crate) struct Ready {
     pins: Arc<Pins>,
     records: PathBuf,
     supplier: Arc<Supplier>,
-    minter: Arc<mint::Minter>,
+    minter: Arc<Minter>,
 }
 
 /// Serve the adapter listener on `listener` for ever. A failed accept is
@@ -222,17 +272,28 @@ async fn serve_with(
             drop(tcp);
             continue;
         };
-        let (acceptor, pins, limits, queue, supplier) = (
+        let (acceptor, pins, limits, queue) = (
             acceptor.clone(),
             Arc::clone(&ready.pins),
             Arc::clone(&limits),
             queue.clone(),
-            Arc::clone(&ready.supplier),
         );
-        tokio::spawn(async move {
-            connection(acceptor, &pins, &limits, all, queue, supplier, tcp).await
-        });
+        let reach = Reach {
+            supplier: Arc::clone(&ready.supplier),
+            minter: Arc::clone(&ready.minter),
+        };
+        tokio::spawn(
+            async move { connection(acceptor, &pins, &limits, all, queue, reach, tcp).await },
+        );
     }
+}
+
+/// How a request reaches beyond the listener: the suppliers, and GitHub's
+/// API through the minter.
+#[derive(Clone)]
+struct Reach {
+    supplier: Arc<Supplier>,
+    minter: Arc<Minter>,
 }
 
 /// The listener's caps on open connections (#2487): the whole and one
@@ -309,7 +370,7 @@ async fn connection(
     limits: &Limits,
     all: OwnedSemaphorePermit,
     records: Queue,
-    supplier: Arc<Supplier>,
+    reach: Reach,
     tcp: tokio::net::TcpStream,
 ) {
     // The whole permit is held until this function ends: the caps count
@@ -364,9 +425,8 @@ async fn connection(
     let raw_hash = first.raw_hash;
     let bound = Arc::new(bound);
     let service = service_fn(move |req: Request<hyper::body::Incoming>| {
-        let (bound, supplier, records) =
-            (Arc::clone(&bound), Arc::clone(&supplier), records.clone());
-        async move { Ok::<_, Infallible>(handle(&bound, &supplier, &records, req, raw_hash).await) }
+        let (bound, reach, records) = (Arc::clone(&bound), reach.clone(), records.clone());
+        async move { Ok::<_, Infallible>(handle(&bound, &reach, &records, req, raw_hash).await) }
     });
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -407,7 +467,7 @@ struct Line {
 /// cannot keep is lost with the writer, which the accept loop sees.
 async fn handle(
     bound: &Bound,
-    supplier: &Supplier,
+    reach: &Reach,
     records: &Queue,
     req: Request<hyper::body::Incoming>,
     raw_hash: bool,
@@ -416,27 +476,94 @@ async fn handle(
         return queue_full();
     };
     let now = Utc::now();
-    match answer(bound, &req, raw_hash, now) {
+    let (work, line) = match answer(bound, &reach.minter, &req, raw_hash, now) {
         Answer::Done(reply, line) => {
             room.send(line);
-            reply
+            return reply;
         }
-        Answer::Forward(out, line) => {
-            let mut held = Held {
-                room: Some(room),
-                line: Some(line),
-            };
-            let reply = match forward::forward(supplier, out, req.into_body(), now).await {
-                Ok(answered) => {
-                    held.supplier_request_id(answered.supplier_request_id);
-                    answered.response
+        Answer::Work(work, line) => (work, line),
+    };
+    let mut held = Held {
+        room: Some(room),
+        line: Some(line),
+    };
+    let supplier = reach.supplier.as_ref();
+    let reply = match work {
+        Work::Forward(out) => forwarded(&mut held, supplier, out, req.into_body(), now).await,
+        Work::Adapter(mut out, permissions) => {
+            let credential = reach
+                .minter
+                .adapter(
+                    supplier,
+                    (&bound.factory, &bound.repo),
+                    &permissions,
+                    out.deadline,
+                )
+                .await;
+            match credential {
+                Ok(credential) => {
+                    out.credential = Some(credential);
+                    // The mint took its time: the forward's bound starts now.
+                    forwarded(&mut held, supplier, out, req.into_body(), Utc::now()).await
                 }
                 Err(failure) => failure.response(),
-            };
-            held.send(reply.status().as_u16());
-            reply
+            }
         }
+        Work::Cycle(permissions, deadline) => {
+            match reach
+                .minter
+                .cycle(supplier, &bound.repo, &permissions, deadline)
+                .await
+            {
+                Ok(minted) => {
+                    held.supplier_request_id(minted.supplier_request_id.clone());
+                    cycle_answer(&minted)
+                }
+                Err(failure) => failure.response(),
+            }
+        }
+    };
+    held.send(reply.status().as_u16());
+    reply
+}
+
+/// The supplier's answer to `out`, or the upstream's failure, with the
+/// supplier's request id put on its line.
+async fn forwarded(
+    held: &mut Held,
+    supplier: &Supplier,
+    out: Outgoing,
+    body: hyper::body::Incoming,
+    now: DateTime<Utc>,
+) -> Response<Full<Bytes>> {
+    match forward::forward(supplier, out, body, now).await {
+        Ok(answered) => {
+            held.supplier_request_id(answered.supplier_request_id);
+            answered.response
+        }
+        Err(failure) => failure.response(),
     }
+}
+
+/// The answer of `mint/cycle`: the token and its expiry as GitHub wrote
+/// it, as JSON, never to be kept by a cache, with GitHub's request id.
+fn cycle_answer(minted: &Minted) -> Response<Full<Bytes>> {
+    let body = serde_json::json!({
+        "token": minted.token.value,
+        "expires_at": minted.token.expires_at,
+    });
+    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(id) = minted
+        .supplier_request_id
+        .as_deref()
+        .and_then(|id| HeaderValue::from_str(id).ok())
+    {
+        headers.insert(forward::SUPPLIER_REQUEST_ID, id);
+    }
+    response
 }
 
 /// The status a line holds when the factory closed its connection before
@@ -475,25 +602,62 @@ impl Drop for Held {
 }
 
 /// What a request comes to before any supplier is reached: answered here,
-/// with its line, or to forward, with its line still to take the status.
+/// with its line, or work beyond the listener, with its line still to take
+/// the status.
 enum Answer {
     Done(Response<Full<Bytes>>, Line),
-    Forward(Outgoing, Line),
+    Work(Work, Line),
+}
+
+/// The work of a request beyond the listener.
+enum Work {
+    /// `none` or `person`: forward as it is.
+    Forward(Outgoing),
+    /// `adapter` to GitHub's API: mint, or take a kept token, then forward.
+    Adapter(Outgoing, Permissions),
+    /// `mint/cycle`: mint, and answer the token.
+    Cycle(Permissions, DateTime<Utc>),
 }
 
 impl Answer {
-    /// The answer here, for the tests: None when it forwards.
+    /// The answer here, for the tests: None when it has work beyond.
     #[cfg(test)]
     fn done(self) -> Option<(Response<Full<Bytes>>, Line)> {
         match self {
             Answer::Done(reply, line) => Some((reply, line)),
-            Answer::Forward(..) => None,
+            Answer::Work(..) => None,
         }
     }
 }
 
 /// The word of the `403` a host outside the factory's list gets.
 const DESTINATION: &str = "destination";
+
+/// A host outside the factory's list for its class.
+const OUTSIDE: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    DESTINATION,
+    "the host is not one of the factory's origins for this class",
+);
+/// A route the listener does not serve, or cannot without an App.
+const NOT_SERVED: Failure = Failure::of(
+    StatusCode::SERVICE_UNAVAILABLE,
+    gate::NOT_SERVED,
+    "not served: this route forwards nothing yet",
+);
+/// A factory that acts as an App of its own: the listener holds no key of
+/// it, so it mints nothing for it and makes no sign-in for it.
+const OWN_APP: Failure = Failure::of(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "own-app",
+    "the factory acts as an App of its own, whose key the gateway does not hold",
+);
+/// An `adapter` path of a repository other than the factory's.
+const REPOSITORY: Failure = Failure::of(
+    StatusCode::FORBIDDEN,
+    "repository",
+    "the path names a repository other than the factory's",
+);
 
 /// 10.4's destinations, by the factory's list: `person` and `adapter`
 /// reach a host whose `credential` is true, `none` one whose `credential`
@@ -505,93 +669,51 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
     )
 }
 
-/// The answer to `req` from the factory `bound`, at `now`, and its record:
-/// its own, or the request to forward. `raw_hash`: the request line as sent
-/// held a `#`.
-fn answer<B>(bound: &Bound, req: &Request<B>, raw_hash: bool, now: DateTime<Utc>) -> Answer {
-    let (status, upstream_error, why, route, request_id) =
-        match gate::gate(req.method(), req.uri(), raw_hash, req.headers(), now) {
-            Ok(p) => match &p.route {
-                Route::Origin {
-                    class: class @ (Class::None | Class::Person),
-                    host,
-                    path,
-                    query,
-                } => {
-                    if destination(&bound.origins, *class, host) {
-                        let line = Line {
-                            time: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-                            factory: bound.factory.clone(),
-                            class: Some(class.word()),
-                            host: Some(host.clone()),
-                            path: Some(path.clone()),
-                            request_id: Some(p.request_id.clone()),
-                            supplier_request_id: None,
-                            status: 0,
-                        };
-                        let out = Outgoing {
-                            class: *class,
-                            host: host.clone(),
-                            path: path.clone(),
-                            query: query.clone(),
-                            method: req.method().clone(),
-                            headers: req.headers().clone(),
-                            deadline: p.deadline,
-                        };
-                        return Answer::Forward(out, line);
-                    }
-                    (
-                        StatusCode::FORBIDDEN,
-                        Some(DESTINATION),
-                        "the host is not one of the factory's origins for this class",
-                        Some(p.route),
-                        Some(p.request_id),
-                    )
-                }
-                Route::Origin {
-                    class: Class::Adapter,
-                    host,
-                    ..
-                } if !destination(&bound.origins, Class::Adapter, host) => (
-                    StatusCode::FORBIDDEN,
-                    Some(DESTINATION),
-                    "the host is not one of the factory's origins for this class",
-                    Some(p.route),
-                    Some(p.request_id),
-                ),
-                _ => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Some(gate::NOT_SERVED),
-                    "not served: this route forwards nothing yet",
-                    Some(p.route),
-                    Some(p.request_id),
-                ),
-            },
-            Err(r) => (
-                r.status,
-                r.upstream_error,
-                r.why,
-                r.route.map(|b| *b),
-                r.request_id,
-            ),
-        };
-    let (class, host, path) = match &route {
-        Some(Route::Origin { host, path, .. }) => (
-            route.as_ref().map(Route::class_word),
-            Some(host.clone()),
-            Some(path.clone()),
-        ),
-        Some(Route::Core(_)) => (route.as_ref().map(Route::class_word), None, None),
+/// Whether an `adapter` path on GitHub's API stays in `repo`, the
+/// factory's own: a path of GitHub's repositories (the first word of
+/// github-client's repository paths) names `repo`, its owner and name in
+/// any case, and nothing else; a path of no repository stays, as the token
+/// it goes with reaches `repo` alone.
+fn own_repository(repo: &str, path: &str) -> bool {
+    let Ok(own) = github_client::app::installation_path(repo) else {
+        return false;
+    };
+    let Some(own) = own.strip_suffix("/installation") else {
+        return false;
+    };
+    let mut own_words = own.split('/').skip(1);
+    let (Some(word), Some(owner), Some(name)) =
+        (own_words.next(), own_words.next(), own_words.next())
+    else {
+        return false;
+    };
+    let mut words = path.split('/').skip(1);
+    if !words.next().is_some_and(|w| w.eq_ignore_ascii_case(word)) {
+        return true;
+    }
+    matches!(
+        (words.next(), words.next()),
+        (Some(o), Some(n)) if o.eq_ignore_ascii_case(owner) && n.eq_ignore_ascii_case(name)
+    )
+}
+
+/// The line of a request of `bound` at `now`: its route, as far as it was
+/// read, and its request id.
+fn line_of(
+    bound: &Bound,
+    now: DateTime<Utc>,
+    route: Option<&Route>,
+    request_id: Option<String>,
+    status: u16,
+) -> Line {
+    let (class, host, path) = match route {
+        Some(r @ Route::Origin { host, path, .. }) => {
+            (Some(r.class_word()), Some(host.clone()), Some(path.clone()))
+        }
+        Some(r @ Route::Core(_)) => (Some(r.class_word()), None, None),
         None => (None, None, None),
     };
-    let mut response = Response::new(Full::new(Bytes::from(format!("{why}\n"))));
-    *response.status_mut() = status;
-    let headers = response.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-    if let Some(word) = upstream_error {
-        headers.insert(UPSTREAM_ERROR, HeaderValue::from_static(word));
-    }
-    let line = Line {
+    Line {
         time: now.to_rfc3339_opts(SecondsFormat::Millis, true),
         factory: bound.factory.clone(),
         class,
@@ -599,9 +721,90 @@ fn answer<B>(bound: &Bound, req: &Request<B>, raw_hash: bool, now: DateTime<Utc>
         path,
         request_id,
         supplier_request_id: None,
-        status: status.as_u16(),
+        status,
+    }
+}
+
+/// The answer to `req` from the factory `bound`, at `now`, and its record:
+/// its own, or the work beyond the listener. `raw_hash`: the request line
+/// as sent held a `#`.
+fn answer<B>(
+    bound: &Bound,
+    minter: &Minter,
+    req: &Request<B>,
+    raw_hash: bool,
+    now: DateTime<Utc>,
+) -> Answer {
+    let p = match gate::gate(req.method(), req.uri(), raw_hash, req.headers(), now) {
+        Ok(p) => p,
+        Err(r) => {
+            let failure = Failure {
+                status: r.status,
+                word: r.upstream_error,
+                why: r.why,
+            };
+            let line = line_of(
+                bound,
+                now,
+                r.route.as_deref(),
+                r.request_id,
+                r.status.as_u16(),
+            );
+            return Answer::Done(failure.response(), line);
+        }
     };
-    Answer::Done(response, line)
+    let line = |status: u16| {
+        line_of(
+            bound,
+            now,
+            Some(&p.route),
+            Some(p.request_id.clone()),
+            status,
+        )
+    };
+    let refuse = |f: Failure| Answer::Done(f.response(), line(f.status.as_u16()));
+    match &p.route {
+        Route::Origin {
+            class,
+            host,
+            path,
+            query,
+        } => {
+            if !destination(&bound.origins, *class, host) {
+                return refuse(OUTSIDE);
+            }
+            let out = Outgoing {
+                class: *class,
+                credential: None,
+                host: host.clone(),
+                path: path.clone(),
+                query: query.clone(),
+                method: req.method().clone(),
+                headers: req.headers().clone(),
+                deadline: p.deadline,
+            };
+            match (class, &p.permissions) {
+                (Class::None | Class::Person, _) => Answer::Work(Work::Forward(out), line(0)),
+                (Class::Adapter, _) if bound.own_app => refuse(OWN_APP),
+                (Class::Adapter, Some(permissions)) if minter.mints() && host == minter.api() => {
+                    if own_repository(&bound.repo, path) {
+                        Answer::Work(Work::Adapter(out, permissions.clone()), line(0))
+                    } else {
+                        refuse(REPOSITORY)
+                    }
+                }
+                (Class::Adapter, _) => refuse(NOT_SERVED),
+            }
+        }
+        Route::Core("mint" | "signin") if bound.own_app => refuse(OWN_APP),
+        Route::Core("mint") => match &p.permissions {
+            Some(permissions) if minter.mints() => {
+                Answer::Work(Work::Cycle(permissions.clone(), p.deadline), line(0))
+            }
+            _ => refuse(NOT_SERVED),
+        },
+        Route::Core(_) => refuse(NOT_SERVED),
+    }
 }
 
 /// The answer when the record queue is full: a `503` of the upstream's

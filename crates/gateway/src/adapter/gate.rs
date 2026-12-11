@@ -26,10 +26,13 @@
 //!   (a host outside the factory's list for its class, in every class),
 //!   which the listener judges after the gate, by the factory.
 //! - What passes the gate and its destination is forwarded in `none` and
-//!   `person`; the forward's own failures are a `502`, `503` or `504` with
-//!   `Tehas-Upstream-Error` naming each. `adapter`, to an origin listed with
-//!   its credential, and the core-only routes forward nothing yet: a
-//!   request of theirs that passes is answered `503` (`not-served`).
+//!   `person`, and in `adapter` with the token the listener mints
+//!   ([`super::mint`]); the forward's and the mint's own failures are a
+//!   `502`, `503` or `504` with `Tehas-Upstream-Error` naming each, and
+//!   the listener's refusals of a factory's repository or permissions a
+//!   `403`. `mint/cycle` is answered by the mint; `signin/exchange` and
+//!   the fetch route forward nothing yet: a request of theirs that passes
+//!   is answered `503` (`not-served`).
 //!
 //! Two rules beside 10.4's, for the forwarding: an upgrade (`Connection:
 //! upgrade`, `Upgrade`, or h2c's `HTTP2-Settings`) is refused, since a
@@ -100,11 +103,21 @@ pub(crate) struct Passed {
     pub(crate) permissions: Option<Permissions>,
 }
 
-/// The level of one `Tehas-Permissions` pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The level of one `Tehas-Permissions` pair, `Read` below `Write`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Level {
     Read,
     Write,
+}
+
+impl Level {
+    /// The level as GitHub writes it.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Level::Read => "read",
+            Level::Write => "write",
+        }
+    }
 }
 
 /// `Tehas-Permissions`, parsed: one or more `name:level` pairs by single
@@ -118,8 +131,13 @@ pub(crate) struct Permissions(Vec<(String, Level)>);
 const PERMISSIONS_MAX: usize = 16;
 
 impl Permissions {
+    /// The pairs, in the order sent.
+    pub(crate) fn pairs(&self) -> &[(String, Level)] {
+        &self.0
+    }
+
     /// The pairs of `value`, or None when it is not of the grammar.
-    fn parse(value: &[u8]) -> Option<Permissions> {
+    pub(crate) fn parse(value: &[u8]) -> Option<Permissions> {
         let mut pairs: Vec<(String, Level)> = Vec::new();
         for pair in value.split(|b| *b == b' ') {
             let mut parts = pair.split(|b| *b == b':');
@@ -184,9 +202,10 @@ pub(crate) const ORIGIN_METHODS: [Method; 6] = [
     Method::DELETE,
 ];
 
-/// The word of the 503 a passed request of a route that forwards nothing
-/// yet is answered with: `adapter`, to an origin listed with its
-/// credential, and the core-only routes.
+/// The word of the 503 a passed request of a route the listener does not
+/// serve is answered with: `adapter` to a host that is not GitHub's API,
+/// or with no App to mint as, `mint/cycle` with no App, the sign-in
+/// exchange and the fetch route.
 pub(crate) const NOT_SERVED: &str = "not-served";
 
 /// The word of every `400` the listener answers itself: the gate's, a

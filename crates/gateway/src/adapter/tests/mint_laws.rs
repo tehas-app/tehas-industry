@@ -1,13 +1,14 @@
 //! The laws of the credential the gateway mints (#1773 part c): the
-//! `adapter` class, `/v1/mint/cycle` and `/v1/signin/exchange`, against a
+//! `adapter` class and `/v1/mint/cycle`, against a
 //! fake that answers as GitHub's API and as the supplier at one loopback
-//! address over the test CA. The paths it answers are the ones
-//! github-client writes ([`installation_path`], [`access_tokens_path`]),
-//! so this file writes none of GitHub's own.
+//! address over the test CA. A request that carries the App's JSON web
+//! token is GitHub's look up (a `GET`) or its mint (a `POST`); any other is
+//! a forwarded one. The repository paths are github-client's
+//! ([`installation_path`]), so this file writes none of GitHub's own.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use github_client::app::{App, access_tokens_path, installation_path};
+use github_client::app::{App, installation_path};
 use serde_json::json;
 
 use super::*;
@@ -18,13 +19,14 @@ const API: &str = "supplier.test";
 /// A host listed with the credential that is not GitHub's API.
 const ELSEWHERE: &str = "other.supplier.test";
 /// What the fake's installation grants: what a mint may ask, and no more.
-const GRANTED: [(&str, &str); 4] = [
-    ("contents", "read"),
-    ("issues", "write"),
+const GRANTED: [(&str, &str); 5] = [
+    ("checks", "write"),
+    ("contents", "write"),
+    ("issues", "read"),
     ("metadata", "read"),
     ("pull_requests", "write"),
 ];
-/// The expiry of every token the fake mints.
+/// The expiry of every token the fake mints, but a short one's.
 const EXPIRES: &str = "2999-01-01T00:00:00Z";
 /// The words of every token the fake mints, before its number.
 const MINTED: &str = "minted-token-";
@@ -34,6 +36,10 @@ const MINTED: &str = "minted-token-";
 enum Goes {
     /// A token, when the body asks no more than [`GRANTED`]; else 422.
     Minted,
+    /// A token that expires in five minutes.
+    Short,
+    /// A token GitHub says reaches more than was asked.
+    Wider,
     /// This status, with GitHub's message.
     Status(u16),
     /// A token, after longer than any deadline of the laws.
@@ -50,23 +56,38 @@ fn app() -> App {
     App { id: 4242, pem }
 }
 
-/// The installation of each owner: acme 77, beta 88, any other 99.
-fn installation_of(target: &str) -> u64 {
-    if target == installation_path("acme/web").unwrap() {
-        77
-    } else if target == installation_path("beta/web").unwrap() {
-        88
-    } else {
-        99
-    }
+/// Whether the fake saw the App's own JSON web token on `g`: GitHub's
+/// look up or mint, never a forwarded request.
+fn as_app(g: &Got) -> bool {
+    g.header("authorization")
+        .is_some_and(|a| a.starts_with(b"Bearer eyJ"))
 }
 
 fn is_mint(g: &Got) -> bool {
-    g.method == "POST" && [77, 88, 99].iter().any(|i| g.target == access_tokens_path(*i))
+    as_app(g) && g.method == "POST"
 }
 
 fn is_lookup(g: &Got) -> bool {
-    g.method == "GET" && g.target.ends_with("/installation")
+    as_app(g) && g.method == "GET"
+}
+
+/// The installation of each repository: acme/web 77, beta/web 88; any
+/// other is not installed.
+fn installation_of(target: &str) -> Option<u64> {
+    if target == installation_path("acme/web").unwrap() {
+        Some(77)
+    } else if target == installation_path("beta/web").unwrap() {
+        Some(88)
+    } else {
+        None
+    }
+}
+
+fn json_headers(id: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("content-type", "application/json".into()),
+        ("x-github-request-id", id.into()),
+    ]
 }
 
 /// The fake: GitHub's installation look up and mint as `goes` says, and
@@ -75,21 +96,24 @@ fn github(goes: Goes) -> Script {
     let minted = Arc::new(AtomicUsize::new(0));
     Script::Route(Arc::new(move |got: &Got| {
         let now = Duration::ZERO;
-        let jwt = got
-            .header("authorization")
-            .is_some_and(|a| a.starts_with(b"Bearer eyJ"));
         if is_lookup(got) {
-            if !jwt {
-                return (401, Vec::new(), b"{}".to_vec(), now);
-            }
-            let id = installation_of(&got.target);
-            let body = json!({"id": id}).to_string().into_bytes();
-            return (200, json_headers("LOOKUP:1"), body, now);
+            let Some(id) = installation_of(&got.target) else {
+                return (404, json_headers("LOOKUP:404"), b"{}".to_vec(), now);
+            };
+            let granted: serde_json::Map<String, serde_json::Value> = GRANTED
+                .iter()
+                .map(|(n, l)| ((*n).to_owned(), json!(l)))
+                .collect();
+            let body = json!({"id": id, "permissions": granted});
+            return (
+                200,
+                json_headers("LOOKUP:1"),
+                body.to_string().into_bytes(),
+                now,
+            );
         }
         if is_mint(got) {
-            if !jwt {
-                return (401, Vec::new(), b"{}".to_vec(), now);
-            }
+            let id = if got.target.contains("/77/") { 77 } else { 88 };
             let asked: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
             let within = asked["permissions"].as_object().is_some_and(|p| {
                 p.iter().all(|(name, level)| {
@@ -104,7 +128,7 @@ fn github(goes: Goes) -> Script {
                     return (s, json_headers("MINT:refused"), body, now);
                 }
                 Goes::Hang => Duration::from_secs(30),
-                Goes::Minted => now,
+                Goes::Minted | Goes::Short | Goes::Wider => now,
             };
             if !within {
                 let body = json!({"message": "The permissions requested are not granted"});
@@ -116,7 +140,23 @@ fn github(goes: Goes) -> Script {
                 );
             }
             let n = minted.fetch_add(1, Ordering::SeqCst) + 1;
-            let body = json!({"token": format!("{MINTED}{n}"), "expires_at": EXPIRES});
+            let expires = match goes {
+                Goes::Short => (Utc::now() + chrono::Duration::minutes(5))
+                    .to_rfc3339_opts(SecondsFormat::Secs, true),
+                _ => EXPIRES.to_owned(),
+            };
+            let mut permissions = asked["permissions"].clone();
+            permissions["metadata"] = json!("read");
+            if let Goes::Wider = goes {
+                permissions["administration"] = json!("write");
+            }
+            let body = json!({
+                "token": format!("{MINTED}{n}"),
+                "expires_at": expires,
+                "permissions": permissions,
+                "repository_selection": "selected",
+                "installation": id,
+            });
             return (
                 201,
                 json_headers(&format!("MINT:{n}")),
@@ -126,18 +166,16 @@ fn github(goes: Goes) -> Script {
         }
         (
             200,
-            json_headers("ABCD:1234:5678"),
+            vec![
+                ("content-type", "application/json".into()),
+                ("x-github-request-id", "ABCD:1234:5678".into()),
+                ("set-cookie", "s=1".into()),
+                ("www-authenticate", "Basic".into()),
+            ],
             b"{\"items\":[1,2]}".to_vec(),
             now,
         )
     }))
-}
-
-fn json_headers(id: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("content-type", "application/json".into()),
-        ("x-github-request-id", id.into()),
-    ]
 }
 
 /// The requests the fake saw that were forwarded, not GitHub's mint or
@@ -147,13 +185,33 @@ fn forwarded(sup: &Fake) -> Vec<Got> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|g| !is_mint(g) && !is_lookup(g))
+        .filter(|g| !as_app(g))
         .cloned()
         .collect()
 }
 
+/// The body of a mint: the repositories and the permissions it asks,
+/// and nothing else.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    repositories: Vec<String>,
+    permissions: BTreeMap<String, String>,
+}
+
+/// A mint of `web` alone with `permissions`.
+fn of_web(permissions: &[(&str, &str)]) -> Asked {
+    Asked {
+        repositories: vec!["web".to_owned()],
+        permissions: permissions
+            .iter()
+            .map(|(n, l)| ((*n).to_owned(), (*l).to_owned()))
+            .collect(),
+    }
+}
+
 /// The bodies of the mints asked of the fake, in order.
-fn mints(sup: &Fake) -> Vec<serde_json::Value> {
+fn mints(sup: &Fake) -> Vec<Asked> {
     sup.got
         .lock()
         .unwrap()
@@ -237,21 +295,32 @@ fn cycle(permissions: &str, deadline: &str) -> String {
     )
 }
 
-fn signin(content_type: &str, body: &str) -> String {
+fn signin_by(content_type: &str, body: &str, deadline: &str) -> String {
     format!(
         "POST /v1/signin/exchange HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: req-s\r\n\
-         Tehas-Deadline: {FAR}\r\nContent-Type: {content_type}\r\n\
+         Tehas-Deadline: {deadline}\r\nContent-Type: {content_type}\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
 }
 
-/// A path of the factory's repository on GitHub's API, as github-client
-/// writes a repository's paths.
+fn signin(content_type: &str, body: &str) -> String {
+    signin_by(content_type, body, FAR)
+}
+
+/// The spec's form of a sign-in exchange.
+const GOOD_SIGNIN: &str = "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb\"}";
+
+/// A path of `repo` on GitHub's API, as github-client writes a
+/// repository's paths, then `rest`.
 fn repo_path(repo: &str, rest: &str) -> String {
     installation_path(repo)
         .unwrap()
         .replace("/installation", rest)
+}
+
+fn acme_issues() -> String {
+    format!("{API}{}", repo_path("acme/web", "/issues?state=open"))
 }
 
 fn soon(seconds: i64) -> String {
@@ -267,16 +336,41 @@ fn written(run: &Running) -> String {
     all
 }
 
+/// Every byte the fake saw, heads and bodies.
+fn seen_bytes(sup: &Fake) -> String {
+    let mut all = String::new();
+    for g in sup.got.lock().unwrap().iter() {
+        all.push_str(&g.method);
+        all.push_str(&g.target);
+        for (n, v) in &g.headers {
+            all.push_str(n);
+            all.push_str(&String::from_utf8_lossy(v));
+        }
+        all.push_str(&String::from_utf8_lossy(&g.body));
+    }
+    all
+}
+
 /// The secrets no answer and no record may hold: the App key's body, a
-/// JSON web token's head, and a minted token.
+/// JSON web token, and (with `token_too`) a minted token.
 #[track_caller]
 fn holds_no_secret(what: &str, text: &str, token_too: bool) {
-    let pem = app().pem;
-    let key_line = pem.lines().nth(5).unwrap();
-    assert!(!text.contains(key_line), "{what} holds the App key");
+    for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
+        assert!(!text.contains(line), "{what} holds the App key");
+    }
     assert!(!text.contains("eyJ"), "{what} holds a JSON web token");
     if token_too {
         assert!(!text.contains(MINTED), "{what} holds a minted token");
+    }
+}
+
+/// The App key went nowhere: not to the fake, not to any record.
+#[track_caller]
+fn key_went_nowhere(sup: &Fake, run: &Running) {
+    let (seen, written) = (seen_bytes(sup), written(run));
+    for line in app().pem.lines().filter(|l| !l.starts_with("-----")) {
+        assert!(!seen.contains(line), "the App key was sent");
+        assert!(!written.contains(line), "the App key was written");
     }
 }
 
@@ -284,14 +378,24 @@ fn holds_no_secret(what: &str, text: &str, token_too: bool) {
 async fn adapter_mints_once_narrowed_and_forwards_with_that_token_alone() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let target = format!("{API}{}", repo_path("acme/web", "/issues?state=open"));
-    let got = send_a(&run, &adapter_get(&target, "issues:read contents:read", FAR)).await;
+    let got = send_a(
+        &run,
+        &adapter_get(&acme_issues(), "issues:read contents:read", FAR),
+    )
+    .await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(body_of(&got), "{\"items\":[1,2]}");
+    assert_eq!(
+        header_of(&got, "x-github-request-id"),
+        Some("ABCD:1234:5678")
+    );
+    for gone in ["set-cookie", "www-authenticate"] {
+        assert_eq!(header_of(&got, gone), None, "{gone} passed back");
+    }
     holds_no_secret("the answer", &got, true);
     assert_eq!(
         mints(&sup),
-        [json!({"repositories": ["web"], "permissions": {"issues": "read", "contents": "read"}})],
+        [of_web(&[("issues", "read"), ("contents", "read")])],
         "one mint, of the factory's one repository and the permissions named"
     );
     let out = forwarded(&sup);
@@ -302,6 +406,8 @@ async fn adapter_mints_once_narrowed_and_forwards_with_that_token_alone() {
         "the minted token, and nothing of the factory's"
     );
     assert_eq!(out[0].header("host"), Some(API.as_bytes()));
+    assert_eq!(out[0].header("tehas-permissions"), None);
+    assert_eq!(out[0].header("tehas-request-id"), Some(&b"req-9"[..]));
     let lines = lines(&run.records, 1).await;
     let (l, text) = &lines[0];
     assert_eq!(l.class.as_deref(), Some("adapter"));
@@ -310,6 +416,7 @@ async fn adapter_mints_once_narrowed_and_forwards_with_that_token_alone() {
     assert_eq!(l.status, 200);
     holds_no_secret("the record", text, true);
     holds_no_secret("the records' folder", &written(&run), true);
+    key_went_nowhere(&sup, &run);
 }
 
 #[tokio::test]
@@ -319,7 +426,7 @@ async fn adapter_never_takes_the_factorys_authorization() {
     let text = request(
         "GET",
         "adapter",
-        &format!("{API}/items"),
+        &acme_issues(),
         "Tehas-Permissions: issues:read\r\nAuthorization: Bearer factory-own\r\n",
         "",
         FAR,
@@ -334,7 +441,6 @@ async fn adapter_never_takes_the_factorys_authorization() {
 async fn a_token_is_kept_per_factory_and_exact_permission_set_alone() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let acme = format!("{API}{}", repo_path("acme/web", "/issues"));
     let beta = format!("{API}{}", repo_path("beta/web", "/issues"));
     let auth = |sup: &Fake| {
         forwarded(sup)
@@ -343,29 +449,53 @@ async fn a_token_is_kept_per_factory_and_exact_permission_set_alone() {
             .unwrap()
     };
     // The same set twice, in another order the second time: one mint.
-    send_a(&run, &adapter_get(&acme, "issues:read contents:read", FAR)).await;
-    send_a(&run, &adapter_get(&acme, "contents:read issues:read", FAR)).await;
+    for permissions in ["issues:read contents:read", "contents:read issues:read"] {
+        let got = send_a(&run, &adapter_get(&acme_issues(), permissions, FAR)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+    }
     assert_eq!(mints(&sup).len(), 1, "the same set is kept");
     assert_eq!(auth(&sup), format!("Bearer {MINTED}1").into_bytes());
     // Another set of the same factory: a mint of its own.
-    send_a(&run, &adapter_get(&acme, "issues:read", FAR)).await;
+    send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
     assert_eq!(mints(&sup).len(), 2);
     assert_eq!(auth(&sup), format!("Bearer {MINTED}2").into_bytes());
     // The first set from another factory: never the first factory's token.
-    let got = send_as(&run, "b", &adapter_get(&beta, "issues:read contents:read", FAR)).await;
+    let got = send_as(
+        &run,
+        "b",
+        &adapter_get(&beta, "issues:read contents:read", FAR),
+    )
+    .await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(mints(&sup).len(), 3);
     assert_eq!(auth(&sup), format!("Bearer {MINTED}3").into_bytes());
     assert_eq!(
         mints(&sup)[2],
-        json!({"repositories": ["web"], "permissions": {"issues": "read", "contents": "read"}})
+        of_web(&[("issues", "read"), ("contents", "read")])
     );
-    // A cycle's credential is never served from the adapter's keep, nor kept.
-    for _ in 0..2 {
+    // A cycle's credential is never served from the adapter's keep, nor
+    // kept: each asks a mint of its own.
+    for n in [4, 5] {
         let got = send_a(&run, &cycle("issues:read contents:read", FAR)).await;
         assert_eq!(status_of(&got), 200, "{got}");
+        assert!(body_of(&got).contains(&format!("{MINTED}{n}\"")), "{got}");
     }
     assert_eq!(mints(&sup).len(), 5);
+    // And the adapter's keep still holds its own.
+    send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+    assert_eq!(mints(&sup).len(), 5);
+    assert_eq!(auth(&sup), format!("Bearer {MINTED}2").into_bytes());
+}
+
+#[tokio::test]
+async fn a_token_close_to_its_expiry_is_not_kept() {
+    let sup = fake("supplier", github(Goes::Short)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    for _ in 0..2 {
+        let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+    }
+    assert_eq!(mints(&sup).len(), 2, "five minutes left is too few to keep");
 }
 
 #[tokio::test]
@@ -373,20 +503,40 @@ async fn a_mint_github_refuses_or_fails_is_a_named_error_with_nothing_sent() {
     for status in [401, 403, 404, 422, 500, 503] {
         let sup = fake("supplier", github(Goes::Status(status))).await;
         let run = start_minting(sup.addr, Some(app())).await;
-        let target = format!("{API}/items");
-        let got = send_a(&run, &adapter_get(&target, "issues:read", FAR)).await;
+        let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
         assert_eq!(status_of(&got), 502, "{status}: {got}");
         assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"), "{status}");
-        assert!(forwarded(&sup).is_empty(), "{status}: nothing sent upstream");
-        let got = send_a(&run, &cycle("contents:read", FAR)).await;
+        holds_no_secret("the answer", &got, true);
+        assert!(
+            forwarded(&sup).is_empty(),
+            "{status}: nothing sent upstream"
+        );
+        let got = send_a(&run, &cycle("contents:write", FAR)).await;
         assert_eq!(status_of(&got), 502, "{status}: {got}");
         assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"), "{status}");
         holds_no_secret("the answer", &got, true);
         let lines = lines(&run.records, 2).await;
         assert_eq!(lines[0].0.status, 502);
+        assert_eq!(lines[0].0.request_id.as_deref(), Some("req-9"));
         assert_eq!(lines[1].0.class.as_deref(), Some("mint"));
         assert_eq!(lines[1].0.request_id.as_deref(), Some("req-c"));
+        assert_eq!(lines[1].0.status, 502);
+        key_went_nowhere(&sup, &run);
     }
+}
+
+#[tokio::test]
+async fn a_mint_wider_than_asked_is_refused_and_never_used() {
+    let sup = fake("supplier", github(Goes::Wider)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    let got = send_a(&run, &cycle("contents:write", FAR)).await;
+    assert_eq!(status_of(&got), 502, "{got}");
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    holds_no_secret("the answer", &got, true);
+    assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
 }
 
 #[tokio::test]
@@ -394,13 +544,16 @@ async fn a_mint_past_the_deadline_is_cut_with_nothing_sent() {
     let sup = fake("supplier", github(Goes::Hang)).await;
     let run = start_minting(sup.addr, Some(app())).await;
     let started = std::time::Instant::now();
-    let got = send_a(&run, &adapter_get(&format!("{API}/items"), "issues:read", &soon(3))).await;
+    let got = send_a(&run, &adapter_get(&acme_issues(), "issues:read", &soon(3))).await;
     assert_eq!(status_of(&got), 504, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("deadline"));
-    let got = send_a(&run, &cycle("contents:read", &soon(3))).await;
+    let got = send_a(&run, &cycle("contents:write", &soon(3))).await;
     assert_eq!(status_of(&got), 504, "{got}");
     assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("deadline"));
-    assert!(started.elapsed() < Duration::from_secs(15), "cut at the deadline");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "cut at the deadline"
+    );
     assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
 }
 
@@ -410,8 +563,9 @@ async fn a_deadline_already_past_mints_nothing() {
     let run = start_minting(sup.addr, Some(app())).await;
     let past = "2000-01-01T00:00:00Z";
     for text in [
-        adapter_get(&format!("{API}/items"), "issues:read", past),
-        cycle("contents:read", past),
+        adapter_get(&acme_issues(), "issues:read", past),
+        cycle("contents:write", past),
+        signin_by("application/json", GOOD_SIGNIN, past),
     ] {
         let got = send_a(&run, &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -421,40 +575,82 @@ async fn a_deadline_already_past_mints_nothing() {
 }
 
 #[tokio::test]
-async fn a_permission_the_app_lacks_or_a_level_above_its_own_is_refused() {
+async fn a_permission_the_app_lacks_or_a_level_above_its_own_is_refused_before_a_mint() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    for permissions in ["administration:write", "contents:write", "issues:write secrets:read"] {
-        let got = send_a(&run, &adapter_get(&format!("{API}/items"), permissions, FAR)).await;
-        assert_eq!(status_of(&got), 502, "{permissions}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+    for permissions in [
+        "administration:write",
+        "issues:write",
+        "contents:read secrets:read",
+    ] {
+        let got = send_a(&run, &adapter_get(&acme_issues(), permissions, FAR)).await;
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
         let got = send_a(&run, &cycle(permissions, FAR)).await;
-        assert_eq!(status_of(&got), 502, "{permissions}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("mint"));
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
         holds_no_secret("the answer", &got, true);
     }
+    assert!(mints(&sup).is_empty(), "nothing minted");
     assert!(forwarded(&sup).is_empty(), "nothing sent upstream");
-    // Each asked exactly what was named, never a narrower set GitHub took.
-    for body in mints(&sup) {
-        assert_eq!(body["repositories"], json!(["web"]));
+}
+
+#[tokio::test]
+async fn mint_cycle_refuses_more_than_the_cycles_bound_before_github() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    // checks:write the App holds, and the cycle's bound has not.
+    for permissions in ["checks:write", "contents:write metadata:read"] {
+        let got = send_a(&run, &cycle(permissions, FAR)).await;
+        assert_eq!(status_of(&got), 403, "{permissions}: {got}");
+        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("permissions"));
     }
+    assert!(
+        sup.got.lock().unwrap().is_empty(),
+        "nothing asked of GitHub"
+    );
+    // The same names on adapter are the installation's to grant.
+    let got = send_a(&run, &adapter_get(&acme_issues(), "checks:write", FAR)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
 }
 
 #[tokio::test]
 async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    for repo in ["beta/web", "acme/other", "ACME/other"] {
-        let target = format!("{API}{}", repo_path(repo, "/issues"));
-        let got = send_a(&run, &adapter_get(&target, "issues:read", FAR)).await;
-        assert_eq!(status_of(&got), 403, "{repo}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"), "{repo}");
+    let other = installation_path("acme/other").unwrap();
+    let word = other.split('/').nth(1).unwrap();
+    for target in [
+        repo_path("beta/web", "/issues"),
+        repo_path("acme/other", "/issues"),
+        repo_path("acme/webx", "/issues"),
+        format!("/{word}/acme"),
+        format!("/{word}/acme/w%65b/issues"),
+        format!("/{}/beta/web/issues", word.to_ascii_uppercase()),
+    ] {
+        let got = send_a(
+            &run,
+            &adapter_get(&format!("{API}{target}"), "issues:read", FAR),
+        )
+        .await;
+        assert_eq!(status_of(&got), 403, "{target}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("repository"),
+            "{target}"
+        );
     }
     assert!(sup.got.lock().unwrap().is_empty(), "nothing minted or sent");
-    // The factory's own, in another case, passes.
-    let target = format!("{API}{}", repo_path("ACME/Web", "/issues"));
-    let got = send_a(&run, &adapter_get(&target, "issues:read", FAR)).await;
-    assert_eq!(status_of(&got), 200, "{got}");
+    // The factory's own, in another case, and a path of no repository,
+    // pass.
+    for target in [repo_path("ACME/Web", "/issues"), "/rate_limit".to_owned()] {
+        let got = send_a(
+            &run,
+            &adapter_get(&format!("{API}{target}"), "issues:read", FAR),
+        )
+        .await;
+        assert_eq!(status_of(&got), 200, "{target}: {got}");
+    }
 }
 
 #[tokio::test]
@@ -476,9 +672,13 @@ async fn a_factory_with_its_own_app_is_refused_by_name() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
     for text in [
-        adapter_get(&format!("{API}/items"), "issues:read", FAR),
-        cycle("contents:read", FAR),
-        signin("application/json", "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb\"}"),
+        adapter_get(
+            &format!("{API}{}", repo_path("solo/web", "/issues")),
+            "issues:read",
+            FAR,
+        ),
+        cycle("contents:write", FAR),
+        signin("application/json", GOOD_SIGNIN),
     ] {
         let got = send_as(&run, "c", &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -492,8 +692,8 @@ async fn without_an_app_nothing_is_minted() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, None).await;
     for text in [
-        adapter_get(&format!("{API}/items"), "issues:read", FAR),
-        cycle("contents:read", FAR),
+        adapter_get(&acme_issues(), "issues:read", FAR),
+        cycle("contents:write", FAR),
     ] {
         let got = send_a(&run, &text).await;
         assert_eq!(status_of(&got), 503, "{got}");
@@ -521,13 +721,13 @@ async fn an_unknown_pin_mints_nothing() {
     let listener = TcpListener::bind(ready.listen).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(ready, listener));
-    let got = send(
-        addr,
-        client(&[&version::TLS13], Some("c"), ALPN_H1),
-        &cycle("contents:read", FAR),
-    )
-    .await;
-    refused_in_handshake(&got);
+    for text in [
+        cycle("contents:write", FAR),
+        adapter_get(&acme_issues(), "issues:read", FAR),
+    ] {
+        let got = send(addr, client(&[&version::TLS13], Some("c"), ALPN_H1), &text).await;
+        refused_in_handshake(&got);
+    }
     assert!(sup.got.lock().unwrap().is_empty());
 }
 
@@ -535,10 +735,16 @@ async fn an_unknown_pin_mints_nothing() {
 async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     let sup = fake("supplier", github(Goes::Minted)).await;
     let run = start_minting(sup.addr, Some(app())).await;
-    let got = send_a(&run, &cycle("contents:read issues:write", FAR)).await;
+    let got = send_a(
+        &run,
+        &cycle("contents:write pull_requests:write issues:read", FAR),
+    )
+    .await;
     assert_eq!(status_of(&got), 200, "{got}");
     assert_eq!(header_of(&got, "content-type"), Some("application/json"));
     assert_eq!(header_of(&got, "cache-control"), Some("no-store"));
+    assert_eq!(header_of(&got, "x-github-request-id"), Some("MINT:1"));
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), None);
     let answer: serde_json::Value = serde_json::from_str(body_of(&got)).unwrap();
     assert_eq!(
         answer,
@@ -546,7 +752,11 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     );
     assert_eq!(
         mints(&sup),
-        [json!({"repositories": ["web"], "permissions": {"contents": "read", "issues": "write"}})]
+        [of_web(&[
+            ("contents", "write"),
+            ("pull_requests", "write"),
+            ("issues", "read")
+        ])]
     );
     assert!(forwarded(&sup).is_empty(), "a mint forwards nothing");
     let lines = lines(&run.records, 1).await;
@@ -558,40 +768,5 @@ async fn mint_cycle_answers_the_narrowed_token_and_its_expiry() {
     holds_no_secret("the record", text, true);
     holds_no_secret("the records' folder", &written(&run), true);
     holds_no_secret("the answer", &got, false);
-}
-
-#[tokio::test]
-async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
-    let sup = fake("supplier", github(Goes::Minted)).await;
-    let run = start_minting(sup.addr, Some(app())).await;
-    let good = "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb\"}";
-    for (content_type, body) in [
-        ("application/json", "{}"),
-        ("application/json", "not json"),
-        ("application/json", "[\"c0de\"]"),
-        ("application/json", "{\"code\":\"c0de\"}"),
-        ("application/json", "{\"redirect_uri\":\"https://a.test/cb\"}"),
-        (
-            "application/json",
-            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb\",\"client_secret\":\"x\"}",
-        ),
-        ("application/json", "{\"code\":\"\",\"redirect_uri\":\"https://a.test/cb\"}"),
-        ("application/json", "{\"code\":\"c 0\",\"redirect_uri\":\"https://a.test/cb\"}"),
-        ("application/json", "{\"code\":7,\"redirect_uri\":\"https://a.test/cb\"}"),
-        ("application/json", "{\"code\":\"c0de\",\"redirect_uri\":\"http://a.test/cb\"}"),
-        ("application/x-www-form-urlencoded", "code=c0de&redirect_uri=x"),
-        ("text/plain", good),
-    ] {
-        let got = send_a(&run, &signin(content_type, body)).await;
-        assert_eq!(status_of(&got), 400, "{body}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("protocol"), "{body}");
-    }
-    assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
-    // The spec's form passes the form check; the exchange is not served
-    // until github-client names its path.
-    let got = send_a(&run, &signin("application/json", good)).await;
-    assert_eq!(status_of(&got), 503, "{got}");
-    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("not-served"));
-    assert!(sup.got.lock().unwrap().is_empty(), "nothing sent");
-    assert!(!written(&run).contains("c0de"), "the code is never recorded");
+    key_went_nowhere(&sup, &run);
 }

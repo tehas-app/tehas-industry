@@ -459,6 +459,51 @@ fn ready_names_the_setting_that_cannot_be_read() {
     assert!(e.contains("adapter.jsonl"), "{e}");
 }
 
+/// The standard base64 of `bytes`, padded, as the secrets hold a key.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn the_app_is_industrys_with_its_key_from_the_secrets() {
+    let pem = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../github-client/tests/fixtures/test-app-key.pem"),
+    )
+    .unwrap();
+    let b64 = base64(pem.as_bytes());
+    let github = Some(settings::Github { app_id: 4242 });
+    let with = |value: &str| {
+        let value = value.to_owned();
+        move |name: &str| (name == settings::GITHUB_APP_KEY).then(|| value.clone())
+    };
+    let app = app_of(github, with(&b64)).unwrap().unwrap();
+    assert_eq!((app.id, app.pem), (4242, pem));
+    assert_eq!(app_of(None, with(&b64)).unwrap(), None, "no [github]");
+    assert_eq!(app_of(github, |_: &str| None).unwrap(), None, "no key");
+    assert_eq!(app_of(github, with("  ")).unwrap(), None, "an empty key");
+    let e = app_of(github, with("bm90IGEga2V5")).unwrap_err();
+    assert!(e.starts_with("INDUSTRY_GITHUB_APP_KEY: "), "{e}");
+    assert!(!e.contains("bm90IGEga2V5"), "the value said: {e}");
+}
+
 #[test]
 fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
     let req = Request::builder()
@@ -470,7 +515,9 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .unwrap();
     let now: DateTime<Utc> = "2026-12-08T12:00:00Z".parse().unwrap();
     // A factory with no origins: refused at its destination.
-    let (resp, line) = answer(&acme(), &req, false, now).done().unwrap();
+    let (resp, line) = answer(&acme(), &Minter::new(None, "api.test"), &req, false, now)
+        .done()
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "destination");
     assert_eq!(
@@ -494,7 +541,9 @@ fn an_answer_and_its_line_hold_no_header_value_but_the_request_id() {
         .header("tehas-permissions", "contents:write")
         .body(())
         .unwrap();
-    let (resp, line) = answer(&acme(), &core, false, now).done().unwrap();
+    let (resp, line) = answer(&acme(), &Minter::new(None, "api.test"), &core, false, now)
+        .done()
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(resp.headers()[UPSTREAM_ERROR], "not-served");
     assert_eq!(line.class, Some("mint"));
@@ -1714,7 +1763,10 @@ async fn a_person_line_holds_no_token_and_no_body_is_written_anywhere() {
 }
 
 #[tokio::test]
-async fn adapter_and_the_core_only_routes_still_answer_not_served() {
+async fn without_an_app_adapter_and_the_core_only_routes_answer_not_served() {
+    // The listener of these tests has no App: `adapter` and `mint/cycle`
+    // mint nothing, a sign-in of the spec's form waits for its exchange,
+    // and fetch is not served yet.
     let sup = fake("supplier", ok_json()).await;
     let run = start_forwarding(&origins(), supplier_at(sup.addr)).await;
     let sha = "0123456789abcdef0123456789abcdef01234567";
@@ -1733,7 +1785,8 @@ async fn adapter_and_the_core_only_routes_still_answer_not_served() {
         ),
         format!(
             "POST /v1/signin/exchange HTTP/1.1\r\nHost: localhost\r\nTehas-Request-Id: r\r\n\
-             Tehas-Deadline: {FAR}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+             Tehas-Deadline: {FAR}\r\nContent-Type: application/json\r\nContent-Length: 48\r\n\
+             Connection: close\r\n\r\n{{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/\"}}"
         ),
         format!(
             "GET /v1/fetch/git:supplier.test/acme/web@{sha} HTTP/1.1\r\nHost: localhost\r\n\
