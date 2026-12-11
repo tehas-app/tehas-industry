@@ -158,22 +158,21 @@ impl Default for Fake {
                 return Some(r.clone());
             }
             // The question of the direct option reads the machine tree's
-            // own `./bootstrap.sh`: answered from the file the test
-            // planted there, not from the local clone's features file.
-            if let Some(inverted) = is_direct_probe(run) {
+            // own `./bootstrap.sh`: the fake does not model it, it runs
+            // the very script the create built in a real bash, so the
+            // answer can say nothing the shipped script does not say.
+            if is_direct_probe(run) {
                 let at = run
                     .cwd
                     .as_ref()
                     .map(|cwd| format!("{}/bootstrap.sh", cwd.as_str()));
-                let taken = at
+                let planted = at
                     .as_deref()
                     .and_then(|p| GuestPath::new(p).ok())
                     .and_then(|p| files.get(&p))
-                    .is_some_and(|bytes| tree_takes_direct(bytes));
-                // The plain step's probe ends 0 when the tree takes the
-                // option; the direct step's asks the other way round.
-                let holds = taken != inverted;
-                return Some(ran(if holds { 0 } else { 1 }, b"", ""));
+                    .cloned();
+                let script = run.cmd.args()[1].to_owned();
+                return Some(run_probe_script(&script, planted.as_deref()));
             }
             // The release prints its settings rules and takes every value,
             // unless a test answers otherwise.
@@ -221,38 +220,35 @@ fn command_line(run: &Run) -> String {
 }
 
 /// Whether this run is the question of the direct option that
-/// `create::bootstrap_direct_probe` builds, and whether it asks it the
-/// other way round: its script reads the tree's own `./bootstrap.sh`, the
-/// inverted one inside an `if`.
-fn is_direct_probe(run: &Run) -> Option<bool> {
-    (run.cmd.program() == "bash"
+/// `create::bootstrap_direct_probe` builds: its script reads the tree's
+/// own `./bootstrap.sh`. Nothing else is asked of it: whether it was
+/// built the plain way or the inverted one is the script's own business,
+/// which the bash below reads, not the fake.
+fn is_direct_probe(run: &Run) -> bool {
+    run.cmd.program() == "bash"
         && matches!(run.cmd.args(), [flag, script]
-            if flag == "-c" && script.contains("f=./bootstrap.sh")))
-    .then(|| run.cmd.args()[1].starts_with("if "))
+            if flag == "-c" && script.contains("f=./bootstrap.sh"))
 }
 
-/// What the machine tree's `./bootstrap.sh` answers that question with:
-/// the tree takes the direct option when the file is no longer than the
-/// bound the question reads (create.rs's `BOOTSTRAP_READ_MAX`), and holds
-/// a line that begins, after leading blanks, with the root usage line
-/// naming `$up_usage`, and a line opening the option list with the direct
-/// option. A longer file, and any file without both lines, does not take
-/// it, as the read in the probe reads it.
-fn tree_takes_direct(bytes: &[u8]) -> bool {
-    const MAX: u64 = 1048576;
-    if bytes.len() as u64 > MAX {
-        return false;
+/// Answer a question of the direct option the way the machine would:
+/// write the bytes the test planted at the machine's
+/// `<cwd>/bootstrap.sh`, if it planted any, into a fresh folder under
+/// TMPDIR, run the script there with a real bash, and answer with
+/// bash's own exit code. The fake keeps no model of the script: a model
+/// could drift from it, as round 7's did (its 703 passing tests read a
+/// script that never inverted). With the script itself run, every law
+/// of the choice drives the bytes that ship.
+fn run_probe_script(script: &str, planted: Option<&[u8]>) -> Ran {
+    let dir = testing::TestDir::new("provision-direct-probe");
+    if let Some(bytes) = planted {
+        std::fs::write(dir.join("bootstrap.sh"), bytes).expect("the probe folder takes the file");
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    text.lines().any(|line| {
-        let line = line.trim_start_matches([' ', '\t']);
-        line.starts_with("local usage=\"usage: sudo ./bootstrap.sh root <user> ")
-            && line.ends_with("$up_usage\"")
-    }) && text
-        .lines()
-        .any(|line| line.starts_with("up_usage=\"[--upstream direct "))
+    let status = std::process::Command::new("bash")
+        .args(["-c", script])
+        .current_dir(&dir)
+        .status()
+        .expect("bash runs the probe script");
+    ran(status.code().unwrap_or(1), b"", "")
 }
 
 /// The factory user's file commands on the machine, run on its files and
@@ -6800,6 +6796,118 @@ fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
         !fake.calls().iter().any(|c| c.contains("--upstream")),
         "{:#?}",
         fake.calls()
+    );
+}
+
+/// The tree question in a real bash, on the machine's own files: the two
+/// `bash -c` scripts the create really built, taken from the fake's
+/// recorded calls, each run by bash with a fresh folder under TMPDIR as
+/// its working directory. The scripts are paired with the steps they
+/// guard by the order the create pushes them (create.rs pushes the direct
+/// step's question first, then the plain step's), never by their text. A
+/// step runs when its probe ends non zero (`unless_in`). The folders hold
+/// the factory's own `bootstrap.sh`, byte for byte, as test data under
+/// tests/fixtures/factory-bootstrap: part E's file, and the file from
+/// before part E; the law reads neither the factory clone nor the
+/// network. A missing file, a link and a file one byte past the bound the
+/// question reads all give the plain call.
+#[test]
+fn off_the_path_the_real_probes_under_real_bash_pick_the_root_step() {
+    // One byte past the bound of the question's read (create.rs's
+    // BOOTSTRAP_READ_MAX): a longer file counts as not taking the option.
+    const READ_MAX: u64 = 1048576;
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, BOOTSTRAP_WITH_DIRECT, &["status"]);
+    let scripts: Vec<String> = argv_of(&fake, "f=./bootstrap.sh")
+        .into_iter()
+        .filter(|a| a.len() == 3 && a[0] == "bash" && a[1] == "-c")
+        .map(|a| a[2].clone())
+        .collect();
+    assert_eq!(scripts.len(), 2, "{scripts:#?}");
+    let (direct_probe, plain_probe) = (&scripts[0], &scripts[1]);
+    let factory_file = |tree: &str| {
+        let at = format!(
+            "{}/tests/fixtures/factory-bootstrap/{tree}/bootstrap.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&at).unwrap_or_else(|e| panic!("the {tree} fixture does not read: {e}"))
+    };
+    // (does the direct step run, does the plain step run, bytes of the
+    // bootstrap.sh on disk) with `setup` making the folder's file.
+    let answers = |setup: &dyn Fn(&std::path::Path)| -> (bool, bool, u64) {
+        let dir = testing::TestDir::new("industry-probe-pair");
+        setup(&dir);
+        let probe = |script: &str| {
+            std::process::Command::new("bash")
+                .args(["-c", script])
+                .current_dir(&dir)
+                .status()
+                .expect("bash runs the probe")
+                .code()
+                .expect("the probe ends")
+        };
+        let direct_runs = probe(direct_probe) != 0;
+        let plain_runs = probe(plain_probe) != 0;
+        let written = std::fs::metadata(dir.join("bootstrap.sh"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (direct_runs, plain_runs, written)
+    };
+    for tree in ["part-e", "pre-part-e"] {
+        let bytes = factory_file(tree);
+        let takes = tree == "part-e";
+        let (direct_runs, plain_runs, written) =
+            answers(&|dir| std::fs::write(dir.join("bootstrap.sh"), &bytes).unwrap());
+        assert_eq!(
+            written,
+            bytes.len() as u64,
+            "the {tree} fixture is written whole"
+        );
+        assert_eq!(
+            (direct_runs, plain_runs),
+            (takes, !takes),
+            "the factory's bootstrap.sh at {tree}: the direct step must run only on the \
+             part E tree, and the plain step only on the tree before part E"
+        );
+    }
+    let (direct_runs, plain_runs, _) = answers(&|_dir| {});
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a missing bootstrap.sh runs the plain step only"
+    );
+    let part_e = factory_file("part-e");
+    let (direct_runs, plain_runs, _) = answers(&|dir| {
+        std::fs::write(dir.join("real-bootstrap.sh"), &part_e).unwrap();
+        std::os::unix::fs::symlink(dir.join("real-bootstrap.sh"), dir.join("bootstrap.sh"))
+            .unwrap();
+    });
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a linked bootstrap.sh runs the plain step only"
+    );
+    let padded = {
+        let mut bytes = factory_file("part-e");
+        bytes.push(b'\n');
+        bytes.extend(std::iter::repeat_n(
+            b'#',
+            (READ_MAX + 1) as usize - bytes.len(),
+        ));
+        bytes
+    };
+    assert_eq!(padded.len() as u64, READ_MAX + 1);
+    let (direct_runs, plain_runs, written) =
+        answers(&|dir| std::fs::write(dir.join("bootstrap.sh"), &padded).unwrap());
+    assert_eq!(
+        written,
+        READ_MAX + 1,
+        "the padded file is one byte past the bound"
+    );
+    assert_eq!(
+        (direct_runs, plain_runs),
+        (false, true),
+        "a bootstrap.sh past the bound runs the plain step only"
     );
 }
 

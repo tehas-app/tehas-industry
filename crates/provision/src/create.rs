@@ -1687,11 +1687,13 @@ pub enum UpstreamClient<'a> {
     /// The words open it and the factory's release does not take it: the
     /// client files a factory on the path held are removed, as the App key
     /// is on the path ([`client_removal`]). On the checkout route its root
-    /// step is first given the direct option, when the machine's own
+    /// step is first given the direct option, only when the machine's own
     /// `bootstrap.sh` advertises the upstream options in root's usage
-    /// ([`bootstrap_direct_probe`]), so the unit it renders
-    /// names no upstream instead of keeping the one the installed unit
-    /// carries, and the removal follows that step.
+    /// ([`bootstrap_direct_probe`]), so the unit it renders names no
+    /// upstream instead of keeping the one the installed unit carries; a
+    /// link, a longer file, a missing file and any failed read give the
+    /// plain call, and a question that cannot run gives both steps, the
+    /// direct one then the plain. The removal follows the steps.
     Off,
     /// The factory is on the path: its upstream, and the files of the run
     /// that hold its client certificate and key, put on the machine as
@@ -2239,18 +2241,24 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
             // On the upstream's path the units are given it by bootstrap,
             // with the values the pushed instance.env names. Off it the
-            // machine's own tree decides, at run time: a tree whose
-            // `bootstrap.sh` advertises the upstream options in root's
-            // usage is given the direct option, which part E reads as no
-            // upstream on the unit; kept as it is, the root step would
-            // keep the upstream the installed unit carries, and the run
-            // would stop once the client files are gone
-            // (tehas-app/tehas-factory#4677, part E). A tree whose
-            // bootstrap knows none of them refuses any option with 64 and
-            // keeps the plain call ([`bootstrap_direct_probe`]), as does
-            // every release of its own rule ([`takes_upstream`]). The two
-            // steps are the same root step of each shape, each skipped
-            // when the other's tree question says it is the one to run.
+            // machine's own tree decides, at run time: the direct step
+            // runs only when the machine's `bootstrap.sh` advertises the
+            // upstream options in root's usage, which part E reads as no
+            // upstream on the unit; the plain step runs when it does not.
+            // Kept as it is, the plain root step would keep the upstream
+            // the installed unit carries, and the run would stop once the
+            // client files are gone (tehas-app/tehas-factory#4677, part
+            // E). A tree whose bootstrap knows none of them refuses any
+            // option with 64 and keeps the plain call
+            // ([`bootstrap_direct_probe`]), as does every release of its
+            // own rule ([`takes_upstream`]). The two steps are the same
+            // root step of each shape. A tree question that cannot run
+            // answers nothing, so its step runs too and both steps run,
+            // the direct one then the plain: on a part E tree the second
+            // root run only keeps the unit the first rendered with no
+            // upstream, which does no harm, and on a tree before part E
+            // the direct step exits 64 before it changes anything and the
+            // kept client files are put back.
             let root = |args: Vec<&str>| -> Result<Step, String> {
                 let bootstrap = Run {
                     cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
@@ -3892,9 +3900,17 @@ const BOOTSTRAP_READ_MAX: u64 = 1048576;
 /// that the tree does not take the option, which keeps the plain call:
 /// such a `bootstrap.sh` refuses any option of the upstream's with 64.
 /// The two root steps of an off-path checkout ask this one question,
-/// built here alone so they cannot drift: `inverted` asks it the other
-/// way round, so the direct step is skipped unless the tree takes the
-/// option, and the plain step is skipped when it does.
+/// built here alone so they cannot drift. The script ends every path
+/// with an `exit` of its own, so the inverted form runs it in a
+/// subshell: an `exit` inside an `if` condition would end the whole
+/// shell with the script's own status and the inversion would never
+/// happen. `inverted` then asks the question the other way round for
+/// certain: the outer shell ends 1 when the tree takes the option, so
+/// the direct step is skipped only when the tree does not take it, and
+/// the plain step is skipped only when it does. A question that cannot
+/// run at all does not hold, so both guarded steps run: the direct one,
+/// then the plain one (the comment of the off-path arm says what each
+/// tree does then).
 fn bootstrap_direct_probe(platform: &str, inverted: bool) -> Result<Run, String> {
     let max = BOOTSTRAP_READ_MAX.to_string();
     let plus = (BOOTSTRAP_READ_MAX + 1).to_string();
@@ -3909,7 +3925,7 @@ exit 0
 "#
     );
     let ask = if inverted {
-        format!("if {take}then exit 1; else exit 0; fi")
+        format!("if ( {take}); then exit 1; else exit 0; fi")
     } else {
         take
     };

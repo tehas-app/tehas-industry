@@ -1,0 +1,1579 @@
+#!/usr/bin/env bash
+# Prepare a fresh host for tehas: everything tehas and pi-rukas need, at the
+# versions in host/versions.env, and pi-rukas at the commit PI_RUKAS_FOLLOW
+# names (console rukas target): the instance's, as the sandbox image follows it,
+# else the one in versions.env. Safe to run again: a tool already at its version is skipped, one at
+# another version is replaced. An npm tool counts as present only when its
+# pinned tree is installed too.
+#
+#   sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>]
+#                           [--move <id> <path>]
+#                                     the user if missing, system packages,
+#                                     Docker on the systemd cgroup driver, the
+#                                     docker group and lingering for <user>,
+#                                     the slice, the plugin part, then the user
+#                                     part as <user> in the same run, unless
+#                                     --root-only
+#   sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]
+#                                     the system users, directories, units and
+#                                     sudo rule that run plugins for the
+#                                     instance of <user>; --repo is the
+#                                     instance's TEHAS_REPO, which the adapter
+#                                     host's unit carries, kept from it when
+#                                     not given; --move first records that the
+#                                     instance <id> moved to <path>
+#   sudo ./bootstrap.sh slice         the systemd slice the sandbox containers
+#                                     run in, its unit and the udev rule that
+#                                     reloads systemd when memory is added
+#   ./bootstrap.sh user               the rest, as the tehas user, under that
+#                                     user's home; ends with pi-rukas's installer
+#                                     once a console is there to name its commit:
+#                                     a release's, or the one install.sh puts in
+#                                     ~/tehas/libexec, so a checkout runs it again
+#                                     after install.sh; on an installed host, also
+#                                     the sandbox image moved to that pi-rukas
+#                                     (sandbox/build.sh --if-moved)
+#   sudo ./bootstrap.sh dev <user> [<login>...]
+#                                     let other accounts on the host start a
+#                                     session with "tehas dev", run as <user>
+#   sudo ./bootstrap.sh clock         keep the clock right on a restored VM:
+#                                     qemu-guest-agent on a VM, and chrony set
+#                                     to step the clock at any time after boot
+#   ./bootstrap.sh check              change nothing; one line per tool with
+#                                     the version found and the one expected,
+#                                     and one each for the slice, its rule and
+#                                     its reload unit
+#
+# It does not create credentials, clone the product or install tehas itself:
+# see the manual's bootstrap page for the steps around it.
+#
+# Supported: Ubuntu 26.04 on x86_64. It stops elsewhere.
+#
+# What `user` owns and will replace: Node, gh and Bun from release archives;
+# Pi, ctx7 and parallel-cli from the npm trees pinned in host/npm; Rust, vipune
+# and oo; codebase-memory-mcp; the pi-rukas clone, moved to the commit
+# PI_RUKAS_FOLLOW names (the newest tag of the line in versions.env by default)
+# on every run; an instance's PI_RUKAS_FOLLOW in instance.env wins. System packages are not
+# pinned: `root` installs what the distribution offers and `check` only requires
+# them to be present.
+#
+# Exit: 0 done, or check found everything; 1 something failed or check found
+# a tool missing or at another version; 64 usage, or slice not run as root;
+# 78 user or check, and the instance's settings do not load.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=host/versions.env
+. "$root/host/versions.env"
+
+os_release=${BOOTSTRAP_OS_RELEASE:-/etc/os-release}
+packages=(docker.io docker-compose-v2 docker-buildx git jq curl openssl rsync util-linux
+  minisign shellcheck unzip xz-utils build-essential pkg-config libssl-dev musl-tools)
+
+die() { echo "bootstrap: $*" >&2; exit 1; }
+
+supported() {
+  local id="" version="" arch
+  # shellcheck source=/etc/os-release  # $os_release holds this unless a test names a stand-in
+  [ -r "$os_release" ] && id=$(. "$os_release" && echo "${ID:-}") && version=$(. "$os_release" && echo "${VERSION_ID:-}")
+  arch=$(uname -m)
+  [ "$id" = ubuntu ] && [ "$version" = 26.04 ] && [ "$arch" = x86_64 ] ||
+    die "this host is ${id:-unknown} ${version:-?} on $arch; bootstrap.sh supports Ubuntu 26.04 on x86_64 only"
+}
+
+# --- root ---------------------------------------------------------------------
+do_root() {
+  local user=${1:-} only="" move=() repo=() rc
+  local usage="usage: sudo ./bootstrap.sh root <user> [--root-only] [--repo <owner/name>] [--move <id> <path>]"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --root-only) only=$1; shift ;;
+      --repo) [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --move) [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
+  [ "$(id -u)" = 0 ] || die "the root part must run as root: sudo ./bootstrap.sh root $user"
+  [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
+  supported
+  # The plugin part is checked whole before the first package is installed,
+  # and again just before it is made, after the slice.
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  if id "$user" >/dev/null 2>&1; then plugin_plan "$user"; fi
+  if ! id "$user" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$user" || die "could not make the user $user"
+    echo "bootstrap: made the user $user"
+  fi
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq "${packages[@]}"
+  usermod -aG docker "$user"
+  loginctl enable-linger "$user"
+  systemctl enable --now docker >/dev/null
+  docker_systemd_driver || exit 1
+  # A Docker that is not on the systemd driver yet does not fail this part.
+  rc=0
+  slice_install || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "bootstrap: run sudo ./bootstrap.sh slice once Docker uses the systemd driver" ;;
+    *) exit 1 ;;
+  esac
+  plugin_plan "$user"
+  plugin_apply "$user"
+  if [ "$only" = --root-only ]; then
+    echo "bootstrap: root part done. Next, as $user: ./bootstrap.sh user"
+    return 0
+  fi
+  echo "bootstrap: root part done. Running the user part as $user"
+  # A new login session reads the groups again, so the user part has the
+  # docker group now. A session of $user that was already open does not.
+  runuser -l "$user" -c "$(printf '%q' "$root/bootstrap.sh") user" ||
+    die "the user part failed; run it again as $user: $root/bootstrap.sh user"
+  echo "bootstrap: done. A shell $user already had open gets the docker group at its next login."
+}
+
+# Docker on cgroup v2 with the cgroupfs driver cannot put a container in a
+# slice. Name the systemd driver in daemon.json, keeping every other setting,
+# and restart Docker. cgroup v1 cannot be fixed here and is left to the slice
+# step to report. Returns 1 when daemon.json is not JSON or a step failed.
+daemon_json=${BOOTSTRAP_ETC:-/etc}/docker/daemon.json
+docker_systemd_driver() {
+  local answer driver version tmp kept
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  read -r driver version _ <<<"$answer" || true
+  [ "$driver" != systemd ] && [ "$version" = 2 ] || return 0
+  if [ -e "$daemon_json" ] && ! jq -e . "$daemon_json" >/dev/null 2>&1; then
+    echo "bootstrap: $daemon_json is not JSON; it was left as it is. Add \"exec-opts\": [\"native.cgroupdriver=systemd\"] by hand and run this again" >&2
+    return 1
+  fi
+  tmp=$(mktemp)
+  { if [ -e "$daemon_json" ]; then cat "$daemon_json"; else echo '{}'; fi; } |
+    jq '.["exec-opts"] = ([(.["exec-opts"] // [])[] | select(startswith("native.cgroupdriver=") | not)] + ["native.cgroupdriver=systemd"])' >"$tmp" ||
+    { rm -f "$tmp"; echo "bootstrap: could not write the systemd driver into $daemon_json" >&2; return 1; }
+  install -d -m 755 "$(dirname "$daemon_json")"
+  kept=""
+  if [ -e "$daemon_json" ]; then
+    cp -p "$daemon_json" "$daemon_json.prev"
+    kept=", the file before is $daemon_json.prev"
+  fi
+  install -m 644 "$tmp" "$daemon_json"
+  rm -f "$tmp"
+  systemctl restart docker || { echo "bootstrap: systemctl restart docker failed" >&2; return 1; }
+  echo "bootstrap: Docker uses the systemd cgroup driver now ($daemon_json$kept)"
+}
+
+# --- slice --------------------------------------------------------------------
+# Three files, all from host/slice: tehas.slice copied to /etc/systemd/system,
+# the udev rule under /etc/udev/rules.d, and the oneshot that rule starts.
+# tehas.slice.d/override.conf is not among them: tehas reads that file and never
+# writes it. Root is needed for exactly this: rootful Docker places containers
+# under PID 1, so a slice of the tehas user cannot hold them. Nothing here reads
+# the instance, the user's home or the network.
+#
+# The three pairs are one table of "<shipped> <installed>" rows, in the order
+# they are written: the unit the rule names first, so one daemon-reload reads
+# all three. The pre-flight loop, the write loop and check read that table, so
+# a fourth shipped file is one row here and nothing else.
+slice_file=$root/host/slice/tehas.slice
+slice_to=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas.slice
+rule_file=$root/host/slice/96-tehas-memory-online.rules
+rule_to=${BOOTSTRAP_ETC:-/etc}/udev/rules.d/96-tehas-memory-online.rules
+reload_file=$root/host/slice/tehas-slice-reload.service
+reload_to=${BOOTSTRAP_ETC:-/etc}/systemd/system/tehas-slice-reload.service
+slice_parts=("$reload_file $reload_to" "$rule_file $rule_to" "$slice_file $slice_to")
+
+# What the system manager says of a unit: unit_show <unit> -p <property>...
+# The slice and the plugin units both ask through it.
+unit_show() { systemctl show "$@" 2>/dev/null; }
+
+# The slice as systemd has it: sets slice_path and slice_max. True when it is
+# loaded from a file, has a memory limit, and the file has not changed since
+# systemd read it. A slice systemd made up for a name in use has no file and
+# no limit; a unit left over from an older file still has both.
+slice_loaded() {
+  local out
+  slice_path="" slice_max=""
+  out=$(unit_show tehas.slice -p FragmentPath -p MemoryMax -p NeedDaemonReload) || return 1
+  slice_path=$(sed -n 's/^FragmentPath=//p' <<<"$out")
+  slice_max=$(sed -n 's/^MemoryMax=//p' <<<"$out")
+  [ -n "$slice_path" ] && [[ $slice_max =~ ^[0-9]+$ ]] && [ "$(sed -n 's/^NeedDaemonReload=//p' <<<"$out")" = no ]
+}
+
+# Returns 0 in place, 3 when Docker cannot put a container in a slice (nothing
+# was written), 1 when a step failed. Every step is checked by hand: do_root
+# calls this where set -e does not reach.
+slice_install() {
+  local answer driver version oomd part f to all_equal
+  for part in "${slice_parts[@]}"; do
+    f=${part%% *}
+    [ -f "$f" ] || { echo "bootstrap: $f is missing from this checkout" >&2; return 1; }
+  done
+  answer=$(docker info --format '{{.CgroupDriver}} {{.CgroupVersion}}' 2>/dev/null) || answer=""
+  if [ "$answer" != "systemd 2" ]; then
+    read -r driver version _ <<<"$answer" || true
+    if [ -z "$driver" ] || [ -z "$version" ]; then
+      echo "bootstrap: Docker gave no answer about its cgroup driver; the slice was not written" >&2
+    else
+      echo "bootstrap: Docker runs containers with the $driver cgroup driver on cgroup v$version, tehas needs systemd on v2." \
+        "Set \"exec-opts\": [\"native.cgroupdriver=systemd\"] in /etc/docker/daemon.json and restart Docker; the slice was not written" >&2
+    fi
+    return 3
+  fi
+  # All three equal is what "in place" means, and an equal slice file is not
+  # enough on its own: it is in force only once systemd has read it. Comparing
+  # one pair only would let a run that wrote two of the three report success
+  # forever after, with the rule on the host pointing at a unit that is not there.
+  all_equal=yes
+  for part in "${slice_parts[@]}"; do
+    to=${part##* }
+    if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi
+  done
+  if [ "$all_equal" = yes ] && slice_loaded; then
+    echo "bootstrap: slice part already in place"
+    return 0
+  fi
+  # The unit the rule names is first in the table and the slice last, so one
+  # daemon-reload reads all three: the manager that sees the rule has the unit to
+  # start, and the slice has it beside its own file.
+  for part in "${slice_parts[@]}"; do
+    install -D -m 644 "${part%% *}" "${part##* }" ||
+      { echo "bootstrap: could not write ${part##* }" >&2; return 1; }
+  done
+  systemctl daemon-reload || { echo "bootstrap: systemctl daemon-reload failed" >&2; return 1; }
+  # The rule is read by udevd, not by the system manager: without this reload
+  # the file sits in /etc/udev/rules.d until udevd next restarts. A host with no
+  # udevadm has nothing to reload, so the line is a warning, not a failed step:
+  # the slice itself is written, reloaded and started either way.
+  if command -v udevadm >/dev/null 2>&1; then
+    timeout 30 udevadm control --reload-rules ||
+      echo "bootstrap: warning: udevadm control --reload-rules failed; memory added to the host will not reach the slice until udevd next reloads its rules" >&2
+  else
+    echo "bootstrap: warning: no udevadm on this host; the memory-online rule takes effect only at udevd's next restart" >&2
+  fi
+  systemctl start tehas.slice || { echo "bootstrap: systemctl start tehas.slice failed" >&2; return 1; }
+  slice_loaded || {
+    echo "bootstrap: tehas.slice has no memory limit after it was started (FragmentPath=${slice_path:-none}, MemoryMax=${slice_max:-none})" >&2
+    return 1
+  }
+  # Information only: tehas neither uses nor needs systemd-oomd.
+  oomd=inactive
+  [ "$(systemctl is-active systemd-oomd 2>/dev/null || true)" != active ] || oomd=active
+  # Only what the step proved: check is what reports the rule and the unit.
+  echo "bootstrap: slice part done. tehas.slice is loaded from $slice_path, MemoryMax $slice_max bytes. systemd-oomd: $oomd"
+}
+
+do_slice() {
+  [ "$#" = 0 ] || { echo "usage: sudo ./bootstrap.sh slice" >&2; exit 64; }
+  [ "$(id -u)" = 0 ] || { echo "bootstrap: the slice part must run as root: sudo ./bootstrap.sh slice" >&2; exit 64; }
+  slice_install || exit 1
+}
+
+# --- dev ----------------------------------------------------------------------
+# Let other accounts on the host type "tehas dev". Three things, all small:
+#   - the group tehas, and the named logins in it
+#   - one sudo rule: the group may run <user>'s libexec/dev-login as <user>,
+#     and nothing else. That script decides the clone from the account sudo
+#     was asked by and starts the session.
+#   - /usr/local/bin/tehas for everyone, and /etc/tehas/manager naming <user>
+# A member of the group gets a session that holds the bot's token, as <user>
+# does. It gets no Docker access and no shell as <user>. Run it again to add a
+# login or after an update of the platform; "gpasswd -d <login> tehas" takes
+# one out.
+do_dev() {
+  local user=${1:-} login home rule tmp
+  local etc=${BOOTSTRAP_ETC:-/etc} bin=${BOOTSTRAP_BIN:-/usr/local/bin}
+  [ -n "$user" ] || { echo "usage: sudo ./bootstrap.sh dev <user> [<login>...]" >&2; exit 64; }
+  shift
+  [ "$(id -u)" = 0 ] || die "the dev part must run as root: sudo ./bootstrap.sh dev $user $*"
+  # Everything is checked before anything is changed. The names go into a
+  # sudo rule, so only plain ones are taken.
+  for login in "$user" "$@"; do
+    [[ $login =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $login"
+    id "$login" >/dev/null 2>&1 || die "no such user: $login"
+  done
+  for login in "$@"; do
+    [ "$login" != "$user" ] || die "$user is the tehas user and has the whole command already"
+  done
+  home=$(getent passwd "$user" | cut -d: -f6)
+  [[ $home =~ ^/[A-Za-z0-9_./-]+$ ]] || die "the home directory of $user is not a plain path: ${home:-(none)}"
+  for login in sudo visudo; do
+    command -v "$login" >/dev/null 2>&1 || die "$login is missing"
+  done
+  rule=$home/tehas/libexec/dev-login
+  tmp=$(mktemp)
+  cat >"$tmp" <<RULE
+# Written by bootstrap.sh dev. Members of the group tehas may start a session
+# of "tehas dev" as $user: this one script, and nothing else.
+Defaults!$rule env_keep += "COLORTERM"
+%tehas ALL=($user) NOPASSWD: $rule
+RULE
+  visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo does not accept the rule; nothing was changed"; }
+
+  getent group tehas >/dev/null 2>&1 || groupadd tehas
+  for login in "$@"; do usermod -aG tehas "$login"; done
+  install -d -m 755 "$etc/tehas" "$etc/sudoers.d"
+  printf '%s\n' "$user" >"$etc/tehas/manager"
+  chmod 644 "$etc/tehas/manager"
+  install -m 440 "$tmp" "$etc/sudoers.d/tehas-dev"
+  rm -f "$tmp"
+  install -m 755 "$root/host/login/tehas" "$bin/tehas"
+  echo "bootstrap: dev part done. Members of the group tehas can type: tehas dev"
+  [ "$#" = 0 ] || echo "bootstrap: $* must log in again for the group to apply."
+}
+
+# --- clock --------------------------------------------------------------------
+# A VM restored from a save has the wall clock of the moment it was saved.
+# chrony's default ("makestep 1 3") steps the clock only in its first three
+# updates after boot, so afterwards it slews the difference away, which takes
+# hours, and a clock behind real time makes GitHub refuse the App's JWT. The
+# hypervisor can set the clock itself, but only with the guest agent running.
+# Both are root's. Nothing here is pinned: the package is what the distribution
+# offers, and the drop-in is three lines of configuration.
+clock_conf=${BOOTSTRAP_ETC:-/etc}/chrony/conf.d/tehas.conf
+
+# The units that mean "this host's time service is chrony", in the order the
+# probe asks them: Ubuntu's package names its unit chrony, the distributions that
+# took the name from RHEL name it chronyd. A unit is asked with "systemctl
+# is-active --quiet", which ends 0 when the unit is active and non-zero
+# otherwise, so the answer needs no parsing.
+clock_units=(chrony chronyd)
+
+# Ask systemd whether one unit is active. Three answers kept apart, because the
+# part must not guess its way past the third:
+#   yes  systemd says the unit is active
+#   no   systemd answered that it is not
+#   ''   systemd could not be asked at all. The quiet probe prints nothing
+#        itself, so three things look alike: a unit that is not active, a
+#        systemctl that is not on the PATH, and a systemctl that is not an
+#        ordinary program. The first ends 3, the second ends 127 with the words of
+#        the shell that could not run it, and the third ends 126, so the status
+#        carries the difference and the part stops on the last two.
+# The part writes no drop-in on no and stops on ''.
+clock_unit_active() { # <unit> -> yes | no | ''
+  local rc
+  # The status is the whole answer: the quiet probe prints nothing on stdout, and
+  # what systemctl prints on stderr is its own words for the unit, not a status.
+  systemctl is-active --quiet "$1" >/dev/null 2>&1
+  rc=$?
+  # 126 is the status of the shell that could not run the file it was told to, and
+  # 127 that of the shell that found no such command: a host with no systemctl to
+  # ask answers the probe twice with the second. A systemctl that ended 126 or 127
+  # itself reads the same way, which is what the part does for a probe it cannot
+  # trust. Every other non-zero status is systemd's own answer of a unit it does
+  # not have active, whatever it printed on its stderr.
+  case $rc in
+    0) echo yes ;;
+    126 | 127) echo '' ;;
+    *) echo no ;;
+  esac
+  return 0
+}
+
+# Which unit of clock_units systemd has active, or nothing when none has. A
+# non-empty answer is always a unit of that list. Ends 1 when systemd could not
+# be asked at all, which is not the same as a host that runs no chrony.
+clock_active_unit() {
+  local unit answer
+  for unit in "${clock_units[@]}"; do
+    answer=$(clock_unit_active "$unit")
+    [ "$answer" = yes ] && { echo "$unit"; return 0; }
+    [ -n "$answer" ] || return 1
+  done
+  echo ''
+}
+
+do_clock() {
+  local virtual machine agent ntpd_unit rc=0
+  virtual=""
+  machine=""
+  agent=none
+  [ "$#" = 0 ] || { echo "usage: sudo ./bootstrap.sh clock" >&2; exit 64; }
+  [ "$(id -u)" = 0 ] || die "the clock part must run as root: sudo ./bootstrap.sh clock"
+  supported
+  # The time service systemd runs, read from the unit it has active. timedatectl's
+  # NTP property is the switch that turns time synchronisation on or off: it
+  # answers yes or no and never a unit name, so it cannot single chrony out.
+  # No unit active is an answer and writes nothing; not being able to ask systemd
+  # at all is no answer, and the part stops rather than say "done".
+  ntpd_unit=$(clock_active_unit) ||
+    die "could not ask systemd whether chrony or chronyd is active: nothing was written"
+  # systemd-detect-virt ends 1 on bare metal, where it prints nothing; that is
+  # an answer, not a failure of this part. A host that is not a VM has no
+  # hypervisor to set its clock, so the agent is not installed and the step of
+  # the drop-in is all this part can do for it.
+  virtual=$(systemd-detect-virt --vm 2>/dev/null) || virtual=""
+  machine=${virtual:-bare metal}
+  if [ -n "$virtual" ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq || die "apt-get update failed; nothing was installed"
+    apt-get install -y -qq qemu-guest-agent || die "could not install qemu-guest-agent"
+    # The unit is what a person looks at with systemctl, so the status line names
+    # it: "none" is this part's own word for a host that is no VM and was never
+    # asked for the agent. A unit that will not start is a failure of the part.
+    if systemctl enable --now qemu-guest-agent; then
+      agent=enabled
+    else
+      echo "bootstrap: systemctl enable --now qemu-guest-agent failed" >&2
+      agent="not enabled"
+      rc=1
+    fi
+  fi
+  if [ -z "$ntpd_unit" ]; then
+    echo "bootstrap: clock part done. qemu-guest-agent: $agent on $machine. No drop-in was written: neither chrony nor chronyd is active, so the time service is not chrony"
+    return "$rc"
+  fi
+  # Three separate steps, each checked: the directory made at 755, the three
+  # lines written to it, and its mode set to 644 after them. The mode matters:
+  # a redirect of root's umask on Ubuntu leaves the file 664, and a file a
+  # daemon reads should not be group-writable. A failure of any step names the
+  # file, and nothing else under /etc is touched.
+  install -d -m 755 "${clock_conf%/*}" || die "could not make ${clock_conf%/*}"
+  # -1: step whenever the offset is over a second, at any point after boot.
+  # The file of an earlier run is kept beside the new one, and the part stops if
+  # it cannot be: the manual says the old drop-in is kept, so writing over it
+  # after a failed copy would lose the host's own configuration with nothing kept.
+  if [ -e "$clock_conf" ] && ! cp -p "$clock_conf" "$clock_conf.prev"; then
+    die "could not keep $clock_conf as $clock_conf.prev: $clock_conf was left as it is"
+  fi
+  {
+    echo '# Written by bootstrap.sh clock. A restored VM starts with the clock'
+    echo '# of the moment it was saved; stepping is the only way back within seconds.'
+    echo 'makestep 1 -1'
+  } >"$clock_conf" || die "could not write $clock_conf"
+  chmod 644 "$clock_conf" || die "could not set the mode of $clock_conf"
+  if systemctl restart chrony; then
+    echo "bootstrap: clock part done. qemu-guest-agent: $agent on $machine. $clock_conf has makestep 1 -1, chrony restarted"
+  else
+    echo "bootstrap: clock part done, with a failure. qemu-guest-agent: $agent on $machine. $clock_conf has makestep 1 -1, but chrony did not restart: the step applies at its next start" >&2
+    rc=1
+  fi
+  return "$rc"
+}
+
+# --- plugins ------------------------------------------------------------------
+# The system users and units that run plugins for an instance, apart from the
+# login user (plugin spec 10.5). Every name is tehas-<role>-<id>: the role is
+# ad (the adapter host) or op (the operator), and <id> is the first 8 hex
+# digits of the sha256 of the instance directory's path, taken the first time
+# this sees the instance and kept in /etc/tehas/instances/<id>, a root-owned
+# file that holds the path. The record is what counts from then on: an id is
+# found by its path there, never by hashing again. For each instance:
+#   - the group tehas-<id>, which the login user joins; it owns the socket
+#     directory, so only that user's programs can open the adapter host's
+#     sockets
+#   - the system users tehas-ad-<id> and tehas-op-<id>, each with a group of
+#     its own name, no home and no shell
+#   - /var/lib/tehas/<id>, root's, with: view (the login user's, group
+#     tehas-op-<id>, 0750: the views the operator reads), sock (the adapter
+#     host's, group tehas-<id>, 2750), fetch (root's, group tehas-<id>, 0770:
+#     the login user writes, the fetch-only run reads), staged (the adapter
+#     host's, group tehas-<id>, 0750) and op (the operator's own, 0700)
+#   - the units tehas-ad-<id>.service, tehas-af-<id>.service and its timer,
+#     and tehas-op-<id>.service, from host/plugins, in /etc/systemd/system
+#   - /etc/sudoers.d/tehas-<id>: the login user may start, stop and restart
+#     the adapter host and the operator, and start the fetch-only run, as one
+#     full literal command each, and nothing else
+#   - for each of the login user's callers of the adapter host, a drop in
+#     ~/.config/systemd/user/<unit>.d/tehas-adapter.conf that names the socket
+#     directory, written as the login user
+# Everything is worked out and checked before the first change: the names of
+# every recorded instance, every entry that already exists, and every parent
+# of the view root and of the programs' directory. It writes nothing until all
+# of it passes, and stops naming the entry that failed. Run again, it changes
+# nothing. Root reads nothing of the login user's but the name of its
+# instance directory and its drop ins, and reads and writes those as the
+# login user, so a link the user planted reaches only what it could itself.
+plugin_etc=${BOOTSTRAP_ETC:-/etc}
+plugin_records=$plugin_etc/tehas/instances
+plugin_units=$plugin_etc/systemd/system
+plugin_sudoers=$plugin_etc/sudoers.d
+plugin_var=${BOOTSTRAP_VAR:-/var/lib}/tehas
+plugin_templates=$root/host/plugins
+plugin_unit_names=(ad.service af.service af.timer op.service)
+# Where the unit <name> of the instance <id> goes: ad.service is tehas-ad-<id>.service.
+plugin_unit_path() { echo "$plugin_units/tehas-${1%%.*}-$2.${1#*.}"; }
+plugin_roles=(ad op)
+# The login user's units that call the adapter host, and where each one's drop in goes.
+plugin_callers=(tehas-dispatch.service tehas-cycle@.service tehas-mcp.service tehas-plugin-gate.service)
+plugin_dropin() { echo "$1/.config/systemd/user/$2.d/tehas-adapter.conf"; } # <home> <unit>
+plug_id=""
+# The instance's repository, as --repo gives it: what the adapter host's unit
+# carries as TEHAS_REPO. Without --repo, the one the installed unit carries.
+plug_repo="" plug_repo_why=""
+# The move --move asks for, made only once the whole plan holds.
+plug_move_id="" plug_move_path=""
+
+# A path that goes into a unit, a record and a sudo rule as it is: absolute,
+# and made of letters, digits, dot, dash, underscore and slash alone, with no
+# empty, dot or dot-dot part. A newline, a space, a colon, a comma, a percent
+# sign or a backslash is refused.
+plain_path() {
+  [[ $1 =~ ^(/[A-Za-z0-9_.-]+)+$ ]] || return 1
+  case "$1/" in */./* | */../*) return 1 ;; esac
+}
+
+# A repository as the adapter host and the instance's settings take
+# TEHAS_REPO: owner/name, one slash, each side one or more ASCII letters,
+# digits, dots, dashes and underscores. That is every character GitHub allows
+# in an owner or a repository name, and none a unit line reads as more than
+# itself: no space, newline, quote, backslash, dollar sign, percent sign,
+# semicolon or second slash. The letters are named one by one: a range such
+# as A-Z takes a letter like ä too in a locale such as en_US.UTF-8.
+repo_shaped() {
+  local w='[0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-]+'
+  [[ $1 =~ ^$w/$w$ ]]
+}
+
+# Takes the repository --repo gives, refused before anything is read or
+# written when it is not owner/name.
+plugin_repo() { # <owner/name>
+  repo_shaped "$1" ||
+    die "--repo takes owner/name, of ASCII letters, digits, dots, dashes and underscores, not $(printf %q "$1"); nothing was changed"
+  plug_repo=$1
+}
+
+# The repository the installed adapter host unit of <id> carries, into
+# plug_repo, for a run that names none. It is read only from a regular file of
+# root's that no other account can write, from its one TEHAS_REPO line as
+# plugin_unit_text renders it, and held to owner/name as --repo is. Otherwise
+# plug_repo stays empty, and plug_repo_why says why.
+plugin_unit_repo() { # <id>
+  local f ou om line
+  f=$(plugin_unit_path ad.service "$1")
+  plug_repo_why="there is no adapter host unit $f to take it from"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  read -r ou _ om <<<"$(owner_of "$f")"
+  plug_repo_why="$f is not root's"
+  [ "$ou" = 0 ] || return 0
+  plug_repo_why="$f is writable by its group or others"
+  (((8#$om & 8#022) == 0)) || return 0
+  plug_repo_why="$f does not carry one Environment=TEHAS_REPO= line"
+  line=$(grep '^Environment=TEHAS_REPO=' -- "$f") && [ "$(wc -l <<<"$line")" = 1 ] || return 0
+  plug_repo_why="the TEHAS_REPO of $f is not owner/name"
+  repo_shaped "${line#Environment=TEHAS_REPO=}" || return 0
+  plug_repo=${line#Environment=TEHAS_REPO=}
+}
+
+plugin_id_of() { printf '%s' "$1" | sha256sum | cut -c1-8; }
+
+# The fields of an account or a group, or nothing when there is none.
+passwd_of() { getent passwd "$1" 2>/dev/null || true; }
+group_of() { getent group "$1" 2>/dev/null || true; }
+
+# "<uid> <gid> <octal mode>" of a path, or nothing when it is not there.
+owner_of() { [ -e "$1" ] || [ -L "$1" ] || return 0; stat -c '%u %g %a' -- "$1"; }
+
+# Reads every record into rec_ids and rec_paths. Stops on a record that is not
+# one plain path under an 8-hex name, or on two records of one path.
+plugin_read_records() {
+  local f name path
+  rec_ids=()
+  rec_paths=()
+  [ -d "$plugin_records" ] || return 0
+  for f in "$plugin_records"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    name=${f##*/}
+    if ! [[ $name =~ ^[0-9a-f]{8}$ ]] || [ ! -f "$f" ] || [ -L "$f" ]; then
+      die "$f is not a record of an instance; nothing was changed"
+    fi
+    path=$(cat -- "$f")
+    if [ "$(wc -l <"$f")" != 1 ] || ! plain_path "$path"; then
+      die "the record $f does not hold one plain path; nothing was changed"
+    fi
+    case " ${rec_paths[*]-} " in
+      *" $path "*) die "two records name $path; nothing was changed" ;;
+    esac
+    rec_ids+=("$name")
+    rec_paths+=("$path")
+  done
+}
+
+# Runs <script> with <args> as <user> under root's time limit, and prints its
+# output once it has ended. The output goes to a file of root's, not to a pipe,
+# so a process the user leaves behind cannot hold root. The end line comes only
+# when the script's last status is 0; otherwise sh exits with that status, and
+# a run with no end line failed.
+plugin_as() { # <user> <script> [<arg>...]
+  local tmp out rc=0
+  tmp=$(mktemp) || return 1
+  timeout -k 5 10 runuser -u "$1" -- sh -c "$2
+r=\$?; [ \$r = 0 ] || exit \$r; echo; echo plugin_as_end" sh "${@:3}" </dev/null >"$tmp" 2>/dev/null || rc=$?
+  out=$(head -c 65536 -- "$tmp")
+  rm -f -- "$tmp"
+  [ "$out" != "${out%$'\n'plugin_as_end}" ] || [ "$rc" != 0 ] || rc=1
+  printf '%s' "${out%$'\n'plugin_as_end}"
+  return "$rc"
+}
+
+# The instance directory of <user>, as its own settings name it: the first
+# line of the pointer ~/.config/tehas/instance-dir, spaces and tabs around it
+# trimmed as the settings trim them, or ~/.config/tehas. The pointer is read as
+# that user, only when it is a regular file, at most 4097 bytes of it and
+# within 10 seconds, so a link, a FIFO or a huge file cannot stall root.
+plugin_instance_of() { # <user> <home>
+  local pointer=$2/.config/tehas/instance-dir dir="" rc=0
+  # shellcheck disable=SC2016  # expanded by the shell the user runs
+  dir=$(plugin_as "$1" 'if [ -e "$1" ] || [ -L "$1" ]; then [ -f "$1" ] || exit 3; head -c 4097 -- "$1"; fi' "$pointer") || rc=$?
+  case $rc in
+    0) ;;
+    3) die "$pointer is not a regular file; nothing was changed" ;;
+    *) die "could not read $pointer as $1; nothing was changed" ;;
+  esac
+  dir=${dir%%$'\n'*}
+  [ "${#dir}" -le 4096 ] || die "the first line of $pointer is longer than 4096 bytes; nothing was changed"
+  dir=${dir#"${dir%%[![:blank:]]*}"}
+  dir=${dir%"${dir##*[![:blank:]]}"}
+  # One slash at the end names the same directory, and its record has none.
+  dir=${dir%/}
+  printf '%s\n' "${dir:-$2/.config/tehas}"
+}
+
+# Whether an account other than root may change <path>: not root's, or a group
+# or other accounts may write it. A link is refused too: whoever can change a
+# link can change what it names.
+root_only() { # <path>
+  local o ou om
+  [ ! -L "$1" ] || return 1
+  o=$(owner_of "$1")
+  [ -z "$o" ] && return 0
+  read -r ou _ om <<<"$o"
+  [ "$ou" = 0 ] && (((8#$om & 8#022) == 0))
+}
+
+# Whether the plugin users could change <path>: it must be root's or the
+# login user's, others may not write it, and a group may write it only when
+# that group is root's or the login user's own.
+login_only() { # <path> <login uid> <login gid>
+  local o ou og om
+  [ ! -L "$1" ] || return 1
+  o=$(owner_of "$1")
+  [ -z "$o" ] && return 0
+  read -r ou og om <<<"$o"
+  [ "$ou" = 0 ] || [ "$ou" = "$2" ] || return 1
+  (((8#$om & 8#002) == 0)) || return 1
+  (((8#$om & 8#020) == 0)) || [ "$og" = 0 ] || [ "$og" = "$3" ]
+}
+
+# Every directory from <path> up to /, the path itself first.
+up_to_root() {
+  local p=$1
+  while [ -n "$p" ]; do
+    printf '%s\n' "$p"
+    p=${p%/*}
+  done
+  printf '/\n'
+}
+
+# The text of one unit for the instance, from its template. The adapter
+# host's units take the login uid: their unit hides the instance directory
+# the host could otherwise read it from, so the render is where the host
+# learns who its callers are. Its own unit takes the repository the same way.
+plugin_unit_text() { # <template> <id> <instance> <login> <home> <login uid> <owner/name>
+  # ProtectHome= empties /home and /root; a home elsewhere gets a tmpfs of its own.
+  local tmpfs="/^@HOMETMPFS@\$/d"
+  case "$6" in '' | *[!0-9]*) die "not a login uid: $6; nothing was changed" ;; esac
+  repo_shaped "$7" || die "not a repository of the shape owner/name: $(printf %q "$7"); nothing was changed"
+  case "$5" in /home/* | /root | /root/*) ;; *) tmpfs="s|^@HOMETMPFS@\$|TemporaryFileSystem=$5:ro|" ;; esac
+  sed -e "s|@ID@|$2|g" -e "s|@INSTANCE@|$3|g" -e "s|@LOGIN@|$4|g" -e "s|@HOME@|$5|g" \
+    -e "s|@UID@|$6|g" -e "s|@REPO@|$7|g" -e "s|@VAR@|$plugin_var/$2|g" -e "$tmpfs" "$1"
+}
+
+plugin_rule_text() { # <id> <login> <instance>
+  local id=$1 verb unit
+  echo "# Written by bootstrap.sh for the instance $id ($3). Run it again to change this file: an edit here is lost."
+  echo "# $2 may start, stop and restart the plugin units of the instance, and nothing else."
+  for unit in ad-start ad-stop ad-restart op-start op-stop op-restart af-start; do
+    verb=${unit#*-}
+    echo "$2 ALL=(root) NOPASSWD: /usr/bin/systemctl $verb tehas-${unit%-*}-$id.service"
+  done
+}
+
+# The first line of every file this writes for the instance <id>.
+plugin_mark() { echo "# Written by bootstrap.sh for the instance $1 "; }
+plugin_marked() { # <file> <id>
+  local first
+  IFS= read -r first <"$1" || true
+  [[ $first == "$(plugin_mark "$2")"* ]]
+}
+
+# A drop in names the socket directory the adapter host's unit binds in.
+plugin_dropin_text() { # <id> <instance>
+  echo "$(plugin_mark "$1")($2). Run it again to change this file: an edit here is lost."
+  printf '%s\n' "[Service]" "Environment=TEHAS_ADAPTER_SOCK_DIR=$plugin_var/$1/sock"
+}
+
+# The members of the group of <id> other than <user>, one a line.
+plugin_others() { # <id> <user>
+  local m=() o
+  IFS=, read -ra m <<<"$(group_of "tehas-$1" | cut -d: -f4)"
+  for o in "${m[@]}"; do [ -z "$o" ] || [ "$o" = "$2" ] || printf '%s\n' "$o"; done
+}
+
+# Checks the drop ins under <home>, as <user>: each is not there, or is a
+# regular file that bootstrap wrote, for any instance, since the user's
+# instance may change, with no <file>.new that is not a regular file. Where
+# each goes, the user must be able to write.
+plugin_dropins_check() { # <user> <home>
+  local user=$1 u files=() out line f i=0 mark re='^[0-9a-f]{8} ' script
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+for f; do
+  p=${f%/*}
+  while [ -n "$p" ] && [ ! -e "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; done
+  if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then echo "!"
+  elif [ -L "$f.new" ] || { [ -e "$f.new" ] && [ ! -f "$f.new" ]; }; then echo "n"
+  elif [ ! -d "$p" ] || [ ! -w "$p" ] || [ ! -x "$p" ]; then echo "?"
+  elif [ -f "$f" ]; then printf "= "; head -c 4097 -- "$f" | head -n 1 | tr -d "\n"; echo
+  else echo "-"; fi
+done
+EOF
+  )
+  out=$(plugin_as "$user" "$script" "${files[@]}") ||
+    die "could not read the drop ins of $user as $user; nothing was changed"
+  while IFS= read -r line; do
+    f=${files[i]}
+    i=$((i + 1))
+    case $line in
+      -) ;;
+      n) die "$f.new is there and is not a regular file; nothing was changed" ;;
+      "?") die "$user cannot write $f: a link or a directory not $user's is on its way, and root writes it only as $user; nothing was changed" ;;
+      "= $mark"*) [[ ${line#"= $mark"} =~ $re ]] || die "$f is there and was not written by bootstrap.sh; nothing was changed" ;;
+      *) die "$f is there and was not written by bootstrap.sh; nothing was changed" ;;
+    esac
+  done <<<"$out"
+  [ "$i" = "${#files[@]}" ] || die "could not read the drop ins of $user as $user; nothing was changed"
+}
+
+# Writes the drop ins of <user> as that user, 0644 in directories of 0755,
+# each only when its text differs, put in place by one rename. A file there
+# that bootstrap did not write, as one made since the plan, is not written.
+plugin_dropins_write() { # <user>
+  local user=$1 u files=() script mark out
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$plug_home" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+umask 022
+t=$1
+g=$2
+shift 2
+for f; do
+  printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f"; exit 3; }
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) ;;
+      *) echo "$f"; exit 3 ;;
+    esac
+  fi
+  mkdir -p -- "${f%/*}" && printf "%s\n" "$t" >"$f.new" && mv -f -- "$f.new" "$f" || exit 1
+done
+EOF
+  )
+  out=$(plugin_as "$user" "$script" "$(plugin_dropin_text "$plug_id" "$plug_path")" "$mark" "${files[@]}") ||
+    die "could not write the drop ins of $user as $user${out:+: $out is there and was not written by bootstrap.sh, so it was left as it is}"
+}
+
+# Removes, as <user>, a member who left the group of <id>, the drop ins under
+# <home> that bootstrap wrote for <id>, and names each other one there that
+# is not another instance's. The reload of the user's manager is the user's.
+# It runs after <user> left the group and never stops the run: what <user>
+# can make fail or hang, it names for removal by hand.
+plugin_dropins_clear() { # <user> <home> <id>
+  local user=$1 u files=() out mark script line removed=0
+  for u in "${plugin_callers[@]}"; do files+=("$(plugin_dropin "$2" "$u")"); done
+  mark=$(plugin_mark 0)
+  mark=${mark%0 }
+  script=$(
+    cat <<'EOF'
+m=$1
+g=$2
+shift 2
+for f; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -f "$f" ] && [ ! -L "$f" ]; then
+    case $(head -c 4097 -- "$f" | head -n 1) in
+      "$m"*) rm -f -- "$f" 2>/dev/null && echo "- $f" && continue ;;
+      "$g"[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]" "*) continue ;;
+    esac
+  fi
+  echo "+ $f"
+done
+EOF
+  )
+  if ! out=$(plugin_as "$user" "$script" "$(plugin_mark "$3")" "$mark" "${files[@]}"); then
+    echo "bootstrap: could not clear the drop ins of $user as $user; remove by hand, as $user, each tehas-adapter.conf in ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of $user that names $plugin_var/$3/sock, then a daemon-reload of $user's user manager"
+    return 0
+  fi
+  while IFS= read -r line; do
+    case $line in
+      "- "*) removed=1 ;;
+      "+ "*) echo "bootstrap: left ${line#+ } of $user: bootstrap.sh did not write it for the instance $3, or $user cannot remove it; remove it as $user if it names $plugin_var/$3/sock" ;;
+    esac
+  done <<<"$out"
+  [ "$removed" = 0 ] ||
+    echo "bootstrap: removed the drop ins tehas-adapter.conf of the instance $3 from ~/.config/systemd/user of $user; a daemon-reload of $user's user manager and a restart of its dispatcher, cycles, MCP server and plugin gate are $user's to do"
+}
+
+# The one login user the rule of <id> names, or nothing.
+plugin_rule_user() { # <id>
+  local f=$plugin_sudoers/tehas-$1
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  grep -v '^#' "$f" | cut -d' ' -f1 | sort -u
+}
+
+# The directories of the instance: "<path> <owner> <group> <mode>".
+plugin_dirs() { # <id> <login>
+  local d=$plugin_var/$1
+  printf '%s\n' "$d/view $2 tehas-op-$1 750" "$d/sock tehas-ad-$1 tehas-$1 2750" \
+    "$d/fetch root tehas-$1 770" "$d/staged tehas-ad-$1 tehas-$1 750" "$d/op tehas-op-$1 tehas-op-$1 700"
+}
+
+# Writes the record of <id>: one line, the path, world-readable, put in
+# place by one rename so no reader sees half of it.
+plugin_record() { # <id> <path>
+  local new=$plugin_records/.$1.new
+  printf '%s\n' "$2" >"$new" || die "could not write $new"
+  chmod 644 "$new" || die "could not set the mode of $new"
+  mv -f "$new" "$plugin_records/$1" || die "could not write $plugin_records/$1"
+}
+
+# Takes the move of an instance directory to keep the id it had (--move).
+# Nothing is written here: plugin_plan checks the move with the rest, and
+# plugin_apply writes the record once all of it holds.
+plugin_move() { # <id> <path>
+  [[ $1 =~ ^[0-9a-f]{8}$ ]] || die "not an instance id: $1"
+  plain_path "$2" || die "not a plain path: $2"
+  plug_move_id=$1 plug_move_path=$2
+}
+
+# Checks the move asked for against the records read, and puts it in them.
+plugin_plan_move() {
+  local id=$plug_move_id path=$plug_move_path i at=""
+  [ -n "$id" ] || return 0
+  [ -d "$path" ] || die "no directory at $path"
+  for i in "${!rec_ids[@]}"; do
+    [ "${rec_paths[$i]}" != "$path" ] || die "$path is the instance ${rec_ids[$i]} already; nothing was changed"
+    [ "${rec_ids[$i]}" != "$id" ] || at=$i
+  done
+  [ -n "$at" ] || die "no instance $id is recorded in $plugin_records"
+  [ ! -e "${rec_paths[$at]}" ] ||
+    die "the directory of the instance $id is still there: ${rec_paths[$at]}; nothing was changed"
+  rec_paths[at]=$path
+}
+
+# Works out the instance of <user> and checks the whole set. Sets plug_id,
+# plug_path, plug_new, plug_home and plug_login_ids. plug_id is empty when
+# the user has no instance directory yet. Changes nothing.
+plugin_plan() { # <user>
+  local user=$1 pw path i name names role f d owner group o uid gid
+  plug_id="" plug_path="" plug_new=0
+  pw=$(passwd_of "$user")
+  [ -n "$pw" ] || return 0
+  IFS=: read -r _ _ uid gid _ plug_home _ <<<"$pw"
+  plug_login_ids="$uid $gid"
+  plain_path "$plug_home" || die "the home directory of $user is not a plain path; nothing was changed"
+  path=$(plugin_instance_of "$user" "$plug_home")
+  plain_path "$path" || die "the instance directory of $user is not a plain path; nothing was changed"
+  plugin_read_records
+  plugin_plan_move
+  for i in "${!rec_ids[@]}"; do
+    [ "${rec_paths[$i]}" = "$path" ] && plug_id=${rec_ids[$i]}
+  done
+  [ -z "$plug_move_id" ] || [ "$plug_id" = "$plug_move_id" ] ||
+    die "--move names $plug_move_path, but the instance directory of $user is $path; nothing was changed"
+  if [ -z "$plug_id" ]; then
+    if [ ! -d "$path" ]; then
+      plug_path=$path
+      return 0
+    fi
+    for i in "${!rec_ids[@]}"; do
+      [ -e "${rec_paths[$i]}" ] ||
+        die "the instance ${rec_ids[$i]} was at ${rec_paths[$i]}, which is gone. If $path is that directory moved, run: sudo ./bootstrap.sh root $user --move ${rec_ids[$i]} $path (or clear that instance as host/docs/bootstrap.md gives when it is gone for good); nothing was changed"
+    done
+    plug_id=$(plugin_id_of "$path")
+    [ ! -e "$plugin_records/$plug_id" ] ||
+      die "the id $plug_id of $path is the instance at $(cat -- "$plugin_records/$plug_id") already; nothing was changed"
+    plug_new=1
+    rec_ids+=("$plug_id")
+  fi
+  plug_path=$path
+  # The directory is the login user's, asked as that user, so no user can take
+  # another's instance, or a directory of root's, for its own.
+  if [ -e "$path" ] && ! timeout -k 5 10 runuser -u "$user" -- test -O "$path" </dev/null >/dev/null 2>&1; then
+    die "$path is not $user's, so it is not the instance of $user; nothing was changed"
+  fi
+  # A recorded instance is taken only by the user it was made for: its rule
+  # names that user, or its view is that user's. With the directory there, a
+  # view of another user's is refused below; with no view, a directory made
+  # again by another user is no proof, so root clears the record first.
+  if [ "$plug_new" = 0 ] && [ "$(plugin_rule_user "$plug_id")" != "$user" ]; then
+    o=$(owner_of "$plugin_var/$plug_id/view")
+    if [ ! -e "$path" ] && { [ -z "$o" ] || [ "${o%% *}" != "${plug_login_ids% *}" ]; }; then
+      die "$path is gone, and neither the rule nor the view of the instance $plug_id is $user's, so it is not the instance of $user. If that instance is gone for good, clear it as host/docs/bootstrap.md gives; nothing was changed"
+    fi
+    [ -n "$o" ] ||
+      die "the view of the instance $plug_id is gone and its rule does not name $user, so $path is not taken as the instance of $user. If that instance is gone for good, clear what was made for it, in the order host/docs/bootstrap.md gives: remove the rule $plugin_sudoers/tehas-$plug_id; remove tehas-adapter.conf from ${plugin_callers[*]/%/.d} under ~/.config/systemd/user of the user it was made for, as that user, then a daemon-reload of that user's user manager; stop and remove the units tehas-ad-$plug_id.service, tehas-af-$plug_id.service, tehas-af-$plug_id.timer and tehas-op-$plug_id.service; remove $plugin_var/$plug_id; take every member out of the group tehas-$plug_id (gpasswd -M '' tehas-$plug_id); remove the users tehas-ad-$plug_id and tehas-op-$plug_id; end every program that holds the group, by loginctl terminate-user and the cron and at jobs of each user that was in it, or reboot, and remove each set group ID file of the group; keep the group tehas-$plug_id, with no members, since a freed group id is handed to the next group made; then remove the record $plugin_records/$plug_id. With the group kept, $path is refused as a new instance: to use it again, rename the group, groupmod -n tehas-$plug_id-gone tehas-$plug_id, which keeps its id taken, then run this again; or make the instance at another path. Nothing was changed"
+  fi
+
+  # No two entries of the whole set share a name, the login user's included.
+  names=("$user")
+  for i in "${rec_ids[@]}"; do names+=("tehas-$i" "tehas-ad-$i" "tehas-op-$i"); done
+  name=$(printf '%s\n' "${names[@]}" | sort | uniq -d | head -n 1)
+  [ -z "$name" ] || die "the name $name is taken twice; nothing was changed"
+
+  # An entry that is there already is this instance's, made by an earlier run.
+  for role in "${plugin_roles[@]}"; do
+    name=tehas-$role-$plug_id
+    pw=$(passwd_of "$name")
+    if [ -n "$pw" ]; then
+      IFS=: read -r _ _ _ gid f _ <<<"$pw"
+      if [ "$plug_new" = 1 ] || [ "$f" != "tehas $role $plug_id" ] || [ "$(group_of "$name" | cut -d: -f3)" != "$gid" ]; then
+        die "the account $name is there and is not the $role user of the instance $plug_id; nothing was changed"
+      fi
+    elif [ -n "$(group_of "$name")" ]; then
+      die "the group $name is there without its account; nothing was changed"
+    fi
+  done
+  [ -z "$(group_of "tehas-$plug_id")" ] || [ "$plug_new" = 0 ] ||
+    die "the group tehas-$plug_id is there and is not the group of $path; nothing was changed"
+  for f in "${plugin_unit_names[@]}" sudoers; do
+    if [ "$f" = sudoers ]; then f=$plugin_sudoers/tehas-$plug_id; else f=$(plugin_unit_path "$f" "$plug_id"); fi
+    [ ! -e "$f" ] && [ ! -L "$f" ] && continue
+    if [ ! -f "$f" ] || [ -L "$f" ] || ! plugin_marked "$f" "$plug_id"; then
+      die "$f is there and was not written for the instance $plug_id; nothing was changed"
+    fi
+  done
+  while read -r d owner group _; do
+    o=$(owner_of "$d")
+    [ -n "$o" ] || continue
+    [ -d "$d" ] && [ ! -L "$d" ] || die "$d is there and is not a directory; nothing was changed"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    if [ -z "$uid" ] || [ -z "$gid" ] || [ "${o% *}" != "$uid $gid" ]; then
+      die "$d is there and is not $owner:$group; nothing was changed"
+    fi
+  done < <(plugin_dirs "$plug_id" "$user")
+
+  # Neither plugin user can change the view root's parents, nor the
+  # programs' directory and its parents.
+  while read -r d; do
+    root_only "$d" || die "$d must be root's and written by no one else (a plugin user could change the views under it); nothing was changed"
+  done < <(up_to_root "$plugin_var/$plug_id")
+  d=$plug_home/tehas/libexec
+  if [ -e "$d" ] || [ -L "$d" ]; then
+    while read -r f; do
+      # shellcheck disable=SC2086  # two numbers
+      login_only "$f" $plug_login_ids || die "$f must be root's or $user's and written by no one else (the plugin users run the programs in $d); nothing was changed"
+    done < <(up_to_root "$d")
+  fi
+  # The unit text comes from root's copy: no other account can change it.
+  while read -r f; do
+    root_only "$f" || die "$f must be root's and written by no one else (the unit text comes from it); nothing was changed"
+  done < <(for f in "${plugin_unit_names[@]}"; do echo "$plugin_templates/tehas-$f"; done; up_to_root "$plugin_templates")
+  plugin_dropins_check "$user" "$plug_home"
+  # The adapter host of a host with a route table holds the adapter without
+  # the instance's repository, and root cannot read the login user's settings,
+  # so an instance's units are not written without it. Without --repo, the
+  # one its installed unit carries is kept.
+  [ -n "$plug_repo" ] || plugin_unit_repo "$plug_id"
+  [ -n "$plug_repo" ] ||
+    die "the adapter host of the instance $plug_id needs the instance's repository, and $plug_repo_why: run sudo ./bootstrap.sh plugins $user --repo <owner/name>, with the TEHAS_REPO of its settings (sudo ./bootstrap.sh root $user takes --repo too); nothing was changed"
+}
+
+# Runs the system manager on units of the instance plug_id, for three asks
+# only: is-enabled --quiet, enable --now and try-restart, each on one or more
+# of the instance's own units and nothing else.
+plugin_units_do() {
+  local words=1 unit name
+  case "$1 ${2:-}" in "is-enabled --quiet" | "enable --now") words=2 ;; "try-restart "?*) ;; *) return 2 ;; esac
+  # The id has the shape every instance id has, so no glob or empty id makes
+  # a unit name that matches units of other instances.
+  [[ $plug_id =~ ^[0-9a-f]{8}$ ]] && [ "$#" -gt "$words" ] || return 2
+  for unit in "${@:words+1}"; do
+    for name in "${plugin_unit_names[@]}"; do
+      [ "$unit" != "tehas-${name%%.*}-$plug_id.${name#*.}" ] || continue 2
+    done
+    return 2
+  done
+  systemctl "$@" >/dev/null 2>&1
+}
+
+# Makes what plugin_plan worked out. Each step is skipped when its result is
+# in place, so a second run changes nothing.
+plugin_apply() { # <user>
+  local user=$1 id=$plug_id role d owner group mode o uid gid home want tmp unit changed=0 restart=() units members=()
+  if [ -z "$id" ]; then
+    [ -z "$plug_path" ] || echo "bootstrap: $user has no instance at $plug_path yet; run this again after install.sh for its plugin users"
+    return 0
+  fi
+  if [ -n "$plug_move_id" ]; then
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: the instance $id is at $plug_path now"
+  fi
+  if [ "$plug_new" = 1 ]; then
+    install -d -m 755 "$plugin_records" || die "could not make $plugin_records"
+    plugin_record "$id" "$plug_path"
+    echo "bootstrap: recorded the instance $id at $plug_path"
+  fi
+  [ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id" || die "could not make the group tehas-$id"
+  for role in "${plugin_roles[@]}"; do
+    [ -n "$(passwd_of "tehas-$role-$id")" ] ||
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+        --comment "tehas $role $id" "tehas-$role-$id" || die "could not make the user tehas-$role-$id"
+  done
+  # The group is the login user's alone: every other member leaves it, such as
+  # a user the instance was made for before it moved to this one. The members
+  # are split on commas only, so none is a pattern, and an empty one is skipped.
+  mapfile -t members < <(plugin_others "$id" "$user")
+  # Every member leaves before anything runs as one of them.
+  for o in "${members[@]}"; do
+    gpasswd -d "$o" "tehas-$id" >/dev/null || die "could not take $o out of the group tehas-$id"
+  done
+  for o in "${members[@]}"; do
+    IFS=: read -r _ _ uid _ _ home _ <<<"$(passwd_of "$o")"
+    if [ -n "$uid" ]; then
+      echo "bootstrap: $o is no longer in the group tehas-$id; its programs that run now keep the group tehas-$id until they end, and with it $plugin_var/$id/fetch and $plugin_var/$id/staged; loginctl terminate-user $o ends its user manager, user@$uid.service, and its sessions, not its cron or at jobs, which a reboot ends; a set group ID file of tehas-$id that it made keeps the group past both, so root finds and removes those (find / -path /proc -prune -o -type f -group tehas-$id -perm -2000 -user $o -print); bootstrap ends none of them"
+    else
+      echo "bootstrap: $o is no longer in the group tehas-$id"
+    fi
+    [ -z "$uid" ] || plugin_dropins_clear "$o" "$home" "$id"
+  done
+  case ",$(group_of "tehas-$id" | cut -d: -f4)," in
+    *",$user,"*) ;;
+    *)
+      usermod -aG "tehas-$id" "$user" || die "could not add $user to the group tehas-$id"
+      echo "bootstrap: $user is in the group tehas-$id; its services have it once its user manager, user@${plug_login_ids% *}.service, starts again (a reboot does it)"
+      ;;
+  esac
+  install -d -m 755 "$plugin_var" "$plugin_var/$id" || die "could not make $plugin_var/$id"
+  while read -r d owner group mode; do
+    [ -d "$d" ] || mkdir "$d" || die "could not make $d"
+    uid=$(passwd_of "$owner" | cut -d: -f3)
+    gid=$(group_of "$group" | cut -d: -f3)
+    o=$(owner_of "$d")
+    [ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d" || die "could not give $d to $owner:$group"
+    [ "${o##* }" = "$mode" ] || chmod "$mode" "$d" || die "could not set the mode of $d"
+  done < <(plugin_dirs "$id" "$user")
+  tmp=$(mktemp)
+  for unit in "${plugin_unit_names[@]}"; do
+    want=$(plugin_unit_path "$unit" "$id")
+    plugin_unit_text "$plugin_templates/tehas-$unit" "$id" "$plug_path" "$user" "$plug_home" "${plug_login_ids% *}" "$plug_repo" >"$tmp" ||
+      { rm -f "$tmp"; die "could not read $plugin_templates/tehas-$unit"; }
+    cmp -s "$tmp" "$want" && continue
+    # A unit that was there with other text is restarted, if it runs, once
+    # the new text is loaded.
+    [ ! -e "$want" ] || restart+=("${want##*/}")
+    install -D -m 644 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+    changed=1
+  done
+  plugin_rule_text "$id" "$user" "$plug_path" >"$tmp"
+  want=$plugin_sudoers/tehas-$id
+  if ! cmp -s "$tmp" "$want"; then
+    visudo -cf "$tmp" >/dev/null 2>&1 || { rm -f "$tmp"; die "visudo does not accept the rule for the instance $id"; }
+    install -D -m 440 "$tmp" "$want" || { rm -f "$tmp"; die "could not write $want"; }
+  fi
+  rm -f "$tmp"
+  # Loaded and enabled when a text changed or a unit is not enabled, so a run
+  # after a failed enable, or after a unit was disabled by hand, mends it.
+  units=("tehas-ad-$id.service" "tehas-op-$id.service" "tehas-af-$id.timer")
+  # A unit the system manager has not read since its file changed, as after a
+  # daemon-reload that failed, is read again and restarted, as a changed one is.
+  for unit in "${units[@]}"; do
+    [ "$(unit_show "$unit" -p NeedDaemonReload)" = NeedDaemonReload=yes ] || continue
+    changed=1
+    case " ${restart[*]} " in *" $unit "*) ;; *) restart+=("$unit") ;; esac
+  done
+  for unit in "${units[@]}"; do
+    [ "$changed" = 0 ] || break
+    plugin_units_do is-enabled --quiet "$unit" || changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    systemctl daemon-reload || die "the system manager's daemon-reload failed"
+    plugin_units_do enable --now "${units[@]}" || die "could not enable the units of the instance $id"
+  fi
+  [ "${#restart[@]}" = 0 ] || plugin_units_do try-restart "${restart[@]}" ||
+    die "could not restart the changed units ${restart[*]} of the instance $id"
+  plugin_dropins_write "$user"
+  echo "bootstrap: plugin part done for the instance $id ($plug_path): tehas-ad-$id and tehas-op-$id, their units, and the rule $want"
+  echo "bootstrap: $user's dispatcher, cycles, MCP server and plugin gate reach the adapter host only once $user's user manager has the group tehas-$id, after a reboot or with no program of $user's left running and a new login, and after a daemon-reload of $user's user manager and a restart of those units"
+}
+
+do_plugins() { # <user> [--repo <owner/name>] [--move <id> <path>]
+  local user=${1:-} move=() repo=()
+  local usage="usage: sudo ./bootstrap.sh plugins <user> [--repo <owner/name>] [--move <id> <path>]"
+  [ -n "$user" ] || { echo "$usage" >&2; exit 64; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --repo) [ "$#" -ge 2 ] && [ "${#repo[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; repo=("$2"); shift 2 ;;
+      --move) [ "$#" -ge 3 ] && [ "${#move[@]}" = 0 ] || { echo "$usage" >&2; exit 64; }; move=("$2" "$3"); shift 3 ;;
+      *) echo "$usage" >&2; exit 64 ;;
+    esac
+  done
+  [ "$(id -u)" = 0 ] || die "the plugins part must run as root: sudo ./bootstrap.sh plugins $user"
+  [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]] || die "not a plain account name: $user"
+  [ -n "$(passwd_of "$user")" ] || die "no such user: $user"
+  [ "${#repo[@]}" = 0 ] || plugin_repo "${repo[0]}"
+  [ "${#move[@]}" = 0 ] || plugin_move "${move[@]}"
+  plugin_plan "$user"
+  plugin_apply "$user"
+}
+
+# --- shared -------------------------------------------------------------------
+home_paths() {
+  [ -f "$root/lib/paths.sh" ] || die "lib/paths.sh is missing from this checkout"
+  # shellcheck source=lib/paths.sh
+  . "$root/lib/paths.sh"
+  tehas_tool_paths
+}
+
+# First x.y.z in a command's output, or nothing.
+version_of() { "$@" 2>/dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true; }
+
+found_node() { version_of node --version; }
+found_gh() { version_of gh --version; }
+found_jq() { version_of jq --version; }
+found_tsc() { version_of tsc --version; }
+found_bun() { version_of bun --version; }
+found_pi() { version_of pi --version; }
+found_ctx7() { version_of ctx7 --version; }
+found_parallel() { version_of parallel-cli --version; }
+# The MCP server is built static, so a toolchain without the musl target is
+# not the one install.sh needs.
+found_rust() {
+  grep -qx x86_64-unknown-linux-musl < <(rustup target list --installed 2>/dev/null) || return 0
+  version_of rustc --version
+}
+found_vipune() { version_of vipune version; }
+found_oo() { version_of oo --version; }
+found_cbm() { version_of codebase-memory-mcp --version; }
+found_rukas() {
+  [ -e "$HOME/.pi/agent/extensions/pi-rukas" ] || return 0
+  git -C "$TEHAS_HOME/repos/pi-rukas" rev-parse HEAD 2>/dev/null || true
+}
+# The instance's PI_RUKAS_FOLLOW and PI_RUKAS_REPO win over versions.env's, as
+# in sandbox/build.sh, so the clone follows the pi-rukas the image does. The
+# settings are loaded as every command loads them, which takes a console: with
+# none yet, pi-rukas waits for install.sh anyway. Returns 78 when they do not load.
+instance_rukas() {
+  local loaded
+  [ -x "$root/libexec/console" ] || [ -x "$TEHAS_HOME/libexec/console" ] || return 0
+  # shellcheck source=lib/config.sh
+  . "$root/lib/config.sh"
+  [ -f "$(tehas_instance_dir)/instance.env" ] || return 0
+  loaded=$(tehas_load >/dev/null && printf '%s\n%s\n' "${PI_RUKAS_FOLLOW:-}" "${PI_RUKAS_REPO:-}") || return 78
+  { read -r PI_RUKAS_FOLLOW; read -r PI_RUKAS_REPO; } <<<"$loaded"
+}
+# The console of the release, or the installed one.
+console_of() {
+  local console=$root/libexec/console
+  [ -x "$console" ] || console=$TEHAS_HOME/libexec/console
+  printf '%s\n' "$console"
+}
+# What is expected is the commit PI_RUKAS_FOLLOW names now, a release's pin or
+# the newest tag of a checkout's line, as the console names it. Otherwise why
+# not, and 2 when there is no console yet.
+rukas_head() {
+  local console target
+  console=$(console_of)
+  [ -x "$console" ] || { echo "after install.sh: no console names the commit"; return 2; }
+  target=$("$console" rukas target "${PI_RUKAS_FOLLOW:-}" "${PI_RUKAS_REPO:-}") ||
+    { echo "no pi-rukas commit for PI_RUKAS_FOLLOW=${PI_RUKAS_FOLLOW:-} in ${PI_RUKAS_REPO:-}"; return 1; }
+  printf '%s\n' "${target%% *}"
+}
+
+# --- check --------------------------------------------------------------------
+# An npm tool is present as user sees it: its version on the tree versions.env
+# records. Another tree at the same version is one user replaces.
+found_npm() { # <tree name> <found function> <lockfile sha256>
+  local found
+  found=$("$2")
+  [ -z "$found" ] || pin_installed "$1" "$3" || found="$found, not the pinned tree"
+  printf '%s\n' "$found"
+}
+found_pi_tree() { found_npm pi found_pi "$PI_LOCK_SHA256"; }
+found_ctx7_tree() { found_npm ctx7 found_ctx7 "$CTX7_LOCK_SHA256"; }
+found_parallel_tree() { found_npm parallel-web-cli found_parallel "$PARALLEL_CLI_LOCK_SHA256"; }
+
+do_check() {
+  local rc=0 name want found tool part
+  home_paths
+  instance_rukas || exit 78
+  line() { # name found expected
+    local mark=ok
+    [ "$2" = "$3" ] || { mark=DIFFERS; [ -n "$2" ] || mark=MISSING; rc=1; }
+    printf '%-22s %-42s %-42s %s\n' "$1" "${2:--}" "$3" "$mark"
+  }
+  printf '%-22s %-42s %-42s %s\n' TOOL FOUND EXPECTED ""
+  while read -r name found want; do
+    line "$name" "$("$found")" "$want"
+  done <<EOF
+node found_node $NODE_VERSION
+gh found_gh $GH_VERSION
+jq found_jq $JQ_VERSION
+tsc found_tsc $TSC_VERSION
+bun found_bun $BUN_VERSION
+pi found_pi_tree $PI_VERSION
+ctx7 found_ctx7_tree $CTX7_VERSION
+parallel-cli found_parallel_tree $PARALLEL_CLI_VERSION
+rust found_rust $RUST_VERSION
+vipune found_vipune $VIPUNE_VERSION
+oo found_oo $OO_VERSION
+codebase-memory-mcp found_cbm $CBM_VERSION
+pi-rukas found_rukas $(rukas_head || true)
+EOF
+  # System tools: present is enough, the version is shown for the record.
+  for tool in docker git curl openssl flock minisign shellcheck unzip; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      printf '%-22s %-42s %-42s %s\n' "$tool" "$(version_of "$tool" --version)" "(any)" ok
+    else
+      printf '%-22s %-42s %-42s %s\n' "$tool" "-" "(any)" MISSING
+      rc=1
+    fi
+  done
+  check() { # name command...
+    local name=$1
+    shift
+    if "$@" >/dev/null 2>&1; then
+      printf '%-22s %-42s %-42s %s\n' "$name" yes yes ok
+    else
+      printf '%-22s %-42s %-42s %s\n' "$name" no yes MISSING
+      rc=1
+    fi
+  }
+  check "docker compose" docker compose version
+  check "docker buildx" docker buildx version
+  check "docker without sudo" docker info
+  lingering() { [ "$(loginctl show-user "$(id -un)" -p Linger --value)" = yes ]; }
+  check "lingering" lingering
+  # Root's to install, so they are reported and do not fail the check. The three
+  # verdicts come from one helper over the table slice_install writes from, so a
+  # line's name is the installed file's own name and one verdict is one code path.
+  check_part() { # <shipped> <installed>
+    local shipped=$1 installed=$2
+    if [ ! -f "$installed" ]; then
+      echo "$(basename "$installed"): missing (sudo ./bootstrap.sh slice)"
+    elif cmp -s "$shipped" "$installed"; then
+      echo "$(basename "$installed"): in place"
+    else
+      echo "$(basename "$installed"): differs (sudo ./bootstrap.sh slice)"
+    fi
+  }
+  for part in "${slice_parts[@]}"; do
+    check_part "${part%% *}" "${part##* }"
+  done
+  return "$rc"
+}
+
+# --- user ---------------------------------------------------------------------
+# fetch <url> <sha256> <file>: download and verify; a kept download is reused.
+fetch() {
+  local url=$1 sha=$2 to=$3
+  if [ ! -f "$to" ] || ! echo "$sha  $to" | sha256sum -c --status; then
+    curl -fsSL "$url" -o "$to"
+  fi
+  echo "$sha  $to" | sha256sum -c --status || die "checksum mismatch for $(basename "$to")"
+}
+
+# step <name> <found function> <expected> <install function>
+step() {
+  local name=$1 found
+  found=$("$2")
+  if [ "$found" = "$3" ]; then
+    echo "bootstrap: $name $3 is present"
+    return 0
+  fi
+  echo "bootstrap: installing $name $3${found:+ (replacing $found)}"
+  "$4"
+  found=$("$2")
+  [ "$found" = "$3" ] || die "$name is ${found:-missing} after installing, expected $3"
+}
+
+install_node() {
+  fetch "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-x64.tar.xz" "$NODE_SHA256" "$dl/node.tar.xz"
+  rm -rf "$TEHAS_HOME/tools/node"
+  mkdir -p "$TEHAS_HOME/tools/node"
+  tar -xJf "$dl/node.tar.xz" -C "$TEHAS_HOME/tools/node" --strip-components=1
+}
+install_gh() {
+  fetch "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.tar.gz" "$GH_SHA256" "$dl/gh.tar.gz"
+  tar -xzf "$dl/gh.tar.gz" -C "$dl"
+  install -m 755 "$dl/gh_${GH_VERSION}_linux_amd64/bin/gh" "$TEHAS_HOME/bin/gh"
+}
+# The system's jq stays for bootstrap.sh itself. No installed tehas command runs
+# jq: this pinned one is for the gate and the shell tests on a host that works on
+# a checkout, and for a person's jq in the manual, found first because
+# lib/paths.sh puts $TEHAS_HOME/bin ahead of the system's.
+install_jq() {
+  fetch "https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/jq-linux-amd64" "$JQ_SHA256" "$dl/jq"
+  install -m 755 "$dl/jq" "$TEHAS_HOME/bin/jq"
+}
+# The kit's type check runs the tsc it finds on PATH at the pinned version. The
+# tarball holds tsc and the lib files it reads beside it, so the package is
+# kept whole under tools/tsc and tsc is linked into bin.
+install_tsc() {
+  fetch "https://registry.npmjs.org/@typescript/typescript-linux-x64/-/typescript-linux-x64-$TSC_VERSION.tgz" "$TSC_SHA256" "$dl/tsc.tgz"
+  rm -rf "$TEHAS_HOME/tools/tsc"
+  mkdir -p "$TEHAS_HOME/tools/tsc"
+  tar -xzf "$dl/tsc.tgz" -C "$TEHAS_HOME/tools/tsc" --strip-components=1
+  ln -sfn "$TEHAS_HOME/tools/tsc/lib/tsc" "$TEHAS_HOME/bin/tsc"
+}
+install_bun() {
+  fetch "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64.zip" "$BUN_SHA256" "$dl/bun.zip"
+  unzip -qo "$dl/bun.zip" -d "$dl"
+  mkdir -p "$HOME/.bun/bin"
+  install -m 755 "$dl/bun-linux-x64/bun" "$HOME/.bun/bin/bun"
+}
+# --- npm pins ---------------------------------------------------------------
+# An npm tool is installed from a tree pinned beside versions.env:
+# host/npm/<name>/package.json names one version, and package-lock.json fixes
+# every package in that tree by hash. npm ci installs exactly that tree and
+# refuses a package whose hash does not match the lockfile, so the tool and all
+# of its dependencies are fixed. The copy lives under tools/npm and the tool's
+# own commands are linked into the npm prefix's bin directory, which is on PATH.
+#
+# <name>|<package>|<version>|<lockfile sha256>
+# Both halves of a pin have to be in versions.env. Without this loop a missing
+# hash aborts on set -u with an unbound variable instead of a bootstrap: line.
+for pin_key in PI_VERSION PI_LOCK_SHA256 CTX7_VERSION CTX7_LOCK_SHA256 \
+  PARALLEL_CLI_VERSION PARALLEL_CLI_LOCK_SHA256; do
+  [ -n "${!pin_key-}" ] ||
+    die "host/versions.env has no $pin_key: an npm pin is its version and its lockfile hash together"
+done
+
+npm_pins=(
+  "pi|@earendil-works/pi-coding-agent|$PI_VERSION|$PI_LOCK_SHA256"
+  "ctx7|ctx7|$CTX7_VERSION|$CTX7_LOCK_SHA256"
+  "parallel-web-cli|parallel-web-cli|$PARALLEL_CLI_VERSION|$PARALLEL_CLI_LOCK_SHA256"
+)
+
+pin_src() { echo "$root/host/npm/$1"; }
+pin_tree() { echo "$TEHAS_HOME/tools/npm/$1"; }
+
+# The version a pinned tree names for its package, one line each: what its
+# package.json asks for, what the lockfile recorded, and what it resolved. All
+# three must be the version in versions.env.
+pin_versions() { # <name> <package>
+  local src=$1 pkg=$2
+  jq -r --arg p "$pkg" '.dependencies[$p] // "-"' "$src/package.json" 2>/dev/null
+  jq -r --arg p "$pkg" '.packages as $pk
+    | ($pk[""].dependencies[$p] // "-"), ($pk["node_modules/" + $p].version // "-")' \
+    "$src/package-lock.json" 2>/dev/null
+}
+
+# Stop before anything is installed when a pinned tree is not the one recorded
+# in versions.env: a lockfile that is not the file whose hash is there, or a
+# version that is not the one here. Both mean a pin nobody changed on purpose.
+check_pins() {
+  local entry name pkg ver sha src found
+  for entry in "${npm_pins[@]}"; do
+    IFS='|' read -r name pkg ver sha <<<"$entry"
+    src=$(pin_src "$name")
+    [ -r "$src/package.json" ] && [ -r "$src/package-lock.json" ] ||
+      die "$src is missing from this checkout: cannot install $pkg $ver"
+    echo "$sha  $src/package-lock.json" | sha256sum --status -c - ||
+      die "checksum mismatch for the npm pin $name: $src/package-lock.json is not the file recorded in host/versions.env"
+    found=$(pin_versions "$src" "$pkg")
+    [ "$found" = "$(printf '%s\n%s\n%s' "$ver" "$ver" "$ver")" ] ||
+      die "the npm pin $name says $(printf '%s' "$found" | tr '\n' '/') for $pkg; host/versions.env says $ver. Change a tree and its version together"
+  done
+}
+
+# Is the tree installed under tools/npm the one versions.env records? npm ci
+# installs from a copy of the pinned lockfile, so its hash is the whole test.
+pin_installed() { # <name> <lockfile sha256>
+  local dir
+  dir=$(pin_tree "$1")
+  [ -r "$dir/package-lock.json" ] || return 1
+  echo "$2  $dir/package-lock.json" | sha256sum --status -c -
+}
+
+# Install one pinned tree and put the commands of its package on PATH. The new
+# tree is built in a staging directory beside the installed one and moved into
+# place only once npm ci succeeded and every command it names is there: an
+# install that fails - a lockfile out of sync with its package.json, a registry
+# that did not answer - leaves the tree that worked and the links into it. The
+# tree an earlier bootstrap left in npm's global tree is removed last, and only
+# when the pinned commands are already linked.
+npm_ci_pin() { # <name> <package> [npm flags...]
+  local name=$1 pkg=$2 src dir new old bins bin
+  shift 2
+  src=$(pin_src "$name") dir=$(pin_tree "$name") new=$dir.new old=$dir.old
+  rm -rf "$new"
+  mkdir -p "$new"
+  install -m 644 "$src/package.json" "$src/package-lock.json" "$new/"
+  (cd "$new" && npm ci --no-fund --no-audit "$@" >/dev/null) || {
+    rm -rf "$new"
+    die "npm ci installed nothing for $pkg from $src: $dir is as it was"
+  }
+  bins=$(jq -r --arg p "$pkg" '(.bin // empty)
+      | if type == "object" then keys_unsorted[] else ($p | split("/") | last) end' \
+      "$new/node_modules/$pkg/package.json" 2>/dev/null) ||
+    die "npm ci left no package.json for $pkg in $new"
+  [ -n "$bins" ] || die "$pkg names no command in $new"
+  while IFS= read -r bin; do
+    [ -n "$bin" ] || continue
+    # A leading dot lets .. name a directory, which the -x test below accepts.
+    [[ $bin =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "$pkg names an unusable command: $bin"
+    [ -x "$new/node_modules/.bin/$bin" ] || die "$pkg provides no $bin in $new/node_modules/.bin"
+  done <<<"$bins"
+  rm -rf "$old"
+  if [ -e "$dir" ]; then mv "$dir" "$old"; fi
+  mv "$new" "$dir" || {
+    if [ -e "$old" ]; then mv "$old" "$dir"; fi
+    die "could not move the installed tree into $dir"
+  }
+  rm -rf "$old"
+  while IFS= read -r bin; do
+    [ -n "$bin" ] || continue
+    ln -sfn "$dir/node_modules/.bin/$bin" "$HOME/.local/bin/$bin"
+  done <<<"$bins"
+  # What an earlier bootstrap left in npm's global tree is not used again.
+  rm -rf "$HOME/.local/lib/node_modules/$pkg"
+}
+
+install_pi() { npm_ci_pin pi "@earendil-works/pi-coding-agent" --ignore-scripts; }
+install_ctx7() { npm_ci_pin ctx7 ctx7 --ignore-scripts; }
+# Its postinstall script downloads the binary; with scripts off there is none.
+install_parallel() { npm_ci_pin parallel-web-cli parallel-web-cli; }
+install_rust() {
+  if command -v rustup >/dev/null 2>&1; then
+    rustup toolchain install "$RUST_VERSION" --profile minimal >/dev/null
+    rustup default "$RUST_VERSION" >/dev/null
+  else
+    fetch "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init" "$RUSTUP_SHA256" "$dl/rustup-init"
+    chmod +x "$dl/rustup-init"
+    "$dl/rustup-init" -y --profile minimal --default-toolchain "$RUST_VERSION" --no-modify-path >/dev/null 2>&1
+  fi
+  rustup target add x86_64-unknown-linux-musl --toolchain "$RUST_VERSION" >/dev/null
+}
+install_vipune() { cargo install vipune --version "$VIPUNE_VERSION" --locked --quiet; }
+install_oo() { cargo install double-o --version "$OO_VERSION" --locked --quiet; }
+install_cbm() {
+  # Its installer refuses a group- or world-writable install directory, and
+  # the default umask on Ubuntu leaves these group-writable.
+  mkdir -p "$HOME/.local/bin" "$HOME/.local/lib"
+  chmod go-w "$HOME/.local" "$HOME/.local/bin" "$HOME/.local/lib"
+  # The installer script from the release's tag, verified here; it in turn
+  # checks the archive against the release's own checksum list.
+  fetch "https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/v$CBM_VERSION/install.sh" "$CBM_INSTALLER_SHA256" "$dl/cbm-install.sh"
+  # --skip-config: pi-rukas registers the server with Pi; nothing else is configured.
+  CBM_DOWNLOAD_URL="https://github.com/DeusData/codebase-memory-mcp/releases/download/v$CBM_VERSION" \
+    bash "$dl/cbm-install.sh" --skip-config >/dev/null
+}
+install_rukas() {
+  local dir=$TEHAS_HOME/repos/pi-rukas why
+  if [ -d "$dir/.git" ]; then
+    # A clone made before the repository changed still points at the old one.
+    why=$(git -C "$dir" remote set-url origin "$PI_RUKAS_REPO" 2>&1) ||
+      die "cannot point the pi-rukas clone in $dir at $PI_RUKAS_REPO: ${why:-git gave no reason}"
+    # --force: upstream re-points a release tag now and then, and git refuses
+    # one that would move a tag the clone already has. The clone is only a copy
+    # of upstream, so its tags follow upstream. Git's own words are the report.
+    why=$(git -C "$dir" fetch --tags --force origin 2>&1) ||
+      die "git fetch --tags --force failed for the pi-rukas clone in $dir: ${why:-git gave no reason}"
+  else
+    mkdir -p "$TEHAS_HOME/repos"
+    why=$(git clone --tags "$PI_RUKAS_REPO" "$dir" 2>&1) ||
+      die "git clone failed for $PI_RUKAS_REPO in $dir: ${why:-git gave no reason}"
+  fi
+  # A release's pin may be on no tag or branch upstream any more.
+  why=$("$(console_of)" rukas fetch "$dir" "$rukas_want" 2>&1) || die "$why"
+  why=$(git -C "$dir" checkout -q "$rukas_want" 2>&1) ||
+    die "git checkout of $rukas_want failed in the pi-rukas clone in $dir: ${why:-git gave no reason}"
+  # A login shell exports PI_ENSEMBLE_IMAGE as the tehas sandbox image. The
+  # installer would pull that name, fail, and build upstream's image over it.
+  (cd "$dir" && env -u PI_ENSEMBLE_IMAGE ./install.sh >"$TEHAS_HOME/tmp/pi-rukas-install.log" 2>&1) ||
+    die "pi-rukas's installer failed, see $TEHAS_HOME/tmp/pi-rukas-install.log"
+}
+
+# step for a pinned tool: present means the version is right and the tree under
+# tools/npm is the one versions.env records. A host that already had the version
+# from an unpinned bootstrap has to get the tree, or the pin never lands there.
+step_npm() { # <name> <found function> <version> <lockfile sha256> <install function>
+  local name=$1 found
+  found=$("$2")
+  if [ "$found" = "$3" ] && pin_installed "$1" "$4"; then
+    echo "bootstrap: $name $3 is present"
+    return 0
+  fi
+  if [ "$found" = "$3" ]; then
+    echo "bootstrap: reinstalling $name $3 from host/npm/$1: $(pin_tree "$1") is not the pinned tree"
+  else
+    echo "bootstrap: installing $name $3${found:+ (replacing $found)}"
+  fi
+  "$5"
+  found=$("$2")
+  [ "$found" = "$3" ] || die "$name is ${found:-missing} after installing, expected $3"
+  pin_installed "$1" "$4" ||
+    die "$name is at $3 but $(pin_tree "$1") is not the tree recorded in host/versions.env"
+}
+
+do_user() {
+  [ "$(id -u)" != 0 ] || die "the user part must not run as root"
+  supported
+  home_paths
+  instance_rukas || exit 78
+  for tool in docker git jq curl unzip; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is missing: run 'sudo ./bootstrap.sh root $(id -un)' first"
+  done
+  dl=$TEHAS_HOME/tmp/dl
+  check_pins
+  mkdir -p "$TEHAS_HOME/bin" "$TEHAS_HOME/tools" "$TEHAS_HOME/repos" "$dl" "$HOME/.local/bin"
+  step node found_node "$NODE_VERSION" install_node
+  step gh found_gh "$GH_VERSION" install_gh
+  step jq found_jq "$JQ_VERSION" install_jq
+  step tsc found_tsc "$TSC_VERSION" install_tsc
+  step bun found_bun "$BUN_VERSION" install_bun
+  step_npm pi found_pi "$PI_VERSION" "$PI_LOCK_SHA256" install_pi
+  step_npm ctx7 found_ctx7 "$CTX7_VERSION" "$CTX7_LOCK_SHA256" install_ctx7
+  step_npm parallel-web-cli found_parallel "$PARALLEL_CLI_VERSION" "$PARALLEL_CLI_LOCK_SHA256" install_parallel
+  step rust found_rust "$RUST_VERSION" install_rust
+  step vipune found_vipune "$VIPUNE_VERSION" install_vipune
+  step oo found_oo "$OO_VERSION" install_oo
+  step codebase-memory-mcp found_cbm "$CBM_VERSION" install_cbm
+  local rc=0
+  rukas_want=$(rukas_head) || rc=$?
+  case $rc in
+    0) step pi-rukas found_rukas "$rukas_want" install_rukas ;;
+    2) echo "bootstrap: pi-rukas waits for install.sh, then run ./bootstrap.sh user again" ;;
+    *) die "$rukas_want" ;;
+  esac
+  # The image cycles run follows the clone, or health says it is behind: built
+  # only when it is not on the commit followed. A first bootstrap has no
+  # install yet, so no build.sh, and install.sh builds it. Nor does an
+  # installed home of another release: its build.sh checks the tools against
+  # its own versions.env, not the ones this run installed.
+  if [ "$rc" = 0 ] && [ -x "$TEHAS_HOME/sandbox/build.sh" ]; then
+    if [ -f "$TEHAS_HOME/versions.env" ] && ! cmp -s "$TEHAS_HOME/versions.env" "$root/host/versions.env"; then
+      echo "bootstrap: the installed tehas is another release; install.sh builds the sandbox image"
+    else
+      "$TEHAS_HOME/sandbox/build.sh" --if-moved ||
+        die "the sandbox image did not follow pi-rukas to $rukas_want; run $TEHAS_HOME/sandbox/build.sh --if-moved when the lines above are dealt with"
+    fi
+  fi
+  echo "bootstrap: user part done"
+}
+
+case "${1:-}" in
+  root) shift; do_root "$@" ;;
+  plugins) shift; do_plugins "$@" ;;
+  slice) shift; do_slice "$@" ;;
+  user) do_user ;;
+  dev) shift; do_dev "$@" ;;
+  clock) shift; do_clock "$@" ;;
+  check) do_check ;;
+  *)
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
+    exit 64
+    ;;
+esac
