@@ -966,9 +966,9 @@ repository.
 
 ### The adapter upstream's client files
 
-This is building, and nothing below happens until the vendored kit's
-feature words list `adapter-upstream`; the signed v2.1.0-beta.1 kit's do
-not. A factory on the adapter upstream's path (the word listed, and the
+This is building. The vendored v2.1.0-beta.3 kit lists `adapter-upstream`,
+so what is written below happens: a create or an upgrade of a factory on
+the path pushes the client files and writes the four lines. A factory on the adapter upstream's path (the word listed, and the
 factory's release at or past the vendored kit's tag) reaches the gateway's
 adapter listener with mutual TLS, and needs a client certificate and its
 key. The operator makes them and keeps them on the industry host; industry
