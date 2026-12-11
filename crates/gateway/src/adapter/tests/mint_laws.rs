@@ -982,7 +982,7 @@ async fn the_issue_search_of_the_own_repository_alone_is_forwarded_with_the_mint
 /// The body of every `repository` refusal: one text, true of a path of
 /// another repository, a search that is not of the factory's own
 /// repository alone and a query string on GraphQL's endpoint.
-const OFF_THE_REPOSITORY: &str = "the request is not a path of the factory's own repository, a search of it alone or POST /graphql\n";
+const OFF_THE_REPOSITORY: &str = "the request is not a path of the factory's own repository, a search of it alone or the GraphQL endpoint written exactly so\n";
 
 /// `got` is the `repository` refusal, `403` with its word and its text.
 fn assert_off_the_repository(got: &str, what: &str) {

@@ -754,7 +754,7 @@ const OWN_APP: Failure = Failure::of(
 const REPOSITORY: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "repository",
-    "the request is not a path of the factory's own repository, a search of it alone or POST /graphql",
+    "the request is not a path of the factory's own repository, a search of it alone or the GraphQL endpoint written exactly so",
 );
 
 /// 10.4's destinations, by the factory's list: `person` and `adapter`
