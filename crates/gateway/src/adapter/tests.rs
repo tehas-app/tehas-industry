@@ -2433,11 +2433,14 @@ fn the_settings_take(cert: &std::path::Path) -> Result<(), String> {
 /// from its certificate and key, give the same answer. It checks these
 /// fixtures only. The load sees only what a certificate shows, so an RSA
 /// key the listener refuses that the certificate cannot tell apart, such
-/// as one of more than two primes, is taken at load and found only when
-/// the gateway starts; and an RSA modulus one bit short of 2048, 3072 or
-/// 4096 bits is refused at load on purpose though the listener serves some
-/// of them, so for those the load fails closed. The served set is also
-/// pinned by name, so a fixture lost from the folder is caught.
+/// as one of more than two primes, is taken at load. For `adapter_cert` it
+/// is found when the gateway starts; the gateway does not load the key of
+/// `adapter_cert_next`, so for the next certificate it is found only when
+/// the gateway is moved onto it as `adapter_cert`, after factories already
+/// hold its pin. An RSA modulus one bit short of 2048, 3072 or 4096 bits
+/// is refused at load on purpose though the listener serves some of them,
+/// so for those the load fails closed. The served set is also pinned by
+/// name, so a fixture lost from the folder is caught.
 #[test]
 fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
