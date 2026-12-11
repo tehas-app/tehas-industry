@@ -1016,13 +1016,21 @@ generator's `NOT_PUBLIC` as building.
   certificate, the host's `KEY_MAX` and `CERT_MAX`, and a longer file is
   refused naming the setting, the path and the bound; a file of exactly
   the bound is taken. When the command runs as root, each file opens only
-  through root's folders: the open walks the path one part at a time from
-  `/`, follows no link, opens each folder `O_DIRECTORY | O_NOFOLLOW` and
-  the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each part relative to
-  the folder already open, and requires the file and every folder on the
-  way, `/` included, to be owned by root and not group or other writable,
-  refusing a `..` part; each refusal names the setting, the path part
-  refused and why, never a byte of the file, and a process whose
+  through root's folders, and only under this factory's own folder
+  `/etc/industry/upstream/<factory>/`: the open walks the path one part
+  at a time from `/`, follows no link, opens each folder `O_DIRECTORY |
+  O_NOFOLLOW` and the file `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`, each
+  part relative to the folder already open, and requires the file and
+  every folder on the way, `/` included, to be owned by root and not
+  group or other writable, refusing a `..` part; the parts the walk
+  opens must begin `etc`, `industry`, `upstream` and the factory's name,
+  followed by at least the file's name, compared on those walked parts
+  and never on a string prefix of the setting's value, and the factory
+  name itself is checked against the name grammar (not empty, no slash,
+  not `.` nor `..`) before it joins the expected folder; a path not
+  under that folder is refused before any open. Each refusal names the
+  setting, the path part refused and why, or the path and the expected
+  folder, never a byte of the file, and a process whose
   effective uid cannot be read takes this stricter rule too. A process
   that is not root keeps the checks as they were. The config check's
   render reads and refuses alike. An upgrade reads and checks both files
@@ -1061,21 +1069,28 @@ generator's `NOT_PUBLIC` as building.
   Each value is one argument, the two pins too, with no shell between.
   `bootstrap.sh user` and `bootstrap.sh check` get none, nor does adopt,
   and with the word closed every argument list is as it was. Off the
-  path `bootstrap.sh root` of a checkout is given `--upstream direct`,
-  which part E reads as no upstream on the unit, when the machine's own
-  `./bootstrap.sh`, the file that root step runs, names the upstream
-  options in root's usage: a root probe reads that file in that tree,
-  refusing a link as its last part and reading at most 1 MiB with one
-  byte past it, and the tree takes the option when the file holds the
-  root usage line that ends with the upstream usage variable and the
-  line that opens the direct option's list; a link, a longer file, a
-  missing file and any failed read keep the plain call. The client files
-  are removed after that step, so no unit loads one that is gone while
-  it still names it; a root step that fails before the removal puts the
-  kept files back. A checkout the probe does not find taking the option,
-  and the installer of a release that does not take the upstream, are
-  given none of the four: a `bootstrap.sh` that names none of them
-  refuses any option of the upstream's with `64`.
+  path a checkout's `bootstrap.sh root` is given `--upstream direct`,
+  which part E reads as no upstream on the unit, only when the machine's
+  own `./bootstrap.sh`, the file the root step runs, names the upstream
+  options in root's usage; the plain `bootstrap.sh root <user>` runs
+  otherwise. A root probe asks the tree that question, running its
+  script in a subshell so the script's own ends belong to the script
+  alone: it reads that file in that tree, refusing a link as its last
+  part and reading at most 1 MiB with one byte past it, and the tree
+  takes the option when the file holds the root usage line that ends
+  with the upstream usage variable and the line that opens the direct
+  option's list; a link, a longer file, a missing file and any failed
+  read give the plain call. A question that cannot run holds nothing, so
+  both guarded steps run, the direct one then the plain: on a part E
+  tree the second run only keeps the unit the first rendered with no
+  upstream, which does no harm, and on a tree before part E the direct
+  step exits `64` before it changes anything and the kept client files
+  are put back. The client files are removed after the root steps, so no
+  unit loads one that is gone while it still names it; a root step that
+  fails before the removal puts the kept files back. A tree given the
+  plain call, and the installer of a release that does not take the
+  upstream, are given none of the four: a `bootstrap.sh` that names none
+  of them refuses any option of the upstream's with `64`.
   An upgrade pushes the files in the install after `tehas update`, never
   in the push before it. With the word listed, every create and every
   upgrade from a release that finds the machine at its tag runs the root
