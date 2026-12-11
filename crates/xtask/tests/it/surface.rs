@@ -1697,3 +1697,25 @@ fn the_plugin_words_are_building_not_public() {
         assert_eq!(*why, Why::Building, "{p} is not marked building");
     }
 }
+
+/// The adapter upstream's word is building with the upstream (#1773): its
+/// name leaves the surface, and it has no feature-word line, as it is in
+/// none of the lists the surface reads its words from.
+#[test]
+fn the_adapter_upstream_word_is_building_not_public() {
+    let surface = names(&listed());
+    assert!(
+        !surface.contains("factory-api const ADAPTER_UPSTREAM"),
+        "the word's name is on the surface"
+    );
+    assert!(
+        !surface.contains("feature-word adapter-upstream"),
+        "the word has a feature-word line"
+    );
+    let entry: Vec<&(&str, Why)> = NOT_PUBLIC
+        .iter()
+        .filter(|(p, _)| *p == "factory-api const ADAPTER_UPSTREAM")
+        .collect();
+    assert_eq!(entry.len(), 1, "the word's NOT_PUBLIC entry");
+    assert_eq!(entry[0].1, Why::Building);
+}

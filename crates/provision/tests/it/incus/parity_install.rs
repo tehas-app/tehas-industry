@@ -150,6 +150,7 @@ fn sources<'a>(from: From<'a>, files: &'a [String], mcp: bool) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/tmp/x/env"),
         app_key: Some(Path::new("/tmp/x/github-app.pem")),
+        upstream: false,
         mcp,
     }
 }

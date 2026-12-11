@@ -52,6 +52,9 @@ struct Fake {
     seen: Mutex<Vec<usize>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: Mutex<Vec<u64>>,
+    /// The kit's feature words the push is held to, when a test opens one
+    /// the vendored kit does not list; the kit's own otherwise.
+    words: Mutex<Option<Vec<&'static str>>>,
 }
 
 impl Fake {
@@ -178,6 +181,14 @@ impl Runner for Fake {
     fn app_login(&self, app: &provision::github::App) -> Result<String, String> {
         self.logins.lock().unwrap().push(app.id);
         Ok("acme-industry[bot]".to_owned())
+    }
+
+    fn kit_words(&self) -> Vec<&'static str> {
+        self.words
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(factory_api::kit_words)
     }
 }
 
@@ -3179,4 +3190,283 @@ async fn upgrade_with_a_tag_refuses_a_link_at_the_factory_folder() {
         "{:#?}",
         f.calls()
     );
+}
+
+// --- The gateway's adapter upstream (#1773) -----------------------------------
+
+/// Factory `a`, with its own models.json, beside industry's gateway with an
+/// adapter listener named `gw.example.org` on 8481 and two pins, or, with
+/// `name` None, a listener with no name.
+fn beside_a_listener(d: &mut Dirs, name: Option<&str>) {
+    d.settings.gateway = Some(settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: BTreeMap::from([("main".to_owned(), Vec::new())]),
+        models: r#"{"providers":{"local":{"models":[{"id":"m"}]}}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+        adapter_cert: Some("/etc/industry/adapter/cert.pem".into()),
+        adapter_cert_key: Some("/etc/industry/adapter/key.pem".into()),
+        adapter_name: name.map(str::to_owned),
+        adapter_cert_next: None,
+        adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
+    });
+}
+
+/// Every instance.env the upgrade pushed, in order.
+fn pushed_envs(f: &Fake) -> Vec<String> {
+    f.port()
+        .pushed()
+        .into_iter()
+        .filter(|(_, to, _)| to.as_str().ends_with("/instance/instance.env"))
+        .map(|(_, _, text)| String::from_utf8(text).unwrap())
+        .collect()
+}
+
+/// With the word closed, as on the vendored v2.1.0-beta.1 kit, an upgrade
+/// beside a named adapter listener pushes no upstream line before or after
+/// `tehas update`, and gives setup the App key as it did.
+#[tokio::test]
+async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "before and after tehas update: {envs:#?}");
+    for env in &envs {
+        assert!(!env.contains("TEHAS_ADAPTER_UPSTREAM"), "{env}");
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("/bin/tehas setup ")
+            && c.ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup")),
+        "{calls:#?}"
+    );
+}
+
+/// The vendored kit's words with the adapter upstream's word opened.
+fn upstream_open() -> Vec<&'static str> {
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    words
+}
+
+/// The block the push writes beside [`beside_a_listener`], and the size's
+/// line after it.
+fn upstream_block() -> String {
+    format!(
+        "# Set by industry: the gateway's adapter listener and its pins.\n\
+         TEHAS_ADAPTER_UPSTREAM=\"https://gw.example.org:8481\"\n\
+         TEHAS_ADAPTER_UPSTREAM_SPKI=\"{} {}\"\n\
+         # Set by industry from the factory's size.\nTEHAS_MAX_CYCLES=3\n",
+        "11".repeat(32),
+        "22".repeat(32)
+    )
+}
+
+/// An upgrade from `from` to `to` with the word open beside a named
+/// listener: the instance.env it pushed before and after `tehas update`,
+/// and every call.
+async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+    let mut d = Dirs::release(to);
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable(from, to);
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let up = update_cmd(to);
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            "instance/instance.env",
+            up.as_str(),
+            "instance/instance.env",
+            "/bin/tehas setup ",
+        ],
+    );
+    let envs = pushed_envs(&f);
+    assert_eq!(envs.len(), 2, "{envs:#?}");
+    for env in &envs {
+        assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
+    }
+    (envs, calls)
+}
+
+/// The line that ran `tehas setup`.
+fn setup_of(calls: &[String]) -> &str {
+    calls
+        .iter()
+        .find(|c| c.contains("/bin/tehas setup "))
+        .unwrap()
+}
+
+/// With the word open, from a release before the vendored kit's to one at
+/// or past it: the push before `tehas update` carries no upstream line,
+/// since the release the factory runs before the move would stop on it
+/// (tehas-factory's operator spec, revision 14). The push after the update
+/// carries the pair, and setup is given no App key.
+#[tokio::test]
+async fn from_a_release_before_the_kit_only_the_push_after_the_update_carries_the_pair() {
+    let (envs, calls) = upgrade_open("v2.0.0", "v2.31.0").await;
+    assert!(!envs[0].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[0]);
+    assert!(envs[1].ends_with(&upstream_block()), "{}", envs[1]);
+    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("github-app.pem.setup") && !c.ends_with(KEY_REMOVAL)),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open, from a release at or past the vendored kit's: the
+/// release the factory runs takes the pair already, so the push before
+/// `tehas update` keeps it, and the update runs with the upstream it had.
+#[tokio::test]
+async fn from_a_release_that_takes_the_upstream_both_pushes_carry_the_pair() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    for env in &envs {
+        assert!(env.ends_with(&upstream_block()), "{env}");
+    }
+    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
+}
+
+/// With the word open, to a release before the vendored kit's (a rollback):
+/// the push before `tehas update` keeps the pair the running release
+/// takes, and the push after it writes none, since the release it moves
+/// to would stop on it. Setup is given the App key again.
+#[tokio::test]
+async fn to_a_release_before_the_kit_the_push_after_the_update_writes_no_pair() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.0.0").await;
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+    assert!(!envs[1].contains("TEHAS_ADAPTER_UPSTREAM"), "{}", envs[1]);
+    assert!(
+        setup_of(&calls).ends_with("--app-key-file /home/tehas/.config/tehas/github-app.pem.setup"),
+        "{calls:#?}"
+    );
+}
+
+/// The step that removes both App key files on the upstream path.
+const KEY_REMOVAL: &str = "rm -f -- /home/tehas/.config/tehas/github-app.pem /home/tehas/.config/tehas/github-app.pem.setup";
+
+/// With the word open, from a release that takes the upstream: the push
+/// before `tehas update` writes the pair, so it removes the App key with
+/// it, before the update; the install after it removes it again.
+#[tokio::test]
+async fn the_push_before_the_update_that_writes_the_pair_removes_the_app_key() {
+    let (envs, calls) = upgrade_open("v2.30.0", "v2.31.0").await;
+    assert!(envs[0].ends_with(&upstream_block()), "{}", envs[0]);
+    let up = update_cmd("v2.31.0");
+    in_order(
+        &calls,
+        &[
+            "instance/instance.env",
+            "/.config/tehas/env as ",
+            KEY_REMOVAL,
+            up.as_str(),
+            "instance/instance.env",
+            KEY_REMOVAL,
+            "/bin/tehas setup ",
+        ],
+    );
+}
+
+/// With the word open, from a release before the kit's: the push before
+/// `tehas update` writes no pair, so it leaves the App key; only the
+/// install after the update, which writes the pair, removes it.
+#[tokio::test]
+async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
+    let (_, calls) = upgrade_open("v2.0.0", "v2.31.0").await;
+    let up = update_cmd("v2.31.0");
+    let update = calls.iter().position(|c| c.contains(&up)).unwrap();
+    assert!(
+        !calls[..update].iter().any(|c| c.contains(KEY_REMOVAL)),
+        "{calls:#?}"
+    );
+    assert!(
+        calls[update..].iter().any(|c| c.contains(KEY_REMOVAL)),
+        "{calls:#?}"
+    );
+}
+
+/// With the word open, `--no-drain` from a release that takes the
+/// upstream to one that does not is refused with 78 before anything is
+/// touched: the factory holds the pair and no App key, the release it
+/// would move to refuses the pair, and `--no-drain` pushes nothing. The
+/// refusal names the way that works, the upgrade without `--no-drain`,
+/// which drains and undrains on its own. It names no drain of a person's:
+/// the upgrade keeps that one, and the factory would stay drained.
+#[tokio::test]
+async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
+    let mut d = Dirs::release("v2.0.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.0.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    let (r, _) = run_upgrade_with(&f, &d, true).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 78, "{e}");
+    assert!(
+        e.contains("upgrade it without --no-drain (`industry factory upgrade a`), which drains and undrains it on its own"),
+        "{e}"
+    );
+    assert!(!e.contains("industry factory drain"), "{e}");
+    let calls = f.calls();
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.contains("tehas@a api --json") || c.contains("tehas@a status --json")),
+        "only asked: {calls:#?}"
+    );
+    assert!(f.port().pushed().is_empty(), "nothing pushed");
+}
+
+/// `--no-drain` is not refused where the factory keeps its path: with the
+/// word open between two releases that take the upstream, and with the
+/// word closed.
+#[tokio::test]
+async fn a_no_drain_move_that_keeps_the_factory_s_path_runs() {
+    for (from, to, open) in [("v2.30.0", "v2.31.0", true), ("v2.30.0", "v2.0.0", false)] {
+        let mut d = Dirs::release(to);
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable(from, to);
+        if open {
+            *f.words.lock().unwrap() = Some(upstream_open());
+        }
+        let (r, _) = run_upgrade_with(&f, &d, true).await;
+        r.unwrap();
+        assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
+    }
+}
+
+/// With the word open and no upstream to give, the upgrade stops with 78
+/// and why, before the drain and before any push, and writes neither
+/// line: no gateway, a gateway with no adapter listener, and a listener
+/// with no name. It never falls back to the App key path.
+#[tokio::test]
+async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() {
+    for case in 0..3 {
+        let mut d = Dirs::release("v2.31.0");
+        match case {
+            0 => d.settings.gateway = None,
+            1 => {
+                beside_a_listener(&mut d, None);
+                let g = d.settings.gateway.as_mut().unwrap();
+                g.adapter_listen = None;
+            }
+            _ => beside_a_listener(&mut d, None),
+        }
+        let why = settings::view::adapter_upstream(&d.settings).unwrap_err();
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(upstream_open());
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (78, format!("a: {why}")));
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(f.calls(), Vec::<String>::new(), "nothing asked");
+    }
 }

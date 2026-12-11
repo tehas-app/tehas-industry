@@ -64,6 +64,7 @@ pub const LOWEST: &str = "v2.0.0-rc.1";
 // thing where it is used, and a factory without it goes on without that.
 // [`PLUGIN_WORDS`] are the plugin fleet's words, in a list of their own:
 // neither needed nor optional, as no vendored kit names them yet.
+// [`ADAPTER_UPSTREAM`] is in no list: it gates only what the push writes.
 
 /// `tehas status --json`.
 pub(crate) const STATUS: &str = "status";
@@ -182,6 +183,17 @@ pub const OPTIONAL: [&str; 1] = [ANALYTICS];
 /// are not [`OPTIONAL`]: every word of that list is one the vendored kit
 /// names, and the vendored list is held to it.
 pub const PLUGIN_WORDS: [&str; 2] = [PLUGIN_FLEET, PLUGIN_LIST];
+
+/// The factory takes `TEHAS_ADAPTER_UPSTREAM` and
+/// `TEHAS_ADAPTER_UPSTREAM_SPKI` and reaches the gateway's adapter
+/// listener through them (tehas-factory's operator spec, parts 5.2 and
+/// 10.4; #1773). Industry's push writes the pair only when the vendored
+/// kit's words ([`kit_words`]) list this word, never the live factory's
+/// `tehas api`: the v2.1.0-beta.1 kit's do not, and its settings rules
+/// stop every command that sets either. It is in none of [`NEEDED`],
+/// [`OPTIONAL`] and [`PLUGIN_WORDS`]: a factory without it is managed on
+/// the App key path.
+pub const ADAPTER_UPSTREAM: &str = "adapter-upstream";
 
 /// The vendored kit's `api/features.txt`, the words of the kit's release.
 /// A factory's own tag may differ from the kit's, so these are not the
