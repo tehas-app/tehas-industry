@@ -2535,12 +2535,7 @@ async fn a_gap_written_after_a_torn_line_starts_a_line_of_its_own() {
     );
     // The writer has read the gaps file once it says its records file does
     // not open.
-    for _ in 0..500 {
-        if !said.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until(|| !said.lock().unwrap().is_empty()).await;
     // A line cut off after the gateway read the file at its start.
     std::fs::write(&gaps, "{\"event\":\"clo").unwrap();
     let n = gateway::records::HELD + 1;

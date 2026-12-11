@@ -218,7 +218,7 @@ fn dir(name: &str) -> TestDir {
 
 const FAST: Duration = Duration::from_millis(5);
 
-/// The bound on a wait for the writer. The loops return the moment the file
+/// The bound on a wait for the writer. The wait returns the moment the file
 /// reads right, so this only fails a test whose writer never writes. It is
 /// wide on purpose: a busy host can delay the writer task far past five
 /// seconds, and that is no fault of the code under test.
