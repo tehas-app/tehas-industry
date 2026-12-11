@@ -1505,12 +1505,14 @@ async fn run_clocked(
 }
 
 /// The exit code `industry factory upgrade` takes for this outcome, and what
-/// it said: 78 for a value industry cannot use, having written nothing, and 1
-/// for a factory or its machine that refused.
+/// it said: 78 for a value industry cannot use, having written nothing, 64
+/// for a flag the settings do not allow, and 1 for a factory or its machine
+/// that refused.
 fn outcome(r: Result<(), Stop>) -> (u8, String) {
     match r {
         Ok(()) => (0, String::new()),
         Err(Stop::Settings(e)) => (78, e),
+        Err(Stop::Usage(e)) => (64, e),
         Err(Stop::Failed(e)) => (1, e),
     }
 }
@@ -3453,52 +3455,59 @@ async fn the_push_before_the_update_without_the_pair_leaves_the_app_key() {
     );
 }
 
-/// With the word open, `--no-drain` from a release that takes the
-/// upstream to one that does not is refused with 78 before anything is
-/// touched: the factory holds the pair and no App key, the release it
-/// would move to refuses the pair, and `--no-drain` pushes nothing. The
-/// refusal names the way that works, the upgrade without `--no-drain`,
-/// which drains and undrains on its own. It names no drain of a person's:
-/// the upgrade keeps that one, and the factory would stay drained.
+/// With the word open, every `--no-drain` upgrade is refused with 64 before
+/// anything is asked, drained, pushed or bumped (decision 1339): the root's
+/// unit is rendered only in the install after a drain, and `--no-drain`
+/// runs `tehas update` alone. On the path, between two tags on it, off it,
+/// and never on it alike; the refusal names the upgrade without
+/// `--no-drain`, which drains and undrains on its own.
 #[tokio::test]
-async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
-    let mut d = Dirs::release("v2.0.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.0.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    let (r, _) = run_upgrade_with(&f, &d, true).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 78, "{e}");
-    assert!(
-        e.contains("upgrade it without --no-drain (`industry factory upgrade a`), which drains and undrains it on its own"),
-        "{e}"
-    );
-    assert!(!e.contains("industry factory drain"), "{e}");
-    let calls = f.calls();
-    assert!(
-        calls
-            .iter()
-            .all(|c| c.contains("tehas@a api --json") || c.contains("tehas@a status --json")),
-        "only asked: {calls:#?}"
-    );
-    assert!(f.port().pushed().is_empty(), "nothing pushed");
-}
-
-/// `--no-drain` is not refused where the factory keeps its path: with the
-/// word open between two releases that take the upstream, and with the
-/// word closed.
-#[tokio::test]
-async fn a_no_drain_move_that_keeps_the_factory_s_path_runs() {
-    for (from, to, open) in [("v2.30.0", "v2.31.0", true), ("v2.30.0", "v2.0.0", false)] {
+async fn with_the_upstream_word_open_a_no_drain_upgrade_stops_with_64() {
+    for (from, to, tag) in [
+        ("v2.31.0", "v2.31.0", None),
+        ("v2.30.0", "v2.31.0", None),
+        ("v2.30.0", "v2.31.0", Some("v2.31.0")),
+        ("v2.30.0", "v2.0.0", None),
+        ("v2.0.0", "v2.0.5", None),
+    ] {
         let mut d = Dirs::release(to);
         beside_a_listener(&mut d, Some("gw.example.org"));
         let f = upgradable(from, to);
-        if open {
-            *f.words.lock().unwrap() = Some(upstream_open());
+        *f.words.lock().unwrap() = Some(upstream_open());
+        if from == "v2.30.0" || from == "v2.31.0" {
+            runs_on(&f, &upstream_block());
         }
+        let file = d.repo.join("factories/a/factory.toml");
+        let before = std::fs::read(&file).ok();
+        let (r, _) = run_at(&f, &d, true, tag).await;
+        let (code, e) = outcome(r);
+        assert_eq!(code, 64, "{from} to {to}: {e}");
+        assert!(
+            e.contains("with the adapter upstream's word open an upgrade renders the root's unit in its drained install, so run it without --no-drain (`industry factory upgrade a`)"),
+            "{e}"
+        );
+        assert_eq!(
+            f.calls(),
+            Vec::<String>::new(),
+            "{from} to {to}: nothing asked"
+        );
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(std::fs::read(&file).ok(), before, "factory.toml not bumped");
+    }
+}
+
+/// With the word closed, `--no-drain` runs as it did: `tehas update` and
+/// nothing pushed, beside a named listener too.
+#[tokio::test]
+async fn with_the_upstream_word_closed_a_no_drain_upgrade_runs() {
+    for (from, to) in [("v2.30.0", "v2.31.0"), ("v2.30.0", "v2.0.0")] {
+        let mut d = Dirs::release(to);
+        beside_a_listener(&mut d, Some("gw.example.org"));
+        let f = upgradable(from, to);
         let (r, _) = run_upgrade_with(&f, &d, true).await;
         r.unwrap();
         assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
     }
 }
 

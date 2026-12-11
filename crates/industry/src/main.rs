@@ -1585,7 +1585,9 @@ async fn factory(
     };
     note(&match &done {
         Ok(()) => said,
-        Err(lifecycle::Stop::Settings(e) | lifecycle::Stop::Failed(e)) => format!("stopped: {e}"),
+        Err(
+            lifecycle::Stop::Settings(e) | lifecycle::Stop::Usage(e) | lifecycle::Stop::Failed(e),
+        ) => format!("stopped: {e}"),
     });
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -1594,6 +1596,12 @@ async fn factory(
         Err(lifecycle::Stop::Settings(e)) => {
             log(&format!("{name}: stopped: {e}"));
             ExitCode::from(EX_CONFIG)
+        }
+        // 64: a flag these settings do not allow, refused before anything
+        // is asked or touched.
+        Err(lifecycle::Stop::Usage(e)) => {
+            log(&format!("{name}: stopped: {e}"));
+            ExitCode::from(EX_USAGE)
         }
         Err(lifecycle::Stop::Failed(e)) => {
             log(&format!("{name}: stopped: {e}"));
