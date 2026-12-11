@@ -200,6 +200,9 @@ test("a plugin's phase and a state the page does not know show by their names", 
   assert.equal(epicState({ epic: 1, parts: [item(4, "x", { Phase: "tehas:p-audit-review" })] }).text, "tehas:p-audit-review #4");
   assert.deepEqual(stateOf("SomethingNew"), { text: "SomethingNew", kind: "quiet" });
   assert.equal(stateOf({ AnotherNew: 3 }).text, "AnotherNew");
+  // A phase with no name says nothing: it is shown as a state the page
+  // does not know, never as a pill with no word on it.
+  assert.deepEqual(stateOf({ Phase: "" }), { text: "Phase", kind: "quiet" });
 });
 
 test("a refusal is said by its problem's title, else the fallback", () => {

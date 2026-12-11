@@ -23,8 +23,10 @@ export function stateOf(state) {
   if (state === "InReview") return { text: "in review", kind: "quiet" };
   if (state === "Unreadable") return { text: "waits, marker does not read", kind: "wait", hint: HELD.Unreadable };
   if (state && state.Stuck) return stuckPill(state.Stuck);
-  // A plugin's phase of the ticket flow, shown by its label's name.
-  if (state && typeof state.Phase === "string") return { text: state.Phase, kind: "run" };
+  // A plugin's phase of the ticket flow, shown by its label's name. An
+  // empty name says nothing, so it is one of the states this page does
+  // not know rather than a pill with no word on it.
+  if (state && typeof state.Phase === "string" && state.Phase) return { text: state.Phase, kind: "run" };
   if (state && state.Unnamed) {
     return { text: "held, no blocker named", kind: "wait", hint: HELD[state.Unnamed] };
   }
