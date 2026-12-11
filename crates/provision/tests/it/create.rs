@@ -6093,17 +6093,22 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
 }
 
 /// With the word closed, and with the word open for a release before the
-/// kit's, a create touches nothing under `/etc/tehas`.
+/// kit's (the closed reading on the fixture: the vendored kit's words with
+/// the word taken out, as they were before v2.1.0-beta.3), a create touches
+/// nothing under `/etc/tehas`.
 #[test]
 fn off_the_upstream_path_a_create_pushes_no_client_file() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (closed, words, tag) in [
+        (true, closed_words(), PAST_THE_KIT),
+        (false, upstream_open(), "v2.0.0"),
+    ] {
         let d = Dirs::new();
         let mut s = beside(&d, named_listener());
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-        let (fake, r) = create_held_to(&d, &s, words.clone());
+        let (fake, r) = create_held_to(&d, &s, Some(words.clone()));
         r.unwrap();
         let calls = fake.calls();
-        if words.is_none() {
+        if closed {
             assert!(
                 !calls.iter().any(|c| c.contains("/etc/tehas")),
                 "{tag}: {calls:#?}"
@@ -6477,15 +6482,17 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
     }
 }
 
-/// With the word closed, and with the word open for a release before the
-/// kit's, the installer's arguments are today's, byte for byte.
+/// With the word closed (the fixture: the vendored kit's words with the
+/// word taken out, as they were before v2.1.0-beta.3), and with the word
+/// open for a release before the kit's, the installer's arguments are
+/// today's, byte for byte.
 #[test]
 fn off_the_upstream_path_the_installer_is_given_no_option() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (words, tag) in [(closed_words(), PAST_THE_KIT), (upstream_open(), "v2.0.0")] {
         let d = Dirs::new();
         let mut s = beside(&d, named_listener());
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
-        let (fake, r) = create_held_to(&d, &s, words);
+        let (fake, r) = create_held_to(&d, &s, Some(words));
         r.unwrap();
         let install = format!("{RELEASE_DIR}/install");
         assert_eq!(
@@ -6544,12 +6551,13 @@ fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
     );
 }
 
-/// With the word closed, `bootstrap.sh root` is given the user alone, as
-/// today.
+/// With the word closed (the fixture: the vendored kit's words with the
+/// word taken out, as they were before v2.1.0-beta.3), `bootstrap.sh root`
+/// is given the user alone, as today.
 #[test]
 fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
     let d = Dirs::new();
-    let fake = checkout_create(&d, None);
+    let fake = checkout_create(&d, Some(closed_words()));
     assert_eq!(
         argv_of(&fake, "./bootstrap.sh root"),
         [["./bootstrap.sh", "root", "tehas"]
