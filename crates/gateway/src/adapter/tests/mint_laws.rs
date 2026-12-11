@@ -1314,6 +1314,24 @@ async fn signin_refuses_a_body_not_of_its_form_and_sends_nothing() {
             "application/json",
             "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test:0/cb\"}",
         ),
+        // A fragment (RFC 6749, 3.1.2), even an empty one, and a scheme
+        // not in lower case.
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb#frag\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"https://a.test/cb#\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"HTTPS://a.test/cb\"}",
+        ),
+        (
+            "application/json",
+            "{\"code\":\"c0de\",\"redirect_uri\":\"Https://a.test/cb\"}",
+        ),
         (
             "application/x-www-form-urlencoded",
             "code=c0de&redirect_uri=x",
@@ -1551,6 +1569,24 @@ async fn signin_records_githubs_request_id_of_a_good_a_refused_and_a_failed_exch
         assert!(
             !text.contains("ghu_person"),
             "{id}: the record holds the token"
+        );
+    }
+}
+
+#[tokio::test]
+async fn signin_records_githubs_request_id_up_to_128_bytes_as_the_other_routes_do() {
+    let good = r#"{"access_token":"ghu_person","token_type":"bearer","expires_in":28800}"#;
+    for (id, recorded) in [("A".repeat(128), true), ("A".repeat(129), false)] {
+        let web = web_root(200, good, &id);
+        let run = start_signing(&web.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+        let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
+        assert_eq!(status_of(&got), 200, "{got}");
+        let lines = lines(&run.records, 1).await;
+        assert_eq!(
+            lines[0].0.supplier_request_id.as_deref(),
+            recorded.then_some(id.as_str()),
+            "{} bytes",
+            id.len()
         );
     }
 }

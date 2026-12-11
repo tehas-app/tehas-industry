@@ -708,7 +708,7 @@ fn answer_headers(status: StatusCode, from: &HeaderMap) -> HeaderMap {
 }
 
 /// A request id worth recording: visible ASCII, 1 to 128 bytes.
-fn is_token(b: &[u8]) -> bool {
+pub(super) fn is_token(b: &[u8]) -> bool {
     !b.is_empty() && b.len() <= 128 && b.iter().all(u8::is_ascii_graphic)
 }
 

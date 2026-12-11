@@ -129,8 +129,9 @@ impl Exchanger {
 
     /// The answer to a sign-in exchange of `headers` and `body` at `now`,
     /// by `deadline`, with GitHub's request id of its answer to the
-    /// exchange, good, refused or failed, when it answered with one, for
-    /// the request's record.
+    /// exchange, good, refused or failed, when it answered with one of 1 to
+    /// 128 visible bytes, as the other routes record one, for the request's
+    /// record. An exchange cut before GitHub answered has none.
     pub(crate) async fn exchange<B>(
         &self,
         headers: &HeaderMap,
@@ -152,7 +153,7 @@ impl Exchanger {
         let mut id = None;
         let made = async {
             let (exchanged, answered) = self.made(client, &form).await;
-            id = answered;
+            id = answered.filter(|a| forward::is_token(a.as_bytes()));
             exchanged
         };
         let reply = match forward::bounded(deadline, Utc::now(), made).await {
@@ -270,9 +271,13 @@ fn is_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// An absolute `https` URL with a host, no user, and no port or a port in
-/// range, 1 to 65535.
+/// An absolute `https` URL, its scheme written in lower case, with a
+/// host, no user, no port or a port in range, 1 to 65535, and no fragment,
+/// which a redirection endpoint must not hold (RFC 6749, 3.1.2).
 fn is_redirect(text: &str) -> bool {
+    if !text.starts_with("https://") || text.contains('#') {
+        return false;
+    }
     let Ok(uri) = text.parse::<Uri>() else {
         return false;
     };
@@ -326,6 +331,12 @@ mod tests {
             "a.test/cb",
             "https:///cb",
             "",
+            "https://a.test/cb#frag",
+            "https://a.test/cb#",
+            "https://a.test/cb?x=1#f",
+            "HTTPS://a.test/cb",
+            "Https://a.test/cb",
+            "httpS://a.test/cb",
         ] {
             assert!(!is_redirect(bad), "{bad}");
         }
