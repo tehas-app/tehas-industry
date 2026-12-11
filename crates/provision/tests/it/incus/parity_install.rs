@@ -82,7 +82,7 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
 }
 
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0").unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None).unwrap()
 }
 
 #[test]
@@ -1045,9 +1045,36 @@ fn on_the_upstream_path_the_client_files_go_to_root_s_directory_as_root_s() {
     assert_eq!(
         asked
             .iter()
-            .filter(|(_, l)| l.contains("/etc/tehas/upstream"))
+            .filter(|(_, l)| l.contains("/etc/tehas/upstream") && !l.contains("bootstrap.sh"))
             .count(),
         3,
         "{asked:#?}"
+    );
+    // bootstrap.sh root is given the four values after the user (the line
+    // shows the two pins, one argument, unquoted); user and check are
+    // given none.
+    let pins = format!("{} {}", "11".repeat(32), "22".repeat(32));
+    at(
+        L_RUN,
+        &format!(
+            "incus exec a --cwd /home/tehas/tehas/platform -- timeout --kill-after=30s 7110 \
+             ./bootstrap.sh root tehas --upstream https://gw.example.org:8481 \
+             --upstream-spki {pins} --upstream-cert /etc/tehas/upstream/tehas/client.pem \
+             --upstream-cert-key /etc/tehas/upstream/tehas/client.key"
+        ),
+    );
+    at(
+        L_RUN,
+        &user(
+            PLATFORM,
+            "timeout --kill-after=30s 7110 ./bootstrap.sh user",
+        ),
+    );
+    at(
+        L_RUN,
+        &user(
+            PLATFORM,
+            "timeout --kill-after=30s 7110 ./bootstrap.sh check",
+        ),
     );
 }

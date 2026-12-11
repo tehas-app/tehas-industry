@@ -1225,7 +1225,13 @@ fn the_release_key_from_the_pull_step_is_pinned() {
 
 #[test]
 fn the_release_is_pushed_in_and_its_installer_run_as_root() {
-    let steps = release_steps(&machine(), Path::new("/tmp/x/tehas-release"), "v0.10.0").unwrap();
+    let steps = release_steps(
+        &machine(),
+        Path::new("/tmp/x/tehas-release"),
+        "v0.10.0",
+        None,
+    )
+    .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
     assert_eq!(
         lines,
@@ -5852,9 +5858,14 @@ fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
         1,
         "{calls:#?}"
     );
-    assert!(at(CLIENT_DIR_MADE) < at(CLIENT_CERT), "{calls:#?}");
-    assert!(at("instance/instance.env") < at(CLIENT_CERT), "{calls:#?}");
-    assert!(at(CLIENT_KEY) < at(SETUP), "{calls:#?}");
+    let push = |to: &str| at(&format!(" acme-web{to} as 0:0"));
+    assert!(at(CLIENT_DIR_MADE) < push(CLIENT_CERT), "{calls:#?}");
+    assert!(
+        at("instance/instance.env") < push(CLIENT_CERT),
+        "{calls:#?}"
+    );
+    assert!(push(CLIENT_CERT) < push(CLIENT_KEY), "{calls:#?}");
+    assert!(push(CLIENT_KEY) < at(SETUP), "{calls:#?}");
     // Nothing of the client goes through the factory's home.
     assert!(
         !pushed
@@ -6006,4 +6017,190 @@ fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
         ]
     );
     assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+// --- The upstream's options to bootstrap and the installer (#2634) ----------
+
+/// The arguments of each run on the machine whose command line holds
+/// `part`, in the order they ran: each argument as the machine got it.
+fn argv_of(fake: &Fake, part: &str) -> Vec<Vec<String>> {
+    fake.port
+        .calls()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Exec(_, run, _) if command_line(run).contains(part) => Some(
+                std::iter::once(run.cmd.program().to_owned())
+                    .chain(run.cmd.args().iter().cloned())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The values of the four upstream lines of the pushed `instance.env`, in
+/// their order, as the shell reads each double quoted value.
+fn upstream_values(env: &str) -> Vec<String> {
+    [
+        "TEHAS_ADAPTER_UPSTREAM",
+        "TEHAS_ADAPTER_UPSTREAM_SPKI",
+        "TEHAS_ADAPTER_UPSTREAM_CERT",
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
+    ]
+    .iter()
+    .map(|name| {
+        let line = env
+            .lines()
+            .find(|l| l.starts_with(&format!("{name}=\"")))
+            .unwrap_or_else(|| panic!("{name} not in {env}"));
+        line[name.len() + 2..line.len() - 1].to_owned()
+    })
+    .collect()
+}
+
+/// The options the factory's units are given the upstream by, each value
+/// one argument, from the four values.
+fn upstream_options(values: &[String]) -> Vec<String> {
+    let names = [
+        "--upstream",
+        "--upstream-spki",
+        "--upstream-cert",
+        "--upstream-cert-key",
+    ];
+    names
+        .iter()
+        .zip(values)
+        .flat_map(|(n, v)| [(*n).to_owned(), v.clone()])
+        .collect()
+}
+
+/// The pins of [`named_listener`] as one value.
+fn both_pins() -> String {
+    format!("{} {}", "11".repeat(32), "22".repeat(32))
+}
+
+/// With the word open, a create from a release gives the release's
+/// installer the upstream, its pins (one argument) and the paths of the
+/// client's certificate and key, before the user, each value byte for byte
+/// the value of its line in the pushed instance.env; `bootstrap.sh user`
+/// gets none of them.
+#[test]
+fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    let values = upstream_values(&env);
+    assert_eq!(
+        values,
+        [
+            "https://gw.example.org:8481".to_owned(),
+            both_pins(),
+            CLIENT_CERT.to_owned(),
+            CLIENT_KEY.to_owned(),
+        ]
+    );
+    let install = format!("{RELEASE_DIR}/install");
+    let ran = argv_of(&fake, &install);
+    assert_eq!(ran.len(), 1, "{ran:#?}");
+    let mut want: Vec<String> = [
+        "sh",
+        install.as_str(),
+        "--version",
+        PAST_THE_KIT,
+        "--from",
+        RELEASE_DIR,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    want.extend(upstream_options(&values));
+    want.push("tehas".to_owned());
+    assert_eq!(ran[0], want);
+    for user in argv_of(&fake, "./bootstrap.sh") {
+        assert!(
+            !user.iter().any(|a| a.starts_with("--upstream")),
+            "{user:?}"
+        );
+    }
+}
+
+/// With the word closed, and with the word open for a release before the
+/// kit's, the installer's arguments are today's, byte for byte.
+#[test]
+fn off_the_upstream_path_the_installer_is_given_no_option() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let mut s = beside(&d, named_listener());
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        let (fake, r) = create_held_to(&d, &s, words);
+        r.unwrap();
+        let install = format!("{RELEASE_DIR}/install");
+        assert_eq!(
+            argv_of(&fake, &install),
+            [[
+                "sh",
+                install.as_str(),
+                "--version",
+                tag,
+                "--from",
+                RELEASE_DIR,
+                "tehas"
+            ]
+            .map(str::to_owned)
+            .to_vec()],
+            "{tag}"
+        );
+    }
+}
+
+/// A create from a checkout, the push held to `words`, of a factory at
+/// [`PAST_THE_KIT`] beside a named listener, with its client files.
+fn checkout_create(d: &Dirs, words: Option<Vec<&'static str>>) -> Fake {
+    let fake = fresh_machine();
+    *fake.words.borrow_mut() = words;
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    run_create(&fake, d, &s).unwrap();
+    fake
+}
+
+/// With the word open, a create from a checkout gives `bootstrap.sh root`
+/// the same four options after the user, each value byte for byte its
+/// line's in the pushed instance.env; `bootstrap.sh user` and `check` get
+/// none.
+#[test]
+fn with_the_upstream_word_open_bootstrap_root_is_given_the_four_values() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, Some(upstream_open()));
+    let values = upstream_values(&Dirs::instance_env_pushed(&fake));
+    let mut want: Vec<String> = ["./bootstrap.sh", "root", "tehas"]
+        .map(str::to_owned)
+        .to_vec();
+    want.extend(upstream_options(&values));
+    assert_eq!(argv_of(&fake, "./bootstrap.sh root"), [want]);
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh user"),
+        [["./bootstrap.sh", "user"].map(str::to_owned).to_vec()]
+    );
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh check"),
+        [["./bootstrap.sh", "check"].map(str::to_owned).to_vec()]
+    );
+}
+
+/// With the word closed, `bootstrap.sh root` is given the user alone, as
+/// today.
+#[test]
+fn with_the_upstream_word_closed_bootstrap_root_is_given_the_user_alone() {
+    let d = Dirs::new();
+    let fake = checkout_create(&d, None);
+    assert_eq!(
+        argv_of(&fake, "./bootstrap.sh root"),
+        [["./bootstrap.sh", "root", "tehas"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
 }

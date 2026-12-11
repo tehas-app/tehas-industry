@@ -1492,9 +1492,29 @@ pub fn check_step(dir: &Path, key: &Path) -> Step {
 /// Put the release's files on the machine and run its installer as root: it
 /// checks the tarball, makes the user and prepares the machine with that
 /// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
-/// with `~/tehas/current` pointing at it.
-pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>, String> {
+/// with `~/tehas/current` pointing at it. On the adapter upstream's path,
+/// `upstream`, the installer is given its options before the user, which it
+/// passes to `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
+/// none.
+pub fn release_steps(
+    m: &Machine<'_>,
+    dir: &Path,
+    tag: &str,
+    upstream: Option<&Upstream>,
+) -> Result<Vec<Step>, String> {
     let install = format!("{RELEASE_DIR}/install");
+    let mut installer = vec![
+        "sh",
+        install.as_str(),
+        "--version",
+        tag,
+        "--from",
+        RELEASE_DIR,
+    ];
+    if let Some(u) = upstream {
+        installer.extend(u.options());
+    }
+    installer.push(m.user);
     Ok(vec![
         root_step(
             m,
@@ -1506,20 +1526,7 @@ pub fn release_steps(m: &Machine<'_>, dir: &Path, tag: &str) -> Result<Vec<Step>
         root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
             .within(APT_BOUND)?,
         push_tree(m, "push the release", dir, "/var/tmp/")?,
-        root_step(
-            m,
-            &format!("install tehas {tag}"),
-            &[
-                "sh",
-                &install,
-                "--version",
-                tag,
-                "--from",
-                RELEASE_DIR,
-                m.user,
-            ],
-        )?
-        .within(INSTALL_BOUND)?,
+        root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
     ])
 }
 
@@ -2241,9 +2248,15 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
     match &src.from {
         From::Checkout { .. } => {
             let user = |what: &str, cmd: &[&str]| user(&platform, what, cmd);
+            // On the upstream's path the units are given it by bootstrap,
+            // with the values the pushed instance.env names.
+            let mut root_args = vec!["root", m.user];
+            if let UpstreamClient::On { upstream, .. } = src.upstream {
+                root_args.extend(upstream.options());
+            }
             let bootstrap = Run {
                 cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
-                ..root_ask("./bootstrap.sh", &["root", m.user])?
+                ..root_ask("./bootstrap.sh", &root_args)?
             };
             steps.extend([
                 Step::machine(
@@ -3254,6 +3267,34 @@ impl std::fmt::Debug for Upstream {
     }
 }
 
+impl Upstream {
+    /// The value of each line, in their order: what `bootstrap.sh root`
+    /// and the release installer are given, byte for byte what
+    /// `instance.env` says.
+    fn values(&self) -> [&str; 4] {
+        self.lines
+            .each_ref()
+            .map(|l| l.split_once('=').map_or("", |(_, v)| v))
+    }
+
+    /// The options that give a factory's units the upstream, its pins and
+    /// the paths of its client certificate and key (tehas-app/tehas-factory
+    /// #4677, part E), each value one argument.
+    fn options(&self) -> [&str; 8] {
+        let [upstream, pins, cert, key] = self.values();
+        [
+            "--upstream",
+            upstream,
+            "--upstream-spki",
+            pins,
+            "--upstream-cert",
+            cert,
+            "--upstream-cert-key",
+            key,
+        ]
+    }
+}
+
 /// The directory a factory's client certificate and key for the adapter
 /// upstream go to on its machine: root's, mode 0700, outside the user's
 /// home, since only the units' credentials read them.
@@ -3585,7 +3626,11 @@ pub fn install<R: Runner>(
             if installed {
                 say(&format!("tehas {} is installed", f.tag));
             } else {
-                run_steps(runner, &release_steps(&m, &dir, &f.tag)?, say)?;
+                run_steps(
+                    runner,
+                    &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
+                    say,
+                )?;
             }
             let ids = ids(runner, &m)?;
             let pushed = std::fs::read_to_string(&instance_env_file)
