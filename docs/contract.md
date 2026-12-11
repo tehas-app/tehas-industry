@@ -200,7 +200,7 @@ stops the generator with its path rather than dropping names.
 | `tehas industry` | Public: `/usr/local/bin/tehas-industry` is a link to `industry` on every host `init` set up, so `tehas industry <words>` is `industry <words>`, by tehas's rule for the commands of other parts. `industry <words>` is as in 2.0, and within 2.x only added to, like every listed name: the words on the list are promised, and words not on it are not. A file of that name that is not a link is left, and `init` says so. `/usr/local/bin/tehas` is the front of the tehas release `vendor/tehas-front.pin` names, put in place by `init` and every upgrade on an x86_64 host, so the host has a `tehas` to type. A `tehas` that is not industry's link is left, and `init` says so | No: industry-host's `machine::PART_PROGRAM` and `front`, and their tests |
 | Exit statuses | Public: the meanings below | `exit`, for the whole program |
 | `industry status --json` | Public: a view of its own, which the gate's `status --json` prints too, `"api": 2`, with `api/status.schema.json` and the samples `api/status.sample.json` and `api/status.records.json` (`--records`). A reader refuses another version. Each factory's row names its adapter row, read from `tehas plugin --json` (#2506, "What is building": the row's source is building until the tehas release that ships it; the view field is written always). The loop's state file stays internal (Decisions) | No: the schema is the list |
-| A part's view list | Public: the document a part publishes to say which views it offers, `"list": 1`, with `api/view-list.schema.json` and its sample `api/view-list.sample.json`. An annex plant answers it at `GET /view-list` at the root of its API, as `application/json`. A reader refuses another version, naming it before it types the shape; a view of a place kind, a for value or a source kind it does not know is left out and said, and so is a view with a field it needs missing or of another type, never guessed. Plugin builders write against it, so within version 1 a field or a value is only added (`docs/specs/2026-12-01-ui-layer.md`). An annex plant's list holds its surfaces only: the shell reads the views of an annex's embedded plugins from the plugin manifests in the copy industry vouched for, never from the plant's list, and frames each on the annex's view site at `/plugin/<name>/<entry>`, the view's entry from the vouched manifest, so for an embedded plugin the shell reads no `path` from the list; a plugin view a plant's list names is left out, and said when the vouched set lacks it (#2528) | No: the schema is the list |
+| A part's view list | Public: the document a part publishes to say which views it offers, `"list": 1`, with `api/view-list.schema.json` and its sample `api/view-list.sample.json`. An annex plant answers it at `GET /view-list` at the root of its API, as `application/json`. A reader refuses another version, naming it before it types the shape; a view of a place kind, a for value or a source kind it does not know is left out and said, and so is a view with a field it needs missing or of another type, never guessed. Plugin builders write against it, so within version 1 a field or a value is only added (`docs/specs/2026-12-01-ui-layer.md`). An annex plant's list holds its surfaces only: the shell reads the views of an annex's embedded plugins from the plugin manifests in the copy industry vouched for, never from the plant's list, and frames each on the annex's view site at `/_v/<version>/plugin/<name>/<entry>`, the view's entry from the vouched manifest (#2582), so for an embedded plugin the shell reads no `path` from the list; a plugin view a plant's list names is left out, and said when the vouched set lacks it (#2528) | No: the schema is the list |
 | `industry.toml`, `factory.toml` and the files a factory's directory may hold | Public: every key, what a missing one does, and that a malformed one stops the command with 78 | `file`, `section`, `setting`, `value` |
 | The secrets' names and the secrets file's grammar | Public. The grammar is the tightened one (#1084, #1106), and `industry settings check --secrets <dir>` lists every line it refuses | `secret`, `file`, `flag` |
 | `factory-api` public items | Public under semver from 1.0. The crate carries industry's version, and a test fails when the two differ. Trimmed to what industry's other crates and the end-to-end tests use: an item only the crate itself reads is `pub(crate)`, and its tests live in the crate. The crate holds one internal class too: the argument builders, the shell quoter and the three free mcp readers (`mcp::history_line`, `mcp::session_ended` and `mcp::status_of_health`), which only industry's own crates use, are internal and leave the list in the generator's `NOT_PUBLIC`: they may change or go in any 2.x release. They stay `pub` in the code, and a later 2.x drops them once those host steps move ("Changed in 2.0", "What is internal") | `factory-api` |
@@ -846,7 +846,30 @@ generator's `NOT_PUBLIC` as building.
   module scripts are CORS fetches; never with credentials, and never on a
   refusal) and a `frame-ancestors` of the landing and factory sites; no
   session is read there and no cookie set, and
-  anything else is a `404`. `annex apply` takes the copy away before the
+  anything else is a `404`. Each file is also served under a version
+  (#2582), `GET /_v/<version>/plugin/<name>/<path>`, the factory's
+  scheme (tehas-app/tehas-factory#4617): the version is the first 16
+  hex digits of the plugin's package digest in that set, so it changes
+  whenever a byte of the plugin does. A file that is not a page, under
+  the set's version, goes out `Cache-Control: public, max-age=31536000,
+  immutable`, with no `Vary`, since no answer depends on a cookie; a
+  page (`.html`, `.htm`) and every plain path go out `no-store`; no
+  answer carries an `ETag`. A version that is not the set's for that
+  plugin, or any version once the set no longer names the pinned tag,
+  is the `404` with the one refusal body, never the bytes of the copy
+  installed now. A path under a version is as plain as any other: a
+  `%`, a `\`, an empty, `.` or `..` part, or a next part that is not
+  `plugin` (one starting with `_` among them) is the `404`. A request
+  with `Sec-Fetch-Mode: navigate` to `/plugin/<name>/<path>` that the
+  site serves is a `303`, `no-store`, to
+  `/_v/<version>/plugin/<name>/<path>` with its query kept; the site
+  writes no `<base>` into a page, so the view's relative URLs resolve
+  under the version. Any other request to a plain path is served as
+  before, `no-store`. `.wasm` is served as `application/wasm`, checked
+  against the index as every file is, and the policy of a plugin whose
+  vouched manifest declares view modules (`view_wasm`, the plugin
+  standard's views section) is `default-src 'self' 'wasm-unsafe-eval'`;
+  no other plugin's has it. `annex apply` takes the copy away before the
   settings load, from the workshop's container whether it runs or is
   stopped, and stops with `1` when it cannot, leaving the old copy, which
   is served only while its set names the tag the settings pin; a run
@@ -855,12 +878,14 @@ generator's `NOT_PUBLIC` as building.
   a factory of that name now, which is not building ("Changed in 2.1",
   "No factory may be named `<annex>-view`"). The shell's menu frames each
   view of those plugins' manifests from it with tehas's
-  `<tehas-plugin-view>` at `/plugin/<name>/<entry>`, the view's entry as
+  `<tehas-plugin-view>` at `/_v/<version>/plugin/<name>/<entry>`, the
+  version read from the set at each render (#2582), the view's entry as
   the vouched manifest names it, a plain path under `dist/view/` that the
   site serves and checks as above (an entry that is not one is never
   framed, and the workshop says so), read only (every press is refused), for a person
   signed in, and a page names in its `frame-src` only the path
-  `/plugin/<name>/` on the site of each plugin its menu frames, and
+  `/_v/<version>/plugin/<name>/` on the site of each plugin its menu
+  frames, and
   nothing while it frames none. The site and the framing stay building, and
   may change, until the release that presses through them.
 
