@@ -36,6 +36,13 @@ const OTHER_POOL_KEY: &str = "factory-b-key-0123456789abcdef0123";
 const PERSON_KEY: &str = "person-key-0123456789abcdef0123456";
 const TOKEN: &str = "the-pool-token";
 
+/// The bound on a wait for the writer or for a record. Each such wait
+/// returns the moment its event comes, so this only fails a test whose
+/// event never comes. It is wide on purpose: a busy host can delay the
+/// tasks that serve the writer and the records far past five seconds,
+/// and that is no fault of the code under test.
+const WAIT_BOUND: Duration = Duration::from_secs(60);
+
 // --- A fake model server ------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -329,7 +336,7 @@ struct Gw {
 
 impl Gw {
     async fn record(&mut self) -> Record {
-        timeout(Duration::from_secs(5), self.records.recv())
+        timeout(WAIT_BOUND, self.records.recv())
             .await
             .expect("a record in time")
             .unwrap()
@@ -347,7 +354,7 @@ impl Gw {
     /// Wait for what is in flight to be `rows`: the count may end just after
     /// the answer does.
     async fn in_flight(&self, rows: Vec<Row>) {
-        let settled = timeout(Duration::from_secs(5), async {
+        let settled = timeout(WAIT_BOUND, async {
             while self.live.rows() != rows {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -699,7 +706,15 @@ async fn an_issue_header_written_across_two_lines_keeps_nothing_it_was_not_sent(
             r#"{"model":"chat","messages":[]}"#
         };
         chat_with_issue_raw(&gw, KEY, issue, body).await;
-        let r = timeout(Duration::from_secs(5), gw.records.recv()).await;
+        // A kept header is waited for as its own event, under the wide
+        // bound. The unkept case must wait its window out to show that
+        // nothing arrives, so it keeps its shorter bound.
+        let bound = if matches!(kept, Kept::Some(_)) {
+            WAIT_BOUND
+        } else {
+            Duration::from_secs(5)
+        };
+        let r = timeout(bound, gw.records.recv()).await;
         match (kept, r) {
             (Kept::Some(n), Ok(Some(r))) => assert_eq!(r.issue, Some(n), "{issue:?}"),
             (Kept::Nothing, Err(_)) => {}
@@ -1645,7 +1660,7 @@ async fn forwarding_is_unchanged_beside_the_writer() {
     let path = dir.join("live.json");
     let writer = forward_beside_the_writer(path.clone()).await;
     // The traffic can finish before the writer's first rename.
-    let written = timeout(Duration::from_secs(5), async {
+    let written = timeout(WAIT_BOUND, async {
         while !path.exists() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -1939,7 +1954,7 @@ fn a_watched_writer(
 
 async fn caught_up_with(caught_up: &mut mpsc::UnboundedReceiver<()>, n: usize) {
     for _ in 0..n {
-        timeout(Duration::from_secs(5), caught_up.recv())
+        timeout(WAIT_BOUND, caught_up.recv())
             .await
             .expect("the writer handles each record")
             .expect("the writer is still running");
@@ -2629,14 +2644,16 @@ async fn a_held_gaps_lock_opens_the_gap_within_the_bound() {
     writer.await.unwrap();
 }
 
-/// Wait, within a bound, until `done` holds.
+/// Wait, within a bound, until `done` holds. The loop returns the moment
+/// it does; the wide bound only lets a stalled writer reach the assertion
+/// that follows instead of failing a busy host.
 async fn until(done: impl Fn() -> bool) {
-    for _ in 0..1000 {
-        if done() {
-            return;
+    let _ = timeout(WAIT_BOUND, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await;
 }
 
 /// A gap line not written because the gaps lock was held waits in memory,
@@ -2687,12 +2704,12 @@ async fn the_health_names_the_start_and_the_gap_lines_not_yet_written() {
     // The writer tends the gaps file between records too, with no word to
     // wait on: the health is watched instead, within a bound.
     let caught_up_until = async |done: &dyn Fn(&Value) -> bool| {
-        for _ in 0..1000 {
-            if done(&shown()) {
-                return;
+        let _ = timeout(WAIT_BOUND, async {
+            while !done(&shown()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        })
+        .await;
     };
 
     tx.send(a_record()).unwrap();
@@ -3127,7 +3144,7 @@ async fn a_model_no_server_takes_is_404_and_recorded() {
     assert_eq!(resp.status(), 404);
     assert!(text(resp).await.contains("takes this model"));
     assert!(a.seen().is_empty());
-    let r = timeout(Duration::from_secs(5), gw.records.recv())
+    let r = timeout(WAIT_BOUND, gw.records.recv())
         .await
         .unwrap()
         .unwrap();
