@@ -1162,7 +1162,8 @@ async fn a_code_github_refuses_is_a_named_refusal_and_nothing_else() {
     // Nothing of GitHub's answer passes back.
     assert!(!got.contains("bad_verification_code"), "{got}");
     holds_no_signin_secret("the answer", &got, "bad");
-    // A client GitHub does not take is the same refusal.
+    // A client GitHub does not take is the gateway's own failure, never
+    // the person's code.
     let other = start_signing(&gh.url, Some((CLIENT_ID, "another-secret"))).await;
     let got = send_a(
         &other,
@@ -1170,7 +1171,7 @@ async fn a_code_github_refuses_is_a_named_refusal_and_nothing_else() {
     )
     .await;
     assert_eq!(status_of(&got), 502, "{got}");
-    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("code"));
+    assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("signin"));
     assert!(!got.contains("another-secret"), "{got}");
     // A token with no expiry is no short lived token: GitHub's answer is
     // no sign-in, by a word of its own.
@@ -1194,6 +1195,56 @@ async fn a_code_github_refuses_is_a_named_refusal_and_nothing_else() {
     }
     holds_no_signin_secret("the records' folder", &written(&run), "bad");
     holds_no_signin_secret("the records' folder", &written(&run), "forever");
+}
+
+/// A web root of GitHub's web flow that answers every exchange `status`
+/// and `body`, with GitHub's request id `id`.
+fn web_root(status: u16, body: &str, id: &str) -> testing::fake_http::Fake {
+    let (body, id) = (body.to_owned(), id.to_owned());
+    testing::fake_http::start_with(move |_| {
+        testing::fake_http::Answer::new(status, body.as_str())
+            .with_header("content-type", "application/json")
+            .with_header("x-github-request-id", &id)
+    })
+}
+
+#[tokio::test]
+async fn only_githubs_refusal_of_the_code_is_the_code_word() {
+    let error = |word: &str| json!({ "error": word }).to_string();
+    let cases = [
+        // GitHub's word for a code wrong, past its time or used.
+        (200, error("bad_verification_code"), "code"),
+        // The gateway's own client refused, a redirect URI GitHub does not
+        // take, the person's unverified email, or any other word: the
+        // exchange failed, not the code.
+        (200, error("incorrect_client_credentials"), "signin"),
+        (200, error("redirect_uri_mismatch"), "signin"),
+        (200, error("unverified_user_email"), "signin"),
+        (200, error("something_new"), "signin"),
+        // A status not of success is read before any error word.
+        (503, error("bad_verification_code"), "signin"),
+        (400, error("bad_verification_code"), "signin"),
+        (500, error("service_unavailable"), "signin"),
+        (502, "{}".to_owned(), "signin"),
+        (401, "not json".to_owned(), "signin"),
+    ];
+    for (status, body, word) in cases {
+        let web = web_root(status, &body, "WEB:1");
+        let run = start_signing(&web.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+        let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
+        assert_eq!(status_of(&got), 502, "{status} {body}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some(word),
+            "{status} {body}"
+        );
+        // Nothing of GitHub's answer passes back.
+        assert!(!got.contains(&body), "{got}");
+        for (_, text) in lines(&run.records, 1).await {
+            holds_no_signin_secret("the record", &text, "c0de");
+        }
+        assert_eq!(web.seen().len(), 1, "one exchange");
+    }
 }
 
 #[tokio::test]

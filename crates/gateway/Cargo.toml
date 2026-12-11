@@ -48,7 +48,8 @@ decision = { path = "../decision" }
 # github-client's fake GitHub, whose web flow the sign-in exchange's laws
 # reach (#1773).
 github-client = { path = "../github-client", features = ["fake"] }
-testing = { path = "../testing" }
+# testing's plain web server, a web root that answers as the laws say.
+testing = { path = "../testing", features = ["fakes"] }
 # A paused clock for routes.rs's `start_paused` test.
 tokio = { workspace = true, features = ["test-util"] }
 

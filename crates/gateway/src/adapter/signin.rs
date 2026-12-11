@@ -22,12 +22,17 @@
 //! URI as given, by `Tehas-Deadline` (a `504` with `deadline` past it). The
 //! answer is `200` with `{"token": ..., "expires_at": ...}`,
 //! `Content-Type: application/json` and `Cache-Control: no-store`. A code
-//! GitHub refuses is a `502` with [`CODE`], and nothing of GitHub's answer
-//! goes back; an exchange GitHub fails, or answers with no short-lived
-//! token, is a `502` with [`SIGNIN`]. With no sign-in client in the
-//! settings a body of the form is a `503` with `not-served`. The secret,
-//! the code and the token are never recorded, logged or put in an error;
-//! the token is in the answer alone.
+//! GitHub refuses, by its word for a code wrong, past its time or used,
+//! `bad_verification_code`, in an answer of success, is a `502` with
+//! [`CODE`]. Every other failure of the exchange is a `502` with
+//! [`SIGNIN`]: a status not of success, whatever its body says; GitHub's
+//! refusal of the gateway's own client (`incorrect_client_credentials`), of
+//! the redirect URI (`redirect_uri_mismatch`), or any other error word; an
+//! answer that does not read; and a token with no expiry, which is no
+//! short-lived token. Nothing of GitHub's answer goes back. With no
+//! sign-in client in the settings a body of the form is a `503` with
+//! `not-served`. The secret, the code and the token are never recorded,
+//! logged or put in an error; the token is in the answer alone.
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -47,9 +52,11 @@ const BODY_MAX: usize = 4 << 10;
 /// The longest code taken.
 const CODE_MAX: usize = 256;
 
-/// The word of a code GitHub refused.
+/// The word of a code GitHub refused: the person's code, and nothing of
+/// the gateway's own.
 const CODE: &str = "code";
-/// The word of an exchange GitHub failed.
+/// The word of an exchange that failed otherwise, the gateway's own client
+/// refused among them.
 const SIGNIN: &str = "signin";
 
 const NO_CLIENT: Failure = Failure::of(
@@ -65,7 +72,7 @@ const REFUSED: Failure = Failure::of(
 const FAILED: Failure = Failure::of(
     StatusCode::BAD_GATEWAY,
     SIGNIN,
-    "GitHub failed the sign-in's code exchange or gave no short-lived token",
+    "GitHub failed or refused the sign-in's code exchange, or gave no short-lived token",
 );
 
 /// The App's sign-in client: its id and its secret, which its `Debug`
@@ -148,7 +155,7 @@ impl Exchanger {
     /// expiry, in seconds since the epoch. github-client's reason for a
     /// failure is dropped here, unsaid: only the word goes back.
     async fn made(&self, client: &Client, form: &Exchange) -> Result<(String, u64), Failure> {
-        let exchanged = app::sign_in_exchange(
+        let (exchanged, _) = app::sign_in_exchange(
             &self.web,
             AGENT,
             (&client.id, &client.secret),

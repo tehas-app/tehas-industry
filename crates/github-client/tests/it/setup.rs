@@ -298,15 +298,29 @@ fn epoch() -> u64 {
         .as_secs()
 }
 
+/// A web root that answers each exchange `status` and `body`, with
+/// GitHub's request id `id`.
+fn web_root(status: u16, body: &str, id: &str) -> fake_http::Fake {
+    let (body, id) = (body.to_owned(), id.to_owned());
+    fake_http::start_with(move |_| {
+        Answer::new(status, body.as_str())
+            .with_header("content-type", "application/json")
+            .with_header("x-github-request-id", &id)
+    })
+}
+
+/// The exchange of the code `c0de` at `web`, as the fake's client.
+async fn exchange(web: &str) -> (Result<Option<(String, u64)>, String>, Option<String>) {
+    app::sign_in_exchange(web, AGENT, CLIENT, "c0de", "https://a.test/cb").await
+}
+
 #[tokio::test]
 async fn a_sign_in_code_is_exchanged_with_the_client_and_the_redirect_uri_as_given() {
     let gh = github_client::fake::start(github_client::fake::Script::default());
     let before = epoch();
     let redirect = "https://a.test/cb?x=1";
-    let got = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "c0de", redirect)
-        .await
-        .unwrap();
-    let (token, until) = got.expect("a token");
+    let (got, _) = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "c0de", redirect).await;
+    let (token, until) = got.unwrap().expect("a token");
     assert_eq!(token, github_client::fake::USER_TOKEN);
     // The fake gives eight hours.
     assert!(
@@ -331,40 +345,119 @@ async fn a_sign_in_code_is_exchanged_with_the_client_and_the_redirect_uri_as_giv
 }
 
 #[tokio::test]
-async fn a_refused_sign_in_code_is_none_and_no_error_holds_a_secret() {
+async fn a_sign_in_exchange_gives_githubs_request_id_with_each_answer() {
+    let good = web_root(
+        200,
+        r#"{"access_token":"ghu_person","token_type":"bearer","expires_in":28800}"#,
+        "WEB:good",
+    );
+    let (got, id) = exchange(&good.url).await;
+    assert_eq!(got.unwrap().unwrap().0, "ghu_person");
+    assert_eq!(id.as_deref(), Some("WEB:good"));
+    let refused = web_root(200, r#"{"error":"bad_verification_code"}"#, "WEB:refused");
+    let (got, id) = exchange(&refused.url).await;
+    assert_eq!(got, Ok(None));
+    assert_eq!(id.as_deref(), Some("WEB:refused"));
+    let failed = web_root(
+        200,
+        r#"{"error":"incorrect_client_credentials"}"#,
+        "WEB:failed",
+    );
+    let (got, id) = exchange(&failed.url).await;
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(id.as_deref(), Some("WEB:failed"));
+    let down = web_root(503, "{}", "WEB:down");
+    let (got, id) = exchange(&down.url).await;
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(id.as_deref(), Some("WEB:down"));
+    // An id no header may hold, or none at all, is no id.
+    let bare = fake_http::start_with(|_| {
+        Answer::new(200, r#"{"error":"bad_verification_code"}"#)
+            .with_header("content-type", "application/json")
+    });
+    assert_eq!(exchange(&bare.url).await, (Ok(None), None));
+}
+
+#[tokio::test]
+async fn only_githubs_refusal_of_the_code_itself_is_none() {
+    // GitHub's word for a code that is wrong, past its time or used:
+    // "If the verification code you pass is incorrect, expired, or doesn't
+    // match what you received in the first request for authorization you
+    // will receive this error", `bad_verification_code`.
+    let refused = web_root(200, r#"{"error":"bad_verification_code"}"#, "W");
+    assert_eq!(exchange(&refused.url).await.0, Ok(None));
+    // The gateway's own client refused, a redirect URI GitHub does not
+    // take, the person's unverified email, or any other word: the exchange
+    // failed, not the code.
+    for word in [
+        "incorrect_client_credentials",
+        "redirect_uri_mismatch",
+        "unverified_user_email",
+        "access_denied",
+        "something_new",
+    ] {
+        let web = web_root(200, &json!({ "error": word }).to_string(), "W");
+        let (got, _) = exchange(&web.url).await;
+        let e = got.unwrap_err();
+        for secret in [CLIENT.1, "c0de", "a.test"] {
+            assert!(!e.contains(secret), "{e}");
+        }
+    }
+    // The fake's client of another secret is that same failure.
     let gh = github_client::fake::start(github_client::fake::Script::default());
-    // GitHub's error answers: a code it does not take, a client of another
-    // secret.
-    let refused = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "bad", "https://a.test/cb")
-        .await
-        .unwrap();
-    assert_eq!(refused, None);
-    let refused = app::sign_in_exchange(
+    let (got, _) = app::sign_in_exchange(
         &gh.url,
         AGENT,
         ("client-id", "another-secret"),
         "c0de",
         "https://a.test/cb",
     )
-    .await
-    .unwrap();
-    assert_eq!(refused, None);
+    .await;
+    let e = got.unwrap_err();
+    assert!(!e.contains("another-secret"), "{e}");
+}
+
+#[tokio::test]
+async fn a_status_not_of_success_fails_the_exchange_whatever_its_body_says() {
+    for (status, body) in [
+        (503, r#"{"error":"bad_verification_code"}"#),
+        (500, r#"{"error":"service_unavailable"}"#),
+        (400, r#"{"error":"bad_verification_code"}"#),
+        (401, "{}"),
+        (502, "not json"),
+        (
+            302,
+            r#"{"access_token":"ghu_person","token_type":"bearer","expires_in":28800}"#,
+        ),
+    ] {
+        let web = web_root(status, body, "W");
+        let (got, id) = exchange(&web.url).await;
+        let e = got.expect_err(body);
+        assert!(e.contains(&status.to_string()), "{status}: {e}");
+        assert_eq!(id.as_deref(), Some("W"));
+    }
+}
+
+#[tokio::test]
+async fn no_sign_in_error_holds_a_secret() {
+    let gh = github_client::fake::start(github_client::fake::Script::default());
     // A token that never expires is no short lived token: an error, and
     // neither it nor the code nor the secret is in its text.
-    let e = app::sign_in_exchange(&gh.url, AGENT, CLIENT, "forever", "https://a.test/cb")
-        .await
-        .unwrap_err();
+    let (got, _) =
+        app::sign_in_exchange(&gh.url, AGENT, CLIENT, "forever", "https://a.test/cb").await;
+    let e = got.unwrap_err();
     for secret in [CLIENT.1, "forever", github_client::fake::USER_TOKEN] {
         assert!(!e.contains(secret), "{e}");
     }
-    // GitHub out of reach: an error that names nothing of the request.
+    // GitHub out of reach: an error that names nothing of the request, and
+    // no request id.
     let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", gone.local_addr().unwrap());
     drop(gone);
-    let e = app::sign_in_exchange(&url, AGENT, CLIENT, "c0de", "https://a.test/cb")
-        .await
-        .unwrap_err();
+    let (got, id) = exchange(&url).await;
+    let e = got.unwrap_err();
     for secret in [CLIENT.1, "c0de", "a.test"] {
         assert!(!e.contains(secret), "{e}");
     }
+    assert_eq!(id, None);
 }

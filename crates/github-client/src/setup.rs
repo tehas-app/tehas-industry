@@ -269,6 +269,15 @@ struct Exchanged {
     error: Option<String>,
 }
 
+/// GitHub's error word for a code it does not take: "If the verification
+/// code you pass is incorrect, expired, or doesn't match what you received
+/// in the first request for authorization you will receive this error"
+/// (docs.github.com, "Troubleshooting OAuth app access token request
+/// errors", "Bad verification code"). A code used once already is that
+/// code, no longer valid. GitHub's docs give the web flow no other word for
+/// the code itself.
+const CODE_REFUSED: &str = "bad_verification_code";
+
 /// The sign-in's code exchange made for a factory by the gateway, its
 /// `POST /v1/signin/exchange` (#1773): "takes the person's authorisation
 /// code and the redirect URI, makes the code exchange with the client
@@ -279,10 +288,17 @@ struct Exchanged {
 /// exchange at `web`, GitHub's web root, and nowhere else; no redirect is
 /// followed.
 ///
-/// The person's token and when it expires, in seconds since the epoch; or
-/// None when GitHub refused the code (its error answer: a code used, past
-/// its time, another client's, or a redirect URI it does not take). A
-/// token with no time is no short-lived token, and an error. No error
+/// It gives the outcome with GitHub's request id, `X-GitHub-Request-Id`,
+/// of the answer when GitHub answered with one, whatever the outcome, so
+/// the caller can record it. The outcome is the person's token and when
+/// it expires, in seconds since the epoch; or None when GitHub refused the
+/// code itself: a `2xx` whose error word is `bad_verification_code` alone,
+/// a code wrong, past its time or used. Every other answer is an error:
+/// a status not of success, read before any error word in the body; an
+/// error word of the client's or the request's (`incorrect_client_credentials`,
+/// the gateway's own client refused, `redirect_uri_mismatch`,
+/// `unverified_user_email`) or any other; an answer that does not read;
+/// and a token with no time, which is no short-lived token. No error
 /// holds the secret, the code, the redirect URI or a token.
 pub async fn sign_in_exchange(
     web: &str,
@@ -290,7 +306,7 @@ pub async fn sign_in_exchange(
     (client_id, client_secret): (&str, &str),
     code: &str,
     redirect_uri: &str,
-) -> Result<Option<(String, u64)>, String> {
+) -> (Result<Option<(String, u64)>, String>, Option<String>) {
     let what = "the sign-in's code exchange";
     let body = serde_json::json!({
         "client_id": client_id,
@@ -304,15 +320,37 @@ pub async fn sign_in_exchange(
     let req = http
         .request(Method::POST, &url, "application/json")
         .header(hyper::header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .map_err(|_| format!("{what}: the request could not be made"))?;
-    let answer = http.exchange(req).await.map_err(|f| failed(what, f))?;
-    let read: Option<Exchanged> = serde_json::from_slice(&answer.body).ok();
+        .body(Full::new(Bytes::from(body)));
+    let Ok(req) = req else {
+        return (Err(format!("{what}: the request could not be made")), None);
+    };
+    let answer = match http.exchange(req).await {
+        Ok(answer) => answer,
+        Err(f) => return (Err(failed(what, f)), None),
+    };
+    let id = answer
+        .headers
+        .get("x-github-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned);
+    (exchanged(what, answer.status, &answer.body), id)
+}
+
+/// The outcome of the exchange's answer, `status` and `body`: the status
+/// first, then GitHub's error word, then the token and its time.
+fn exchanged(what: &str, status: u16, body: &[u8]) -> Result<Option<(String, u64)>, String> {
+    if !(200..300).contains(&status) {
+        return Err(format!("{what}: GitHub answered {status}"));
+    }
+    let read: Option<Exchanged> = serde_json::from_slice(body).ok();
     match read {
-        Some(Exchanged { error: Some(_), .. }) => Ok(None),
-        _ if !(200..300).contains(&answer.status) => {
-            Err(format!("{what}: GitHub answered {}", answer.status))
-        }
+        Some(Exchanged {
+            error: Some(word), ..
+        }) if word == CODE_REFUSED => Ok(None),
+        Some(Exchanged { error: Some(_), .. }) => Err(format!(
+            "{what}: GitHub refused the exchange by an error word other than the code's"
+        )),
         Some(Exchanged {
             access_token: Some(token),
             expires_in,

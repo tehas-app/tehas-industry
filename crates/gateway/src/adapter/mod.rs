@@ -44,8 +44,10 @@
 //! person's code exchange with the App's sign-in client, whose id and
 //! secret the listener reads from industry's secrets beside the App's key,
 //! at GitHub's web root alone, and answers the person's token and its
-//! expiry; a code GitHub refuses is `502` with `code`, an exchange it fails
-//! `502` with `signin`. The fetch route is not served yet. With no App in
+//! expiry; a code GitHub refuses (`bad_verification_code`) is `502` with
+//! `code`, and every other failure of the exchange, GitHub's refusal of the
+//! gateway's own client among them, `502` with `signin`. The fetch route
+//! is not served yet. With no App in
 //! the settings, or to a host that is not GitHub's API, a request that
 //! needs a mint is answered `503` and `not-served`, and so is a sign-in
 //! with no sign-in client; a factory that acts as an App of its own
