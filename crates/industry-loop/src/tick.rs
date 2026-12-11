@@ -745,6 +745,7 @@ pub async fn tick<B: Backend + Sync>(
     memory.saved.alerts.retain(|n, _| known(n));
     memory.unwritten.retain(|n, _| known(n));
     memory.managed.retain(|n, _| known(n));
+    memory.adapter.retain(|n, _| known(n));
     memory.sent.retain(|n, _| known(n));
     memory.may_last.retain(|n, _| known(n));
     memory.problem.retain(|n, _| known(n));

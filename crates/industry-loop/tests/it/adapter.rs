@@ -312,3 +312,37 @@ async fn a_refused_exit_s_reason_is_cleaned_too() {
         "{why}"
     );
 }
+
+/// A row whose tag industry cannot use, too long or not one line, is kept
+/// as not read with the reason, as the api tag is kept out: the tag never
+/// reaches the row.
+#[tokio::test]
+async fn a_row_whose_tag_industry_cannot_use_does_not_read() {
+    for tag in ["v1\nfake".to_owned(), "v".repeat(65)] {
+        let (why, text) = kept_reason(changed_row(|r| r["tag"] = tag.clone().into())).await;
+        assert_eq!(
+            why,
+            "tehas plugin: the adapter reports a tag industry cannot use"
+        );
+        assert!(!text.contains(&tag), "{text}");
+    }
+}
+
+/// A factory that leaves the settings leaves no adapter row behind, as it
+/// leaves nothing else the loop keeps of it.
+#[tokio::test]
+async fn a_factory_that_is_gone_keeps_no_adapter_row() {
+    let fake = Fake::default().with("a", machine()).with("b", machine());
+    fake.adapter("b", plugin_answer(Some(row_json())));
+    let both = settings(2, &[("a", Priority::Normal), ("b", Priority::Normal)]);
+    let mut m = Memory::default();
+    tick(&fake, &both, None, &UsageDb, &mut m, T).await;
+    assert!(m.adapter.contains_key("b"), "b's row was kept");
+    let only_a = settings(2, &[("a", Priority::Normal)]);
+    tick(&fake, &only_a, None, &UsageDb, &mut m, T + 30).await;
+    assert!(
+        !m.adapter.contains_key("b"),
+        "the row of a factory that is gone was kept"
+    );
+    assert!(m.adapter.contains_key("a"));
+}

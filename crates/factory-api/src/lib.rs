@@ -1370,7 +1370,7 @@ pub struct AdapterRow {
 /// fields this reads says nothing of the row.
 #[derive(Deserialize)]
 struct PluginAnswer {
-    pub(crate) api: V1,
+    api: V1,
     /// None when the factory prints no row: no field at all, or a null
     /// one. Both say the factory reports no adapter.
     #[serde(default)]
@@ -1396,10 +1396,11 @@ fn does_not_read(why: impl std::fmt::Display) -> Error {
 impl AdapterRow {
     /// `tehas plugin --json` read for its adapter row: Some for the row,
     /// None when the factory reports none, and the words that say what
-    /// does not read. A row of another kind, of an unknown state, with a
-    /// pin or a digest that is no lower hex, or with a field the closed
-    /// type does not know, is a row that does not read. The exit is the
-    /// handle's to say: see [`factory::Factory::plugin_read`].
+    /// does not read. A row of another kind, of an unknown state, with an
+    /// empty tag, with a pin or a digest that is no lower hex, or with a
+    /// field the closed type does not know, is a row that does not read.
+    /// The exit is the handle's to say: see
+    /// [`factory::Factory::plugin_read`].
     pub fn parse(json: &str) -> Result<Option<AdapterRow>, Error> {
         // The version is read first: an answer of another one is no
         // answer, whatever else it prints. The read above holds it; V1
@@ -1408,6 +1409,9 @@ impl AdapterRow {
         let Some(row) = adapter else {
             return Ok(None);
         };
+        if row.tag.is_empty() {
+            return Err(does_not_read("the adapter row names no tag"));
+        }
         if row.kind != "adapter" {
             return Err(does_not_read(format!(
                 "the adapter row is of kind {:?}, not \"adapter\"",

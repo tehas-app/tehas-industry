@@ -212,3 +212,15 @@ fn an_answer_that_does_not_read_names_its_command_once() {
     );
     assert_eq!(words.matches("tehas plugin").count(), 1, "{words}");
 }
+
+/// A row that names no tag does not read: the tag is what a person reads
+/// of the row, and an empty one says nothing.
+#[test]
+fn an_adapter_row_with_an_empty_tag_does_not_read() {
+    let mut v: Value = serde_json::from_str(&row()).unwrap();
+    v["tag"] = json!("");
+    let why = AdapterRow::parse(&answer(Some(&v.to_string())))
+        .expect_err("an empty tag read")
+        .to_string();
+    assert!(why.contains("tag"), "{why}");
+}
