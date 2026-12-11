@@ -783,8 +783,11 @@ generator's `NOT_PUBLIC` as building.
   `0`; `adapter_cert_next` is set only with the name. `adapter_cert`, and
   `adapter_cert_next` when set, must hold the name as a subject
   alternative name, exactly and with no wildcard over it, and the next
-  must be of another key; each refusal stops the command with `78` at
-  load. From them industry gives a factory two instance.env lines,
+  must be of another key. Each file is read as the listener reads it:
+  every certificate block must read, and its first certificate is the one
+  checked and pinned, whose key must be one the listener serves, RSA of
+  2048 to 4096 bits, ECDSA P-256 or P-384, or Ed25519. Each refusal stops
+  the command with `78` at load. From them industry gives a factory two instance.env lines,
   `TEHAS_ADAPTER_UPSTREAM=https://<adapter_name>`, with `:<port>` of
   `adapter_listen` unless it is `443`, and
   `TEHAS_ADAPTER_UPSTREAM_SPKI=<current>` or `<current> <next>`, the
