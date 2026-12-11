@@ -191,28 +191,33 @@ test("a drop's move places within the list it names, and never throws", () => {
     next: [],
     paused: null,
   };
+  // The finite set, in full: every list name, kind, place it came from,
+  // fixed or not, dragged number and place it lands before. The take
+  // test above says which of these a list lets go; here every one of
+  // them makes its move, and each move places within the list it names.
   for (const name of ["prio", "epics", "loose", "now", "elsewhere"]) {
-    for (const d of [
-      { kind: "issue", n: 9, from: "loose" },
-      { kind: "issue", n: 10, from: "prio" },
-      { kind: "issue", n: 99, from: "part" },
-      { kind: "epic", n: 1, from: "epics" },
-      { kind: "epic", n: 2, from: "prio" },
-    ]) {
-      for (const before of [null, { n: 9, kind: "issue" }, { n: 1, kind: "epic" }]) {
-        const move = moveFor(name, d, before, q);
-        if (name === "prio") {
-          assert.equal(move.kind, "pin");
-          assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.priority.length, "at is a place in Priority");
-        } else if (d.from === "prio") {
-          assert.equal(move.kind, "unpin");
-          assert.equal(move.at, undefined);
-        } else if (name === "epics") {
-          assert.equal(move.kind, "epic");
-          assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.epics.length, "at is a place in Epics");
-        } else {
-          assert.equal(move.kind, "loose");
-          assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.loose.length, "at is a place in Bugs and chores");
+    for (const kind of ["issue", "epic"]) {
+      for (const from of ["loose", "prio", "epics", "part", "now"]) {
+        for (const fixed of [true, false]) {
+          for (const n of [1, 2, 9, 10, 99]) {
+            const d = { kind, n, from, fixed };
+            for (const before of [null, { n: 9, kind: "issue" }, { n: 1, kind: "epic" }]) {
+              const move = moveFor(name, d, before, q);
+              if (name === "prio") {
+                assert.equal(move.kind, "pin");
+                assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.priority.length, "at is a place in Priority");
+              } else if (d.from === "prio") {
+                assert.equal(move.kind, "unpin");
+                assert.equal(move.at, undefined);
+              } else if (name === "epics") {
+                assert.equal(move.kind, "epic");
+                assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.epics.length, "at is a place in Epics");
+              } else {
+                assert.equal(move.kind, "loose");
+                assert.ok(Number.isInteger(move.at) && move.at >= 0 && move.at <= q.order.loose.length, "at is a place in Bugs and chores");
+              }
+            }
+          }
         }
       }
     }
