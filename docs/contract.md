@@ -3593,6 +3593,26 @@ passes and the fault stays in the status (#2527 A3).
 | `industry status --json` gains `plugins` on each annex: each plugin's `name`, its `digest` as the kept vouched set carries it, and `delivered`, false for all of them today; and `plugins_fault`, why the kept set does not read, null while it reads or there is none; the text status says them after the release | key added | The workshop and the millwright, readers of the view; `testing::check`, which holds the shape against `api/status.schema.json` |
 | A `[[plugin]]` entry naming a plugin a registered annex's pinned release embeds is refused with 78 with `<name> comes with annex <a>; it has no entry of its own`: by `annex apply` against the set it vouches for, before that set is written and before any machine, and by `industry settings check` against the kept set; a kept set that does not read is said with its named fault, and refuses with 78 only when the list has an entry it cannot rule out, so a list with no entry passes the check | refusal, message | Operators and settings repository authors who list a plugin: an embedded plugin has no entry of its own |
 
+### Obeya's tarball carries its embedded plugins under `plugin/`
+
+2.0's entry "Obeya's release is checked against its `.sha256`, and holds
+its program alone" is history: it required the tarball to hold exactly one
+entry, the program. From 2.1 the unpack of `annex apply` takes the program
+once, as a regular file at the path `tehas-obeya` of at most 256 MiB, and
+besides it only regular files and folders under `plugin/`, within their caps
+(at most 1024 entries and 64 MiB of bytes there), and nothing else; every
+folder there is a plugin folder with its manifest and its index, the index
+naming every other file of the folder with the digest of its bytes (#2531).
+Obeya ships its room plugin there from its `v2.0.0-rc.3`, and `annex apply`
+keeps the vouched set the checked package earns beside the release; the
+deploy guide's "Obeya" says the same, and a trimmed copy of the rc.4
+tarball, the real `plugin/` with a stub program, is the recorded sample of
+the test that reads it (#2584).
+
+| Changed | Kind | Readers |
+| --- | --- | --- |
+| An Obeya release tarball may carry the annex's embedded plugins under `plugin/`, within the unpack's caps, where 2.0 refused any entry besides the program; anything else outside `plugin/`, and a plugin folder whose manifest or index does not agree, is still refused | behaviour, refusal | Operators of hosts that run Obeya, and tehas-annex-obeya's pack script, the other side of the format (#2531) |
+
 ## Contract changes by date
 
 Every pull request since v2.0.0-alpha.1 that changed this contract, the

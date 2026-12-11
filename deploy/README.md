@@ -1930,8 +1930,9 @@ the owner's steps, done once and again for each new Obeya release:
    78. 2.0's `industry obeya create` is no command since 2.1.
 
 The release is the tarball `tehas-obeya-<tag>-linux-<arch>.tar.gz` with its
-`.sha256` and `.minisig`, and the tarball holds the program `tehas-obeya`
-alone. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
+`.sha256` and `.minisig`. The tarball holds the program `tehas-obeya` and,
+under `plugin/`, the annex's embedded plugins: the room plugin, from Obeya
+v2.0.0-rc.3. Its signature's trusted comment is `tehas-obeya <tag> <file>`, so
 industry's own files, and Obeya's of another tag or architecture, are
 refused. `annex apply` downloads the three files once into
 `/var/lib/industry-obeya/<tag>/` (root's, mode 700, outside the `industry`
@@ -1941,18 +1942,26 @@ releases. On every run it checks the tarball twice, each check on its own:
 its SHA-256 is the one the `.sha256` names, which must be the one line
 `sha256sum` writes (`<64 lowercase hex>  <file>`), and the signature holds.
 It downloads again when the kept files no longer pass, and unpacks the
-program from the checked tarball each time. The tarball must hold exactly one
-entry, a regular file at the path `tehas-obeya`: another file, a directory, a
-link, a device or a fifo, or another path (`./tehas-obeya`,
-`../tehas-obeya`) is refused before anything is written, and leaves no
-program behind. Right before the program is installed, `annex apply` sees
+program from the checked tarball each time. The unpack takes the program
+once, as a regular file at the path `tehas-obeya` of at most 256 MiB, and
+besides it only regular files and folders under `plugin/`, within their
+caps: at most 1024 entries and 64 MiB of bytes there. Every folder under
+`plugin/` is a plugin folder, holding its manifest and its index, and its
+index names every other file of the folder with the digest of its bytes.
+Anything else is refused before anything is written, and leaves nothing
+behind: a second program, an entry outside `plugin/`, a link of any kind, a
+device or a fifo, an absolute path, a `.` or `..` part, a path held by two
+entries, a folder past the caps, and a plugin folder whose manifest or index
+does not agree. `annex apply` keeps the vouched set the checked package
+earns beside the release, as step 2 says. Right before the program is installed, `annex apply` sees
 that it and every folder above it is root's, is not a link and is written
 by nobody else, and that its bytes are the program of the tarball it just
 checked; otherwise it stops before any container is touched. A release
 kept in `/var/lib/industry/obeya/` by an earlier release is no longer
 read, and may be removed. A release that is missing its `.sha256`, has one that does
-not match, is not signed as Obeya's or holds more than its program stops the
-run before any container is touched.
+not match, is not signed as Obeya's, or holds anything besides its program
+and its plugins under `plugin/`, within the caps, stops the run before any
+container is touched.
 
 On a host with names, `[workshop] url` must be on `industry.<suffix>` and
 `[annex.obeya] url` on `obeya.<suffix>`, the names Caddy gives them: `annex
