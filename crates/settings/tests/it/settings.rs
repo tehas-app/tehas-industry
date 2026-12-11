@@ -2102,11 +2102,16 @@ impl PemFile {
 const KEY_BLOCK: &str =
     "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n";
 
-/// The listener's provider, ring's in rustls, serves RSA of 2048, 3072 or
-/// 4096 bits with a public exponent it takes, ECDSA P-256 and P-384 with an
-/// uncompressed point, and Ed25519: a certificate of any other key is
+/// The load takes RSA of 2048, 3072 or 4096 bits with an odd public
+/// exponent of 65537 to 2^33 - 1, ECDSA P-256 and P-384 with an
+/// uncompressed point, and Ed25519, as the listener's provider, ring's in
+/// rustls, serves: a certificate whose key the certificate shows to be of
+/// another type, curve, point encoding, RSA modulus size or exponent is
 /// refused at load, current or next, by what its key is. RSA of a size
-/// between those is refused, as ring refuses its primes.
+/// between those is refused, as ring refuses its primes. The load checks
+/// only what the certificate shows; an RSA key the listener refuses for
+/// how it was made, such as one of more than two primes, is not refused
+/// here.
 #[test]
 fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
     let rsa = |bits: u32| format!("RSA of {bits} bits");
