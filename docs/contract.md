@@ -772,24 +772,37 @@ generator's `NOT_PUBLIC` as building.
   of two routes off a repository. `POST /graphql`, GitHub's GraphQL
   endpoint, written exactly so with no query string, is forwarded with
   the minted token, narrowed to the one repository and the named
-  permissions: GitHub refuses a write and any private repository other
-  than the factory's own, but a GraphQL document can still read public
-  repositories and public organisation data as industry's App, on its
-  rate limit, which the REST fence refuses; nothing parses the document.
-  `GET` of GitHub's issue search is forwarded only when its `q`, with `+`
-  as a space and percent decoded once, starts with `repo:<owner>/<repo>`
-  of the factory's own repository, compared in any case, and holds
-  nothing else but `is:` and `in:` qualifiers and words in quotes with no
-  colon, as the factory's blueprint search sends it, and its other keys
-  are `page`, `per_page`, `sort` and `order` alone. Every other path (another
+  permissions: GitHub refuses a write outside the one repository or
+  beyond the named permissions, and a read of any private repository
+  other than the factory's own, while a write inside them goes through.
+  A GraphQL document can still read public repositories, public
+  organisation, user and account data, and GraphQL's own search across
+  them, as industry's App, on its rate limit, which the REST fence
+  refuses; nothing parses the document.
+  `GET` of GitHub's issue search is forwarded only when its query string
+  holds no raw `;`, its keys are `q` once and `page`, `per_page`, `sort`
+  and `order` alone, each of those four with a value of ASCII letters
+  and digits, and its `q`, with `+` as a space and percent decoded once,
+  is UTF-8 with no `%` left and is these words, each after one space:
+  `repo:<owner>/<repo>` first, `repo:` in lower case and the owner and
+  name of the factory's own repository compared in any case; then only
+  `is:` or `in:` qualifiers whose values are lower case ASCII letters and
+  commas, and words in quotes. A quoted word holds one or more of the
+  characters the factory's blueprint search sends inside quotes: visible
+  ASCII and non ASCII letters and digits, less a quote, a backslash, a
+  colon, `;`, `=` and `&`, so no white space, no control character and no
+  non ASCII character but a letter or a digit. Every other path (another
   repository, a repository by its id, an organisation's, a person's,
   GitHub's own, any other method on `/graphql` or the issue search, an
   escaped spelling of either or a word after it, a query string on
   `/graphql`, any other search, a path that still holds an escape once
-  decoded) and every other `q` (another or a second `repo`, `org`, `user`
-  or `owner` qualifier in any case, quoted, negated, in a group or after
-  other white space, a boolean word, a second `q`, or one that does not
-  read) is `403` with `repository`, with nothing minted or forwarded. A
+  decoded) and every other query (a raw `;`, another or a second `repo`,
+  `org`, `user` or `owner` qualifier in any case, quoted, negated, in a
+  group or after other white space, a boolean word, a second `q` before
+  or after the first, a word in quotes outside that class, or one that
+  does not read) is `403` with `repository`, with nothing minted or
+  forwarded, and a body that says the request is not a path of the
+  factory's own repository, a search of it alone or `POST /graphql`. A
   token is kept per
   factory and exact permission set until ten minutes before it expires.
   `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
