@@ -137,9 +137,11 @@ fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
         if !meta.file_type().is_file() {
             return Err(not_regular());
         }
-        if private && meta.permissions().mode() & 0o044 != 0 {
+        // Write is refused as read is: one who can write the key can give
+        // the factory a key of their own.
+        if private && meta.permissions().mode() & 0o077 != 0 {
             return Err(format!(
-                "{at}: {key} {p} is readable by its group or others; chmod 600 it"
+                "{at}: {key} {p} gives its group or others a permission; chmod 600 it"
             ));
         }
         let mut bytes = Vec::new();

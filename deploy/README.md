@@ -980,8 +980,8 @@ adapter_client_key = "/etc/industry/upstream/acme-web/client.key"
 
 Before `create` or `upgrade` touches anything, industry reads both files
 once and checks them: each setting is set to an absolute path, each file is
-a regular file (a link is not one), the key file is readable by its owner
-alone (`chmod 600`), the certificate reads as PEM and the sha256 of its
+a regular file (a link is not one), the key file gives its group and
+others no permission at all (`chmod 600`), the certificate reads as PEM and the sha256 of its
 key is one of the factory's `adapter_spki` pins, and the key file holds a
 section labelled as a private key, not an encrypted one. Only the labels
 are read: the key is never decoded. A refusal stops the command with 78,

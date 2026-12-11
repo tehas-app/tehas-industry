@@ -2086,25 +2086,29 @@ fn a_client_file_that_is_not_a_regular_file_is_refused() {
     }
 }
 
-/// A key its group or others can read is refused, and says so without a
-/// byte of it.
+/// A key that gives its group or others any permission, to read, write or
+/// run it, is refused, and says so without a byte of it. The certificate
+/// may be read by anyone.
 #[test]
 fn a_client_key_its_group_or_others_can_read_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let c = client();
-    for mode in [0o640, 0o604, 0o644, 0o660] {
+    for mode in [0o640, 0o604, 0o644, 0o660, 0o620, 0o602, 0o610, 0o601] {
         std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(mode)).unwrap();
         let why = c.upstream(|_| {}).unwrap_err();
         assert_eq!(
             why,
             format!(
-                "factories/acme-web/factory.toml: adapter_client_key {} is readable by its group or others; chmod 600 it",
+                "factories/acme-web/factory.toml: adapter_client_key {} gives its group or others a permission; chmod 600 it",
                 c.key.display()
             ),
             "{mode:o}"
         );
         c.quotes_nothing(&why);
     }
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::set_permissions(&c.cert, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(c.upstream(|_| {}).is_ok());
 }
 
 /// A certificate whose key is none of the factory's pins is refused: the
