@@ -115,8 +115,9 @@ pub fn adapter_upstream(
 /// given. Refused, naming the setting and the path alone: either setting
 /// not set; either file not a regular file (a link is not one) or not
 /// readable; a key file that gives its group or others any permission,
-/// read, write or execute; a certificate that does not read, or whose first certificate's key is not one of `f`'s
-/// pins; a key file with no section labelled as a private key
+/// read, write or execute; a certificate that does not read, or whose
+/// first certificate's key is not one of `f`'s pins; a key file with no
+/// section labelled as a private key
 /// ([`private_key_labelled`]). The key is never decoded, and no error
 /// quotes a byte of either file: a reader's own error can, so none is
 /// passed on.
