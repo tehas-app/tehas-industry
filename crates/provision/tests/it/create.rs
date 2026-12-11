@@ -165,6 +165,11 @@ impl Default for Fake {
             }
             match run.who {
                 Who::User { .. } => file_command(&mut g.dirs, files, run),
+                // Root's file commands on the adapter upstream's client
+                // files, which are root's (#2634).
+                Who::Root if command_line(run).contains(" /etc/tehas/") => {
+                    file_command(&mut g.dirs, files, run)
+                }
                 Who::Root => None,
             }
         });
@@ -701,7 +706,7 @@ fn sources<'a>(files: &'a [String], from: From<'a>) -> Sources<'a> {
         instance_dir: Path::new("/tmp/x/instance-dir"),
         env: Path::new("/secrets/acme-web.env"),
         app_key: None,
-        upstream: false,
+        upstream: provision::create::UpstreamClient::Closed,
         mcp: false,
     }
 }
@@ -2793,7 +2798,11 @@ fn the_apps_key_is_never_pushed_to_a_factory_as_a_variable() {
         for key in [settings::GITHUB_APP_KEY, body.as_str(), &b64(APP_KEY)] {
             assert!(!text.contains(key), "{to} holds the App key");
         }
-        assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+        // The one key a factory on the path is given is its client key, to
+        // root's file for it alone (#2634).
+        if to != format!("acme-web{CLIENT_KEY}") {
+            assert!(!text.contains("PRIVATE KEY"), "{to} holds a key");
+        }
     }
 }
 
@@ -5772,4 +5781,229 @@ fn a_create_refuses_a_hand_written_upstream_line_by_name() {
             assert!(fake.pushed().is_empty(), "nothing pushed");
         }
     }
+}
+
+// --- The adapter upstream's client certificate and key (#2634) --------------
+
+/// Where a factory's client certificate and key go on its machine: root's,
+/// in a directory of root's alone.
+const CLIENT_DIR: &str = "/etc/tehas/upstream/tehas";
+const CLIENT_CERT: &str = "/etc/tehas/upstream/tehas/client.pem";
+const CLIENT_KEY: &str = "/etc/tehas/upstream/tehas/client.key";
+
+/// The root step that makes the client's directory, root's and mode 0700.
+const CLIENT_DIR_MADE: &str =
+    "port exec acme-web: install -d -m 700 -o root -g root /etc/tehas/upstream/tehas";
+
+/// The calls that push the client's files: by root, as root's, the
+/// certificate 0644 and the key 0600, each from a file of the run's own.
+fn client_pushes(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|c| c.starts_with("port push ") && c.contains(" acme-web/etc/tehas/upstream/"))
+        .map(|c| {
+            // The host side is the run's scratch directory.
+            let (_, to) = c.trim_start_matches("port push ").split_once(' ').unwrap();
+            to.to_owned()
+        })
+        .collect()
+}
+
+/// With the word open, a create pushes the factory's client certificate
+/// and key as root's, to root's directory for them, made 0700 first: the
+/// certificate 0644 and the key 0600, the bytes as read from the files
+/// `adapter_client_cert` and `adapter_client_key` name, never through the
+/// factory's home. Both go after the instance and before setup.
+#[test]
+fn with_the_upstream_word_open_a_create_pushes_the_client_files_as_root() {
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(upstream_open()));
+    r.unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        client_pushes(&calls),
+        [
+            format!("acme-web{CLIENT_CERT} as 0:0 mode 0644"),
+            format!("acme-web{CLIENT_KEY} as 0:0 mode 0600"),
+        ],
+        "{calls:#?}"
+    );
+    let client = d.client();
+    let pushed = fake.pushed();
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_CERT}")].as_bytes(),
+        client.cert_bytes
+    );
+    assert_eq!(
+        pushed[&format!("acme-web{CLIENT_KEY}")].as_bytes(),
+        client.key_bytes
+    );
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.as_str() == CLIENT_DIR_MADE)
+            .count(),
+        1,
+        "{calls:#?}"
+    );
+    assert!(at(CLIENT_DIR_MADE) < at(CLIENT_CERT), "{calls:#?}");
+    assert!(at("instance/instance.env") < at(CLIENT_CERT), "{calls:#?}");
+    assert!(at(CLIENT_KEY) < at(SETUP), "{calls:#?}");
+    // Nothing of the client goes through the factory's home.
+    assert!(
+        !pushed
+            .keys()
+            .any(|p| p.contains("/home/") && p.contains("client")),
+        "{pushed:#?}"
+    );
+    let files = fake.files_under(CLIENT_DIR);
+    assert_eq!(files.len(), 2, "{files:#?}");
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+}
+
+/// With the word closed, and with the word open for a release before the
+/// kit's, a create touches nothing under `/etc/tehas`.
+#[test]
+fn off_the_upstream_path_a_create_pushes_no_client_file() {
+    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+        let d = Dirs::new();
+        let mut s = beside(&d, named_listener());
+        s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
+        let (fake, r) = create_held_to(&d, &s, words.clone());
+        r.unwrap();
+        let calls = fake.calls();
+        if words.is_none() {
+            assert!(
+                !calls.iter().any(|c| c.contains("/etc/tehas")),
+                "{tag}: {calls:#?}"
+            );
+        }
+        assert!(client_pushes(&calls).is_empty(), "{tag}: {calls:#?}");
+        assert!(
+            !Dirs::instance_env_pushed(&fake).contains("TEHAS_ADAPTER_UPSTREAM"),
+            "{tag}"
+        );
+    }
+}
+
+/// The client key reaches the factory in one form only, the file pushed
+/// to root's place for it: its bytes, its base64, a line of it and its
+/// label are in no call's arguments, no run's input, no step's label, no
+/// other pushed file and no instance.env, and a refusal names its path
+/// alone.
+#[test]
+fn the_client_key_is_in_no_argument_label_input_or_other_file() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let s = beside(&d, named_listener());
+    let said = run_create(&fake, &d, &s).unwrap();
+    let client = d.client();
+    let key = String::from_utf8(client.key_bytes.clone()).unwrap();
+    let lines: Vec<&str> = key
+        .lines()
+        .filter(|l| !l.starts_with("-----") && !l.is_empty())
+        .collect();
+    let label = ["PRIVATE", "KEY"].join(" ");
+    let body: String = lines.concat();
+    let leaks = |text: &str| {
+        text.contains(key.trim())
+            || text.contains(&label)
+            || text.contains(&b64(&key))
+            || text.contains(&body)
+            || lines.iter().any(|l| text.contains(l))
+    };
+    for c in fake.calls() {
+        assert!(!leaks(&c), "{c}");
+    }
+    for l in &said {
+        assert!(!leaks(l), "{l}");
+    }
+    for (_, input) in fake.guest.lock().unwrap().inputs.iter() {
+        assert!(!leaks(&String::from_utf8_lossy(input)), "an input holds it");
+    }
+    for (to, text) in fake.pushed() {
+        if to != format!("acme-web{CLIENT_KEY}") {
+            assert!(!leaks(&text), "{to} holds the client key");
+        }
+    }
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.contains(&format!(
+        "TEHAS_ADAPTER_UPSTREAM_CERT_KEY=\"{CLIENT_KEY}\"\n"
+    )));
+    assert!(!leaks(&env));
+    // A key file the settings refuse stops the create naming its path.
+    let d = Dirs::new();
+    let mut s = beside(&d, named_listener());
+    let refused = d._root.join("client/client.key");
+    std::fs::set_permissions(&refused, std::fs::Permissions::from_mode(0o644)).unwrap();
+    s.factories.get_mut("acme-web").unwrap().adapter_client_key = Some(refused.clone());
+    let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+    let e = r.unwrap_err();
+    assert!(e.contains(&refused.display().to_string()), "{e}");
+    assert!(!leaks(&e), "{e}");
+    assert!(fake.pushed().is_empty(), "nothing pushed");
+}
+
+/// A machine that holds a client's files from an earlier create.
+fn holding_client_files(fake: &Fake) {
+    fake.file(CLIENT_CERT, "the certificate that works\n");
+    fake.file(CLIENT_KEY, "the key that works\n");
+}
+
+/// With the word open, a create whose setup refuses the new files puts
+/// the client's previous files back as they were, with the rest: the kept
+/// copies are root's, and gone after. A create that succeeds drops them.
+#[test]
+fn with_the_upstream_word_open_a_failed_apply_gets_its_client_files_back() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    fake.exits(SETUP, 78, REFUSED);
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
+    let calls = fake.calls();
+    let at = |part: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(part))
+            .unwrap_or_else(|| panic!("{part} not in {calls:#?}"))
+    };
+    let kept = at("cp -a -- /etc/tehas/upstream/tehas /etc/tehas/upstream-kept/");
+    assert!(kept < at(CLIENT_KEY), "{calls:#?}");
+    let back = at("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas");
+    assert!(at(SETUP) < back, "{calls:#?}");
+    // Run again, it succeeds: the new files stay and the copies go.
+    let d2 = Dirs::new();
+    let (fake, s) = on_the_key_path(&d2);
+    holding_client_files(&fake);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    run_create(&fake, &d2, &s).unwrap();
+    let client = d2.client();
+    let now = fake.files_under(CLIENT_DIR);
+    assert_eq!(
+        now,
+        [
+            (
+                CLIENT_KEY.to_owned(),
+                String::from_utf8(client.key_bytes).unwrap()
+            ),
+            (
+                CLIENT_CERT.to_owned(),
+                String::from_utf8(client.cert_bytes).unwrap()
+            ),
+        ]
+    );
+    assert!(fake.files_under("/etc/tehas/upstream-kept").is_empty());
 }

@@ -868,6 +868,21 @@ fn push_tree(m: &Machine<'_>, what: &str, from: &Path, to: &str) -> Result<Step,
     push_step(m, what, from, to, None, true)
 }
 
+/// `from`, a file of the host, put at `to` on the machine, root's and of
+/// `mode`.
+fn push_root(
+    m: &Machine<'_>,
+    what: &str,
+    from: &Path,
+    to: &str,
+    mode: u32,
+) -> Result<Step, String> {
+    push_step(m, what, from, to, Some((ROOT_IDS, mode)), false)
+}
+
+/// Root's ids on every machine.
+const ROOT_IDS: Ids = Ids { uid: 0, gid: 0 };
+
 /// `from`, a file of the host, put at `to` on the machine, the factory
 /// user's and mode 0600.
 fn push_private(
@@ -877,7 +892,7 @@ fn push_private(
     from: &Path,
     to: &str,
 ) -> Result<Step, String> {
-    push_step(m, what, from, to, Some(ids), false)
+    push_step(m, what, from, to, Some((ids, 0o600)), false)
 }
 
 fn push_step(
@@ -885,14 +900,17 @@ fn push_step(
     what: &str,
     from: &Path,
     to: &str,
-    owner: Option<Ids>,
+    owner: Option<(Ids, u32)>,
     tree: bool,
 ) -> Result<Step, String> {
     let bad = |e: Invalid| format!("{what}: {e}");
     let to = GuestFile {
         path: GuestPath::new(to).map_err(bad)?,
-        owner,
-        mode: owner.map(|_| Mode::new(0o600)).transpose().map_err(bad)?,
+        owner: owner.map(|(ids, _)| ids),
+        mode: owner
+            .map(|(_, mode)| Mode::new(mode))
+            .transpose()
+            .map_err(bad)?,
     };
     let from = HostPath::new(from).map_err(bad)?;
     Ok(Step::machine(
@@ -1642,13 +1660,44 @@ pub struct Sources<'a> {
     pub env: &'a Path,
     /// The private key of the factory's GitHub App, when it names one.
     pub app_key: Option<&'a Path>,
-    /// The pushed `instance.env` carries the adapter upstream's pair: the
-    /// factory reaches GitHub through the gateway, and the App key an
-    /// earlier setup installed is removed with the push.
-    pub upstream: bool,
+    /// What the install does with the adapter upstream: on its path the
+    /// pushed `instance.env` carries the four lines, the factory reaches
+    /// GitHub through the gateway, the App key an earlier setup installed
+    /// is removed with the push, and the client's files are pushed.
+    pub upstream: UpstreamClient<'a>,
     /// Switch the factory's MCP server on: it is in `[workshop]`, and its
     /// tokens carry the switch and the key.
     pub mcp: bool,
+}
+
+/// What an install does with the adapter upstream's client certificate and
+/// key on the machine (#2634).
+#[derive(Clone, Copy, Debug)]
+pub enum UpstreamClient<'a> {
+    /// The vendored kit's words do not open the upstream: nothing of it is
+    /// touched.
+    Closed,
+    /// The factory is on the path: its upstream, and the files of the run
+    /// that hold its client certificate and key, put on the machine as
+    /// root's.
+    On {
+        upstream: &'a Upstream,
+        cert: &'a Path,
+        key: &'a Path,
+    },
+}
+
+impl UpstreamClient<'_> {
+    /// Whether the factory is on the upstream path.
+    fn on(&self) -> bool {
+        matches!(self, UpstreamClient::On { .. })
+    }
+
+    /// Whether the client's files on the machine are touched at all, so
+    /// kept aside first and put back on a failure.
+    fn touched(&self) -> bool {
+        !matches!(self, UpstreamClient::Closed)
+    }
 }
 
 /// Where an upgrade from a checkout stages the new checkout and keeps the
@@ -2080,6 +2129,22 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
             &instance,
         ],
     )?);
+    if src.upstream.touched() {
+        steps.push(root(
+            "make the adapter upstream's client directory, root's alone",
+            &[
+                "install",
+                "-d",
+                "-m",
+                "700",
+                "-o",
+                "root",
+                "-g",
+                "root",
+                &client_dir(m.user),
+            ],
+        )?);
+    }
     let prepare = std::mem::take(&mut steps);
     let mut finish = Vec::new();
     // Starts what `adopt` stopped, as tehas's operating.md does after a
@@ -2147,7 +2212,27 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         };
         steps.push(push_private(m, ids, "push the app's key", key, &to)?);
     }
-    if src.upstream {
+    if let UpstreamClient::On { cert, key, .. } = src.upstream {
+        // Root's, outside the factory's home: only the units' credentials
+        // read them. The certificate is public; the key is root's alone.
+        steps.extend([
+            push_root(
+                m,
+                "push the adapter upstream's client certificate",
+                cert,
+                &client_cert_on_machine(m.user),
+                0o644,
+            )?,
+            push_root(
+                m,
+                "push the adapter upstream's client key",
+                key,
+                &client_key_on_machine(m.user),
+                0o600,
+            )?,
+        ]);
+    }
+    if src.upstream.on() {
         // The keep steps copied the key aside first, so a failure before
         // tehas has taken the new files puts it back, and a success drops
         // the copy with the rest.
@@ -2395,10 +2480,97 @@ pub fn forget_steps(m: &Machine<'_>, ids: Ids, kept: &[String]) -> Result<Vec<St
     )?])
 }
 
+/// Where a create keeps the adapter upstream's previous client files, as
+/// root, until tehas has taken the new ones: beside root's directory for
+/// them, never in the factory's home.
+const CLIENT_KEPT: &str = "/etc/tehas/upstream-kept";
+
+/// The directory the client directories of [`client_dir`] are in.
+const CLIENT_DIRS: &str = "/etc/tehas/upstream";
+
+/// Copy the client's directory aside as root, before anything is pushed,
+/// when the install touches it ([`UpstreamClient::touched`]). A copy an
+/// earlier run left is dropped first: the files it held are the
+/// operator's, which the push gives again. The directory is there
+/// already, made in the prepare steps.
+fn client_keep_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        root_step(
+            m,
+            "drop an earlier copy of the client's files",
+            &["rm", "-rf", "--", CLIENT_KEPT],
+        )?,
+        root_step(
+            m,
+            "make the place for the client's previous files",
+            &["mkdir", "-m", "700", "--", CLIENT_KEPT],
+        )?,
+        root_step(
+            m,
+            "keep the client's previous files",
+            &[
+                "cp",
+                "-a",
+                "--",
+                &client_dir(m.user),
+                &format!("{CLIENT_KEPT}/"),
+            ],
+        )?,
+    ])
+}
+
+/// Remove the client files this run pushed and put the kept ones back, as
+/// root.
+fn client_restore_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        root_step(
+            m,
+            "remove the client files this run pushed",
+            &["rm", "-rf", "--", &client_dir(m.user)],
+        )?,
+        root_step(
+            m,
+            "put the client's previous files back",
+            &[
+                "mv",
+                "-t",
+                CLIENT_DIRS,
+                "--",
+                &format!("{CLIENT_KEPT}/{}", m.user),
+            ],
+        )?,
+        root_step(
+            m,
+            "remove the empty place they were kept",
+            &["rmdir", "--", CLIENT_KEPT],
+        )?,
+    ])
+}
+
+/// Remove the copy of the client's files once tehas has taken the new
+/// ones.
+fn client_forget_steps(m: &Machine<'_>, c: UpstreamClient<'_>) -> Result<Vec<Step>, String> {
+    if !c.touched() {
+        return Ok(Vec::new());
+    }
+    Ok(vec![root_step(
+        m,
+        "remove the copy of the client's previous files",
+        &["rm", "-rf", "--", CLIENT_KEPT],
+    )?])
+}
+
 /// Run the install, keeping the factory's previous files until tehas has
 /// taken the new ones, and putting them back when it does not: tehas reads
 /// the instance on every command, so a refused one left in place stops the
-/// factory.
+/// factory. The adapter upstream's client files, root's, are kept and put
+/// back with them.
 fn apply<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -2411,9 +2583,22 @@ fn apply<R: Runner>(
     let kept = previous(runner, m, ids)?;
     // The steps that put the files back are made before any is pushed: a
     // failure is put back by steps that cannot fail to be made.
-    let restore = restore_steps(m, ids, &kept)?;
-    let forget = forget_steps(m, ids, &kept)?;
-    if let Err(e) = run_steps(runner, &keep_steps(m, ids, &kept)?, say) {
+    let restore = [
+        restore_steps(m, ids, &kept)?,
+        client_restore_steps(m, src.upstream)?,
+    ]
+    .concat();
+    let forget = [
+        forget_steps(m, ids, &kept)?,
+        client_forget_steps(m, src.upstream)?,
+    ]
+    .concat();
+    let keep = [
+        keep_steps(m, ids, &kept)?,
+        client_keep_steps(m, src.upstream)?,
+    ]
+    .concat();
+    if let Err(e) = run_steps(runner, &keep, say) {
         // Nothing is pushed yet: the files in place are the previous ones.
         return Err(match run_steps(runner, &forget, say) {
             Ok(()) => e,
@@ -3285,6 +3470,27 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", app_key_file.display()))?;
     }
     let app_key = gives_key.then_some(app_key_file.as_path());
+    // The client's files as read and checked, staged where only the owner
+    // can read them, before the machine is touched: the bytes pushed are
+    // the bytes the settings checked against the pins.
+    let client_files = match &upstream {
+        Some(u) => {
+            let cert = work.0.join("client.pem");
+            let key = work.0.join("client.key");
+            write_private(&cert, &u.cert)?;
+            write_private(&key, &u.key)?;
+            Some((u, cert, key))
+        }
+        None => None,
+    };
+    let client = match &client_files {
+        Some((upstream, cert, key)) => UpstreamClient::On {
+            upstream,
+            cert,
+            key,
+        },
+        None => UpstreamClient::Closed,
+    };
     let instance_env_file = work.0.join("instance.env");
     // Written once the platform is at hand and before the machine is
     // touched.
@@ -3331,7 +3537,7 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
-                upstream: upstream.is_some(),
+                upstream: client,
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
@@ -3396,12 +3602,24 @@ pub fn install<R: Runner>(
                 instance_dir: &instance_dir,
                 env: &env,
                 app_key,
-                upstream: upstream.is_some(),
+                upstream: client,
                 mcp,
             };
             apply(runner, &m, ids, &src, say)
         }
     }
+}
+
+/// Write `bytes` to a new file at `path` only its owner can read. An error
+/// names the path, never the bytes.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The factory's own check of the `instance.env` it is about to be given

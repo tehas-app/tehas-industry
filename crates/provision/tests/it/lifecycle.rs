@@ -3478,3 +3478,34 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
         assert_eq!(f.calls(), Vec::<String>::new(), "nothing asked");
     }
 }
+
+/// With the word open, an upgrade to a release that takes the upstream
+/// pushes the client's certificate and key in the install after `tehas
+/// update`, never in the push before it, as root's to root's directory for
+/// them (#2634): the push before the update writes the four lines only
+/// when the running release takes them, and then the files are there from
+/// the install that put the factory on the path.
+#[tokio::test]
+async fn an_upgrade_pushes_the_client_files_only_after_the_update() {
+    for from in ["v2.30.0", "v2.0.0"] {
+        let (_, calls) = upgrade_open(from, "v2.31.0").await;
+        let up = update_cmd("v2.31.0");
+        let update = calls.iter().position(|c| c.contains(&up)).unwrap();
+        let pushes: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.contains("/etc/tehas/upstream/a/client.")
+                    || c.contains("/etc/tehas/upstream/tehas/client.")
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(pushes.len(), 2, "{from}: {calls:#?}");
+        assert!(pushes.iter().all(|i| *i > update), "{from}: {calls:#?}");
+        assert!(
+            calls[pushes[0]].ends_with("client.pem as 0:0 mode 0644")
+                && calls[pushes[1]].ends_with("client.key as 0:0 mode 0600"),
+            "{from}: {calls:#?}"
+        );
+    }
+}

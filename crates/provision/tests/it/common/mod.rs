@@ -312,3 +312,39 @@ impl ClientFiles {
         f.adapter_client_key = Some(self.key.clone());
     }
 }
+
+/// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
+/// `gw.example.org`, with a current and a next pin of the listener's.
+pub fn named_gateway() -> settings::Gateway {
+    settings::Gateway {
+        listen: "192.0.2.1:8480".parse().unwrap(),
+        url: "http://192.0.2.1:8480".to_owned(),
+        records: None,
+        servers: Default::default(),
+        models: r#"{"providers":{}}"#.to_owned(),
+        catalog: None,
+        adapter_listen: Some("192.0.2.1:8481".parse().unwrap()),
+        adapter_cert: None,
+        adapter_cert_key: None,
+        adapter_name: Some("gw.example.org".to_owned()),
+        adapter_cert_next: None,
+        adapter_server_spki: vec![[0x11; 32], [0x22; 32]],
+    }
+}
+
+/// The upstream the push gives the example's first factory beside
+/// [`named_gateway`], with the word open and a release past the kit's, and
+/// the client files it read, which must outlive it.
+pub fn example_upstream() -> (ClientFiles, provision::create::Upstream) {
+    let files = ClientFiles::new();
+    let mut s = loaded();
+    s.gateway = Some(named_gateway());
+    let name = s.factories.keys().next().unwrap().clone();
+    files.give(s.factories.get_mut(&name).unwrap());
+    let mut words = factory_api::kit_words();
+    words.push(factory_api::ADAPTER_UPSTREAM);
+    let up = provision::create::upstream_push(&s, &s.factories[&name], &words, "v2.31.0")
+        .unwrap()
+        .unwrap();
+    (files, up)
+}
