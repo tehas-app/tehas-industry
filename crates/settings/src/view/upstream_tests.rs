@@ -1,0 +1,297 @@
+//! The factory's examples of its two upstream settings, copied row for row
+//! from tehas-app/tehas-factory#4665 (its
+//! `console/core/src/settings/upstream_tests.rs`), and the laws that hold
+//! industry's upstream and pins to them: industry writes only a value the
+//! factory takes, and refuses before it would write one the factory
+//! refuses. Copy the rows again when the factory's list changes.
+
+use super::{is_pins, is_upstream, pins_value, upstream_value};
+
+const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
+const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
+const PIN_A: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+/// Each setting, a value, and whether the factory's rule takes it.
+const EXAMPLES: &[(&str, &str, bool)] = &[
+    (UPSTREAM, "https://upstream.test", true),
+    (UPSTREAM, "https://upstream.test:8443", true),
+    (UPSTREAM, "https://upstream.test:1", true),
+    (UPSTREAM, "https://upstream.test:65535", true),
+    (UPSTREAM, "https://upstream", true),
+    (UPSTREAM, "https://a-b.c-d.example", true),
+    // The host trims its environment's values; the load takes a line
+    // as it is, and nothing may follow the authority.
+    (UPSTREAM, " https://upstream.test ", false),
+    (UPSTREAM, "http://upstream.test", false),
+    (UPSTREAM, "HTTPS://upstream.test", false),
+    (UPSTREAM, "https://Upstream.test", false),
+    (UPSTREAM, "https://user@upstream.test", false),
+    (UPSTREAM, "https://user:pass@upstream.test", false),
+    (UPSTREAM, "https://upstream.test/", false),
+    (UPSTREAM, "https://upstream.test/v1", false),
+    (UPSTREAM, "https://upstream.test?q", false),
+    (UPSTREAM, "https://upstream.test#f", false),
+    (UPSTREAM, "https://[::1]", false),
+    (UPSTREAM, "https://[::1]:443", false),
+    (UPSTREAM, "https://192.0.2.4", false),
+    (UPSTREAM, "https://127.0.0.1:8443", false),
+    (UPSTREAM, "https://upstream.test:0", false),
+    (UPSTREAM, "https://upstream.test:65536", false),
+    (UPSTREAM, "https://upstream.test:+1", false),
+    (UPSTREAM, "https://upstream.test:0443", false),
+    (UPSTREAM, "https://upstream.test:", false),
+    (UPSTREAM, "https://upstream.test:443:1", false),
+    (UPSTREAM, "https://", false),
+    (UPSTREAM, "https://up stream.test", false),
+    (UPSTREAM, "https://upstream_test", false),
+    (UPSTREAM, "upstream.test", false),
+    (UPSTREAM_SPKI, PIN_A, true),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        true,
+    ),
+    (UPSTREAM_SPKI, "", false),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+            " ",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeef",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff0",
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "  ",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            "\t",
+            "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " ",
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            " "
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        concat!(
+            " ",
+            "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        ),
+        false,
+    ),
+    (
+        UPSTREAM_SPKI,
+        "sha256/ABEiM0RVZneImaq7zN3u/wARIjNEVWZ3iJmqu8zd7v8=",
+        false,
+    ),
+    // The cases of the shared table the host's list does not hold.
+    (UPSTREAM, "direct", true),
+    (UPSTREAM, "", true),
+    (UPSTREAM, "https://gw", true),
+    (UPSTREAM, "https://gw.example.org", true),
+    (UPSTREAM, "https://gw.example.org:8443", true),
+    (UPSTREAM, "https://gw.example.org:1", true),
+    (UPSTREAM, "https://gw.example.org:65535", true),
+    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", true),
+    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true),
+    (UPSTREAM, "http://gw", false),
+    (UPSTREAM, "https://GW.example.org", false),
+    (UPSTREAM, "https://gw.example.org/", false),
+    (UPSTREAM, "https://gw.example.org/v1", false),
+    (UPSTREAM, "https://u@gw.example.org", false),
+    (UPSTREAM, "https://gw.example.org?x", false),
+    (UPSTREAM, "https://gw.example.org#x", false),
+    // A private address, made of parts: scripts/check-generic.sh keeps
+    // its literal out of platform files.
+    (UPSTREAM, concat!("https://", "10.0", ".0.1"), false),
+    (UPSTREAM, "https://[::1]", false),
+    (UPSTREAM, "https://gw.example.org:0", false),
+    (UPSTREAM, "https://gw.example.org:65536", false),
+    (UPSTREAM, "https://gw.example.org:08443", false),
+    (UPSTREAM, "https://-gw.example.org", false),
+    (UPSTREAM, "https://gw-.example.org", false),
+    (UPSTREAM, "https://gw..example.org", false),
+    (UPSTREAM, "https://gw.123", false),
+    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.org", false),
+    (UPSTREAM, "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false),
+    (UPSTREAM, "gw.example.org:8443", false),
+    (UPSTREAM, "https://gw.example.org ", false),
+    (UPSTREAM, "Direct", false),
+    (UPSTREAM_SPKI, "d6iRzK+9Y8kUY2zPp0a2rw==", false),
+    // The rest of the host's refused rows: a blank is part of the value,
+    // and blanks alone are not empty.
+    (UPSTREAM, " https://upstream.test", false),
+    (UPSTREAM, " direct ", false),
+    (UPSTREAM, "   ", false),
+    // A last label of 0x and hex digits alone is a number to the URL
+    // standard's host parser, so the host is an IPv4 address. The private
+    // addresses are made of parts, as above.
+    (UPSTREAM, "https://0x7f000001", false),
+    (UPSTREAM, "https://0x7f000001:8443", false),
+    (UPSTREAM, "https://1.2.3.0x4", false),
+    (UPSTREAM, "https://0x7f.0x0.0x0.0x1", false),
+    (UPSTREAM, concat!("https://", "169.254", ".169.0xfe"), false),
+    (UPSTREAM, "https://192.0.2.0xfe", false),
+    (UPSTREAM, "https://0x", false),
+    (UPSTREAM, concat!("https://", "10.0", ".0.0x1"), false),
+    // A label that only starts like a hex number is a name.
+    (UPSTREAM, "https://0xgw.example.org", true),
+    (UPSTREAM, "https://gw.0xg", true),
+];
+
+/// The factory's rule for each row, as copied here: the upstream unset,
+/// empty or `direct`, or an https address; the pins one or two.
+fn factory_takes(name: &str, value: &str) -> bool {
+    if name == UPSTREAM {
+        value.is_empty() || value == "direct" || is_upstream(value)
+    } else {
+        is_pins(value)
+    }
+}
+
+/// The copied rules say what the factory's list says, row for row.
+#[test]
+fn the_copied_rules_take_what_the_factory_takes() {
+    for (name, value, taken) in EXAMPLES {
+        assert_eq!(factory_takes(name, value), *taken, "{name}={value:?}");
+    }
+}
+
+/// A row's address taken apart as industry holds one: a host and a port
+/// as a number. None for a row industry cannot hold that way: not https,
+/// or a port that is not a number written plainly, which industry never
+/// writes since it prints the number.
+fn parts(value: &str) -> Option<(&str, u16)> {
+    let rest = value.strip_prefix("https://")?;
+    match rest.split_once(':') {
+        None => Some((rest, 443)),
+        Some((host, port)) => {
+            let n: u16 = port.parse().ok()?;
+            (n.to_string() == port).then_some((host, n))
+        }
+    }
+}
+
+/// Industry writes the upstream from the host name and the port: every
+/// row of the list it can hold is written exactly as the factory takes it,
+/// or refused when the factory refuses it, and nothing it writes is a
+/// value the factory refuses.
+#[test]
+fn industry_writes_an_upstream_only_in_a_shape_the_factory_takes() {
+    let mut held = 0;
+    for (name, value, taken) in EXAMPLES {
+        if *name != UPSTREAM {
+            continue;
+        }
+        let Some((host, port)) = parts(value) else {
+            continue;
+        };
+        held += 1;
+        match upstream_value(host, port) {
+            Ok(written) => {
+                assert!(*taken, "{value:?} is refused and industry wrote {written:?}");
+                assert_eq!(written, *value, "{value:?}");
+                assert!(is_upstream(&written), "{written:?}");
+            }
+            Err(why) => {
+                assert!(!*taken, "{value:?} is taken and industry refused: {why}");
+                assert!(why.contains("a factory refuses"), "{why}");
+            }
+        }
+    }
+    assert!(held > 40, "only {held} rows held");
+    // The https port is left out, as the factory's own rows write it.
+    assert_eq!(
+        upstream_value("gw.example.org", 443).as_deref(),
+        Ok("https://gw.example.org")
+    );
+}
+
+fn pin(hex: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+/// Industry writes the pins from the keys' sha256: every row of pins it
+/// can hold, lower case hex split by one space, is written exactly as the
+/// factory takes it or refused when the factory refuses it; none, three
+/// and two equal are refused, never written.
+#[test]
+fn industry_writes_pins_only_in_a_shape_the_factory_takes() {
+    let mut held = 0;
+    for (name, value, taken) in EXAMPLES {
+        if *name != UPSTREAM_SPKI {
+            continue;
+        }
+        let words: Vec<&str> = value.split(' ').collect();
+        let hex = |w: &&str| w.len() == 64 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !words.iter().all(hex) {
+            continue;
+        }
+        held += 1;
+        let pins: Vec<[u8; 32]> = words.iter().map(|w| pin(w)).collect();
+        match pins_value(&pins) {
+            Ok(written) => {
+                assert!(*taken, "{value:?} is refused and industry wrote {written:?}");
+                assert_eq!(written, *value);
+                assert!(is_pins(&written), "{written:?}");
+            }
+            Err(why) => {
+                assert!(!*taken, "{value:?} is taken and industry refused: {why}");
+                assert!(why.contains("a factory refuses"), "{why}");
+            }
+        }
+    }
+    assert!(held >= 4, "only {held} rows held");
+    assert!(pins_value(&[]).is_err());
+    assert_eq!(pins_value(&[pin(PIN_A)]).as_deref(), Ok(PIN_A));
+}

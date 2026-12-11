@@ -423,3 +423,40 @@ fn settings_check_refuses_obeyas_vipune_memory() {
     assert_eq!(said.matches("vipune waits").count(), 1, "{said}");
     assert!(!said.contains("the settings are good"), "{said}");
 }
+
+/// `settings check` says the upstream a factory is given for the gateway's
+/// adapter listener, its name and port and the pins of the current and
+/// the next certificate, as the two lines of instance.env (#1773).
+#[test]
+fn settings_check_says_the_adapter_upstream_a_factory_pins() {
+    let d = TestDir::new("industry-adapter-upstream");
+    let repo = d.path().join("settings");
+    copy_tree(&example_dir(), &repo);
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../settings/tests/fixtures/adapter-upstream");
+    let spki = |name: &str| {
+        std::fs::read_to_string(fixtures.join(format!("{name}.spki")))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let toml = repo.join("industry.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let url = "url = \"http://192.0.2.1:8480\"\n";
+    assert!(text.contains(url), "the example has a gateway");
+    let keys = format!(
+        "{url}adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\nadapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\nadapter_cert_next = \"{}\"\n",
+        fixtures.join("current.pem").display(),
+        fixtures.join("next.pem").display()
+    );
+    std::fs::write(&toml, text.replacen(url, &keys, 1)).unwrap();
+    let (code, said) = check(&repo);
+    assert_eq!(code, Some(0), "{said}");
+    let line = format!(
+        "a factory reaches the adapter listener with TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481 and TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+        spki("current"),
+        spki("next")
+    );
+    assert!(said.lines().any(|l| l == line), "{said}");
+    assert!(said.contains("the settings are good"), "{said}");
+}

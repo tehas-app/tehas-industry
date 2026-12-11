@@ -1786,6 +1786,254 @@ fn malformed_adapter_listener_keys_are_refused() {
     }
 }
 
+// --- The upstream a factory is given for the adapter listener (#1773) -------
+
+/// A server certificate of `tests/fixtures/adapter-upstream` (its
+/// `make.sh` says each), by its absolute path.
+fn server_cert(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream")
+        .join(format!("{name}.pem"))
+        .display()
+        .to_string()
+}
+
+/// The sha256 of a fixture certificate's key, as openssl computed it.
+fn server_spki(name: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream")
+        .join(format!("{name}.spki"));
+    std::fs::read_to_string(p).unwrap().trim().to_owned()
+}
+
+/// The adapter keys with a name and the fixture certificate `cert`, and
+/// `next` when given.
+fn named_keys(listen: &str, name: &str, cert: &str, next: Option<&str>) -> String {
+    let mut keys = format!(
+        "adapter_listen = \"{listen}\"\nadapter_name = \"{name}\"\nadapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+        server_cert(cert)
+    );
+    if let Some(next) = next {
+        keys += &format!("adapter_cert_next = \"{}\"\n", server_cert(next));
+    }
+    keys
+}
+
+#[test]
+fn a_named_adapter_listener_gives_a_factory_its_upstream_and_current_pin() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:8481", "gw.example.org", "current", None),
+    );
+    let s = repo.load().unwrap();
+    let g = s.gateway.as_ref().unwrap();
+    assert_eq!(g.adapter_name.as_deref(), Some("gw.example.org"));
+    assert_eq!(g.adapter_cert_next, None);
+    assert_eq!(g.adapter_server_spki, [hex32(&server_spki("current"))]);
+    assert_eq!(
+        settings::view::adapter_upstream(&s),
+        Ok([
+            "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org:8481".to_owned(),
+            format!("TEHAS_ADAPTER_UPSTREAM_SPKI={}", server_spki("current")),
+        ])
+    );
+}
+
+#[test]
+fn the_next_certificate_is_pinned_after_the_current_and_the_https_port_is_left_out() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:443", "gw.example.org", "current", Some("next")),
+    );
+    let s = repo.load().unwrap();
+    let g = s.gateway.as_ref().unwrap();
+    assert_eq!(
+        g.adapter_cert_next.as_deref(),
+        Some(Path::new(&server_cert("next")))
+    );
+    assert_eq!(
+        settings::view::adapter_upstream(&s),
+        Ok([
+            "TEHAS_ADAPTER_UPSTREAM=https://gw.example.org".to_owned(),
+            format!(
+                "TEHAS_ADAPTER_UPSTREAM_SPKI={} {}",
+                server_spki("current"),
+                server_spki("next")
+            ),
+        ])
+    );
+}
+
+#[test]
+fn without_a_name_or_a_listener_no_upstream_is_given() {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, ADAPTER_KEYS);
+    let s = repo.load().unwrap();
+    assert_eq!(s.gateway.as_ref().unwrap().adapter_server_spki, []);
+    assert_eq!(
+        settings::view::adapter_upstream(&s),
+        Err("industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
+    );
+    let repo = Repo::new();
+    with_gateway(&repo);
+    assert_eq!(
+        settings::view::adapter_upstream(&repo.load().unwrap()),
+        Err("industry.toml: gateway has no adapter_listen: there is no adapter listener to give a factory".to_owned())
+    );
+    let repo = Repo::new();
+    repo.write("industry.toml", INDUSTRY);
+    assert_eq!(
+        settings::view::adapter_upstream(&repo.load().unwrap()),
+        Err("industry.toml has no [gateway]: there is no adapter listener to give a factory".to_owned())
+    );
+}
+
+/// A name of a shape the factory refuses is refused at load: the factory's
+/// refused hosts of tehas-app/tehas-factory#4665 among them.
+#[test]
+fn an_adapter_name_the_factory_refuses_is_refused_at_load() {
+    for name in [
+        "GW.example.org",
+        "gw.example.org.",
+        "gw..example.org",
+        "-gw.example.org",
+        "gw_1.example.org",
+        "gw.123",
+        "192.0.2.4",
+        "0x7f000001",
+        "1.2.3.0x4",
+        "0x",
+        "[::1]",
+        "gw.example.org:8443",
+        "u@gw.example.org",
+        "",
+    ] {
+        let repo = Repo::new();
+        with_adapter_keys(
+            &repo,
+            &named_keys("192.0.2.1:8481", name, "current", None),
+        );
+        refused(
+            &repo,
+            &format!("industry.toml: gateway adapter_name {name:?} is not a host name a factory takes"),
+        );
+    }
+}
+
+#[test]
+fn a_certificate_that_does_not_name_the_host_is_refused_at_load() {
+    let cases = [
+        (
+            "other",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} does not name gw.example.org",
+                server_cert("other")
+            ),
+        ),
+        (
+            "cn-only",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} does not name gw.example.org",
+                server_cert("cn-only")
+            ),
+        ),
+        (
+            "wildcard",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} holds a wildcard over gw.example.org",
+                server_cert("wildcard")
+            ),
+        ),
+        (
+            "both",
+            None,
+            format!(
+                "industry.toml: gateway adapter_cert {:?} holds a wildcard over gw.example.org",
+                server_cert("both")
+            ),
+        ),
+        (
+            "current",
+            Some("other"),
+            format!(
+                "industry.toml: gateway adapter_cert_next {:?} does not name gw.example.org",
+                server_cert("other")
+            ),
+        ),
+        (
+            "current",
+            Some("wildcard"),
+            format!(
+                "industry.toml: gateway adapter_cert_next {:?} holds a wildcard over gw.example.org",
+                server_cert("wildcard")
+            ),
+        ),
+    ];
+    for (cert, next, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(
+            &repo,
+            &named_keys("192.0.2.1:8481", "gw.example.org", cert, next),
+        );
+        refused(&repo, &says);
+    }
+}
+
+#[test]
+fn a_next_certificate_of_the_current_key_is_refused_at_load() {
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_keys("192.0.2.1:8481", "gw.example.org", "current", Some("same-key")),
+    );
+    refused(
+        &repo,
+        &format!(
+            "industry.toml: gateway adapter_cert_next {:?} has the key of adapter_cert",
+            server_cert("same-key")
+        ),
+    );
+}
+
+#[test]
+fn the_named_listeners_other_keys_are_refused_at_load() {
+    let missing = "/nonexistent/adapter/cert.pem";
+    let cases = [
+        (
+            named_keys("192.0.2.1:0", "gw.example.org", "current", None),
+            "industry.toml: gateway adapter_listen \"192.0.2.1:0\" has port 0, which a factory refuses".to_owned(),
+        ),
+        (
+            "adapter_name = \"gw.example.org\"\n".to_owned(),
+            "industry.toml: gateway adapter_name is set without adapter_listen".to_owned(),
+        ),
+        (
+            format!("{ADAPTER_KEYS}adapter_cert_next = \"{}\"\n", server_cert("next")),
+            "industry.toml: gateway adapter_cert_next is set without adapter_name".to_owned(),
+        ),
+        (
+            named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
+                + "adapter_cert_next = \"next.pem\"\n",
+            "industry.toml: gateway adapter_cert_next \"next.pem\" is not an absolute path".to_owned(),
+        ),
+        (
+            named_keys("192.0.2.1:8481", "gw.example.org", "current", None)
+                .replace(&server_cert("current"), missing),
+            format!("industry.toml: gateway adapter_cert {missing:?}: "),
+        ),
+    ];
+    for (keys, says) in cases {
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &keys);
+        refused(&repo, &says);
+    }
+}
+
 #[test]
 fn malformed_adapter_pins_are_refused() {
     let short = &PIN_A[..62];
