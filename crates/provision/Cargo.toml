@@ -9,15 +9,25 @@ publish.workspace = true
 
 [features]
 # The fake world of the machine port and the replay of recorded Incus
-# samples, for tests. Only dev-dependencies turn it on.
-fakes = []
+# samples, and the signed fixture releases of layout::release, for tests.
+# Only dev-dependencies turn it on.
+fakes = ["dep:base64", "dep:blake2", "dep:ring", "dep:tar"]
 
 [dependencies]
 # systemctl's and git's words, from their owners (#1978).
 argv-owners = { path = "../argv-owners" }
+# Only with `fakes`: the signed fixture releases sign with a seeded key
+# (ring), prehash as minisign does (blake2) and write base64 lines (base64).
+base64 = { workspace = true, optional = true }
+blake2 = { workspace = true, optional = true }
 bounded = { path = "../bounded" }
 chrono.workspace = true
 factory-api = { path = "../factory-api" }
+# tehas_member unpacks a tehas release tarball in process, as an annex's does.
+# The zlib-rs backend, not the default one: it refuses a deflate back
+# reference that points further back than the bytes written, as zlib does,
+# where the default backend copies zeros from its zero-filled window.
+flate2 = { workspace = true, features = ["zlib-rs"] }
 github-client = { path = "../github-client" }
 # The download of industry's releases from object storage, with no
 # credential (tehas-industry#1824).
@@ -35,11 +45,17 @@ minisign-verify.workspace = true
 net = { path = "../net" }
 queue = { path = "../queue" }
 redact = { path = "../redact" }
+# Only with `fakes`: the seeded key of the signed fixture releases.
+ring = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 settings = { path = "../settings" }
 # A release file's hash, against the line of its `.sha256`.
 sha2.workspace = true
+# Only with `fakes`: the signed fixture releases write their tarball with
+# the tar crate's own builder. The walk reads the raw tar format itself
+# and needs no parser.
+tar = { workspace = true, optional = true }
 # The code host's site a release is read through (I4 slice 22b).
 tehas-ports.workspace = true
 tokio.workspace = true

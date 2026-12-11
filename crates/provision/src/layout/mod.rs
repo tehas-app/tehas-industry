@@ -18,9 +18,18 @@ mod units;
 /// readers name are named here.
 pub use answers::{Answers, load, parse, save};
 pub use release::{
-    ROOT, TEHAS_FRONT, annex_files, annex_requires, annex_tarball, arch, download, files, is_key,
-    latest, named_sum, read_latest, sum_matches, tarball, tehas_front, tehas_tarball, url,
+    ROOT, TEHAS_FRONT, TEHAS_FRONT_MEMBER, TEHAS_INSTALLER, annex_files, annex_requires,
+    annex_tarball, arch, checked_tehas_tarball, download, files, is_key, latest, named_sum,
+    read_latest, sum_matches, tarball, tehas_front, tehas_member, tehas_tarball, url,
     verify_industry, verify_signed,
+};
+/// The signed fixture releases of [`release`], for the tests of this crate
+/// and of the crates that take the `fakes` feature: the other crates build
+/// their tehas releases with these, not with a tarball of their own.
+#[cfg(feature = "fakes")]
+pub use release::{
+    signed_tehas_release, signed_tehas_release_of_key, signed_tehas_release_under_comment,
+    signed_tehas_release_with_sum,
 };
 pub use root_settings::{Loaded, effective_uid, load_settings, load_settings_each};
 pub use units::{ENABLE, units};
