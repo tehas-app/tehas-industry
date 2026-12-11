@@ -28,8 +28,10 @@
 //! grant is read. An `adapter` request goes to GitHub's API alone, with
 //! that token as its `Authorization` (the factory's own is refused by the
 //! gate), and only on a path of the factory's own repository, read percent
-//! decoded and in any case ([`own_repository`]): every other path is
-//! refused with `403` and `repository` before any mint; a token is kept per
+//! decoded and in any case ([`own_repository`]), or as `POST` to GitHub's
+//! GraphQL endpoint, the one route off a repository the spec names
+//! ([`adapter_reaches`]): every other path is refused with `403` and
+//! `repository` before any mint; a token is kept per
 //! factory and exact permission set until ten minutes before it expires.
 //! `mint/cycle` answers the token and its expiry, as JSON, within the
 //! cycle's bound, and never keeps it. A name that is not one of GitHub's
@@ -106,6 +108,7 @@ use tokio_rustls::TlsAcceptor;
 
 use forward::{Failure, Outgoing, Supplier};
 use gate::{Class, Permissions, Route};
+use github_client::limit::Budget;
 use mint::{Minted, Minter};
 use tls::{Bound, Pins};
 
@@ -744,11 +747,34 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
     )
 }
 
+/// Whether an `adapter` request on GitHub's API, `method` on `path`, may
+/// be forwarded: a path of `repo`, the factory's own ([`own_repository`]),
+/// or one of the routes off a repository the adapter must reach. This is
+/// the one place that lists them, and the list is one route, GitHub's
+/// GraphQL endpoint, `POST` alone and its path exactly as github-client
+/// reads it ([`Budget::of`]), never escaped, with no word after it and
+/// under no other prefix. The operator spec (revision 14, part 10.3) names
+/// it: "The built-in adapter uses `gh api graphql` widely (`ticket.rs`,
+/// `port/board.rs`, `port/blueprints/edits.rs`, `port/code_host.rs`,
+/// `releases.rs`, `port/identity.rs`), so `POST /graphql` is fenced like
+/// the routes", and its reach is bounded by the token, not by the path:
+/// "Every token the host attaches is narrowed to the instance's one
+/// repository (10.4), so GitHub itself refuses an ID of another private
+/// repository." The token minted here is narrowed to the factory's one
+/// repository and to repository permissions alone. The spec names no
+/// other route off a repository, so every other path is refused with
+/// `repository`.
+fn adapter_reaches(repo: &str, method: &hyper::Method, path: &str) -> bool {
+    own_repository(repo, path)
+        || (method == hyper::Method::POST
+            && !path.contains(['?', '#'])
+            && Budget::of(path) == Budget::Graphql)
+}
+
 /// Whether an `adapter` path on GitHub's API stays in `repo`, the
 /// factory's own, failing closed. 10.4 asks it: "The credential attached
 /// in `adapter` is no wider than `Tehas-Permissions`, and never wider than
-/// the certificate's repository", and names no other path an adapter must
-/// reach, so there is no list of other paths: this is the one place.
+/// the certificate's repository".
 ///
 /// The path, percent decoded once, is the repository's own path
 /// (github-client's first word of a repository path, then its owner and
@@ -887,7 +913,7 @@ fn answer<B>(
                 (Class::None | Class::Person, _) => Answer::Work(Work::Forward(out), line(0)),
                 (Class::Adapter, _) if bound.own_app => refuse(OWN_APP),
                 (Class::Adapter, Some(permissions)) if minter.mints() && host == minter.api() => {
-                    if own_repository(&bound.repo, path) {
+                    if adapter_reaches(&bound.repo, req.method(), path) {
                         Answer::Work(Work::Adapter(out, permissions.clone()), line(0))
                     } else {
                         refuse(REPOSITORY)

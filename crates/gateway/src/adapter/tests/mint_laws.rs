@@ -748,6 +748,86 @@ async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
     }
 }
 
+/// GitHub's GraphQL path. This file writes none of GitHub's paths in the
+/// clear (the repository paths are github-client's), so it is written here
+/// escaped, and decoded once: what the gateway forwards is that decoding,
+/// and the escaped form itself is refused (the law below).
+fn graphql() -> String {
+    String::from_utf8(gate::percent_decoded(b"/%67raphql").unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_repository() {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let graphql = graphql();
+    // The gateway reads no body: this one is opaque to it.
+    let body = "{\"opaque\":1}";
+    let post = |target: &str| {
+        request(
+            "POST",
+            "adapter",
+            &format!("{API}{target}"),
+            "Tehas-Permissions: issues:read\r\nContent-Type: application/json\r\n",
+            body,
+            FAR,
+        )
+    };
+    let got = send_a(&run, &post(&graphql)).await;
+    assert_eq!(status_of(&got), 200, "{got}");
+    assert_eq!(
+        mints(&sup),
+        [of_web(&[("issues", "read")])],
+        "one mint, of the factory's one repository and the permissions named"
+    );
+    let out = forwarded(&sup);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].method, "POST");
+    assert_eq!(out[0].target, graphql);
+    assert_eq!(
+        out[0].header("authorization"),
+        Some(format!("Bearer {MINTED}1").as_bytes()),
+        "the minted token"
+    );
+    assert_eq!(out[0].body, body.as_bytes());
+    let l = lines(&run.records, 1).await;
+    assert_eq!(
+        l[0].0.supplier_request_id.as_deref(),
+        Some("ABCD:1234:5678")
+    );
+    // Any other method, an escape, a word after it, or the same word under
+    // another prefix, is a path of no repository: refused before a mint.
+    let refused = [
+        adapter_get(&format!("{API}{graphql}"), "issues:read", FAR),
+        request(
+            "PATCH",
+            "adapter",
+            &format!("{API}{graphql}"),
+            "Tehas-Permissions: issues:read\r\n",
+            body,
+            FAR,
+        ),
+        post("/%67raphql"),
+        post(&format!("{graphql}/x")),
+        post(&format!("{graphql}/")),
+        post(&format!("/api{graphql}")),
+        post(&format!("/v3{graphql}")),
+        post(&format!("/orgs/acme{graphql}")),
+        post(&repo_path("beta/web", &graphql)),
+    ];
+    for text in refused {
+        let got = send_a(&run, &text).await;
+        assert_eq!(status_of(&got), 403, "{text}: {got}");
+        assert_eq!(
+            header_of(&got, UPSTREAM_ERROR),
+            Some("repository"),
+            "{text}"
+        );
+    }
+    assert_eq!(mints(&sup).len(), 1, "nothing more minted");
+    assert_eq!(forwarded(&sup).len(), 1, "nothing more sent");
+}
+
 #[tokio::test]
 async fn an_organisation_level_permission_is_refused_before_github_is_asked() {
     let sup = fake("supplier", github(Goes::Minted)).await;
