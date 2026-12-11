@@ -3518,8 +3518,7 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
 #[tokio::test]
 async fn with_the_vendored_kit_s_own_words_both_pushes_carry_exactly_the_pair() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
-    let (envs, calls) =
-        upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
+    let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {
         assert!(env.ends_with(&upstream_block()), "{env}");
         assert_eq!(

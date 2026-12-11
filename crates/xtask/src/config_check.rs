@@ -508,7 +508,10 @@ mod tests {
             env(&unnamed, &open()),
             Err("acme-web: industry.toml: gateway adapter_listen is set without adapter_name: a factory reaches the adapter listener by a host name, never an address".to_owned())
         );
-        assert_eq!(env(&unnamed, &provision::kit_words()), env(&unnamed, &open()));
+        assert_eq!(
+            env(&unnamed, &provision::kit_words()),
+            env(&unnamed, &open())
+        );
         assert_eq!(env(&unnamed, &closed()).unwrap(), plain);
     }
 }

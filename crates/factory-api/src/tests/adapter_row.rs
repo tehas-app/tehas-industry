@@ -93,7 +93,10 @@ fn the_arguments_are_the_plugin_read_the_kit_lists() {
 /// all beside the row reads its row the same.
 #[test]
 fn the_vendored_samples_carry_the_row_the_release_ships() {
-    assert_eq!(AdapterRow::parse(PLUGIN_SAMPLE).unwrap(), Some(sample_row()));
+    assert_eq!(
+        AdapterRow::parse(PLUGIN_SAMPLE).unwrap(),
+        Some(sample_row())
+    );
     assert_eq!(
         AdapterRow::parse(PLUGIN_EMPTY).unwrap(),
         Some(sample_row()),
@@ -147,11 +150,17 @@ fn the_picked_adapter_name_says_nothing_of_the_row() {
     for name in [json!("floorplan"), json!("")] {
         let mut v: Value = serde_json::from_str(PLUGIN_SAMPLE).unwrap();
         v["adapter"] = name;
-        assert_eq!(AdapterRow::parse(&v.to_string()).unwrap(), Some(sample_row()));
+        assert_eq!(
+            AdapterRow::parse(&v.to_string()).unwrap(),
+            Some(sample_row())
+        );
     }
     let mut v: Value = serde_json::from_str(PLUGIN_SAMPLE).unwrap();
     v.as_object_mut().unwrap().remove("adapter");
-    assert_eq!(AdapterRow::parse(&v.to_string()).unwrap(), Some(sample_row()));
+    assert_eq!(
+        AdapterRow::parse(&v.to_string()).unwrap(),
+        Some(sample_row())
+    );
 }
 
 #[test]
@@ -216,7 +225,10 @@ fn a_row_that_is_no_hex_does_not_read_and_a_plugin_is_not_the_row() {
     // the sample's plugins and none of them is the row.
     let mut v: Value = serde_json::from_str(&row()).unwrap();
     v["kind"] = json!("plugin");
-    assert_eq!(AdapterRow::parse(&answer(Some(&v.to_string()))).unwrap(), None);
+    assert_eq!(
+        AdapterRow::parse(&answer(Some(&v.to_string()))).unwrap(),
+        None
+    );
 }
 
 /// The exit is the read's to say: every released factory today exits 78

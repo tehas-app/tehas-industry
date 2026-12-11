@@ -5432,7 +5432,11 @@ fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
     assert!(!closed_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let d = Dirs::new();
     let closed = Some(closed_words());
-    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), closed.clone());
+    let (plain, r) = create_held_to(
+        &d,
+        &beside(&d, adapter_gateway(None, None, &[])),
+        closed.clone(),
+    );
     r.unwrap();
     let (named, r) = create_held_to(&d, &beside(&d, named_listener()), closed);
     r.unwrap();
