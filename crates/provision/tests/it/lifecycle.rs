@@ -40,7 +40,6 @@ fn out(status: i32, stdout: &str, stderr: &str) -> Output {
 /// are given in turn, the last one again once the rest are used. A
 /// `tehas limit clear` that succeeds clears the limit, as tehas does, so
 /// `limit --json` reads no limit after it unless `clear_keeps` is set.
-#[derive(Default)]
 struct Fake {
     answers: Mutex<BTreeMap<String, VecDeque<Output>>>,
     calls: Mutex<Vec<String>>,
@@ -52,9 +51,28 @@ struct Fake {
     seen: Mutex<Vec<usize>>,
     /// The App each login was asked of, by its ID (the App's setup).
     logins: Mutex<Vec<u64>>,
-    /// The kit's feature words the push is held to, when a test opens one
-    /// the vendored kit does not list; the kit's own otherwise.
+    /// The kit's feature words the push is held to: the kit's own with the
+    /// upstream's word closed when a test names no list of its own, the
+    /// kit's own alone when it names None, and its own list when a law of
+    /// the upstream path names one.
     words: Mutex<Option<Vec<&'static str>>>,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        Fake {
+            answers: Mutex::new(BTreeMap::new()),
+            calls: Mutex::new(Vec::new()),
+            clear_keeps: false,
+            port: Port::default(),
+            seen: Mutex::new(Vec::new()),
+            logins: Mutex::new(Vec::new()),
+            // The everyday run: the push is held to the kit's words with
+            // the upstream's closed, as on a kit that does not list it.
+            // The laws of the upstream path name their own words.
+            words: Mutex::new(Some(closed_words())),
+        }
+    }
 }
 
 impl Fake {
@@ -3224,14 +3242,17 @@ fn pushed_envs(f: &Fake) -> Vec<String> {
         .collect()
 }
 
-/// With the word closed, as on the vendored v2.1.0-beta.1 kit, an upgrade
-/// beside a named adapter listener pushes no upstream line before or after
+/// With the word closed, as on a kit whose words lack it (the fixture: the
+/// vendored kit's words with the word taken out), an upgrade beside a
+/// named adapter listener pushes no upstream line before or after
 /// `tehas update`, and gives setup the App key as it did.
 #[tokio::test]
 async fn with_the_upstream_word_closed_an_upgrade_keeps_the_app_key_path() {
+    assert!(!closed_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let mut d = Dirs::release("v2.31.0");
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(closed_words());
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let envs = pushed_envs(&f);
@@ -3255,6 +3276,16 @@ fn upstream_open() -> Vec<&'static str> {
     words
 }
 
+/// The vendored kit's words with the adapter upstream's word taken out:
+/// the fixture of a kit that keeps the upstream closed, as the vendored
+/// kit did before v2.1.0-beta.3.
+fn closed_words() -> Vec<&'static str> {
+    factory_api::kit_words()
+        .into_iter()
+        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
+        .collect()
+}
+
 /// The block the push writes beside [`beside_a_listener`], and the size's
 /// line after it.
 fn upstream_block() -> String {
@@ -3271,11 +3302,15 @@ fn upstream_block() -> String {
 /// An upgrade from `from` to `to` with the word open beside a named
 /// listener: the instance.env it pushed before and after `tehas update`,
 /// and every call.
-async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+async fn upgrade_held(
+    from: &str,
+    to: &str,
+    words: Option<Vec<&'static str>>,
+) -> (Vec<String>, Vec<String>) {
     let mut d = Dirs::release(to);
     beside_a_listener(&mut d, Some("gw.example.org"));
     let f = upgradable(from, to);
-    *f.words.lock().unwrap() = Some(upstream_open());
+    *f.words.lock().unwrap() = words;
     let (r, _) = run_upgrade(&f, &d).await;
     r.unwrap();
     let up = update_cmd(to);
@@ -3295,6 +3330,10 @@ async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
         assert!(env.contains("TEHAS_GITHUB_APP_ID=1\n"), "{env}");
     }
     (envs, calls)
+}
+
+async fn upgrade_open(from: &str, to: &str) -> (Vec<String>, Vec<String>) {
+    upgrade_held(from, to, Some(upstream_open())).await
 }
 
 /// The line that ran `tehas setup`.
@@ -3434,9 +3473,11 @@ async fn a_no_drain_move_that_keeps_the_factory_s_path_runs() {
         let mut d = Dirs::release(to);
         beside_a_listener(&mut d, Some("gw.example.org"));
         let f = upgradable(from, to);
-        if open {
-            *f.words.lock().unwrap() = Some(upstream_open());
-        }
+        *f.words.lock().unwrap() = if open {
+            Some(upstream_open())
+        } else {
+            Some(closed_words())
+        };
         let (r, _) = run_upgrade_with(&f, &d, true).await;
         r.unwrap();
         assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
@@ -3463,6 +3504,55 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
         let why = settings::view::adapter_upstream(&d.settings).unwrap_err();
         let f = upgradable("v2.30.0", "v2.31.0");
         *f.words.lock().unwrap() = Some(upstream_open());
+        let (r, _) = run_upgrade(&f, &d).await;
+        assert_eq!(outcome(r), (78, format!("a: {why}")));
+        assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(f.calls(), Vec::<String>::new(), "nothing asked");
+    }
+}
+
+/// The vendored kit's own words open the upstream, so an upgrade held to
+/// no list of its own carries exactly the pair's two lines in both pushes
+/// between two releases that take it, and setup is given no App key.
+#[tokio::test]
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_exactly_the_pair() {
+    assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let (envs, calls) =
+        upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
+    for env in &envs {
+        assert!(env.ends_with(&upstream_block()), "{env}");
+        assert_eq!(
+            env.lines()
+                .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+                .count(),
+            2,
+            "{env}"
+        );
+    }
+    assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
+}
+
+/// With the vendored kit's own words and no upstream to give, the upgrade
+/// stops with 78 and why, before the drain and before any push, and never
+/// falls back to the App key path: no gateway, a gateway with no adapter
+/// listener, and a listener with no name.
+#[tokio::test]
+async fn with_the_vendored_kit_s_own_words_and_no_upstream_an_upgrade_stops_with_78() {
+    for case in 0..3 {
+        let mut d = Dirs::release("v2.31.0");
+        match case {
+            0 => d.settings.gateway = None,
+            1 => {
+                beside_a_listener(&mut d, None);
+                let g = d.settings.gateway.as_mut().unwrap();
+                g.adapter_listen = None;
+            }
+            _ => beside_a_listener(&mut d, None),
+        }
+        let why = settings::view::adapter_upstream(&d.settings).unwrap_err();
+        let f = upgradable("v2.30.0", "v2.31.0");
+        *f.words.lock().unwrap() = Some(factory_api::kit_words());
         let (r, _) = run_upgrade(&f, &d).await;
         assert_eq!(outcome(r), (78, format!("a: {why}")));
         assert!(!f.ran("tehas@a drain"), "{:#?}", f.calls());
