@@ -529,7 +529,11 @@ const READABLE_LABELS: [&[u8]; 3] = [b"PRIVATE KEY", b"EC PRIVATE KEY", b"RSA PR
 /// section and does not read is refused too, as the host's own reader
 /// refuses the whole file on it (`IllegalSectionStart`): a file holding
 /// one never reaches the section after it there, so the load must not
-/// take it either.
+/// take it either. And a section holding a line that begins `-----END `
+/// and does not close it is refused too: the host's reader takes such a
+/// line for body and stops on it, so a file holding one never reads
+/// there, and the load must not take it either. Labels only throughout,
+/// no decoding (ruling 1286), and no refusal quotes a byte of the file.
 fn private_key_labelled(pem: &[u8]) -> Result<bool, String> {
     let mut open: Option<&[u8]> = None;
     for line in pem.split(|b| *b == b'\n' || *b == b'\r') {
@@ -549,6 +553,8 @@ fn private_key_labelled(pem: &[u8]) -> Result<bool, String> {
                 return Ok(true);
             }
             open = None;
+        } else if line.starts_with(b"-----END ") {
+            return Err("a section in it holds an END line that does not close it".to_owned());
         }
     }
     Ok(false)

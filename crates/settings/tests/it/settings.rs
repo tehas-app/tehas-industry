@@ -2168,9 +2168,14 @@ fn a_client_certificate_that_is_not_pinned_or_does_not_read_is_refused() {
 
 /// A key file with no section labelled as a private key is refused: a
 /// certificate, text, and a key section left open or encrypted. Only the
-/// labels are read.
+/// labels are read. A key section closed by the END line of another label
+/// is refused by the END-line rule below, as the host's reader stops on
+/// that line: it holds no closed section of its own, and the host refuses
+/// the file.
 #[test]
 fn a_client_key_with_no_private_key_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
     use std::os::unix::fs::PermissionsExt;
     let c = client();
     let label = ["PRIVATE", "KEY"].join(" ");
@@ -2182,11 +2187,11 @@ fn a_client_key_with_no_private_key_label_is_refused() {
         .collect();
     let section =
         |begin: &str, end: &str| format!("-----BEGIN {begin}-----\n{body}-----END {end}-----\n");
+    let closed_elsewhere = section(&label, "CERTIFICATE");
     for text in [
         String::from_utf8(c.cert_bytes.clone()).unwrap(),
         "not a key\n".to_owned(),
         String::new(),
-        section(&label, "CERTIFICATE"),
         format!("-----BEGIN {label}-----\n{body}"),
         section(&format!("ENCRYPTED {label}"), &format!("ENCRYPTED {label}")),
     ] {
@@ -2196,6 +2201,24 @@ fn a_client_key_with_no_private_key_label_is_refused() {
         assert_eq!(why, no_readable_label(&c.key), "{text}");
         c.quotes_nothing(&why);
     }
+    // Closed by another label's END line: the host refuses the file, so
+    // the load refuses it too, with the END-line words.
+    assert!(
+        PrivateKeyDer::from_pem_slice(closed_elsewhere.as_bytes()).is_err(),
+        "the adapter host must refuse a key section closed by another label"
+    );
+    std::fs::write(&c.key, &closed_elsewhere).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
+            c.key.display()
+        ),
+        "{closed_elsewhere}"
+    );
+    c.quotes_nothing(&why);
     // Any label of a private key is taken, the key's type before it or not.
     for kind in ["", "EC ", "RSA "] {
         std::fs::write(
@@ -2292,6 +2315,47 @@ fn a_key_with_a_bad_opening_line_before_its_section_is_refused() {
         why,
         format!(
             "factories/acme-web/factory.toml: adapter_client_key {} a section in it begins with a line that does not read",
+            c.key.display()
+        ),
+        "{text}"
+    );
+    c.quotes_nothing(&why);
+}
+
+/// A key section holding an END line of another label before its own END
+/// is refused: the adapter host's own PEM reader takes that line as body
+/// and refuses the file (`is_end` fails, the line joins the base64 and
+/// decoding errors), so the factory's unit would stop with 78 at start on
+/// a file the load had taken. The check stays on labels: a line beginning
+/// `-----END ` that does not close the open section is enough to see the
+/// case, no decoding (ruling 1286), and the refusal quotes no byte of the
+/// file.
+#[test]
+fn a_key_section_holding_an_end_line_of_another_label_is_refused() {
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+    use std::os::unix::fs::PermissionsExt;
+    let c = client();
+    let body: String = std::str::from_utf8(&c.key_bytes)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = format!(
+        "-----BEGIN PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"
+    );
+    assert!(
+        PrivateKeyDer::from_pem_slice(text.as_bytes()).is_err(),
+        "the adapter host must refuse this file"
+    );
+    std::fs::write(&c.key, &text).unwrap();
+    std::fs::set_permissions(&c.key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let why = c.upstream(|_| {}).unwrap_err();
+    assert_eq!(
+        why,
+        format!(
+            "factories/acme-web/factory.toml: adapter_client_key {} a section in it holds an END line that does not close it",
             c.key.display()
         ),
         "{text}"
