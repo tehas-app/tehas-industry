@@ -3554,54 +3554,35 @@ async fn with_the_upstream_word_closed_a_no_drain_upgrade_runs() {
     }
 }
 
-/// With the word closed, `--no-drain` from a release that takes the
-/// upstream to one that does not is refused with 78 before anything is
-/// touched: the factory holds the pair and no App key, the release it
-/// would move to refuses the pair, and `--no-drain` pushes nothing. The
-/// refusal names the way that works, the upgrade without `--no-drain`,
-/// which drains and undrains on its own. It names no drain of a person's:
-/// the upgrade keeps that one, and the factory would stay drained.
+/// With the vendored kit's own words, which open the upstream, every
+/// `--no-drain` upgrade is refused with 64 before anything is asked,
+/// drained, pushed or bumped, whatever the tags and the path: the root's
+/// unit is rendered only in the install after a drain. The refusal names
+/// the upgrade without `--no-drain`, which drains and undrains on its own.
+/// The closed path is held by the law beside it, on the closed fixture.
 #[tokio::test]
-async fn a_no_drain_move_off_the_upstream_path_stops_with_78() {
-    let mut d = Dirs::release("v2.0.0");
-    beside_a_listener(&mut d, Some("gw.example.org"));
-    let f = upgradable("v2.30.0", "v2.0.0");
-    *f.words.lock().unwrap() = Some(upstream_open());
-    let (r, _) = run_upgrade_with(&f, &d, true).await;
-    let (code, e) = outcome(r);
-    assert_eq!(code, 78, "{e}");
-    assert!(
-        e.contains("upgrade it without --no-drain (`industry factory upgrade a`), which drains and undrains it on its own"),
-        "{e}"
-    );
-    assert!(!e.contains("industry factory drain"), "{e}");
-    let calls = f.calls();
-    assert!(
-        calls
-            .iter()
-            .all(|c| c.contains("tehas@a api --json") || c.contains("tehas@a status --json")),
-        "only asked: {calls:#?}"
-    );
-    assert!(f.port().pushed().is_empty(), "nothing pushed");
-}
-
-/// `--no-drain` is not refused where the factory keeps its path: with the
-/// word open between two releases that take the upstream, and with the
-/// word closed.
-#[tokio::test]
-async fn a_no_drain_move_that_keeps_the_factory_s_path_runs() {
-    for (from, to, open) in [("v2.30.0", "v2.31.0", true), ("v2.30.0", "v2.0.0", false)] {
+async fn with_the_vendored_kit_s_own_words_a_no_drain_upgrade_stops_with_64() {
+    for (from, to) in [("v2.30.0", "v2.31.0"), ("v2.30.0", "v2.0.0")] {
         let mut d = Dirs::release(to);
         beside_a_listener(&mut d, Some("gw.example.org"));
         let f = upgradable(from, to);
-        *f.words.lock().unwrap() = if open {
-            Some(upstream_open())
-        } else {
-            Some(closed_words())
-        };
+        *f.words.lock().unwrap() = Some(factory_api::kit_words());
+        let file = d.repo.join("factories/a/factory.toml");
+        let before = std::fs::read(&file).ok();
         let (r, _) = run_upgrade_with(&f, &d, true).await;
-        r.unwrap();
-        assert!(f.calls().iter().any(|c| c.contains(&update_cmd(to))));
+        let (code, e) = outcome(r);
+        assert_eq!(code, 64, "{from} to {to}: {e}");
+        assert!(
+            e.contains("with the adapter upstream's word open an upgrade renders the root's unit in its drained install, so run it without --no-drain (`industry factory upgrade a`)"),
+            "{e}"
+        );
+        assert_eq!(
+            f.calls(),
+            Vec::<String>::new(),
+            "{from} to {to}: nothing asked"
+        );
+        assert!(f.port().pushed().is_empty(), "nothing pushed");
+        assert_eq!(std::fs::read(&file).ok(), before, "factory.toml not bumped");
     }
 }
 
@@ -3634,10 +3615,12 @@ async fn with_the_upstream_word_open_and_no_upstream_an_upgrade_stops_with_78() 
 }
 
 /// The vendored kit's own words open the upstream, so an upgrade held to
-/// no list of its own carries exactly the pair's two lines in both pushes
-/// between two releases that take it, and setup is given no App key.
+/// no list of its own writes all four lines in both pushes between two
+/// releases that take it, pushes the client's certificate and key after
+/// `tehas update`, runs the root step from the checked release with the
+/// four options, and gives setup no App key.
 #[tokio::test]
-async fn with_the_vendored_kit_s_own_words_both_pushes_carry_exactly_the_pair() {
+async fn with_the_vendored_kit_s_own_words_both_pushes_carry_the_four_lines_and_the_root_step_runs() {
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let (envs, calls) = upgrade_held("v2.30.0", "v2.31.0", Some(factory_api::kit_words())).await;
     for env in &envs {
@@ -3646,10 +3629,29 @@ async fn with_the_vendored_kit_s_own_words_both_pushes_carry_exactly_the_pair() 
             env.lines()
                 .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
                 .count(),
-            2,
+            4,
             "{env}"
         );
     }
+    let up = update_cmd("v2.31.0");
+    let update = calls.iter().position(|c| c.contains(&up)).unwrap();
+    let pushes: Vec<usize> = calls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.starts_with("port push ")
+                && (c.contains("/etc/tehas/upstream/tehas/client.pem")
+                    || c.contains("/etc/tehas/upstream/tehas/client.key"))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(pushes.len(), 2, "{calls:#?}");
+    assert!(pushes.iter().all(|i| *i > update), "{calls:#?}");
+    assert_eq!(
+        root_step_calls(&calls),
+        root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY)),
+        "the root step runs on the vendored kit's own words"
+    );
     assert!(!setup_of(&calls).contains("--app-"), "{calls:#?}");
 }
 
