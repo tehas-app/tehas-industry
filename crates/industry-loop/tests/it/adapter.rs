@@ -10,6 +10,7 @@ use industry_loop::UsageDb;
 use industry_loop::status::{AdapterRead, AdapterRow, AdapterState};
 use industry_loop::tick::{Memory, tick};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 use super::r#loop::{Fake, T, machine, ok, settings};
 
@@ -168,4 +169,39 @@ async fn the_row_last_between_the_questions() {
     );
     let snap = industry_loop::status::snapshot(&s, &m, T + 60);
     assert_eq!(snap.pools[0].factories[0].adapter.read, AdapterRead::Row);
+}
+
+/// The seconds the backend lets one run take before it ends it: the
+/// Incus backend's `RUN_TIMEOUT`.
+const RUN_TIMEOUT: u64 = 20;
+
+/// A factory whose tehas hangs on every read holds the turn for one run
+/// timeout, as it did before the plugin read: the plugin read runs beside
+/// the api read, never after it, so the other factories' limits are not
+/// sent a timeout later.
+#[tokio::test(start_paused = true)]
+async fn a_factory_whose_reads_hang_holds_the_turn_for_one_timeout() {
+    let fake = Fake::default().with("a", machine()).with("hung", machine());
+    fake.hang("hung", RUN_TIMEOUT);
+    let s = settings(2, &[("a", Priority::Normal), ("hung", Priority::Normal)]);
+    let mut m = Memory::default();
+    let start = tokio::time::Instant::now();
+    tick(&fake, &s, None, &UsageDb, &mut m, T).await;
+    let took = start.elapsed();
+    let one = Duration::from_secs(RUN_TIMEOUT);
+    assert!(took <= one, "the turn took {took:?}, more than one timeout");
+    let landed = fake.landed_at("a").expect("a was sent its limit");
+    assert!(
+        landed - start <= one,
+        "a's limit landed after {:?}",
+        landed - start
+    );
+    // Both reads of the hung factory were asked, and both ended.
+    let snap = industry_loop::status::snapshot(&s, &m, T);
+    let hung = snap.pools[0]
+        .factories
+        .iter()
+        .find(|f| f.name == "hung")
+        .unwrap();
+    assert_eq!(hung.adapter.read, AdapterRead::Unreadable);
 }

@@ -378,13 +378,17 @@ pub async fn tick<B: Backend + Sync>(
                     .is_none_or(|at| now - at >= API_EVERY)
         })
         .collect();
-    let api = join_all(due_api.iter().map(|n| ask_api(backend, n))).await;
     // The adapter row each factory runs is asked beside the api question,
-    // on the same cadence (#2506). The ask reads nothing and writes
-    // nothing on the factory, and a factory that refuses it says so until
-    // the tehas release that answers it: not the loop's fault, and no
-    // problem to say.
-    let adapter = join_all(due_api.iter().map(|n| ask_adapter(backend, n))).await;
+    // on the same cadence and in the same step (#2506), so a factory that
+    // hangs holds the turn for one run timeout, not one per read. The ask
+    // reads nothing and writes nothing on the factory, and a factory that
+    // refuses it says so until the tehas release that answers it: not the
+    // loop's fault, and no problem to say.
+    let (api, adapter) = futures_util::future::join(
+        join_all(due_api.iter().map(|n| ask_api(backend, n))),
+        join_all(due_api.iter().map(|n| ask_adapter(backend, n))),
+    )
+    .await;
     for (name, row) in due_api.iter().zip(adapter) {
         memory.adapter.insert((*name).to_owned(), row);
     }

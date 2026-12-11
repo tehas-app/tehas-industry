@@ -99,6 +99,10 @@ pub(super) struct Fake {
     slow: Mutex<BTreeMap<String, u64>>,
     /// When each factory's last `tehas limit set` returned, on tokio's clock.
     landed: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    /// The seconds each factory's reads (`tehas api` and `tehas plugin`)
+    /// hang on tokio's clock before they end as timed out, as the backend
+    /// ends a run that outlasts its timeout.
+    hung: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Fake {
@@ -109,6 +113,17 @@ impl Fake {
 
     pub(super) fn set(&self, name: &str, change: impl FnOnce(&mut Machine)) {
         change(self.machines.lock().unwrap().get_mut(name).unwrap());
+    }
+
+    /// The factory's reads hang for `secs` on tokio's clock, then end as
+    /// timed out.
+    pub(super) fn hang(&self, name: &str, secs: u64) {
+        self.hung.lock().unwrap().insert(name.to_owned(), secs);
+    }
+
+    /// When the factory's last `tehas limit set` returned, on tokio's clock.
+    pub(super) fn landed_at(&self, name: &str) -> Option<tokio::time::Instant> {
+        self.landed.lock().unwrap().get(name).copied()
     }
 
     /// The factory answers `tehas plugin --json` with `out` (#2506).
@@ -150,6 +165,13 @@ impl Backend for Fake {
             .lock()
             .unwrap()
             .push((factory.to_owned(), args.to_vec()));
+        if matches!(args.first().map(String::as_str), Some("api" | "plugin")) {
+            let hung = self.hung.lock().unwrap().get(factory).copied();
+            if let Some(secs) = hung {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+            }
+        }
         if args.first().map(String::as_str) == Some("limit")
             && args.get(1).map(String::as_str) == Some("set")
         {
