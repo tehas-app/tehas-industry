@@ -6560,6 +6560,37 @@ fn off_the_path_a_checkout_whose_tree_carries_the_word_is_given_the_direct_optio
     assert!(client_pushes(&calls).is_empty(), "{calls:#?}");
 }
 
+/// With the word open, a create from a checkout that carries the word
+/// removes the client files after its root step: the installed unit loads
+/// them until that step renders a unit naming no upstream, so the removal
+/// must not run ahead of it. A root step that fails in between puts the
+/// previous files back, as a failed apply does anywhere else.
+#[test]
+fn off_the_path_a_create_from_a_checkout_removes_the_client_files_after_the_root_step() {
+    let d = Dirs::new();
+    let fake = checkout_off_path(&d, &["status", factory_api::ADAPTER_UPSTREAM]);
+    let calls = fake.calls();
+    let root = call_at(&calls, "./bootstrap.sh root tehas --upstream direct");
+    assert!(root < call_at(&calls, CLIENT_REMOVAL), "{calls:#?}");
+    // A failure in between puts the kept files back.
+    let d2 = Dirs::new();
+    let fake = running_factory();
+    holding_client_files(&fake);
+    let before = fake.files_under(CLIENT_DIR);
+    assert_eq!(before.len(), 2);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.clone_words(&["status", factory_api::ADAPTER_UPSTREAM]);
+    fake.exits("./bootstrap.sh root", 1, "the root step refused");
+    let mut s = d2.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = "main".to_owned();
+    d2.client().give(f);
+    let e = run_create(&fake, &d2, &s).unwrap_err();
+    assert!(e.contains("previous files are back"), "{e}");
+    assert_eq!(fake.files_under(CLIENT_DIR), before);
+}
+
 /// A checkout whose own tree does not open the word keeps the plain call,
 /// with the user alone: its `bootstrap.sh` refuses any option of the
 /// upstream's with 64. A tree of a release before part E is one such

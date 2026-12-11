@@ -1690,7 +1690,7 @@ pub enum UpstreamClient<'a> {
     /// step is first given the direct option, when the checkout's own tree
     /// opens the word ([`checkout_takes_upstream`]), so the unit it renders
     /// names no upstream instead of keeping the one the installed unit
-    /// carries.
+    /// carries, and the removal follows that step.
     Off,
     /// The factory is on the path: its upstream, and the files of the run
     /// that hold its client certificate and key, put on the machine as
@@ -2220,7 +2220,12 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
         steps.extend(client_push_steps(m, src.upstream)?);
     }
     if let UpstreamClient::Off = src.upstream {
-        steps.push(client_removal(m)?);
+        // From a release the files go here, before any step that can run
+        // a unit. From a checkout they go after its `bootstrap.sh root`,
+        // so no unit loads a file that is gone while it still names it.
+        if !matches!(src.from, From::Checkout { .. }) {
+            steps.push(client_removal(m)?);
+        }
     }
     if src.upstream.on() {
         // The keep steps copied the key aside first, so a failure before
@@ -2253,12 +2258,18 @@ pub fn install_parts(m: &Machine<'_>, ids: Ids, src: &Sources<'_>) -> Result<Par
                 cwd: Some(GuestPath::new(&platform).map_err(|e| e.to_string())?),
                 ..root_ask("./bootstrap.sh", &root_args)?
             };
+            steps.push(Step::machine(
+                "bootstrap.sh root",
+                m.name,
+                MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
+            ));
+            if let UpstreamClient::Off = src.upstream {
+                // The rendered unit names no upstream, so the files a
+                // factory that left the path held can go now: the kept
+                // copies put them back when anything before fails.
+                steps.push(client_removal(m)?);
+            }
             steps.extend([
-                Step::machine(
-                    "bootstrap.sh root",
-                    m.name,
-                    MachineAct::Exec(streamed(bootstrap, BOOTSTRAP_BOUND)),
-                ),
                 user("bootstrap.sh user", &["./bootstrap.sh", "user"])?.within(BOOTSTRAP_BOUND)?,
                 user("bootstrap.sh check", &["./bootstrap.sh", "check"])?
                     .within(BOOTSTRAP_BOUND)?,
@@ -3473,7 +3484,9 @@ impl Upstream {
 /// and key a factory on the path was given, since the release it runs
 /// does not take the upstream, and nothing should hold a key no unit uses.
 /// The keep steps copied them aside first, so a failed apply puts them
-/// back.
+/// back. The release route runs it before its steps. The checkout route
+/// runs it after `bootstrap.sh root`, which renders the unit that named
+/// the files: none is loaded away while a unit still names it.
 fn client_removal(m: &Machine<'_>) -> Result<Step, String> {
     root_step(
         m,
@@ -3863,7 +3876,8 @@ fn checkout_takes_upstream(dir: &Path) -> bool {
 /// ([`plugins_due`]); one that runs the installer does not, as the
 /// installer renders the root's unit itself. A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
-/// checkout's own tree opens the word ([`checkout_takes_upstream`]).
+/// checkout's own tree opens the word ([`checkout_takes_upstream`]), and
+/// removes the client files after that step.
 #[allow(clippy::too_many_arguments)]
 pub fn install<R: Runner>(
     runner: &R,
