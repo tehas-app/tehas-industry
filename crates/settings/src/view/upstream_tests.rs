@@ -5,7 +5,9 @@
 //! factory takes, and refuses before it would write one the factory
 //! refuses. Copy the rows again when the factory's list changes.
 
-use super::{is_path, is_pins, is_upstream, open_unfollowed, pins_value, upstream_value};
+use super::{
+    is_path, is_pins, is_upstream, open_under, open_unfollowed, pins_value, upstream_value,
+};
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
 const UPSTREAM_SPKI: &str = "TEHAS_ADAPTER_UPSTREAM_SPKI";
@@ -368,4 +370,128 @@ fn the_open_of_a_client_file_refuses_a_link() {
     assert!(open_unfollowed(&file).is_ok());
     let e = open_unfollowed(&link).unwrap_err();
     assert_eq!(e.raw_os_error(), Some(libc::ELOOP), "{e}");
+}
+
+/// The walk root's read of a client file does, on the seam it gives its
+/// tests: the expected owner and the folder the walk starts from. These
+/// run as non-root, from a fresh folder of their own under TMPDIR whose
+/// owner is the test's own euid: no law runs as root, so none of them
+/// proves that `/` and the real folders are root's, which is what the
+/// root rule is for. A refusal must name the path part refused and why.
+fn walk_fixture(tag: &str) -> (testing::TestDir, u32) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = testing::TestDir::new(tag);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let owner = std::fs::metadata(dir.path()).unwrap().uid();
+    // The laws are root's rule read from outside: they only say what a
+    // non-root process can see.
+    assert_ne!(owner, 0, "the walk laws must not run as root");
+    (dir, owner)
+}
+
+/// A path the expected owner holds, with folders 700 and the file 600,
+/// is taken, and read through the one file the walk opened.
+#[test]
+fn the_walk_takes_a_path_the_expected_owner_writes_alone() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, owner) = walk_fixture("settings-walk-take");
+    let inner = dir.path().join("upstream");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(inner.join("client.pem"), "the cert\n").unwrap();
+    std::fs::set_permissions(
+        inner.join("client.pem"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let mut file = open_under(dir.path(), owner, &["upstream", "client.pem"]).unwrap();
+    let mut bytes = String::new();
+    file.read_to_string(&mut bytes).unwrap();
+    assert_eq!(bytes, "the cert\n");
+}
+
+/// A folder on the way that is a link is refused, naming the part and
+/// that it is a link: root is not steered out of its folders.
+#[test]
+fn the_walk_refuses_a_linked_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, owner) = walk_fixture("settings-walk-link");
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(real.join("client.pem"), "x\n").unwrap();
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let why = open_under(dir.path(), owner, &["linked", "client.pem"]).unwrap_err();
+    assert!(
+        why == format!("{}/linked is a link", dir.path().display()),
+        "{why}"
+    );
+}
+
+/// A folder on the way owned by another hand than the expected one is
+/// refused, naming the part, its owner and the owner it wanted. The
+/// law passes an owner that is not the test's euid, which is all a
+/// non-root process can make of another user's folder.
+#[test]
+fn the_walk_refuses_a_folder_owned_by_another_user() {
+    let (dir, owner) = walk_fixture("settings-walk-owner");
+    std::fs::write(dir.path().join("client.pem"), "x\n").unwrap();
+    let other = owner.wrapping_add(1);
+    assert_ne!(other, owner);
+    let why = open_under(dir.path(), other, &["client.pem"]).unwrap_err();
+    assert!(
+        why == format!(
+            "{} is owned by uid {owner}, not {other}",
+            dir.path().display()
+        ),
+        "{why}"
+    );
+}
+
+/// A folder on the way that its group or others can write is refused,
+/// naming the part and why: a folder another hand can write can be
+/// swapped under the walk.
+#[test]
+fn the_walk_refuses_a_group_writable_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, owner) = walk_fixture("settings-walk-folder-write");
+    let inner = dir.path().join("upstream");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o770)).unwrap();
+    std::fs::write(inner.join("client.pem"), "x\n").unwrap();
+    let why = open_under(dir.path(), owner, &["upstream", "client.pem"]).unwrap_err();
+    assert!(
+        why == format!(
+            "{}/upstream is writable by its group or others",
+            dir.path().display()
+        ),
+        "{why}"
+    );
+}
+
+/// The file itself at 0664 is refused for the same writing as its group,
+/// naming the part and why. The certificate carries this law because the
+/// key's own 0o077 rule refuses a group writable key before the walk of
+/// a full read would: as root even a certificate another hand can write
+/// is not read.
+#[test]
+fn the_walk_refuses_a_group_writable_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, owner) = walk_fixture("settings-walk-file-write");
+    std::fs::write(dir.path().join("client.pem"), "x\n").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("client.pem"),
+        std::fs::Permissions::from_mode(0o664),
+    )
+    .unwrap();
+    let why = open_under(dir.path(), owner, &["client.pem"]).unwrap_err();
+    assert!(
+        why == format!(
+            "{}/client.pem is writable by its group or others",
+            dir.path().display()
+        ),
+        "{why}"
+    );
 }
