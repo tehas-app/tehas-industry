@@ -2041,6 +2041,173 @@ fn the_named_listeners_other_keys_are_refused_at_load() {
     }
 }
 
+/// A certificate of `tests/fixtures/adapter-upstream/keys`, one per key
+/// type (its `make.sh` says each), by its absolute path.
+fn key_cert(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adapter-upstream/keys")
+        .join(format!("{name}.pem"))
+        .display()
+        .to_string()
+}
+
+/// The keys with a name, `adapter_cert` at `cert` and `adapter_cert_next`
+/// at `next` when given, both absolute paths.
+fn named_paths(cert: &str, next: Option<&str>) -> String {
+    let mut keys = format!(
+        "adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\nadapter_cert = \"{cert}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n"
+    );
+    if let Some(next) = next {
+        keys += &format!("adapter_cert_next = \"{next}\"\n");
+    }
+    keys
+}
+
+/// Each certificate is refused at `adapter_cert`, and at
+/// `adapter_cert_next` beside a good current one, saying `says` after its
+/// key and path.
+fn refused_as_current_and_next(path: &str, says: &str) {
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(path, None));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert {path:?}: {says}"),
+    );
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&server_cert("current"), Some(path)));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert_next {path:?}: {says}"),
+    );
+}
+
+/// A file of PEM text in a directory of its own, removed when dropped.
+struct PemFile {
+    _dir: testing::TestDir,
+    path: String,
+}
+
+impl PemFile {
+    fn new(text: &str) -> PemFile {
+        let dir = testing::TestDir::new("industry-adapter-cert");
+        let path = dir.join("cert.pem");
+        std::fs::write(&path, text).unwrap();
+        let path = path.display().to_string();
+        PemFile { _dir: dir, path }
+    }
+}
+
+/// A private key's PEM block, as a certificate file may hold before its
+/// certificate.
+const KEY_BLOCK: &str =
+    "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n";
+
+/// The listener's provider, ring's in rustls, serves RSA of 2048 to 4096
+/// bits, ECDSA P-256 and P-384, and Ed25519: a certificate of any other key
+/// is refused at load, current or next, by what its key is.
+#[test]
+fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
+    for (name, kind) in [
+        ("ed448", "Ed448"),
+        ("p521", "ECDSA P-521"),
+        ("dsa", "DSA"),
+        ("secp256k1", "ECDSA secp256k1"),
+        ("rsa1024", "RSA of 1024 bits"),
+        ("rsa8192", "RSA of 8192 bits"),
+        ("rsa-pss", "RSA-PSS"),
+    ] {
+        refused_as_current_and_next(
+            &key_cert(name),
+            &format!("its key, {kind}, is not one the adapter listener serves"),
+        );
+    }
+}
+
+#[test]
+fn a_certificate_of_each_key_the_listener_serves_loads() {
+    for name in ["ed25519", "p256", "p384", "rsa2048", "rsa4096"] {
+        let spki = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/adapter-upstream/keys")
+                .join(format!("{name}.spki")),
+        )
+        .unwrap();
+        let pin = hex32(spki.trim());
+        let repo = Repo::new();
+        with_adapter_keys(&repo, &named_paths(&key_cert(name), None));
+        let s = repo
+            .load()
+            .unwrap_or_else(|p| panic!("{name} as current: {p:#?}"));
+        assert_eq!(s.gateway.unwrap().adapter_server_spki, [pin], "{name}");
+        let repo = Repo::new();
+        with_adapter_keys(
+            &repo,
+            &named_paths(&server_cert("current"), Some(&key_cert(name))),
+        );
+        let s = repo
+            .load()
+            .unwrap_or_else(|p| panic!("{name} as next: {p:#?}"));
+        assert_eq!(
+            s.gateway.unwrap().adapter_server_spki,
+            [hex32(&server_spki("current")), pin],
+            "{name}"
+        );
+    }
+}
+
+/// The load reads every certificate block of the file as the listener
+/// does, and refuses the file for any that does not read; the pin is still
+/// the first certificate's, the one the listener shows first.
+#[test]
+fn every_certificate_block_of_the_file_is_read_and_the_first_is_pinned() {
+    let current = std::fs::read_to_string(server_cert("current")).unwrap();
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let bad = PemFile::new(&format!(
+        "{current}-----BEGIN CERTIFICATE-----\nnot base64 at all!\n-----END CERTIFICATE-----\n"
+    ));
+    refused_as_current_and_next(&bad.path, "a certificate in it does not read");
+    let chain = PemFile::new(&format!("{current}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&chain.path, None));
+    assert_eq!(
+        repo.load().unwrap().gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current"))]
+    );
+}
+
+/// A file whose first block is a key, not a certificate, is read as the
+/// listener reads it: its first certificate is the one pinned, and a file
+/// of a key alone holds no certificate.
+#[test]
+fn a_key_before_the_certificate_is_passed_over_and_a_key_alone_is_refused() {
+    let next = std::fs::read_to_string(server_cert("next")).unwrap();
+    let key_first = PemFile::new(&format!("{KEY_BLOCK}{next}"));
+    let repo = Repo::new();
+    with_adapter_keys(
+        &repo,
+        &named_paths(&server_cert("current"), Some(&key_first.path)),
+    );
+    assert_eq!(
+        repo.load().unwrap().gateway.unwrap().adapter_server_spki,
+        [hex32(&server_spki("current")), hex32(&server_spki("next"))]
+    );
+    let key_alone = PemFile::new(KEY_BLOCK);
+    refused_as_current_and_next(&key_alone.path, "no certificate in it");
+}
+
+#[test]
+fn a_next_certificate_missing_or_not_parsing_is_refused_at_load() {
+    let missing = "/nonexistent/adapter/next.pem";
+    let repo = Repo::new();
+    with_adapter_keys(&repo, &named_paths(&server_cert("current"), Some(missing)));
+    refused(
+        &repo,
+        &format!("industry.toml: gateway adapter_cert_next {missing:?}: "),
+    );
+    let junk = PemFile::new("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+    refused_as_current_and_next(&junk.path, "its first certificate does not parse");
+}
+
 #[test]
 fn malformed_adapter_pins_are_refused() {
     let short = &PIN_A[..62];

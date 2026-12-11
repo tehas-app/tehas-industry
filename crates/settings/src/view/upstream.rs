@@ -65,20 +65,24 @@ pub fn spki_sha256(cert: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// What the load reads of a server certificate: the sha256 of its key, and
-/// whether it names `host`. The certificate is the first in the PEM file at
-/// `path`, the one the listener shows first. `Err` says why it cannot be
-/// read, without the key, which the file never holds.
+/// whether it names `host`. The file at `path` is read as the listener
+/// reads it: every certificate block of its PEM must read, blocks of any
+/// other kind are passed over, and the certificate is the first, the one
+/// the listener shows first. Its key must be one the listener serves
+/// ([`servable`]). `Err` says why it cannot be taken, without the key,
+/// which the file need not hold.
 pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), String> {
     use rustls_pki_types::CertificateDer;
     use rustls_pki_types::pem::PemObject;
     let pem = std::fs::read(path).map_err(|e| e.to_string())?;
-    let first = CertificateDer::pem_slice_iter(&pem)
-        .next()
-        .ok_or("no certificate in it")?
-        .map_err(|e| e.to_string())?;
-    let parsed = webpki::EndEntityCert::try_from(&first)
+    let chain = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("a certificate in it does not read: {e}"))?;
+    let first = chain.first().ok_or("no certificate in it")?;
+    let parsed = webpki::EndEntityCert::try_from(first)
         .map_err(|e| format!("its first certificate does not parse: {e}"))?;
-    let pin = spki_sha256(&first).ok_or("its first certificate does not parse")?;
+    servable(&parsed.subject_public_key_info())?;
+    let pin = spki_sha256(first).ok_or("its first certificate does not parse")?;
     let mut exact = false;
     let mut wildcard = false;
     for name in parsed.valid_dns_names() {
@@ -99,6 +103,141 @@ pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), 
         Names::None
     };
     Ok((pin, names))
+}
+
+/// The keys the listener serves, said in a refusal.
+const SERVED: &str = "RSA of 2048 to 4096 bits, ECDSA P-256 or P-384, or Ed25519";
+
+/// Whether the adapter listener can serve the key of a certificate whose
+/// `SubjectPublicKeyInfo`, DER with its outer SEQUENCE, is `spki`. The
+/// listener's provider is ring's in rustls (gateway `adapter/tls.rs`),
+/// whose key provider loads an RSA key of 2048 to 4096 bits with a public
+/// exponent of 65537 to 2^33 - 1, odd, an ECDSA key on P-256 or P-384, or
+/// an Ed25519 key, and serves a certificate only when its key is that
+/// key's own, in the same encoding: rsaEncryption, an uncompressed curve
+/// point, or the 32 byte Ed25519 key. Any other is refused, naming what it
+/// is.
+pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
+    use rustls_pki_types::alg_id;
+    let refuse = |kind: &str| {
+        Err(format!(
+            "its key, {kind}, is not one the adapter listener serves: it serves {SERVED}"
+        ))
+    };
+    let Some((alg, key)) = der(spki, SEQUENCE)
+        .filter(|(_, rest)| rest.is_empty())
+        .and_then(|(body, _)| der(body, SEQUENCE))
+        .and_then(|(alg, rest)| Some((alg, der(rest, BIT_STRING)?)))
+        .filter(|(_, (_, rest))| rest.is_empty())
+        .and_then(|(alg, (bits, _))| Some((alg, bits.strip_prefix(&[0])?)))
+    else {
+        return refuse("one whose encoding does not read");
+    };
+    let point = |len: usize, kind: &str| {
+        if key.len() == len && key.first() == Some(&4) {
+            Ok(())
+        } else {
+            refuse(&format!("{kind} with a point not written uncompressed"))
+        }
+    };
+    if alg == alg_id::ED25519.as_ref() {
+        if key.len() == 32 {
+            Ok(())
+        } else {
+            refuse("Ed25519 of another length")
+        }
+    } else if alg == alg_id::ECDSA_P256.as_ref() {
+        point(65, "ECDSA P-256")
+    } else if alg == alg_id::ECDSA_P384.as_ref() {
+        point(97, "ECDSA P-384")
+    } else if alg == alg_id::RSA_ENCRYPTION.as_ref() {
+        rsa(key).or_else(|kind| refuse(&kind))
+    } else if alg == alg_id::ED448.as_ref() {
+        refuse("Ed448")
+    } else if alg == alg_id::ECDSA_P521.as_ref() {
+        refuse("ECDSA P-521")
+    } else if alg == alg_id::ECDSA_P256K1.as_ref() {
+        refuse("ECDSA secp256k1")
+    } else if alg.starts_with(OID_DSA) {
+        refuse("DSA")
+    } else if alg.starts_with(OID_RSA_PSS) {
+        refuse("RSA-PSS")
+    } else if alg.starts_with(OID_EC_PUBLIC_KEY) {
+        refuse("ECDSA on another curve")
+    } else {
+        refuse("of another algorithm")
+    }
+}
+
+/// An RSA public key, DER, as ring's key provider loads it: a modulus of
+/// 2048 to 4096 bits and an odd public exponent of 65537 to 2^33 - 1.
+/// `Err` names the key.
+fn rsa(key: &[u8]) -> Result<(), String> {
+    let unread = || "RSA whose key does not read".to_owned();
+    let (body, rest) = der(key, SEQUENCE).ok_or_else(unread)?;
+    let (n, body) = der(body, INTEGER).ok_or_else(unread)?;
+    let (e, body) = der(body, INTEGER).ok_or_else(unread)?;
+    if !rest.is_empty() || !body.is_empty() {
+        return Err(unread());
+    }
+    let n = match n {
+        [0, rest @ ..] => rest,
+        n => n,
+    };
+    let bits = match n.first() {
+        Some(top) => n.len() * 8 - top.leading_zeros() as usize,
+        None => 0,
+    };
+    if !(2048..=4096).contains(&bits) {
+        return Err(format!("RSA of {bits} bits"));
+    }
+    let e = match e {
+        [0, rest @ ..] => rest,
+        e => e,
+    };
+    let value = (e.len() <= 5).then(|| e.iter().fold(0u64, |v, b| v << 8 | u64::from(*b)));
+    match value {
+        Some(v) if (65537..1 << 33).contains(&v) && v % 2 == 1 => Ok(()),
+        _ => Err("RSA with a public exponent ring does not take".to_owned()),
+    }
+}
+
+const SEQUENCE: u8 = 0x30;
+const BIT_STRING: u8 = 0x03;
+const INTEGER: u8 = 0x02;
+/// The DER of the OID `id-dsa`, 1.2.840.10040.4.1, with its tag and length.
+const OID_DSA: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01];
+/// The DER of the OID `id-RSASSA-PSS`, 1.2.840.113549.1.1.10.
+const OID_RSA_PSS: &[u8] = &[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a,
+];
+/// The DER of the OID `id-ecPublicKey`, 1.2.840.10045.2.1.
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+
+/// The contents of the DER element of `tag` that `input` starts with, and
+/// what follows it. None when it starts with another tag or does not read.
+fn der(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&t, rest) = input.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    if t != tag {
+        return None;
+    }
+    let (len, rest) = match first {
+        0..=0x7f => (usize::from(first), rest),
+        0x81..=0x84 => {
+            let n = usize::from(first & 0x7f);
+            if rest.len() < n {
+                return None;
+            }
+            let (len, rest) = rest.split_at(n);
+            (
+                len.iter().fold(0usize, |v, b| v << 8 | usize::from(*b)),
+                rest,
+            )
+        }
+        _ => return None,
+    };
+    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 /// How a server certificate's subject alternative names hold the host: a

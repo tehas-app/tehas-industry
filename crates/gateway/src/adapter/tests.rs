@@ -2395,3 +2395,36 @@ async fn a_400_of_the_parser_for_a_broken_head_carries_no_word() {
     let text = std::fs::read_to_string(&run.records).unwrap_or_default();
     assert_eq!(text.lines().count(), 0, "{text}");
 }
+
+/// The listener serves exactly the server keys the settings take at load
+/// (#1773): each certificate of the settings' `adapter-upstream/keys`
+/// fixtures, with its key, builds a server config if and only if the
+/// settings' law takes it, so a pin a factory is given is one the listener
+/// can serve.
+#[test]
+fn the_listener_serves_exactly_the_server_keys_the_settings_take() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../settings/tests/fixtures/adapter-upstream/keys");
+    for (name, served) in [
+        ("ed25519", true),
+        ("p256", true),
+        ("p384", true),
+        ("rsa2048", true),
+        ("rsa4096", true),
+        ("ed448", false),
+        ("p521", false),
+        ("dsa", false),
+        ("secp256k1", false),
+        ("rsa1024", false),
+        ("rsa8192", false),
+        ("rsa-pss", false),
+    ] {
+        let (chain, key) = tls::read_identity(
+            &dir.join(format!("{name}.pem")),
+            &dir.join(format!("{name}.key")),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let config = tls::server_config(chain, key, Arc::new(Pins::new()));
+        assert_eq!(config.is_ok(), served, "{name}: {:?}", config.err());
+    }
+}

@@ -1,0 +1,1 @@
+Test only: one self-signed certificate for gw.example.org per key type, with its key, made with openssl by `sh make.sh` run from this directory, which says which the adapter listener serves (#1773).
