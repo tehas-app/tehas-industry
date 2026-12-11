@@ -3051,8 +3051,9 @@ pub fn plugin_push(
 /// ([`settings::view::adapter_upstream`]), held to the feature words
 /// `words` as [`plugin_push`] is, and to `release`, the tag of the tehas
 /// that reads the pushed file. None while the words lack
-/// [`factory_api::ADAPTER_UPSTREAM`], as every vendored kit's do so far:
-/// the factory keeps the App key path. With the word, `Err` naming the
+/// [`factory_api::ADAPTER_UPSTREAM`], as a kit before v2.1.0-beta.3's do:
+/// the factory keeps the App key path. The vendored kit lists the word, so
+/// a create writes the pair. With the word, `Err` naming the
 /// factory and why there is no pair to give, whatever the release, and the
 /// create or the upgrade stops on it before anything is pushed: never half
 /// the pair, and never a fall back to the App key while the word is open.

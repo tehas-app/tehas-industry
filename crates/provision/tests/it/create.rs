@@ -74,8 +74,10 @@ struct Fake {
     port: FakeMachines,
     /// What the machine's commands share with the test.
     guest: Arc<Mutex<Guest>>,
-    /// The kit's feature words the push is held to, when a test opens one
-    /// the vendored kit does not list; the kit's own otherwise.
+    /// The kit's feature words the push is held to: the kit's own with
+    /// the upstream's word closed when a test names no list of its own,
+    /// the kit's own alone when it names None, and the words of a fixture
+    /// when it names some.
     words: RefCell<Option<Vec<&'static str>>>,
 }
 
@@ -176,7 +178,10 @@ impl Default for Fake {
             code: Code::default(),
             port,
             guest,
-            words: RefCell::default(),
+            // The everyday run: the push is held to the kit's words with
+            // the upstream's closed, as on a kit that does not list it.
+            // The laws of the upstream path name their own words.
+            words: RefCell::new(Some(closed_words())),
         }
     }
 }
@@ -5381,6 +5386,16 @@ fn upstream_open() -> Vec<&'static str> {
     words
 }
 
+/// The vendored kit's words with the adapter upstream's word taken out:
+/// the fixture of a kit that keeps the upstream closed, as the vendored
+/// kit did before v2.1.0-beta.3.
+fn closed_words() -> Vec<&'static str> {
+    factory_api::kit_words()
+        .into_iter()
+        .filter(|w| *w != factory_api::ADAPTER_UPSTREAM)
+        .collect()
+}
+
 /// A create of a fresh release machine, the push held to `words` (the
 /// vendored kit's when None).
 fn create_held_to(
@@ -5407,17 +5422,19 @@ fn setup_line(fake: &Fake) -> String {
         .expect("setup ran")
 }
 
-/// With the word closed, as on the vendored v2.1.0-beta.1 kit, a named
-/// adapter listener changes nothing a create does: the pushed
-/// instance.env, the setup arguments, and the App key's push and its
-/// removal are those of a gateway with no adapter listener, byte for byte.
+/// With the word closed, as on a kit whose words lack it (the fixture:
+/// the vendored kit's words with the word taken out), a named adapter
+/// listener changes nothing a create does: the pushed instance.env, the
+/// setup arguments, and the App key's push and its removal are those of a
+/// gateway with no adapter listener, byte for byte.
 #[test]
 fn with_the_upstream_word_closed_a_create_keeps_the_app_key_path() {
-    assert!(!factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    assert!(!closed_words().contains(&factory_api::ADAPTER_UPSTREAM));
     let d = Dirs::new();
-    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), None);
+    let closed = Some(closed_words());
+    let (plain, r) = create_held_to(&d, &beside(&d, adapter_gateway(None, None, &[])), closed.clone());
     r.unwrap();
-    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    let (named, r) = create_held_to(&d, &beside(&d, named_listener()), closed);
     r.unwrap();
     let env = Dirs::instance_env_pushed(&named);
     assert_eq!(env, Dirs::instance_env_pushed(&plain));
@@ -5500,7 +5517,7 @@ fn with_the_upstream_word_open_a_create_before_the_kit_keeps_the_app_key_path() 
     let d = Dirs::new();
     let mut s = beside(&d, named_listener());
     s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
-    let (closed, r) = create_held_to(&d, &s, None);
+    let (closed, r) = create_held_to(&d, &s, Some(closed_words()));
     r.unwrap();
     let (open, r) = create_held_to(&d, &s, Some(upstream_open()));
     r.unwrap();
@@ -5639,7 +5656,10 @@ fn a_failed_apply_puts_the_key_back_and_not_the_copy_given_to_setup() {
 /// with the word open for a factory whose tag is before the kit's.
 #[test]
 fn without_the_pair_a_create_leaves_the_app_key_in_place() {
-    for (words, tag) in [(None, PAST_THE_KIT), (Some(upstream_open()), "v2.0.0")] {
+    for (words, tag) in [
+        (Some(closed_words()), PAST_THE_KIT),
+        (Some(upstream_open()), "v2.0.0"),
+    ] {
         let d = Dirs::new();
         let (fake, mut s) = on_the_key_path(&d);
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
@@ -5680,6 +5700,51 @@ fn with_the_upstream_word_open_and_no_upstream_a_create_stops_before_the_machine
         s.gateway = g;
         let why = settings::view::adapter_upstream(&s).unwrap_err();
         let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
+        assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
+        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+        assert!(fake.pushed().is_empty(), "nothing pushed");
+    }
+}
+
+/// The vendored kit's own words open the upstream, so a create held to no
+/// list of its own writes exactly the pair's two lines beside
+/// [`named_listener`], after the app's line and before the size's, and
+/// setup is given no key and no app.
+#[test]
+fn with_the_vendored_kit_s_own_words_a_create_writes_exactly_the_pair() {
+    assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
+    let d = Dirs::new();
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), None);
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(UPSTREAM_BLOCK), "{env}");
+    assert_eq!(
+        env.lines()
+            .filter(|l| l.starts_with("TEHAS_ADAPTER_UPSTREAM"))
+            .count(),
+        2,
+        "{env}"
+    );
+    let setup = setup_line(&fake);
+    assert!(!setup.contains("--app-"), "{setup}");
+}
+
+/// With the vendored kit's own words and no upstream to give, a create
+/// stops with why before anything is asked or pushed, and never falls back
+/// to the App key path: no gateway, a gateway with no adapter listener,
+/// and a listener with no name.
+#[test]
+fn with_the_vendored_kit_s_own_words_and_no_upstream_a_create_stops_before_the_machine() {
+    for g in [
+        None,
+        Some(adapter_gateway(None, None, &[])),
+        Some(adapter_gateway(Some("192.0.2.1:8481"), None, &[])),
+    ] {
+        let d = Dirs::new();
+        let mut s = d.release();
+        s.gateway = g;
+        let why = settings::view::adapter_upstream(&s).unwrap_err();
+        let (fake, r) = create_held_to(&d, &s, None);
         assert_eq!(r.unwrap_err(), format!("acme-web: {why}"));
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
         assert!(fake.pushed().is_empty(), "nothing pushed");
@@ -5741,7 +5806,7 @@ const UPSTREAM_REFUSED: &str =
 #[test]
 fn a_create_refuses_a_hand_written_upstream_line_by_name() {
     for (name, value) in UPSTREAM_LINES {
-        for words in [None, Some(upstream_open())] {
+        for words in [Some(closed_words()), Some(upstream_open())] {
             let d = Dirs::new();
             let env = d.repo.join("factories/acme-web/instance.env");
             std::fs::write(&env, format!("{ENV}{name}={value}\n")).unwrap();
