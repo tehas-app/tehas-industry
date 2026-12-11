@@ -140,7 +140,7 @@ test("only the review of a titled, seen and settled draft may file", () => {
       assert.equal(s.behind, false, "seen");
       assert.equal(filing, false, "not filing already");
     }),
-    500,
+    1000,
   );
 });
 
