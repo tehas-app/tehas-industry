@@ -158,7 +158,14 @@ clone's merged settings pin another, the run says "the workshop's
 settings clone pins <x>, not <tag>: its view site serves nothing until
 it pins <tag>" and stops with 1, and the copy is served once the clone
 pins that tag. A clone whose `industry.toml` cannot be read or parsed
-serves nothing. Its DNS and TLS are as for the other sites.
+serves nothing. Each plugin's files are served under a version,
+`/_v/<version>/plugin/<name>/`, that changes whenever the plugin's bytes
+do, and a browser keeps a file that is not a page under it for good. So
+a room left open across an apply that changed a plugin goes on with the
+files it already holds, and a file it asks for after the apply, under
+the old version, is refused with a 404, never the new release's bytes
+beside the old code. A reload of the room loads the new version whole.
+Its DNS and TLS are as for the other sites.
 
 The host bridge is for the tailnet names only. A proxy that publishes a
 dashboard under a public name must keep pointing at the factory's port 8080 and never at its tailnet name. On 8080
