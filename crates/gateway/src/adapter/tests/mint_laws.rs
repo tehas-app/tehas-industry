@@ -709,12 +709,7 @@ async fn another_repository_on_githubs_api_is_refused_before_a_mint() {
             &adapter_get(&format!("{API}{target}"), "issues:read", FAR),
         )
         .await;
-        assert_eq!(status_of(&got), 403, "{target}: {got}");
-        assert_eq!(
-            header_of(&got, UPSTREAM_ERROR),
-            Some("repository"),
-            "{target}"
-        );
+        assert_off_the_repository(&got, &target);
     }
     // A trailing dot segment, raw or escaped, never reaches the repository
     // check: the gate refuses it first.
@@ -822,12 +817,7 @@ async fn graphql_is_forwarded_with_the_minted_token_and_nothing_else_off_the_rep
     ];
     for text in refused {
         let got = send_a(&run, &text).await;
-        assert_eq!(status_of(&got), 403, "{text}: {got}");
-        assert_eq!(
-            header_of(&got, UPSTREAM_ERROR),
-            Some("repository"),
-            "{text}"
-        );
+        assert_off_the_repository(&got, &text);
     }
     assert_eq!(mints(&sup).len(), 1, "nothing more minted");
     assert_eq!(forwarded(&sup).len(), 1, "nothing more sent");
@@ -979,12 +969,7 @@ async fn the_issue_search_of_the_own_repository_alone_is_forwarded_with_the_mint
     }
     for text in refused {
         let got = send_a(&run, &text).await;
-        assert_eq!(status_of(&got), 403, "{text}: {got}");
-        assert_eq!(
-            header_of(&got, UPSTREAM_ERROR),
-            Some("repository"),
-            "{text}"
-        );
+        assert_off_the_repository(&got, &text);
     }
     assert_eq!(mints(&sup).len(), 1, "nothing more minted");
     assert_eq!(
@@ -992,6 +977,109 @@ async fn the_issue_search_of_the_own_repository_alone_is_forwarded_with_the_mint
         FACTORY_SEARCHES.len(),
         "nothing more sent"
     );
+}
+
+/// The body of every `repository` refusal: one text, true of a path of
+/// another repository, a search that is not of the factory's own
+/// repository alone and a query string on GraphQL's endpoint.
+const OFF_THE_REPOSITORY: &str = "the request is not a path of the factory's own repository, a search of it alone or POST /graphql\n";
+
+/// `got` is the `repository` refusal, `403` with its word and its text.
+fn assert_off_the_repository(got: &str, what: &str) {
+    assert_eq!(status_of(got), 403, "{what}: {got}");
+    assert_eq!(header_of(got, UPSTREAM_ERROR), Some("repository"), "{what}");
+    // A HEAD answer has no body.
+    let body = if what.starts_with("HEAD ") {
+        ""
+    } else {
+        OFF_THE_REPOSITORY
+    };
+    assert_eq!(body_of(got), body, "{what}");
+}
+
+/// Sends each of `queries` as an issue search for `acme/web` and checks
+/// that each is refused with nothing minted or forwarded, after the
+/// factory's own searches went through.
+async fn refused_searches(queries: &[String]) {
+    let sup = fake("supplier", github(Goes::Minted)).await;
+    let run = start_minting(sup.addr, Some(app())).await;
+    let search = search_issues();
+    let get = |query: &str| adapter_get(&format!("{API}{search}?{query}"), "issues:read", FAR);
+    for query in FACTORY_SEARCHES {
+        let got = send_a(&run, &get(query)).await;
+        assert_eq!(status_of(&got), 200, "the factory's own {query}: {got}");
+    }
+    for query in queries {
+        let got = send_a(&run, &get(query)).await;
+        assert_off_the_repository(&got, query);
+    }
+    assert_eq!(mints(&sup).len(), 1, "nothing more minted");
+    assert_eq!(
+        forwarded(&sup).len(),
+        FACTORY_SEARCHES.len(),
+        "nothing more sent"
+    );
+}
+
+#[tokio::test]
+async fn an_issue_search_holding_a_separator_a_parser_may_use_is_refused() {
+    let own = "repo%3Aacme%2Fweb";
+    refused_searches(&[
+        // A parser that splits on `;` as well as `&`, last q winning,
+        // would read `y"`, a search with no repository at all.
+        format!("q={own}+%22x;q=y%22"),
+        format!("q={own}+%22x;y%22"),
+        // A raw `;` before q and after it.
+        format!("page=1;&q={own}"),
+        format!("per_page=100;q={own}"),
+        format!("q={own}+%22x%22;q=y"),
+        format!("q={own};"),
+        format!("q={own}&per_page=100;q=y"),
+        // `;`, `=` and `&` decoded inside a quote.
+        format!("q={own}+%22x%3Bq%3Dy%22"),
+        format!("q={own}+%22a%3Db%22"),
+        format!("q={own}+%22a%26q%3Dy%22"),
+        format!("q={own}+%22%26%22"),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn an_issue_search_with_a_second_q_is_refused_in_either_order() {
+    let own = "repo%3Aacme%2Fweb";
+    refused_searches(&[
+        // Another q first and the own one last, and the reverse, so the
+        // refusal holds whichever q a parser keeps.
+        format!("q=repo%3Abeta%2Fweb&q={own}"),
+        format!("q={own}&q=repo%3Abeta%2Fweb"),
+        format!("q=is%3Aissue&q={own}"),
+        format!("q={own}&q=is%3Aissue"),
+        // Both the own repository: still two.
+        format!("q={own}&q={own}"),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_quoted_word_holds_only_what_the_factory_sends() {
+    let own = "repo%3Aacme%2Fweb";
+    refused_searches(&[
+        // White space other than the one space between words.
+        format!("q={own}+%22a%09b%22"),
+        format!("q={own}+%22a%0Ab%22"),
+        format!("q={own}+%22a%0Db%22"),
+        format!("q={own}+%22a%C2%A0b%22"),
+        format!("q={own}+%22a%E3%80%80b%22"),
+        // A control byte, ASCII or beyond it.
+        format!("q={own}+%22a%00b%22"),
+        format!("q={own}+%22a%1Bb%22"),
+        format!("q={own}+%22a%7Fb%22"),
+        format!("q={own}+%22a%C2%85b%22"),
+        // Non ASCII that is not a letter or a digit.
+        format!("q={own}+%22%E2%80%9Cx%E2%80%9D%22"),
+        format!("q={own}+%22a%EF%BC%9Ab%22"),
+    ])
+    .await;
 }
 
 #[tokio::test]
@@ -1130,8 +1218,7 @@ async fn a_path_that_holds_an_escape_once_decoded_is_refused_on_the_wire() {
     for rest in ["/contents/a%2525b", "/contents/a%25"] {
         let target = format!("{API}{}", repo_path("acme/web", rest));
         let got = send_a(&run, &adapter_get(&target, "contents:read", FAR)).await;
-        assert_eq!(status_of(&got), 403, "{rest}: {got}");
-        assert_eq!(header_of(&got, UPSTREAM_ERROR), Some("repository"));
+        assert_off_the_repository(&got, rest);
     }
     // An escaped backslash never reaches the repository check: the gate's
     // path rules refuse it first.

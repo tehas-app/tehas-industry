@@ -32,15 +32,18 @@
 //! off a repository ([`adapter_reaches`]). `POST /graphql`, written exactly
 //! so and with no query string, is forwarded with the minted token,
 //! narrowed to the one repository and the named permissions: GitHub
-//! refuses a write and any private repository other than the factory's
-//! own, but a GraphQL document can still read public repositories and
-//! public organisation data as industry's App, on its rate limit, which
-//! the REST fence refuses; nothing parses the document. `GET` of GitHub's
-//! issue search is forwarded only when its `q` starts with the factory's
-//! own `repo:<owner>/<repo>` and holds no other repository, organisation,
-//! user or owner qualifier in any spelling ([`own_search`]). Every other
-//! path, method and search is refused with `403` and `repository` before
-//! any mint; a token is kept per
+//! refuses a write outside the one repository or beyond the named
+//! permissions, and a read of any private repository other than the
+//! factory's own, while a write inside them goes through. A GraphQL
+//! document can still read public repositories, public organisation, user
+//! and account data, and GraphQL's own search across them, as industry's
+//! App, on its rate limit, which the REST fence refuses; nothing parses
+//! the document. `GET` of GitHub's issue search is forwarded only when its
+//! query holds no raw `;` and its `q` starts with the factory's own
+//! `repo:<owner>/<repo>`, `repo:` in lower case, and holds nothing but
+//! `is:` and `in:` qualifiers and quoted words of one class of characters
+//! ([`own_search`]). Every other path, method and search is refused with
+//! `403` and `repository` before any mint; a token is kept per
 //! factory and exact permission set until ten minutes before it expires.
 //! `mint/cycle` answers the token and its expiry, as JSON, within the
 //! cycle's bound, and never keeps it. A name that is not one of GitHub's
@@ -744,11 +747,14 @@ const OWN_APP: Failure = Failure::of(
     "own-app",
     "the factory acts as an App of its own, whose key the gateway does not hold",
 );
-/// An `adapter` path of a repository other than the factory's.
+/// An `adapter` request [`adapter_reaches`] refuses: a path of another
+/// repository or of none, a search that is not of the factory's own
+/// repository alone, or GraphQL's endpoint not written exactly so. One
+/// text, true of each.
 const REPOSITORY: Failure = Failure::of(
     StatusCode::FORBIDDEN,
     "repository",
-    "the path names a repository other than the factory's",
+    "the request is not a path of the factory's own repository, a search of it alone or POST /graphql",
 );
 
 /// 10.4's destinations, by the factory's list: `person` and `adapter`
@@ -778,11 +784,13 @@ fn destination(origins: &BTreeMap<String, bool>, class: Class, host: &str) -> bo
 /// host attaches is narrowed to the instance's one repository (10.4), so
 /// GitHub itself refuses an ID of another private repository." The token
 /// minted here is narrowed to the factory's one repository and to the
-/// permissions named, so GitHub refuses a write and any private
-/// repository but the factory's own. Nothing here parses the document:
-/// a GraphQL document can still read public repositories and public
-/// organisation data as industry's App, on its rate limit, which the
-/// paths of the REST routes refuse.
+/// permissions named, so GitHub refuses a write outside the one
+/// repository or beyond the named permissions, and a read of any private
+/// repository but the factory's own, while a write inside them goes
+/// through. Nothing here parses the document: a GraphQL document can
+/// still read public repositories, public organisation, user and account
+/// data, and GraphQL's own search across them, as industry's App, on its
+/// rate limit, which the paths of the REST routes refuse.
 ///
 /// GitHub's issue search, `GET` alone, its path exactly so, and its query
 /// held to the factory's own repository ([`own_search`]). The spec's
@@ -808,23 +816,25 @@ fn issue_search(path: &str) -> bool {
 /// Whether an issue search's `query` stays in `repo`, the factory's own,
 /// failing closed: any query this cannot read is refused.
 ///
-/// Its keys are `q` once, and `page`, `per_page`, `sort` and `order` with
-/// letters and digits alone; any other key, an escaped key or a second `q`
+/// A raw `;` anywhere in it is refused, since some parsers split pairs on
+/// it as well as on `&`. Its keys are then `q` once, and `page`,
+/// `per_page`, `sort` and `order` with ASCII letters and digits alone; any
+/// other key, an escaped key or a second `q`, before or after the first,
 /// is refused. The `q`, with `+` as a space and percent decoded once, is
 /// UTF-8 with no escape left in it, and its words, each after one space,
-/// are these alone: `repo:<owner>/<repo>` first, the owner and name
-/// compared as [`own_repository`] compares them, then the qualifiers the
-/// factory sends, `is:` and `in:` with lower case letters and commas, and
-/// words in quotes that hold no quote, backslash or colon, of visible
-/// ASCII and letters and digits beyond it, as the factory quotes its
-/// words. So no other `repo`, `org`, `user` or `owner` qualifier, in any
-/// case, quoted, negated, in a group or after other white space, and no
-/// boolean word or group that could widen the search, gets through.
+/// are these alone: `repo:<owner>/<repo>` first, `repo:` in lower case and
+/// the owner and name compared as [`own_repository`] compares them, then
+/// the qualifiers the factory sends, `is:` and `in:` with lower case
+/// letters and commas, and words in quotes of [`quoted`] characters. So no
+/// other `repo`, `org`, `user` or `owner` qualifier, in any case, quoted,
+/// negated, in a group or after other white space, no boolean word or
+/// group that could widen the search, and no separator a parser could
+/// read as a second `q`, gets through.
 fn own_search(repo: &str, query: Option<&str>) -> bool {
     let Some((_, owner, name)) = own_words(repo) else {
         return false;
     };
-    let Some(query) = query else {
+    let Some(query) = query.filter(|q| !q.contains(';')) else {
         return false;
     };
     let mut q = None;
@@ -865,18 +875,23 @@ fn search_qualifier(word: &str) -> bool {
     })
 }
 
-/// A word in quotes, as the factory quotes one: no quote, backslash or
-/// colon inside, and nothing but visible ASCII and letters and digits.
+/// A word in quotes, as the factory quotes one: one or more [`quoted`]
+/// characters between two quotes.
 fn quoted_word(word: &str) -> bool {
     word.strip_prefix('"')
         .and_then(|w| w.strip_suffix('"'))
-        .is_some_and(|inner| {
-            !inner.is_empty()
-                && inner.chars().all(|c| {
-                    !matches!(c, '"' | '\\' | ':')
-                        && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
-                })
-        })
+        .is_some_and(|inner| !inner.is_empty() && inner.chars().all(quoted))
+}
+
+/// The one class of a character inside a quoted search word: what the
+/// factory's blueprint search sends inside quotes, visible ASCII and non
+/// ASCII letters and digits, less a quote and a backslash, which it splits
+/// on, a colon, which would make a qualifier, and `;`, `=` and `&`, which
+/// a parser could read as a second `q`. So no white space, no control
+/// character and no non ASCII character but a letter or a digit is in it.
+fn quoted(c: char) -> bool {
+    !matches!(c, '"' | '\\' | ':' | ';' | '=' | '&')
+        && (c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric()))
 }
 
 /// The words of `repo`'s own path as github-client writes it: its first
