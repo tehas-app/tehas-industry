@@ -218,6 +218,32 @@ fn factory_create_and_upgrade_refuse_a_tag_below_the_lowest_release_with_78() {
     let d = TestDir::new("industry-supported-factory");
     let repo = d.path().join("settings");
     copy_tree(&example_dir(), &repo);
+    // The vendored kit opens the adapter upstream, so an upgrade is asked
+    // for the upstream before its tag is read: the copy names the
+    // gateway's adapter listener, with the certificate of the settings
+    // tests copied into the tree for the load to read its pins.
+    let settings = repo.join("industry.toml");
+    let cert = repo.join("adapter-cert.pem");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
+        &cert,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&settings).unwrap();
+    std::fs::write(
+        &settings,
+        text.replace(
+            "url = \"http://192.0.2.1:8480\"\n",
+            &format!(
+                "url = \"http://192.0.2.1:8480\"\nadapter_listen = \"192.0.2.1:8481\"\n\
+                 adapter_name = \"gw.example.org\"\nadapter_cert = \"{}\"\n\
+                 adapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+                cert.display()
+            ),
+        ),
+    )
+    .unwrap();
     let toml = repo.join("factories/acme-web/factory.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let old = text.replacen(

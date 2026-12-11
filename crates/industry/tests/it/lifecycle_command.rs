@@ -23,13 +23,33 @@ impl Checkout {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&secrets).unwrap();
         let from = format!("release_repo = {:?}", "tehas-app/tehas-factory");
+        // The vendored kit opens the adapter upstream, so an upgrade is
+        // asked for the upstream before a tag is read: the checkout names
+        // the gateway's adapter listener, with the certificate of the
+        // settings tests copied into the tree for the load to read its pins.
+        let cert = repo.join("adapter-cert.pem");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../settings/tests/fixtures/adapter-upstream/current.pem"),
+            &cert,
+        )
+        .unwrap();
         std::fs::write(
             repo.join("industry.toml"),
             format!(
                 "[github]\napp_id = 123456\n\n[backend]\nkind = \"incus\"\nuser = \"tehas\"\n{from}\n\n\
                  [pool.main]\nceiling = 1\nmax_wait = 86400\n\n\
-                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n"
+                 [size.small]\ncpus = 4\nmemory_gib = 8\nconcurrency = 3\n\n\
+                 [gateway]\nlisten = \"192.0.2.1:8480\"\nurl = \"http://192.0.2.1:8480\"\n\
+                 adapter_listen = \"192.0.2.1:8481\"\nadapter_name = \"gw.example.org\"\n\
+                 adapter_cert = \"{}\"\nadapter_cert_key = \"/etc/industry/adapter/key.pem\"\n",
+                cert.display()
             ),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("models.json"),
+            r#"{"providers":{"fleet":{"baseUrl":"http://192.0.2.1:8480/v1","apiKey":"$TEHAS_MODEL_KEY_FLEET","models":[{"id":"m"}]}}}"#,
         )
         .unwrap();
         std::fs::write(dir.join("factory.toml"), factory_toml(tag)).unwrap();
