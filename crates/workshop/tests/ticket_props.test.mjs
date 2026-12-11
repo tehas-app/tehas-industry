@@ -91,11 +91,13 @@ test("isOrigin takes only the plain origins of http and https", () => {
   // https, written as the scheme, the host and a port that is not the
   // scheme's default, with no path, query, fragment or trailing slash.
   // A default port goes away with its colon, so the string the person
-  // wrote is no longer what the browser keeps.
+  // wrote is no longer what the browser keeps. The browser writes a host
+  // in lower case, so capitals in one make the written string something
+  // else than the kept origin too.
   const DEFAULT_PORT = { http: "80", https: "443", ws: "80", wss: "443", ftp: "21" };
   const parts = fc.record({
     scheme: fc.constantFrom("http", "https", "ws", "wss", "ftp", "file"),
-    host: fc.constantFrom("a.test", "example.org", "127.0.0.1", "[::1]"),
+    host: fc.constantFrom("a.test", "A.test", "example.org", "EXAMPLE.ORG", "127.0.0.1", "[::1]"),
     port: fc.oneof(fc.constant(null), fc.constantFrom("80", "443", "8080", "")),
     tail: fc.constantFrom("", "", "/", "/x", "/x/", "?x", "#y", "/x?y#z"),
   });
@@ -104,6 +106,7 @@ test("isOrigin takes only the plain origins of http and https", () => {
       const s = scheme + "://" + host + (port === null ? "" : ":" + port) + tail;
       const accepted =
         (scheme === "http" || scheme === "https") &&
+        host === host.toLowerCase() &&
         tail === "" &&
         port !== "" &&
         port !== DEFAULT_PORT[scheme];
@@ -111,4 +114,10 @@ test("isOrigin takes only the plain origins of http and https", () => {
     }),
     1000,
   );
+  // The plain shapes with a capital host, as examples the draws only aim
+  // at on a pull request's hundred cases: the browser lowercases a host,
+  // so the written string is never the kept origin.
+  for (const s of ["http://A.test", "https://EXAMPLE.ORG", "http://A.test:8080"]) {
+    assert.equal(isOrigin(s), false, s);
+  }
 });
