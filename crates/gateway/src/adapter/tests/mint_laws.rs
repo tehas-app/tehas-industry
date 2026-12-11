@@ -1248,6 +1248,48 @@ async fn only_githubs_refusal_of_the_code_is_the_code_word() {
 }
 
 #[tokio::test]
+async fn signin_records_githubs_request_id_of_a_good_a_refused_and_a_failed_exchange() {
+    let cases = [
+        (
+            200,
+            r#"{"access_token":"ghu_person","token_type":"bearer","expires_in":28800}"#,
+            "WEB:good",
+            200,
+        ),
+        (
+            200,
+            r#"{"error":"bad_verification_code"}"#,
+            "WEB:refused",
+            502,
+        ),
+        (
+            200,
+            r#"{"error":"incorrect_client_credentials"}"#,
+            "WEB:client",
+            502,
+        ),
+        (503, "{}", "WEB:down", 502),
+    ];
+    for (status, body, id, answered) in cases {
+        let web = web_root(status, body, id);
+        let run = start_signing(&web.url, Some((CLIENT_ID, CLIENT_SECRET))).await;
+        let got = send_a(&run, &signin("application/json", GOOD_SIGNIN)).await;
+        assert_eq!(status_of(&got), answered, "{id}: {got}");
+        let lines = lines(&run.records, 1).await;
+        let (l, text) = &lines[0];
+        assert_eq!(l.class.as_deref(), Some("signin"));
+        assert_eq!(l.request_id.as_deref(), Some("req-s"), "{id}");
+        assert_eq!(l.supplier_request_id.as_deref(), Some(id), "{id}");
+        assert_eq!(l.status, answered, "{id}");
+        holds_no_signin_secret("the record", text, "c0de");
+        assert!(
+            !text.contains("ghu_person"),
+            "{id}: the record holds the token"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_signin_exchange_past_the_deadline_is_cut() {
     // A web root that takes the connection and never answers.
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();

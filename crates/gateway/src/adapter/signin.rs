@@ -29,7 +29,9 @@
 //! refusal of the gateway's own client (`incorrect_client_credentials`), of
 //! the redirect URI (`redirect_uri_mismatch`), or any other error word; an
 //! answer that does not read; and a token with no expiry, which is no
-//! short-lived token. Nothing of GitHub's answer goes back. With no
+//! short-lived token. Nothing of GitHub's answer goes back but its request
+//! id, `X-GitHub-Request-Id`, which goes on the request's record, for a
+//! good, a refused and a failed exchange alike. With no
 //! sign-in client in the settings a body of the form is a `503` with
 //! `not-served`. The secret, the code and the token are never recorded,
 //! logged or put in an error; the token is in the answer alone.
@@ -126,36 +128,50 @@ impl Exchanger {
     }
 
     /// The answer to a sign-in exchange of `headers` and `body` at `now`,
-    /// by `deadline`.
+    /// by `deadline`, with GitHub's request id of its answer to the
+    /// exchange, good, refused or failed, when it answered with one, for
+    /// the request's record.
     pub(crate) async fn exchange<B>(
         &self,
         headers: &HeaderMap,
         body: B,
         deadline: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> Response<Full<Bytes>>
+    ) -> (Response<Full<Bytes>>, Option<String>)
     where
         B: hyper::body::Body<Data = Bytes> + Send,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let form = match checked(headers, body, deadline, now).await {
             Ok(form) => form,
-            Err(f) => return f.response(),
+            Err(f) => return (f.response(), None),
         };
         let Some(client) = &self.client else {
-            return NO_CLIENT.response();
+            return (NO_CLIENT.response(), None);
         };
-        match forward::bounded(deadline, Utc::now(), self.made(client, &form)).await {
+        let mut id = None;
+        let made = async {
+            let (exchanged, answered) = self.made(client, &form).await;
+            id = answered;
+            exchanged
+        };
+        let reply = match forward::bounded(deadline, Utc::now(), made).await {
             Ok((token, until)) => answer(&token, until),
             Err(f) => f.response(),
-        }
+        };
+        (reply, id)
     }
 
     /// The exchange of `form` as `client`: the person's token and its
-    /// expiry, in seconds since the epoch. github-client's reason for a
-    /// failure is dropped here, unsaid: only the word goes back.
-    async fn made(&self, client: &Client, form: &Exchange) -> Result<(String, u64), Failure> {
-        let (exchanged, _) = app::sign_in_exchange(
+    /// expiry, in seconds since the epoch, and GitHub's request id.
+    /// github-client's reason for a failure is dropped here, unsaid: only
+    /// the word goes back.
+    async fn made(
+        &self,
+        client: &Client,
+        form: &Exchange,
+    ) -> (Result<(String, u64), Failure>, Option<String>) {
+        let (exchanged, id) = app::sign_in_exchange(
             &self.web,
             AGENT,
             (&client.id, &client.secret),
@@ -163,11 +179,12 @@ impl Exchanger {
             &form.redirect_uri,
         )
         .await;
-        match exchanged {
+        let exchanged = match exchanged {
             Ok(Some(token)) => Ok(token),
             Ok(None) => Err(REFUSED),
             Err(_) => Err(FAILED),
-        }
+        };
+        (exchanged, id)
     }
 }
 

@@ -58,7 +58,8 @@
 //! the time, the factory, the class, the host, the path without its query,
 //! `Tehas-Request-Id`, the supplier's request id when it answered with
 //! one (GitHub's answer to the mint, for `mint/cycle`, and to a mint that
-//! failed or was refused), and the status. Never another header's value, a
+//! failed or was refused; GitHub's answer to the sign-in's code exchange,
+//! good, refused or failed, for `signin/exchange`), and the status. Never another header's value, a
 //! credential, a token or a body. The records file and its lines are not
 //! touched. A forwarded request whose factory closes its connection before
 //! the answer is known still leaves its line, with the status
@@ -595,10 +596,12 @@ async fn handle(
         }
         Work::Signin(deadline) => {
             let (head, body) = req.into_parts();
-            reach
+            let (reply, id) = reach
                 .signin
                 .exchange(&head.headers, body, deadline, now)
-                .await
+                .await;
+            held.supplier_request_id(id);
+            reply
         }
     };
     held.send(reply.status().as_u16());
