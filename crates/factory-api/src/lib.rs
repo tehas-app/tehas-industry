@@ -1398,27 +1398,37 @@ struct PluginAnswer {
 /// [`AdapterRow`] keeps are read: a row of another shape does not read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)]
 struct AdapterEntry {
-    name: String,
+    #[serde(rename = "name")]
+    _name: String,
     kind: String,
-    url: Option<String>,
-    #[serde(default)]
-    annex: Option<String>,
+    #[serde(rename = "url")]
+    _url: Option<String>,
+    #[serde(default, rename = "annex")]
+    _annex: Option<String>,
     commit: Option<String>,
     tag: Option<String>,
     asset_sha256: Option<String>,
     component_sha256: Option<String>,
-    grants: Vec<String>,
+    #[serde(rename = "grants")]
+    _grants: Vec<String>,
     state: AdapterState,
-    refusal: Option<String>,
-    manifest_sha256: Option<String>,
-    package_sha256: Option<String>,
-    vetted_serial: Option<u64>,
-    standing: String,
-    standing_why: Option<String>,
-    last_run: Option<serde_json::Value>,
-    tokens_today: u64,
+    #[serde(rename = "refusal")]
+    _refusal: Option<String>,
+    #[serde(rename = "manifest_sha256")]
+    _manifest_sha256: Option<String>,
+    #[serde(rename = "package_sha256")]
+    _package_sha256: Option<String>,
+    #[serde(rename = "vetted_serial")]
+    _vetted_serial: Option<u64>,
+    #[serde(rename = "standing")]
+    _standing: String,
+    #[serde(rename = "standing_why")]
+    _standing_why: Option<String>,
+    #[serde(rename = "last_run")]
+    _last_run: Option<serde_json::Value>,
+    #[serde(rename = "tokens_today")]
+    _tokens_today: u64,
 }
 
 /// Whether `s` is exactly `n` lower hex characters: the shape tehas's own
