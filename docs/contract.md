@@ -744,7 +744,7 @@ generator's `NOT_PUBLIC` as building.
   settings check and the push (install, upgrade and the config check) read
   the list, the check naming each entry's place and the key and never a
   value. The push writes plugin lines only when the vendored kit's
-  feature words list `plugin-fleet`; the v2.1.0-beta.1 kit's do not, so it
+  feature words list `plugin-fleet`; the v2.1.0-beta.3 kit's do not, so it
   writes none. A factory's
   `instance.env` may not set `TEHAS_PLUGINS`, `TEHAS_PLUGINS_OFF`,
   `TEHAS_PLUGIN_GRANTS_<NAME>` or `TEHAS_PLUGIN_ORIGINS_<NAME>`, since
@@ -915,9 +915,10 @@ generator's `NOT_PUBLIC` as building.
   settings check` says both lines once the name is set. The push
   (`factory create`, `factory upgrade` and the config check's render)
   writes them to a factory only when the vendored kit's feature words
-  list `adapter-upstream`; the v2.1.0-beta.1 kit's do not, so it writes
-  neither, and every factory keeps the App key path. Once the words list
-  it, the pair goes only to a release at or past the vendored kit's tag,
+  list `adapter-upstream`; the v2.1.0-beta.3 kit's do, so it writes
+  them: with no upstream to give, create and upgrade stop with 78 before
+  anything is pushed, and nothing falls back to the App key. The pair goes
+  only to a release at or past the vendored kit's tag,
   which takes it: industry reads no factory's own words for this, so a
   factory on an older release, or on a tag that is no release, gets
   neither line and keeps the App key path. The pair comes as a block of
