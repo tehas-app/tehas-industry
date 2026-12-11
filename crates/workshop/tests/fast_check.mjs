@@ -34,7 +34,11 @@ export const PULL_REQUEST_RUNS = 100;
 const FIXED_SEED = 1207;
 const wanted = process.env.INDUSTRY_PROPERTY_SEED;
 export const SEED = wanted !== undefined && Number.isSafeInteger(Number(wanted)) ? Number(wanted) : FIXED_SEED;
-console.log(`property tests: seed ${SEED}, ${PULL_REQUEST_RUNS} cases per property`);
+const RELEASE = process.env.INDUSTRY_PROPERTY_RUNS === "release";
+console.log(
+  `property tests: seed ${SEED}, ` +
+    (RELEASE ? "release gate: each property runs its larger number" : `${PULL_REQUEST_RUNS} cases per property`),
+);
 
 // Checks a property. A pull request runs PULL_REQUEST_RUNS cases. The
 // release gate of a release candidate or a final (std4 section 7) sets
