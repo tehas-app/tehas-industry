@@ -1429,7 +1429,8 @@ pub struct Gateway {
     pub adapter_name: Option<String>,
     /// `adapter_cert_next`: the absolute path of the certificate the
     /// listener moves to at its next rotation, PEM, of another key. It is
-    /// read for its pin alone; the listener serves `adapter_cert`.
+    /// read at load for its name, its key type and its pin, as
+    /// `adapter_cert` is; the listener serves `adapter_cert`.
     pub adapter_cert_next: Option<PathBuf>,
     /// The sha256 of the listener's server keys, read at load from
     /// `adapter_cert` and then `adapter_cert_next`, the pins a factory

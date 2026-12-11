@@ -115,17 +115,17 @@ pub(crate) fn server_cert(path: &Path, host: &str) -> Result<([u8; 32], Names), 
 }
 
 /// The keys the listener serves, said in a refusal.
-const SERVED: &str = "RSA of 2048 to 4096 bits, ECDSA P-256 or P-384, or Ed25519";
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
 
 /// Whether the adapter listener can serve the key of a certificate whose
 /// `SubjectPublicKeyInfo`, DER with its outer SEQUENCE, is `spki`. The
 /// listener's provider is ring's in rustls (gateway `adapter/tls.rs`),
-/// whose key provider loads an RSA key of 2048 to 4096 bits with a public
-/// exponent of 65537 to 2^33 - 1, odd, an ECDSA key on P-256 or P-384, or
-/// an Ed25519 key, and serves a certificate only when its key is that
-/// key's own, in the same encoding: rsaEncryption, an uncompressed curve
-/// point, or the 32 byte Ed25519 key. Any other is refused, naming what it
-/// is.
+/// whose key provider loads an RSA key of 2048, 3072 or 4096 bits ([`rsa`])
+/// with a public exponent of 65537 to 2^33 - 1, odd, an ECDSA key on P-256
+/// or P-384, or an Ed25519 key, and serves a certificate only when its key
+/// is that key's own, in the same encoding: rsaEncryption, an uncompressed
+/// curve point, or the 32 byte Ed25519 key. Any other is refused, naming
+/// what it is.
 pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
     use rustls_pki_types::alg_id;
     let refuse = |kind: &str| {
@@ -179,8 +179,15 @@ pub(crate) fn servable(spki: &[u8]) -> Result<(), String> {
 }
 
 /// An RSA public key, DER, as ring's key provider loads it: a modulus of
-/// 2048 to 4096 bits and an odd public exponent of 65537 to 2^33 - 1.
-/// `Err` names the key.
+/// 2048, 3072 or 4096 bits and an odd public exponent of 65537 to
+/// 2^33 - 1. `Err` names the key.
+///
+/// ring 0.17 takes a modulus of 2048 to 4096 bits whose primes are each
+/// half its length, rounded up, and a multiple of 512 bits
+/// (`rsa/keypair.rs`, `PrivatePrime::new`), so a modulus of 2047 to 2048,
+/// 3071 to 3072 or 4095 to 4096 bits. One bit short of the round size it
+/// takes only for some primes, which the certificate does not show, so
+/// those are refused here too: the load fails closed.
 fn rsa(key: &[u8]) -> Result<(), String> {
     let unread = || "RSA whose key does not read".to_owned();
     let (body, rest) = der(key, SEQUENCE).ok_or_else(unread)?;
@@ -197,7 +204,7 @@ fn rsa(key: &[u8]) -> Result<(), String> {
         Some(top) => n.len() * 8 - top.leading_zeros() as usize,
         None => 0,
     };
-    if !(2048..=4096).contains(&bits) {
+    if ![2048, 3072, 4096].contains(&bits) {
         return Err(format!("RSA of {bits} bits"));
     }
     let e = match e {

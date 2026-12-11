@@ -2102,30 +2102,47 @@ impl PemFile {
 const KEY_BLOCK: &str =
     "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n";
 
-/// The listener's provider, ring's in rustls, serves RSA of 2048 to 4096
-/// bits, ECDSA P-256 and P-384, and Ed25519: a certificate of any other key
-/// is refused at load, current or next, by what its key is.
+/// The listener's provider, ring's in rustls, serves RSA of 2048, 3072 or
+/// 4096 bits with a public exponent it takes, ECDSA P-256 and P-384 with an
+/// uncompressed point, and Ed25519: a certificate of any other key is
+/// refused at load, current or next, by what its key is. RSA of a size
+/// between those is refused, as ring refuses its primes.
 #[test]
 fn a_certificate_whose_key_the_listener_cannot_serve_is_refused_at_load() {
+    let rsa = |bits: u32| format!("RSA of {bits} bits");
     for (name, kind) in [
-        ("ed448", "Ed448"),
-        ("p521", "ECDSA P-521"),
-        ("dsa", "DSA"),
-        ("secp256k1", "ECDSA secp256k1"),
-        ("rsa1024", "RSA of 1024 bits"),
-        ("rsa8192", "RSA of 8192 bits"),
-        ("rsa-pss", "RSA-PSS"),
+        ("ed448", "Ed448".to_owned()),
+        ("p521", "ECDSA P-521".to_owned()),
+        ("dsa", "DSA".to_owned()),
+        ("secp256k1", "ECDSA secp256k1".to_owned()),
+        ("rsa1024", rsa(1024)),
+        ("rsa2047", rsa(2047)),
+        ("rsa2560", rsa(2560)),
+        ("rsa3584", rsa(3584)),
+        ("rsa8192", rsa(8192)),
+        ("rsa-pss", "RSA-PSS".to_owned()),
+        (
+            "rsa-e3",
+            "RSA with a public exponent ring does not take".to_owned(),
+        ),
+        (
+            "p256-compressed",
+            "ECDSA P-256 with a point not written uncompressed".to_owned(),
+        ),
     ] {
         refused_as_current_and_next(
             &key_cert(name),
-            &format!("its key, {kind}, is not one the adapter listener serves"),
+            &format!("its key, {kind}, is not one the adapter listener serves: it serves {SERVED}"),
         );
     }
 }
 
+/// The keys the listener serves, as each refusal says them.
+const SERVED: &str = "RSA of 2048, 3072 or 4096 bits with an odd public exponent of 65537 to 2^33 - 1, ECDSA P-256 or P-384 with an uncompressed point, or Ed25519";
+
 #[test]
 fn a_certificate_of_each_key_the_listener_serves_loads() {
-    for name in ["ed25519", "p256", "p384", "rsa2048", "rsa4096"] {
+    for name in ["ed25519", "p256", "p384", "rsa2048", "rsa3072", "rsa4096"] {
         let spki = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/adapter-upstream/keys")
