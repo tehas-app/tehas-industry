@@ -856,7 +856,7 @@ impl Meeting {
         while !st.broken && st.released < step + 1 {
             st = self.turned.wait(st).unwrap_or_else(|e| e.into_inner());
         }
-        st.released >= step + 1
+        st.released > step
     }
 
     /// The main thread waits until every racer has come, then turns the
