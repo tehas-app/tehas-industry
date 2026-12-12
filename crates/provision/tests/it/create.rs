@@ -86,6 +86,9 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: std::cell::Cell<bool>,
+    /// The scripted answers of the labels pass on the factory's own
+    /// repository, and the log of what it asked there.
+    labels: common::Labels,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -217,6 +220,7 @@ impl Default for Fake {
             words: RefCell::new(Some(closed_words())),
             clone_features: RefCell::default(),
             mark_check: std::cell::Cell::new(false),
+            labels: common::Labels::default(),
         }
     }
 }
@@ -629,8 +633,20 @@ impl Runner for Fake {
     fn code_host_site(
         &self,
         repo: &str,
-        _reach: provision::github::Reach,
+        reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
+        if repo == "acme/web" {
+            // The factory's own repository, which only the labels pass
+            // opens: the ask is kept among the host's lines, so a law can
+            // pin it between the install and `tehas setup`.
+            let reach = match &reach {
+                provision::github::Reach::App(a) => format!("app {}", a.id),
+                provision::github::Reach::Operator(_) => "operator".to_owned(),
+                provision::github::Reach::Anonymous => "anonymous".to_owned(),
+            };
+            self.keep_said(&format!("github site {repo} as {reach}"));
+            return Ok(self.labels.site(repo, &reach));
+        }
         assert_eq!(repo, "tehas-app/tehas-factory");
         let site = FakeSite::new(&self.code.world);
         Ok(match *self.code.fault.borrow() {
@@ -7682,6 +7698,235 @@ fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right(
             .iter()
             .any(|c| c.contains("/bootstrap.sh plugins tehas")),
         "{calls:#?}"
+    );
+}
+
+// --- The labels of an upstream factory, made through industry's App (#2685) ----
+
+/// The position of the first call holding `what`, or none.
+fn holding(calls: &[String], what: &str) -> Option<usize> {
+    calls.iter().position(|c| c.contains(what))
+}
+
+/// The create of a factory beside a named adapter listener, on a kit whose
+/// words open the upstream: the adapter upstream's path.
+fn upstream_create(d: &Dirs) -> (Fake, Result<Vec<String>, String>) {
+    create_held_to(d, &beside(d, named_listener()), Some(upstream_open()))
+}
+
+/// On the adapter upstream's path a create makes the factory's labels on
+/// its own repository through industry's own App: once, as the App of
+/// `[github] app_id`, after the root step of the install and before
+/// `tehas setup` runs, so no cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_makes_the_labels_between_the_install_and_the_setup() {
+    let d = Dirs::new();
+    let (fake, r) = upstream_create(&d);
+    r.expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    let site = asks.iter().position(|a| a.starts_with("site acme/web "));
+    let prepare = asks.iter().position(|a| a == "prepare");
+    let marks = asks.iter().position(|a| a == "marks");
+    assert!(
+        site < prepare && prepare < marks,
+        "write then read: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let install = holding(&calls, "/install --version v2.31.0").expect("the root step ran");
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let setup = holding(&calls, "/bin/tehas setup ").expect("setup ran");
+    assert!(
+        install < site && site < setup,
+        "between the install and the setup: {calls:#?}"
+    );
+}
+
+/// On the direct path, with no upstream named, a create asks nothing of
+/// the labels: neither the write nor the read, not even a site on the
+/// factory's repository.
+#[test]
+fn a_direct_create_asks_nothing_of_the_labels() {
+    let d = Dirs::new();
+    let fake = fresh_release_machine();
+    run_create(&fake, &d, &d.release()).expect("the create reaches its end");
+    assert!(fake.labels.asks().is_empty(), "{:#?}", fake.labels.asks());
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| c.contains("github site acme/web")),
+        "{:#?}",
+        fake.calls()
+    );
+}
+
+/// The client's files are back where they were, and the error says the
+/// words every other failure after the push carries.
+fn assert_put_back(fake: &Fake, e: &str) {
+    assert!(
+        e.contains("the client's files are as they were before the run"),
+        "the put back ran and says so: {e}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("mv -t /etc/tehas/upstream -- /etc/tehas/upstream-kept/tehas")),
+        "the kept files came back: {calls:#?}"
+    );
+    assert!(
+        fake.files_under(CLIENT_DIR).is_empty(),
+        "{:#?}",
+        fake.files_under(CLIENT_DIR)
+    );
+    assert!(
+        fake.files_under("/etc/tehas/upstream-kept").is_empty(),
+        "{:#?}",
+        fake.files_under("/etc/tehas/upstream-kept")
+    );
+}
+
+/// When the port's write refuses, the create stops with the named cause:
+/// the labels, the repository and the port's own why, before `tehas setup`
+/// ever runs, so no half-set-up factory is left to read absent labels. The
+/// client's files, which went on before the installer, are put back.
+#[test]
+fn a_refused_prepare_stops_an_upstream_create_before_it_sets_the_factory_up() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// When the write succeeds but the read of the repository's labels holds
+/// no row of the table, the create stops naming that label, before
+/// `tehas setup` ever runs: an absent row is no footing for a cycle. The
+/// client's files, which went on before the installer, are put back.
+#[test]
+fn a_create_stops_naming_a_label_the_read_does_not_hold() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = fresh_release_machine();
+    publish_signed(&fake, &s.factories["acme-web"].tag.clone());
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    fake.labels.hold(held);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert_put_back(&fake, &e);
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
+
+/// A create of a fresh machine from a checkout, beside a named listener,
+/// the kit's words open, with the factory's client files: the adapter
+/// upstream's path from a checkout.
+fn upstream_checkout(d: &Dirs) -> (Fake, settings::Settings) {
+    let fake = fresh_machine();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    let mut s = d.settings();
+    s.gateway = Some(named_listener());
+    let f = s.factories.get_mut("acme-web").unwrap();
+    f.tag = PAST_THE_KIT.to_owned();
+    d.client().give(f);
+    (fake, s)
+}
+
+/// An upstream create from a checkout asks prepare once, on the factory's
+/// repository, as industry's own App, before the install: the pass comes
+/// before the push of the checkout and before `bootstrap.sh root`, so no
+/// cycle ever reads a label that is not there.
+#[test]
+fn an_upstream_create_from_a_checkout_makes_the_labels_before_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    run_create(&fake, &d, &s).expect("the create reaches its end");
+    let asks = fake.labels.asks();
+    assert_eq!(
+        fake.labels.prepares(),
+        1,
+        "the write is asked once: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a.starts_with("site acme/web ")),
+        "the pass opened the factory's repository: {asks:#?}"
+    );
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = fake.calls();
+    let site = holding(&calls, "said: github site acme/web as app")
+        .expect("the labels pass opened the factory's repository");
+    let line = calls[site].clone();
+    assert!(
+        line.contains(&format!("app {APP_ID}")),
+        "industry's own App, by the ID of the settings: {line}"
+    );
+    let push = holding(&calls, "port push --recursive").expect("the install pushed the checkout");
+    let root = holding(&calls, "./bootstrap.sh root").expect("the install ran the root step");
+    assert!(
+        site < push && site < root,
+        "the labels come before the install: {calls:#?}"
+    );
+}
+
+/// A refused prepare on the checkout's path stops the create before the
+/// install, with the named cause: the labels, the repository and the
+/// port's own why. Nothing of the install is pushed and its root step
+/// never runs, as on the release's path before `tehas setup`.
+#[test]
+fn a_refused_prepare_stops_an_upstream_create_from_a_checkout_before_the_install() {
+    let d = Dirs::new();
+    let (fake, s) = upstream_checkout(&d);
+    fake.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let e = run_create(&fake, &d, &s).expect_err("the create stops");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/web"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("./bootstrap.sh root")),
+        "the root step never ran: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("port push --recursive")),
+        "no file of the install was pushed: {calls:#?}"
     );
 }
 

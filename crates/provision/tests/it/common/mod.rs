@@ -358,6 +358,439 @@ pub fn named_gateway() -> settings::Gateway {
     }
 }
 
+// --- The labels pass's scripted site -----------------------------------------
+
+use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::{Arc, Mutex};
+
+use tehas_ports::{
+    AccountId, Actor, Applied, At, Blocker, Bound, Caller, ChangeToken, ClosedTicket, Comment,
+    CommentId, Cursor, Depth, Edit, Filed, Filter, Got, HappenedKind, Item, Kind, Mark, MarkHeld,
+    MarkId, MarkSpec, Marker, MarkerEdit, MarkerKey, MarkerKind, MeterRow, NewTicket, Part, Posted,
+    Priority, Realm, Refusal, Revision, Site, Step, StepPart, Target, TargetEdit, TargetId, Ticket,
+    TicketDelta, TicketDigest, TicketEvent, TicketKey, TicketWrites, Tickets, Took, Unprepared,
+    WebLink, Whole, Window, WithCloser, Within,
+};
+
+/// What the labels pass's scripted site saw, and what it answers: shared
+/// between the test and the sites it hands out, so a law reads the asks in
+/// order and says beforehand what `prepare` and the marks read answer.
+#[derive(Clone, Default)]
+pub struct Labels(Arc<Mutex<LabelsSeen>>);
+
+struct LabelsSeen {
+    /// One line per ask, in order: `site <repo> <reach>`, `writes <actor>`,
+    /// `prepare`, `marks`.
+    asks: Vec<String>,
+    /// The outcome `prepare` answers; None is Ok.
+    prepare: Option<tehas_ports::Outcome>,
+    /// The marks the read answers, whole.
+    held: Vec<MarkHeld>,
+}
+
+impl Default for LabelsSeen {
+    /// A site prepared once already: `prepare` answers Ok, and the read
+    /// holds every mark of the factory, which is what `prepare` leaves.
+    fn default() -> LabelsSeen {
+        let held = tehas_ports::laws::marks::factory_marks()
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| MarkHeld::new(m, MarkId::new(format!("LA{i}"))))
+            .collect();
+        LabelsSeen {
+            asks: Vec::new(),
+            prepare: None,
+            held,
+        }
+    }
+}
+
+impl Labels {
+    /// A fresh log that answers `prepare` Ok and the marks read with every
+    /// mark of the factory: what a site holds once it is prepared.
+    pub fn new() -> Labels {
+        Labels::default()
+    }
+
+    /// The marks the read answers, each with an id of its own.
+    pub fn hold(&self, marks: Vec<Mark>) {
+        let mut seen = self.0.lock().unwrap();
+        seen.held = marks
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| MarkHeld::new(m, MarkId::new(format!("LA{i}"))))
+            .collect();
+    }
+
+    /// The outcome `prepare` answers from now on.
+    pub fn refuse_prepare(&self, why: tehas_ports::Outcome) {
+        self.0.lock().unwrap().prepare = Some(why);
+    }
+
+    /// The asks, in order: `site <repo> <reach>`, `writes <actor>`,
+    /// `prepare`, `marks`.
+    pub fn asks(&self) -> Vec<String> {
+        self.0.lock().unwrap().asks.clone()
+    }
+
+    /// How many times `prepare` was asked.
+    pub fn prepares(&self) -> usize {
+        self.asks()
+            .iter()
+            .filter(|a| a.as_str() == "prepare")
+            .count()
+    }
+
+    fn ask(&self, what: &str) {
+        self.0.lock().unwrap().asks.push(what.to_owned());
+    }
+
+    /// The site of one repository's labels pass: the tickets writes handle
+    /// answers from this log, and every other call of the site is refused,
+    /// which no labels pass makes.
+    pub fn site(&self, repo: &str, reach: &str) -> Arc<dyn Site> {
+        self.ask(&format!("site {repo} {reach}"));
+        Arc::new(LabelsSite {
+            log: Labels(self.0.clone()),
+        })
+    }
+}
+
+/// The site a labels pass meets on the factory's own repository.
+struct LabelsSite {
+    log: Labels,
+}
+
+/// The writes handle of that site: `prepare` and the marks read answer the
+/// log; every other call is refused before anything, as no labels pass
+/// makes it.
+struct LabelsWrites {
+    log: Labels,
+}
+
+fn refused<T>() -> Got<T> {
+    Err(tehas_ports::Outcome::Refused(Refusal::Unsupported))
+}
+
+impl Site for LabelsSite {
+    fn realms(&self) -> &[Realm] {
+        &[]
+    }
+
+    fn mark_name(&self, _mark: &Mark) -> String {
+        String::new()
+    }
+
+    fn ticket_writes(&self, by: &Actor, _caller: Caller) -> Got<Box<dyn TicketWrites + Send>> {
+        self.log.ask(&format!("writes {by:?}"));
+        Ok(Box::new(LabelsWrites {
+            log: self.log.clone(),
+        }))
+    }
+
+    fn tickets(&self, by: &Actor, _caller: Caller) -> Got<Box<dyn Tickets + Send>> {
+        self.log.ask(&format!("reads {by:?}"));
+        Ok(Box::new(LabelsWrites {
+            log: self.log.clone(),
+        }))
+    }
+
+    fn blueprints(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::Blueprints + Send>> {
+        refused()
+    }
+
+    fn blueprint_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::BlueprintWrites + Send>> {
+        refused()
+    }
+
+    fn code_host(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::CodeHost + Send>> {
+        refused()
+    }
+
+    fn code_host_writes(
+        &self,
+        _by: &Actor,
+        _caller: Caller,
+    ) -> Got<Box<dyn tehas_ports::CodeHostWrites + Send>> {
+        refused()
+    }
+
+    fn identity(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn tehas_ports::Identity + Send>> {
+        refused()
+    }
+
+    fn board(&self, _by: &Actor, _caller: Caller) -> Got<Box<dyn tehas_ports::Board + Send>> {
+        refused()
+    }
+
+    fn meter(&self) -> Vec<MeterRow> {
+        Vec::new()
+    }
+
+    fn until(&self, _until: At) -> Arc<dyn Site> {
+        Arc::new(LabelsSite {
+            log: self.log.clone(),
+        })
+    }
+}
+
+impl tehas_ports::Reports for LabelsWrites {
+    fn take_reports(&mut self) -> Vec<tehas_ports::Report> {
+        Vec::new()
+    }
+}
+
+impl tehas_ports::Cites for LabelsWrites {
+    fn cite(&self, _what: &tehas_ports::Cite) -> String {
+        String::new()
+    }
+
+    fn link(&self, _what: &tehas_ports::Cite) -> Option<WebLink> {
+        None
+    }
+}
+
+impl Tickets for LabelsWrites {
+    fn ticket(&mut self, _key: &TicketKey, _depth: Depth, _history: Option<Window>) -> Got<Ticket> {
+        refused()
+    }
+
+    fn what_is(&mut self, _number: NonZeroU64) -> Got<Item> {
+        refused()
+    }
+
+    fn what_are(&mut self, numbers: &[NonZeroU64]) -> Vec<(NonZeroU64, Got<Item>)> {
+        numbers.iter().map(|n| (*n, refused())).collect()
+    }
+
+    fn list(&mut self, _filter: &Filter, _bound: Bound) -> Got<Whole<TicketDigest>> {
+        refused()
+    }
+
+    fn recent(&mut self, _filter: &Filter, _first: NonZeroU32) -> Got<Took<TicketDigest>> {
+        refused()
+    }
+
+    fn recently_closed(&mut self, _first: NonZeroU32) -> Got<Took<ClosedTicket>> {
+        refused()
+    }
+
+    fn count(&mut self, _filter: &Filter) -> Got<u64> {
+        refused()
+    }
+
+    fn several(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<TicketDigest>)> {
+        keys.iter().map(|k| (k.clone(), refused())).collect()
+    }
+
+    fn several_with_closers(&mut self, keys: &[TicketKey]) -> Vec<(TicketKey, Got<WithCloser>)> {
+        keys.iter().map(|k| (k.clone(), refused())).collect()
+    }
+
+    fn history(
+        &mut self,
+        _key: &TicketKey,
+        _window: Window,
+        _only: Option<&[HappenedKind]>,
+    ) -> Got<Took<TicketEvent>> {
+        refused()
+    }
+
+    fn notes(&mut self, _key: &TicketKey, _window: Window) -> Got<Took<Comment>> {
+        refused()
+    }
+
+    fn note_edits(&mut self, _id: &CommentId, _bound: Bound) -> Got<Whole<Edit>> {
+        refused()
+    }
+
+    fn blockers(&mut self, _key: &TicketKey) -> Got<Whole<Blocker>> {
+        refused()
+    }
+
+    fn parts(&mut self, _key: &TicketKey) -> Got<Whole<Part>> {
+        refused()
+    }
+
+    fn closed_since(
+        &mut self,
+        _filter: &Filter,
+        _since: At,
+        _bound: Bound,
+    ) -> Got<Whole<ClosedTicket>> {
+        refused()
+    }
+
+    fn search(
+        &mut self,
+        _words: &str,
+        _within: Within,
+        _open: Option<bool>,
+        _first: NonZeroU32,
+    ) -> Got<Took<TicketDigest>> {
+        refused()
+    }
+
+    fn filed_by(&mut self, _by: &AccountId, _since: At, _bound: Bound) -> Got<Whole<Filed>> {
+        refused()
+    }
+
+    fn find_marked(
+        &mut self,
+        _mark: &Mark,
+        _kind: &MarkerKind,
+        _key: &MarkerKey,
+        _open: Option<bool>,
+    ) -> Got<Whole<TicketKey>> {
+        refused()
+    }
+
+    fn kinds(&mut self) -> Got<Whole<Kind>> {
+        refused()
+    }
+
+    fn marks(&mut self, _bound: Bound) -> Got<Whole<MarkHeld>> {
+        self.log.ask("marks");
+        let held = self.log.0.lock().unwrap().held.clone();
+        Ok(tehas_ports::Whole::new(held))
+    }
+
+    fn targets(&mut self, _bound: Bound) -> Got<Whole<Target>> {
+        refused()
+    }
+
+    fn members(&mut self, _target: &TargetId, _bound: Bound) -> Got<Whole<TicketDigest>> {
+        refused()
+    }
+
+    fn changed(&mut self, _since: Option<&ChangeToken>) -> Got<(bool, ChangeToken)> {
+        refused()
+    }
+
+    fn delta(&mut self, _from: Option<&Cursor>, _bound: Bound) -> Got<TicketDelta> {
+        refused()
+    }
+
+    fn new_ticket_link(&self, _title: &str, _text: &str) -> WebLink {
+        WebLink::new("https://github.com/acme/w".to_owned()).expect("a link")
+    }
+}
+
+impl TicketWrites for LabelsWrites {
+    fn apply(
+        &mut self,
+        _key: &TicketKey,
+        _step: &Step,
+    ) -> (Applied<StepPart>, Option<Posted<CommentId>>) {
+        (Applied::default(), None)
+    }
+
+    fn prepare(&mut self) -> Result<(), Unprepared> {
+        self.log.ask("prepare");
+        let why = self.log.0.lock().unwrap().prepare.clone();
+        match why {
+            Some(why) => Err(Unprepared::from(why)),
+            None => Ok(()),
+        }
+    }
+
+    fn ensure_mark(&mut self, _spec: &MarkSpec) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn mark(&mut self, _key: &TicketKey, _mark: &Mark) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn unmark(&mut self, _key: &TicketKey, _mark: &Mark) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn close(&mut self, _key: &TicketKey, _reason: &tehas_ports::CloseReason) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn note(
+        &mut self,
+        _key: &TicketKey,
+        _body: &str,
+        _markers: &[Marker],
+    ) -> Got<Posted<CommentId>> {
+        refused()
+    }
+
+    fn file(&mut self, _new: &NewTicket) -> Got<Posted<TicketKey>> {
+        refused()
+    }
+
+    fn edit(
+        &mut self,
+        _key: &TicketKey,
+        _title: Option<&str>,
+        _text: Option<&str>,
+        _markers: &MarkerEdit,
+        _since: &Revision,
+    ) -> Got<WebLink> {
+        refused()
+    }
+
+    fn reopen(&mut self, _key: &TicketKey) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn set_kind(&mut self, _key: &TicketKey, _kind: Option<&Kind>) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn set_priority(&mut self, _key: &TicketKey, _p: Priority) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn wait_on(&mut self, _key: &TicketKey, _on: &Item) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn stop_waiting(&mut self, _key: &TicketKey, _on: &Item) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn assign(&mut self, _key: &TicketKey, _who: &AccountId) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn add_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn remove_part(&mut self, _parent: &TicketKey, _child: &TicketKey) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn new_target(&mut self, _title: &str, _due: Option<At>) -> Got<TargetId> {
+        refused()
+    }
+
+    fn edit_target(&mut self, _id: &TargetId, _edit: &TargetEdit) -> tehas_ports::Did {
+        refused()
+    }
+
+    fn set_target(&mut self, _key: &TicketKey, _target: Option<&TargetId>) -> tehas_ports::Did {
+        refused()
+    }
+}
+
 /// The upstream the push gives the example's first factory beside
 /// [`named_gateway`], with the word open and a release past the kit's, and
 /// the client files it read, which must outlive it.

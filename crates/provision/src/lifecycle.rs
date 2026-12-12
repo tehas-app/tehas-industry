@@ -1261,6 +1261,28 @@ async fn move_at<R: Runner, B: Backend>(
         )
         .map_err(|e| format!("{e}{stays}"))?;
     }
+    if !no_drain
+        && create::upstream_push(settings, f, &runner.kit_words(), to)
+            .map_err(|e| format!("{e}{stays}"))?
+            .is_some()
+    {
+        // On the adapter upstream's path the factory is given no App key,
+        // so its cycles could not make the labels they read: industry's
+        // App makes or puts them back here, after the install that
+        // follows `tehas update` and before the undrain, so no cycle
+        // reads a label that is not there. `prepare` puts back only what
+        // differs, so a resumed upgrade asks them with nothing to send.
+        // Industry's own App, read as the create's login reads it.
+        let all = create::tokens(secrets, repo, name).map_err(|e| format!("{e}{stays}"))?;
+        let app = crate::github::App::from(
+            settings::app_id(settings).map_err(|e| format!("{e}{stays}"))?,
+            &settings::app_key(&all).map_err(|e| format!("{e}{stays}"))?,
+        )
+        .map_err(|e| format!("{e}{stays}"))?;
+        // The repository the settings loaded and checked with every other
+        // value, not a second, lenient read of the file.
+        crate::github::prepare_labels(runner, &app, &f.repo).map_err(|e| format!("{e}{stays}"))?;
+    }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {
         return Err(format!(

@@ -11,13 +11,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tehas_ports::{
-    Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got, Identity,
-    Outcome, Passing, PortName, Sent, Site, TicketWrites, Tickets,
+    ALL_MAX, Actor, BlueprintWrites, Blueprints, Board, Caller, CodeHost, CodeHostWrites, Got,
+    Identity, Outcome, Passing, PortName, Scope, Sent, Site, TicketWrites, Tickets,
 };
 
 use super::replay::Hook;
 use super::site::GitHub;
 use super::wire::InPass;
+use super::words;
 
 /// One pass of one caller: it makes the pass's handles, each bound to the
 /// pass's deadline. Made by `blocking`, never by a caller.
@@ -141,6 +142,30 @@ impl Handles {
     pub fn blueprint_writes(&self, by: &Actor) -> Got<Box<dyn BlueprintWrites + Send>> {
         self.site.blueprint_writes(by, self.caller)
     }
+}
+
+/// One host command's check of tehas's labels on `h`'s project: every one
+/// of them made or put back as the table gives it, by the tickets port's
+/// `prepare` under the App's agent, and then the marks read of the same
+/// handle held row by row against the table. Ok: the table's labels the
+/// read does not hold, each by its name, empty when it holds every row.
+/// Err: the step's own outcome, the write's or the read's. Nothing is
+/// sent twice by this: `prepare` makes or puts back only what differs, so
+/// a pass over a repository that already has them sends no request.
+pub fn prepare_labels(h: &Handles) -> Got<Vec<String>> {
+    let mut w = h.ticket_writes(&Actor::Ours(Scope::Agent))?;
+    w.prepare().map_err(|u| u.why)?;
+    let held = w.marks(ALL_MAX)?;
+    let have: Vec<String> = held
+        .items()
+        .iter()
+        .map(|m| words::mark_name(&m.mark))
+        .collect();
+    Ok(words::label_colours()
+        .map(|(name, _)| name)
+        .filter(|name| !have.iter().any(|have| have.as_str() == *name))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// `ports::blocking` for a consumer: runs `pass` on tokio's blocking pool
