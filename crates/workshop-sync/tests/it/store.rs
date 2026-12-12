@@ -897,6 +897,40 @@ impl Meeting {
     }
 }
 
+/// Breaks the meeting when the main thread unwinds before the joining:
+/// racers already at the meeting would wait there for ever, and
+/// thread::scope joins them before it lets the panic out. The racing
+/// body stands the guard down once the meeting is broken for good.
+struct MainThreadGuard<'a> {
+    meeting: &'a Meeting,
+    waiting: bool,
+}
+
+impl<'a> MainThreadGuard<'a> {
+    fn new(meeting: &'a Meeting) -> MainThreadGuard<'a> {
+        MainThreadGuard {
+            meeting,
+            waiting: true,
+        }
+    }
+
+    /// Stands the guard down: the meeting is broken already, so no
+    /// racer can wait for the main thread any more.
+    fn stand_down(&mut self) {
+        self.waiting = false;
+    }
+}
+
+impl Drop for MainThreadGuard<'_> {
+    fn drop(&mut self) {
+        if self.waiting {
+            self.meeting.break_it(Some(
+                "the main thread unwound before the race was joined".to_owned(),
+            ));
+        }
+    }
+}
+
 const STEPS: u64 = 300;
 const RACERS: u64 = 8;
 
@@ -930,6 +964,9 @@ fn racing_reclaims(
     let t = 1_000_000;
     let meeting = Meeting::new();
     std::thread::scope(|calls| {
+        // A panic on the main thread, before or while the racers are
+        // spawned, leaves none of them waiting for ever.
+        let mut guard = MainThreadGuard::new(&meeting);
         let racers: Vec<_> = (0..RACERS)
             .map(|racer| {
                 let handle = open(path);
@@ -995,9 +1032,20 @@ fn racing_reclaims(
             if meeting.state().broken {
                 break;
             }
-            if let Err(e) = store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
-                meeting.break_it(Some(format!("the fresh claim of step {step}: {e}")));
-                break;
+            // Each step's key is new: its fresh claim must be Claimed.
+            // Any other answer is a failure of the seam, named as one.
+            match store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
+                Ok(CommentKey::Claimed) => {}
+                Ok(other) => {
+                    meeting.break_it(Some(format!(
+                        "the fresh claim of step {step} answered {other:?}, not Claimed"
+                    )));
+                    break;
+                }
+                Err(e) => {
+                    meeting.break_it(Some(format!("the fresh claim of step {step}: {e}")));
+                    break;
+                }
             }
             meeting.turn_around(step);
         }
@@ -1005,6 +1053,7 @@ fn racing_reclaims(
         // meeting breaks here, every waiter leaves, and joining waits
         // only for the claims already in the water.
         meeting.break_it(None);
+        guard.stand_down();
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
             .map(|racer| {
