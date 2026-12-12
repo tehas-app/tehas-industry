@@ -36,8 +36,8 @@ use crate::incus::IncusMachines;
 use crate::incus::factory::{Output, first_line};
 use crate::incus::transport::Local;
 use crate::machines::{
-    Boot as MachineBoot, Bound, CpuLimit, EnvName, Fault, GIB, GuestCommand, GuestFile, GuestPath,
-    HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
+    Boot as MachineBoot, Bound, CpuLimit, Ended, EnvName, Fault, GIB, GuestCommand, GuestFile,
+    GuestPath, HostCommand, HostPath, Image, Invalid, Keep, Kind, Limits, MachineHost, MachineSpec,
     MachineState, Machines, MemoryLimit, Mode, Nic, OwnNic, Presence, ProgramName, PutFile, Ran,
     Refusal, Run, Secret, Size, Target, UserName, Who,
 };
@@ -3890,6 +3890,235 @@ fn plugins_step<R: Runner>(
     }
 }
 
+/// The unit of the factory user's own systemd manager: the dispatcher,
+/// the cycles, the MCP server and the plugin gate are user units of it,
+/// and they take their groups when it starts them.
+fn user_manager_unit(uid: u32) -> String {
+    format!("user@{uid}.service")
+}
+
+/// Where tehas's bootstrap records the instances on the machine: one file
+/// per instance, root's, named by the id of its instance directory, eight
+/// lowercase hex digits. The id is also the name of the instance's group,
+/// `tehas-<id>`, which the root step adds the factory's user to and which
+/// alone may open the adapter host's sockets of the instance.
+const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
+
+/// Restart the factory user's systemd manager after the root step of an
+/// install on the adapter upstream's path (#2682). The root step has just
+/// put the factory's user in the instance group, which a step run with
+/// `runuser` takes fresh but the manager keeps from its own start: a
+/// manager that started before the root step leaves every user unit of
+/// the factory outside the group, unable to reach the adapter host. A
+/// create restarts the manager whenever it runs: on a machine the create
+/// has just made this stops nothing of value, and it is the same whether
+/// linger is on or off. The upgrade restarts it only when it runs and
+/// does not hold the group of the factory's own instance, the one the
+/// machine records at the factory's instance path: that group is what the
+/// root step has just made, and a manager that holds it needs nothing.
+/// The group of another instance never asks for a restart. A manager that
+/// does not run is left alone on both paths: a unit takes its groups when
+/// it starts, and nothing here starts a manager. A restart that fails
+/// stops the command, naming the unit.
+fn restart_user_manager<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    upgrade: bool,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let ids = ids(runner, m)?;
+    let unit = user_manager_unit(ids.uid);
+    let restart = if upgrade {
+        manager_lacks_the_group(runner, m, &unit)?
+    } else {
+        manager_is_running(runner, m, &unit)?
+    };
+    if !restart {
+        return Ok(());
+    }
+    let words = argv_owners::systemd_argv("restart", &[], &unit);
+    let step = root_step(
+        m,
+        &format!("restart {unit}, the factory user's systemd manager"),
+        &words,
+    )?;
+    run_steps(runner, &[step], say)
+}
+
+/// Whether the machine says the factory user's manager runs now. The word
+/// decides, not the exit: `is-active` says `inactive` and answers its own
+/// code with it, and a manager that does not run is none to restart.
+fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Result<bool, String> {
+    let asked = format!("ask whether {unit} is active");
+    let words = argv_owners::systemd_argv("is-active", &[], unit);
+    let ran = m
+        .ask_root(runner, words[0], &words[1..])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    Ok(ran.stdout.trim_ascii() == b"active")
+}
+
+/// Whether the factory user's manager runs and does not hold the group of
+/// the factory's own instance: the one the machine records at the
+/// factory's instance path, which is the group the root step of the path
+/// has just made. No other record of the machine asks for a restart. A
+/// manager with no main pid does not run, and nothing here starts one. A
+/// status that cannot be read means the pid is gone, and no manager runs
+/// to restart.
+fn manager_lacks_the_group<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    unit: &str,
+) -> Result<bool, String> {
+    let asked = format!("ask the main pid of {unit}");
+    let words = argv_owners::systemd_argv("show", &["-p", "MainPID", "--value"], unit);
+    let ran = m
+        .ask_root(runner, words[0], &words[1..])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{asked}: {}", ran.failure()));
+    }
+    let pid = ran.stdout.trim_ascii();
+    // An inactive unit answers `0`, and a unit the machine does not know
+    // answers nothing: either way no manager runs. An answer that is
+    // neither is not a machine industry knows, and the command stops.
+    if pid.is_empty() || pid == b"0" {
+        return Ok(false);
+    }
+    let pid = std::str::from_utf8(pid)
+        .map_err(|e| format!("{asked}: {unit} answered bytes that are no words: {e}"))?;
+    if !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("{asked}: {unit} answered {pid:?}"));
+    }
+    let status = format!("/proc/{pid}/status");
+    let asked = format!("read the groups of the manager of {unit}");
+    let ran = m
+        .ask_root(runner, "cat", &["--", &status])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        // A status the machine cannot read is a pid that is gone: its
+        // manager stopped, and no manager runs to restart.
+        return Ok(false);
+    }
+    let groups = process_groups(&ran.stdout)
+        .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))?;
+    let own = own_instance_id(runner, m)?;
+    let gid = instance_gid(runner, m, &own)?;
+    Ok(!groups.contains(&gid))
+}
+
+/// The id of the factory's own instance: the one record of
+/// [INSTANCE_RECORDS] whose line is the factory's instance path, the way
+/// tehas's bootstrap writes it from the pointer industry pushed for it.
+/// The root step of the path has just recorded it, so a machine where no
+/// record names that path is not a machine industry knows, and neither is
+/// one where two do: both stop, naming the records.
+fn own_instance_id<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<String, String> {
+    let asked = format!("find the record of the factory's instance in {INSTANCE_RECORDS}");
+    let path = instance_on_machine(m.user);
+    let mut named = Vec::new();
+    for id in instance_ids(runner, m)? {
+        let file = format!("{INSTANCE_RECORDS}/{id}");
+        let ran = m
+            .ask_root(runner, "cat", &["--", &file])
+            .map_err(|e| format!("{asked}: {e}"))?;
+        if !ran.ended.ok() {
+            return Err(format!("{asked}: {file}: {}", ran.failure()));
+        }
+        let line = ran.stdout.split(|b| *b == b'\n').next().unwrap_or_default();
+        if line == path.as_bytes() {
+            named.push(id);
+        }
+    }
+    match named.len() {
+        0 => Err(format!(
+            "{asked}: {INSTANCE_RECORDS} holds no record of the instance path {path}"
+        )),
+        1 => Ok(named.remove(0)),
+        n => Err(format!(
+            "{asked}: {INSTANCE_RECORDS} holds {n} records of the instance path {path}: {}",
+            named.join(", ")
+        )),
+    }
+}
+
+/// The groups of a process, from the `Groups:` line of its own status
+/// file. A file with no such line is not an answer, and the caller says
+/// so naming the file.
+fn process_groups(status: &[u8]) -> Option<Vec<u32>> {
+    let line = status
+        .split(|b| *b == b'\n')
+        .find(|l| l.starts_with(b"Groups:"))?;
+    line[b"Groups:".len()..]
+        .split(|b: &u8| b.is_ascii_whitespace())
+        .filter(|n| !n.is_empty())
+        .map(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok())
+        .collect()
+}
+
+/// The ids of the instances the machine records: the names of the files
+/// in its record directory, each eight lowercase hex digits, the shape
+/// tehas's own bootstrap gives one. A name of another shape stops the
+/// command: industry will not ask for a group of a name the machine made
+/// up.
+fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, String> {
+    let asked = format!("read the instance records of {INSTANCE_RECORDS}");
+    let ran = m
+        .ask_root(runner, "ls", &["-1", "--", INSTANCE_RECORDS])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{asked}: {}", ran.failure()));
+    }
+    ran.stdout
+        .split(|b| *b == b'\n')
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let id = name.len() == 8
+                && name
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b));
+            match (id, std::str::from_utf8(name)) {
+                (true, Ok(name)) => Ok(name.to_owned()),
+                _ => Err(format!(
+                    "{asked}: {INSTANCE_RECORDS} holds {:?}",
+                    String::from_utf8_lossy(name)
+                )),
+            }
+        })
+        .collect()
+}
+
+/// The gid of the instance group `tehas-<id>`, read from the machine with
+/// `getent`. A machine that has no such group is not one a restart can
+/// fix, and stops the command with words naming it; so does an answer
+/// that reads like a group line but holds no gid: only the machine's own
+/// words decide what its groups are.
+fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32, String> {
+    let group = format!("tehas-{id}");
+    let asked = format!("read the gid of the group {group}");
+    let ran = m
+        .ask_root(runner, "getent", &["group", &group])
+        .map_err(|e| format!("{asked}: {e}"))?;
+    if !ran.ended.ok() {
+        // `getent` exits 2 when the key is nowhere, and 1 when the
+        // database is unknown or the arguments are missing (man getent,
+        // and the machine answers so): the first says the machine has no
+        // such group, and the second answers nothing at all. The root
+        // step of the path has just made that group, so its absence is
+        // not a machine industry knows. Both ends stop; the second stops
+        // with the machine's words.
+        return Err(match ran.ended {
+            Ended::Exit(2) => format!("{asked}: the machine has no group {group}"),
+            _ => format!("{asked}: {}", ran.failure()),
+        });
+    }
+    let line = std::str::from_utf8(&ran.stdout)
+        .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
+    match line.split(':').nth(2).map(str::parse::<u32>) {
+        Some(Ok(gid)) => Ok(gid),
+        _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
+    }
+}
+
 /// Whether tehas `release` takes what the vendored kit's words open: it is
 /// at or past the kit's tag. The words are the kit's, not the live
 /// factory's `tehas api`, so an older release is taken not to, and a tag
@@ -4315,6 +4544,17 @@ pub fn install<R: Runner>(
                         &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
                         say,
                     )?;
+                }
+                if first {
+                    // The root step has just put the factory's user in the
+                    // instance group, which alone may open the adapter
+                    // host's sockets of the instance. The user's own
+                    // systemd manager keeps the groups it started with,
+                    // so its units (the dispatcher, the cycles, the MCP
+                    // server and the plugin gate) reach none of them
+                    // until it runs again (#2682). It runs before the ids
+                    // are asked and before any step runs as the user.
+                    restart_user_manager(runner, &m, upgrade, say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)

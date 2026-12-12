@@ -1176,8 +1176,9 @@ generator's `NOT_PUBLIC` as building.
   by a tag, one at any version. Only the first of these has a
   `bootstrap.sh` that can know none of the four; the others may know
   them and still be given none. On the path a create at its tag
-  puts on the client files, then runs the root step, then writes the new
-  four lines. Off the path
+  puts on the client files, then runs the root step, then restarts the
+  factory user's systemd manager when the machine says it runs, then
+  writes the new four lines. Off the path
   it runs the root step, then pushes `instance.env` with none of the
   four lines, then removes the client files if they are there. An
   upgrade runs in this order: the push
@@ -1189,7 +1190,11 @@ generator's `NOT_PUBLIC` as building.
   Those lines are read for that push alone: whether root runs the root
   step is never read from that file, which the factory's user can
   write. Then `tehas
-  update`; then the client files; then the root step; then the new four
+  update`; then the client files; then the root step; then, on the
+  path, the restart of the factory user's systemd manager, asked for
+  only when the machine says the manager runs and its groups lack the
+  group of the factory's own instance, the one the machine records at
+  the factory's instance path; then the new four
   lines, or none when the factory leaves the path; then the install's
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
