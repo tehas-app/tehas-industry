@@ -8011,6 +8011,233 @@ fn the_vendored_installer_takes_every_word_the_create_gives_it() {
     }
 }
 
+/// A `printf` line for a stub command's log, then its answer. Every stub
+/// logs its arguments under `$STUB_LOG` and ends 0, so an installer run
+/// under real sh finds what a root machine holds, and the law can read
+/// what it called.
+fn installer_stub(name: &str, answer: &str) -> String {
+    format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$STUB_LOG/{name}.log\"\n{answer}")
+}
+
+/// The stub commands the vendored installer calls besides its own tools:
+/// the ones that would reach the machine's users, its packages, its
+/// systemd and its signature checks. `id` answers root and the factory's
+/// group, `getent` answers the home the law set in `$STUB_HOME`, and the
+/// rest only log: nothing under the home is owned by anyone but the
+/// test's user, and nothing is installed or restarted by these runs.
+fn write_installer_stubs(stubs: &Path) {
+    let by_name: [(&str, &str); 8] = [
+        (
+            "id",
+            "case \"$1\" in\n  -u) echo 0 ;;\n  -gn) echo tehas ;;\nesac\n",
+        ),
+        (
+            "getent",
+            "echo \"tehas:x:9000:9000::/$STUB_HOME:/usr/sbin/nologin\"\n",
+        ),
+        ("chown", ""),
+        ("minisign", ""),
+        ("apt-get", ""),
+        ("useradd", ""),
+        ("systemctl", ""),
+        ("usermod", ""),
+    ];
+    for (name, answer) in by_name {
+        let file = stubs.join(name);
+        std::fs::write(&file, installer_stub(name, answer)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+/// Every path under `dir`, by its name below `dir`: directories by a key
+/// ending in `/`, symbolic links by the target they name, regular files by
+/// their bytes. The state a rerun is asked to leave where the first run
+/// left it.
+fn state_under(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(at) = walk.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry
+                .path()
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let file_type = entry.file_type().unwrap();
+            if file_type.is_dir() {
+                out.insert(format!("{name}/"), Vec::new());
+                walk.push(entry.path());
+            } else if file_type.is_symlink() {
+                let link = format!(
+                    "link:{}",
+                    std::fs::read_link(entry.path()).unwrap().display()
+                );
+                out.insert(name, link.into_bytes());
+            } else {
+                out.insert(name, std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A create installs the release on every run, so the installer runs
+/// again over an installed release: the rerun must converge to the same
+/// state. The proof is the vendored script run twice under real sh, with
+/// the create's own argv, a PATH of stub commands where root's `id`, the
+/// user's `getent` and every state-changing call live, and the user's home
+/// a tree of the test: after run 2, `current` is a link to
+/// `versions/<tag>`, `versions/<tag>` holds exactly the files of run 1
+/// with the same bytes, `state/release-history` differs from run 1 by one
+/// more line naming the same tag, which is what the update's `last_three`
+/// skips, and no other path under the home differs. The second run makes
+/// no user and installs no package: the installer's guards pass over what
+/// is there, and its own `bootstrap.sh` runs once per run as the release's
+/// copy, a stub of this law since its rerun is not this law's claim.
+#[test]
+fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
+    let tag = pinned_tag();
+    let argv = on_the_path_installer_argv(tag);
+    let sandbox = testing::TestDir::new("industry-installer-rerun");
+    let stubs = sandbox.join("stubs");
+    let logs = sandbox.join("logs");
+    let tmp = sandbox.join("tmp");
+    let home = sandbox.join("home");
+    let from = sandbox.join("from");
+    let build = sandbox.join("build");
+    for dir in [&stubs, &logs, &tmp, &home, &from, &build] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    write_installer_stubs(&stubs);
+    // The small release the installer unpacks: VERSION names the tag,
+    // bootstrap.sh is the release's own stub, and one file beside them
+    // gives the byte-for-byte claim of versions/<tag> something to hold.
+    let top = build.join(format!("tehas-{tag}"));
+    std::fs::create_dir_all(top.join("bin")).unwrap();
+    std::fs::write(top.join("VERSION"), format!("{tag}\n")).unwrap();
+    std::fs::write(top.join("bin/tehas"), b"a program of the release\n").unwrap();
+    let bootstrap = top.join("bootstrap.sh");
+    std::fs::write(&bootstrap, installer_stub("bootstrap", "")).unwrap();
+    std::fs::set_permissions(&bootstrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tarball = provision::layout::tehas_tarball(tag);
+    let packed = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(from.join(&tarball))
+        .arg("-C")
+        .arg(&build)
+        .arg(format!("tehas-{tag}"))
+        .status()
+        .expect("tar makes the release");
+    assert!(packed.success(), "tar failed");
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&tarball)
+        .current_dir(&from)
+        .stdout(std::process::Stdio::from(
+            std::fs::File::create(from.join(format!("{tarball}.sha256"))).unwrap(),
+        ))
+        .status()
+        .expect("sha256sum writes the checksum");
+    assert!(sum.success(), "sha256sum failed");
+    std::fs::write(
+        from.join(format!("{tarball}.minisig")),
+        b"a signature the stub accepts\n",
+    )
+    .unwrap();
+    // The installer the create pushes beside the tarball, and the argv
+    // with the pushed folder's two paths taken into the sandbox.
+    std::fs::write(sandbox.join("install"), VENDORED_INSTALLER).unwrap();
+    let install = format!("{RELEASE_FOLDER}/install");
+    let argv: Vec<String> = argv
+        .iter()
+        .map(|a| {
+            if a == &install {
+                sandbox.join("install").to_string_lossy().into_owned()
+            } else if a == RELEASE_FOLDER {
+                from.to_string_lossy().into_owned()
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    let run_installer = || {
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    stubs.display()
+                ),
+            )
+            .env("TMPDIR", &tmp)
+            .env("STUB_LOG", &logs)
+            .env("STUB_HOME", &home)
+            .output()
+            .expect("sh runs the installer");
+        assert!(
+            out.status.success(),
+            "the installer exited {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_installer();
+    let first = state_under(&home);
+    run_installer();
+    let second = state_under(&home);
+    assert_eq!(
+        std::fs::read_link(home.join("tehas/current")).unwrap(),
+        PathBuf::from(format!("versions/{tag}")),
+        "after the rerun, current points at the version of the tag"
+    );
+    let history = "tehas/state/release-history";
+    assert_eq!(
+        first.keys().collect::<Vec<_>>(),
+        second.keys().collect::<Vec<_>>(),
+        "the rerun left no new path and took none"
+    );
+    let version = format!("tehas/versions/{tag}/VERSION");
+    assert_eq!(
+        first[&version],
+        format!("{tag}\n").as_bytes(),
+        "run 1 unpacked the release"
+    );
+    for (path, bytes) in &first {
+        if path == history || path == &version {
+            continue;
+        }
+        assert_eq!(&second[path], bytes, "the rerun changed {path}");
+    }
+    assert!(
+        second[history].starts_with(&first[history][..]),
+        "run 2 only appended to the history run 1 left: {:?}",
+        String::from_utf8_lossy(&second[history])
+    );
+    assert_eq!(
+        second[history],
+        format!("{tag}\n{tag}\n").as_bytes(),
+        "the history differs from run 1 by one more line naming the same tag"
+    );
+    for name in ["useradd", "usermod", "apt-get", "systemctl"] {
+        let called = std::fs::read_to_string(logs.join(format!("{name}.log")));
+        assert!(
+            called.as_deref().unwrap_or("").is_empty(),
+            "the reruns called {name}: {called:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(logs.join("bootstrap.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        2,
+        "each run prepared the host once, with the release's own bootstrap.sh"
+    );
+}
+
 // --- The create's release directory (#2664) ---------------------------------
 
 /// The fresh release directory the machine's `mktemp` makes for the
