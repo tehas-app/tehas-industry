@@ -7684,3 +7684,155 @@ fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right(
         "{calls:#?}"
     );
 }
+
+// --- The manager restart after the root step (#2682) -------------------------
+
+/// The machine's answer to the question of its factory user's systemd
+/// manager, as the unit of the tests' user names it.
+const MANAGER: &str = "user@1001.service";
+
+/// With the word open, a create on the path whose manager runs restarts
+/// it after the root step and before `tehas setup`: the user units take
+/// their groups when the manager starts them, and a manager that started
+/// before the root step put the factory's user in the instance group
+/// leaves them all outside it. The question and the restart each name
+/// the unit of the factory user's own manager, and one restart runs.
+#[test]
+fn on_the_path_a_create_restarts_the_factory_users_manager_after_the_root_step() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    let at = |part: &str| call_at(&calls, part);
+    let plugins = at("/bootstrap.sh plugins tehas");
+    let asked = at(&format!("systemctl is-active {MANAGER}"));
+    let restart = at(&format!("systemctl restart {MANAGER}"));
+    let setup = at("/bin/tehas setup ");
+    assert!(
+        plugins < asked && asked < restart && restart < setup,
+        "{calls:#?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "exactly one restart: {calls:#?}"
+    );
+}
+
+/// With the word open, a create on the path whose manager does not run
+/// asks the question and restarts nothing: a unit takes its groups when
+/// it starts, and a create starts no manager. An inactive unit and a
+/// failed one answer alike.
+#[test]
+fn on_the_path_a_create_leaves_a_manager_that_does_not_run_alone() {
+    for (said, code) in [("inactive\n", 3), ("failed\n", 1)] {
+        let d = Dirs::new();
+        let (fake, s) = on_the_key_path(&d);
+        *fake.words.borrow_mut() = Some(upstream_open());
+        fake.answers_with(
+            &format!("systemctl is-active {MANAGER}"),
+            ran(code, said.as_bytes(), ""),
+        );
+        run_create(&fake, &d, &s).unwrap();
+        let calls = fake.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|c| c.contains(&format!("systemctl is-active {MANAGER}"))),
+            "the question was asked: {calls:#?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+            "{said:?} is no running manager to restart: {calls:#?}"
+        );
+    }
+}
+
+/// With the word open but no upstream named (the factory's release does
+/// not take it), a create runs no question of the manager at all: neither
+/// the question of its state nor of its main pid, and no restart, even
+/// where the very same machine would answer that the manager runs. The
+/// plain root step it does get runs as before. The on-path arm of the
+/// same question shows what the off-path one is held from: with the
+/// upstream named and the manager answering `active`, the restart runs.
+#[test]
+fn with_no_upstream_named_a_create_asks_nothing_of_the_manager() {
+    let d = Dirs::new();
+    let fake = running_factory();
+    publish_checked(&fake);
+    let mut s = beside(&d, named_listener());
+    s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&fake, &d, &s).unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "the root step still runs: {calls:#?}"
+    );
+    for part in [
+        "systemctl is-active",
+        "systemctl show -p MainPID",
+        &format!("systemctl restart {MANAGER}"),
+    ] {
+        assert!(
+            !calls.iter().any(|c| c.contains(part)),
+            "{part} in {calls:#?}"
+        );
+    }
+    // The same machine with the upstream named and the manager answering
+    // `active` gets the restart: the step is the path's, not the machine's.
+    let d2 = Dirs::new();
+    let (on_path, s) = on_the_key_path(&d2);
+    *on_path.words.borrow_mut() = Some(upstream_open());
+    on_path.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    run_create(&on_path, &d2, &s).unwrap();
+    let calls = on_path.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "the path gets the restart: {calls:#?}"
+    );
+}
+
+/// A restart that fails stops the create with the machine's own words,
+/// naming the unit: as the root step's other failures do, before `tehas
+/// setup` has taken the new files, and the kept client files go back.
+#[test]
+fn a_failed_manager_restart_stops_the_create_naming_the_unit() {
+    let d = Dirs::new();
+    let (fake, s) = on_the_key_path(&d);
+    *fake.words.borrow_mut() = Some(upstream_open());
+    fake.answers_with(
+        &format!("systemctl is-active {MANAGER}"),
+        ran(0, b"active\n", ""),
+    );
+    fake.exits(&format!("systemctl restart {MANAGER}"), 1, "refused");
+    let e = run_create(&fake, &d, &s).unwrap_err();
+    assert!(e.contains(MANAGER), "{e}");
+    assert!(e.contains("refused"), "{e}");
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("/bin/tehas setup ")),
+        "setup never ran: {calls:#?}"
+    );
+}
