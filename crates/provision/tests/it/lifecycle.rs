@@ -4642,6 +4642,43 @@ async fn a_release_that_fails_its_check_stops_before_any_change() {
     );
 }
 
+/// The refused tarball of an upgrade never reaches root as an installer:
+/// the refusal comes at the install step, once `tehas update` has run, and
+/// root is never asked to run `install` and nothing of the refused
+/// release is pushed. The factory stays drained as it does for the
+/// step's other failures, which say to undrain it.
+#[tokio::test]
+async fn a_refused_tarball_of_an_upgrade_runs_no_installer() {
+    let wrong = format!(
+        "{}  {}\n",
+        "0".repeat(64),
+        provision::layout::tehas_tarball("v2.31.0")
+    );
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish_with_sum(&f, "v2.31.0", &wrong);
+    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains("the factory stays drained"),
+        "the refusal says the factory is drained: {}",
+        u.e
+    );
+    // The refusal is at the install step: `tehas update` ran first.
+    at(&u.calls, &update_cmd("v2.31.0"));
+    assert!(
+        !u.calls.iter().any(|c| c.contains("/install --version")),
+        "root runs no installer of the refused release: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+        "nothing of the refused release is pushed: {:#?}",
+        u.calls
+    );
+}
+
 /// The upgrade reaches the same download as `factory create`: when the
 /// install after `tehas update` finds the machine not at the tag, the
 /// release is fetched as the three tarball files only, checked in process
