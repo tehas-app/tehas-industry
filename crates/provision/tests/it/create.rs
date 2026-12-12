@@ -4565,7 +4565,7 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
 /// slow to run the trap, so the wait carries the 8 second bound the waits
 /// above use, not the five the child's old ten second timer left room
 /// for. When neither signal comes by that bound the wait keeps going on
-/// the mark alone, bounded inside the child's own 20 second run bound,
+/// the mark alone, bounded inside the child's own 30 second run bound,
 /// and fails by name: a key that came late, or one that never reached the
 /// child's trap, said with whether the child entered with its SIGINT
 /// ignored.
@@ -4581,7 +4581,7 @@ fn hears_the_ctrl_c(int: &Pty, mark: &Path) {
         return;
     }
     // Neither signal came by the first bound. Keep waiting on the mark,
-    // bounded, inside the child's own 20 second run bound, to tell a key
+    // bounded, inside the child's own 30 second run bound, to tell a key
     // that came late apart from one that never reached the child's trap.
     while !mark.exists() && began.elapsed() < first + extra {
         std::thread::sleep(Duration::from_millis(50));
@@ -4807,11 +4807,17 @@ fn in_a_session_of_its_own() {
             // `env` execs `sh` in its place, so the child still keeps the
             // caller's group, which is the other half of what this law
             // checks.
+            // The bound is 30 s, longer than the law's worst case from the
+            // child's start: up to 8 s for the ready line, then 8 s of
+            // first wait and 10 s of extra wait after the key, 26 s in
+            // all. A bound nearer 20 s would end the child while the wait
+            // is still going, and name a key that came late as one that
+            // never reached the trap.
             let _ = provision::create::System.run_env_within(
                 "env",
                 &line(&["--default-signal=INT", "sh", "-c", script]),
                 &[],
-                Duration::from_secs(20),
+                Duration::from_secs(30),
             );
         }
         _ => {}
