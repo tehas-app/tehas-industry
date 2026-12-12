@@ -988,8 +988,11 @@ impl LateClaims {
 /// racers claim nothing beyond the steps already in the water: the race
 /// ends at once. Err names the failure the meeting saw first, whatever
 /// order the racers are joined in; a racer that panics ends it likewise.
-/// `late` collects the claims made after the meeting broke, and the mark
-/// of steps loose at the break, for the laws to judge.
+/// When exactly one failure is injected, the injected racer's own error
+/// is the one named, whatever else failed: a law asserts its own error,
+/// so an unrelated real failure must not steal its naming. `late`
+/// collects the claims made after the meeting broke, and the mark of
+/// steps loose at the break, for the laws to judge.
 fn racing_reclaims(
     path: &Path,
     fail: &[MadeToFail],
@@ -1201,9 +1204,11 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
 
 /// The first failure in time is the one the race names, even when the
 /// later failure belongs to the lower-numbered racer: racer 5 fails as
-/// soon as its step is turned loose, racer 2 a second after, so the race
-/// returns racer 5's error. Naming failures by racer order would answer
-/// with racer 2 here.
+/// soon as its step is turned loose, racer 2 three seconds after, so the
+/// race returns racer 5's error. Naming failures by racer order would
+/// answer with racer 2 here. The gap is wide on purpose: the two racers
+/// wake from one notify_all, and the slower one must still be sleeping
+/// when the faster one breaks the meeting, even on a loaded host.
 #[test]
 fn the_race_names_the_failure_that_came_first_in_time() {
     let d = dir();
@@ -1219,7 +1224,7 @@ fn the_race_names_the_failure_that_came_first_in_time() {
             MadeToFail {
                 racer: 2,
                 step: 1,
-                wait: std::time::Duration::from_secs(1),
+                wait: std::time::Duration::from_secs(3),
             },
         ],
         &late,
