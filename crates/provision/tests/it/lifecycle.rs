@@ -1450,7 +1450,7 @@ impl Dirs {
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
-                repo: "acme/web".to_owned(),
+                repo: "acme/a".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
@@ -5452,6 +5452,49 @@ async fn a_refused_prepare_leaves_the_upgraded_factory_drained_and_names_the_und
         f.labels.prepares(),
         1,
         "the write was asked once before it refused"
+    );
+}
+
+/// When the write answers Ok but the read of the repository's labels
+/// holds no row of the table, the upgrade stops naming that label, the
+/// factory drained: as the other failures after the drain do, it names
+/// the undrain that clears it once an upgrade succeeds.
+#[tokio::test]
+async fn an_upgrade_stops_naming_a_label_the_read_does_not_hold() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    f.labels.hold(held);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before the read lacked the row"
     );
 }
 

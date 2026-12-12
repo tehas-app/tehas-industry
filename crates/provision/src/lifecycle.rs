@@ -1279,11 +1279,9 @@ async fn move_at<R: Runner, B: Backend>(
             &settings::app_key(&all).map_err(|e| format!("{e}{stays}"))?,
         )
         .map_err(|e| format!("{e}{stays}"))?;
-        let env_text = std::fs::read_to_string(f.dir.join("instance.env"))
-            .map_err(|e| format!("{}: {e}{stays}", f.dir.display()))?;
-        let labels_repo = settings::instance_in_env(&env_text).repo;
-        crate::github::prepare_labels(runner, &app, &labels_repo)
-            .map_err(|e| format!("{e}{stays}"))?;
+        // The repository the settings loaded and checked with every other
+        // value, not a second, lenient read of the file.
+        crate::github::prepare_labels(runner, &app, &f.repo).map_err(|e| format!("{e}{stays}"))?;
     }
     let now = installed_tag(backend, name).await?;
     if now.as_deref() != Some(to) {
