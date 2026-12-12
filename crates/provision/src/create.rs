@@ -3990,12 +3990,14 @@ fn user_manager_unit(uid: u32) -> String {
 /// alone may open the adapter host's sockets of the instance.
 const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
 
-/// Restart the factory user's systemd manager after the root step of an
-/// install on the adapter upstream's path (#2682). The root step has just
-/// put the factory's user in the instance group, which a step run with
-/// `runuser` takes fresh but the manager keeps from its own start: a
-/// manager that started before the root step leaves every user unit of
-/// the factory outside the group, unable to reach the adapter host. A
+/// Restart the factory user's systemd manager after the install's step
+/// that puts the factory's user in the instance group, on the adapter
+/// upstream's path (#2682): the release's installer on a create, the
+/// root step on an upgrade. That step has just put the user in the
+/// group, which a step run with `runuser` takes fresh but the manager
+/// keeps from its own start: a manager that started before it leaves
+/// every user unit of the factory outside the group, unable to reach
+/// the adapter host. A
 /// create restarts the manager whenever it runs: on a machine the create
 /// has just made this stops nothing of value, and it is the same whether
 /// linger is on or off. The upgrade restarts it only when it runs and
@@ -4297,8 +4299,9 @@ exit 0
 /// write: the install fetches none of its own
 /// (tehas-app/tehas-industry#2664). A login user who fakes the exit can
 /// make root run that checked step early or again; the rest of the
-/// install then goes on as it would: root still runs only the checked
-/// bytes, and the user's steps run that user's tehas as that user. What
+/// install then goes on as it would: root still runs only industry's
+/// own commands and the checked release bytes, and the user's steps
+/// run that user's tehas as that user. What
 /// `~/tehas/current` points at decides nothing of what root runs: the
 /// link is under the factory's own home, which the login user can write;
 /// its tehas runs the update whose exit tells when root runs, and root's
@@ -4575,9 +4578,9 @@ pub fn install<R: Runner>(
                 // App key, so its cycles could not make the labels they
                 // read: industry's App makes them here, from a checkout,
                 // before the install pushes any file and runs
-                // `bootstrap.sh root`. From a release they are made after
-                // the root step and before `tehas setup`; both orders are
-                // before any cycle can run.
+                // `bootstrap.sh root`. From a release they are made
+                // after its installer and before `tehas setup`; both
+                // orders are before any cycle can run.
                 crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
             }
             let src = Sources {
@@ -4627,9 +4630,10 @@ pub fn install<R: Runner>(
             // the update is the login user's own tehas, so its exit is
             // the machine's word too, and a login user who fakes it can
             // bring the checked step early or again; the rest of the run
-            // then goes on as it would: root still runs only the checked
-            // bytes, the user's own steps run that user's tehas as that
-            // user, and the tag reported is that machine's own answer.
+            // then goes on as it would: root still runs only industry's
+            // own commands and the checked release bytes, the user's
+            // own steps run that user's tehas as that user, and the
+            // tag reported is that machine's own answer.
             // The create always installs the release; the installer
             // makes the user, prepares
             // the machine with that release's `bootstrap.sh`, root's unit
@@ -4699,7 +4703,8 @@ pub fn install<R: Runner>(
                     release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 if first {
-                    // The root step has just put the factory's user in the
+                    // The release's installer, or on an upgrade the root
+                    // step, has just put the factory's user in the
                     // instance group, which alone may open the adapter
                     // host's sockets of the instance. The user's own
                     // systemd manager keeps the groups it started with,
@@ -4737,7 +4742,7 @@ pub fn install<R: Runner>(
             if !upgrade && client.on() {
                 // The same call as the checkout's arm, whose order it
                 // differs from in its place alone: here, from a release,
-                // after the root step and before `tehas setup` runs; from
+                // after its installer and before `tehas setup` runs; from
                 // a checkout, before the install. Both are before any
                 // cycle can run. The client's files are on the machine
                 // since before the installer, so a failure here puts them
