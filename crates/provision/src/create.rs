@@ -4214,8 +4214,11 @@ pub fn install<R: Runner>(
             if !upgrade && client.on() {
                 // On the adapter upstream's path the factory is given no
                 // App key, so its cycles could not make the labels they
-                // read: industry's App makes them before the install puts
-                // a cycle in reach of the machine.
+                // read: industry's App makes them here, from a checkout,
+                // before the install pushes any file and runs
+                // `bootstrap.sh root`. From a release they are made after
+                // the root step and before `tehas setup`; both orders are
+                // before any cycle can run.
                 crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
             }
             let src = Sources {
@@ -4339,14 +4342,20 @@ pub fn install<R: Runner>(
                 Err(e) => return Err(after_root(e)),
             };
             if !upgrade && client.on() {
-                // The same call as the checkout's arm: on the adapter
-                // upstream's path the factory is given no App key, so its
-                // cycles could not make the labels they read. Industry's
-                // App makes them here, after the root step and before
-                // `tehas setup` runs, so no cycle reads a label that is
-                // not there.
-                crate::github::prepare_labels(runner, &apps.industry, &labels_repo)
-                    .map_err(after_root)?;
+                // The same call as the checkout's arm, whose order it
+                // differs from in its place alone: here, from a release,
+                // after the root step and before `tehas setup` runs; from
+                // a checkout, before the install. Both are before any
+                // cycle can run. The client's files are on the machine
+                // since before the installer, so a failure here puts them
+                // back, as every later failure does.
+                match crate::github::prepare_labels(runner, &apps.industry, &labels_repo) {
+                    Ok(()) => {}
+                    Err(e) if first => {
+                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    }
+                    Err(e) => return Err(after_root(e)),
+                }
             }
             let src = Sources {
                 from: From::Release { setup: &setup },
