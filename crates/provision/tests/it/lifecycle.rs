@@ -3883,7 +3883,7 @@ async fn an_upgrade_back_off_the_path_checks_the_client_files_of_the_running_rel
         "never drained: {calls:#?}"
     );
     assert!(
-        !calls.iter().any(|c| c.contains("tehas update")),
+        !calls.iter().any(|c| c.contains(&update_head_to())),
         "never updated: {calls:#?}"
     );
     assert!(f.port().pushed().is_empty(), "nothing pushed");
