@@ -6098,6 +6098,11 @@ const UPSTREAM_LINES: [(&str, &str); 4] = [
 const UPSTREAM_REFUSED: &str =
     "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
 
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str = "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
 /// A factory's own instance.env that sets any of the adapter upstream's
 /// names stops a create before anything is asked or pushed, naming the
 /// line and never its value, with the word closed or open.
@@ -6117,6 +6122,43 @@ fn a_create_refuses_a_hand_written_upstream_line_by_name() {
             assert!(fake.pushed().is_empty(), "nothing pushed");
         }
     }
+}
+
+/// A factory's own instance.env that sets the login line, the fifth of
+/// the adapter upstream's block and industry's to write, stops a create
+/// before anything is asked or pushed, naming the line and never its
+/// value, with the words closed and with the login's word open beside the
+/// upstream's.
+#[test]
+fn a_create_refuses_a_hand_written_bot_login_line_by_name() {
+    for words in [Some(closed_words()), Some(login_open())] {
+        let d = Dirs::new();
+        let env = d.repo.join("factories/acme-web/instance.env");
+        std::fs::write(&env, format!("{ENV}TEHAS_BOT_LOGIN=hand[bot]\n")).unwrap();
+        let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), words);
+        assert_eq!(
+            r.unwrap_err(),
+            format!("{}: TEHAS_BOT_LOGIN {BOT_LOGIN_REFUSED}", env.display())
+        );
+        assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
+        assert!(fake.pushed().is_empty(), "nothing pushed");
+    }
+}
+
+/// The refusal reads the factory's own text, never the lines industry
+/// writes: with the login's word open and a factory text that holds no
+/// login line of its own, the create still opens the block to its five
+/// lines, byte for byte what the open word wrote before, and the refusal
+/// of a hand written line stops no such create.
+#[test]
+fn the_refusal_leaves_the_fifth_line_industry_writes_untouched() {
+    let d = Dirs::new();
+    let text = std::fs::read_to_string(d.repo.join("factories/acme-web/instance.env")).unwrap();
+    assert!(!text.contains("TEHAS_BOT_LOGIN"), "{text}");
+    let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), Some(login_open()));
+    r.unwrap();
+    let env = Dirs::instance_env_pushed(&fake);
+    assert!(env.ends_with(LOGIN_BLOCK), "{env}");
 }
 
 // --- The adapter upstream's client certificate and key (#2634) --------------

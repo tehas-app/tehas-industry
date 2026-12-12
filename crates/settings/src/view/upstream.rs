@@ -141,9 +141,9 @@ pub fn adapter_upstream(
 /// the file at ([`KEY_MAX`], [`CERT_MAX`]), and a longer file is refused
 /// naming the setting, the path and the bound. Refused, naming the setting
 /// and the path alone: either setting
-/// not set; either file not a regular file (a link is not one: a read by
-/// a user refuses one in the last part of the path, and root's walk
-/// refuses a link on the way by name) or not
+/// not set; either file not a regular file (a link is not one: both
+/// reads walk the path and refuse a link anywhere on the way by name,
+/// naming the part that is a link) or not
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
 /// first certificate's key is not one of `f`'s pins; a key file whose key
@@ -177,9 +177,17 @@ pub fn adapter_upstream(
 /// refused and why, or the path and the expected folder, never a byte
 /// of the file. A process whose effective uid cannot be read takes that
 /// rule too, the stricter one. When the process is not root, which is
-/// every test and the settings check run by a user, today's checks stay
-/// exactly as they are: the walk is root's rule alone, and so is the
-/// folder rule.
+/// every test and the settings check run by a user, the open is the same
+/// walk of [`open_unowned`] from `/`, with the owner rule taken out: a
+/// link anywhere on the way is refused by name, with the same words as
+/// root's walk. That walk opens each folder `O_PATH | O_DIRECTORY |
+/// O_NOFOLLOW`, asking nothing of the folder it stands in, so a folder
+/// the user may pass but not list is walked; the file itself opens as
+/// before. The two rules that answer only for root stay root's: the
+/// folder rule above, and the rule that the file and every folder on the
+/// way be owned by root and not group or other writable. A process that
+/// is not root has no owner rule, and none is added: it reads files under
+/// folders of its own. The checks after the open stay as they were.
 fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
     // A process whose effective uid cannot be read takes the root rule
     // too, the stricter answer ([`effective_uid`]).
@@ -208,25 +216,26 @@ pub(crate) fn client_files_as(f: &Factory, root: bool) -> Result<[Vec<u8>; 2], S
         let p = path.display();
         let not_regular = || format!("{at}: {key} {p} is not a regular file");
         let unread = |e: std::io::Error| format!("{at}: {key} {p} does not read: {}", e.kind());
-        // Root opens the file only through root's folders, and only under
-        // this factory's own one ([`open_client_file`],
-        // [`open_client_under`], [`open_under`]); the caller has said
-        // whether this process reads as root ([`client_files_as`],
-        // [`effective_uid`]). The folder rule answers from the setting's
-        // parts before any filesystem call, so the refusal of a path
-        // outside the folder does not depend on what stands there. Any
-        // other process keeps today's open exactly as it was.
+        // Both reads walk the path from `/`, one part at a time, opening
+        // each part inside the folder already held, so a link anywhere on
+        // the way is refused by name, with the walk's own words
+        // ([`open_under`], [`open_unowned`]). What is root's stays root's:
+        // root opens only through root's folders, and only under this
+        // factory's own one ([`open_client_file`], [`open_client_under`]),
+        // the folder rule answering from the setting's parts before any
+        // filesystem call, so the refusal of a path outside the folder
+        // does not depend on what stands there. The read by a process that
+        // is not root takes the walk without the owner rule: it has none
+        // today, none is added here, and it reads files under folders of
+        // its own. Its folders open `O_PATH`, which asks nothing of them,
+        // so a folder it may pass but not list is walked through, as such
+        // a folder read before the walk did. The checks after the open
+        // stay as they were.
         let mut file = if root {
             open_client_file(Path::new("/"), 0, &f.name, &at, key, path)?
         } else {
-            let meta = std::fs::symlink_metadata(path).map_err(unread)?;
-            if !meta.file_type().is_file() {
-                return Err(not_regular());
-            }
-            open_unfollowed(path).map_err(|e| match e.raw_os_error() {
-                Some(libc::ELOOP) => not_regular(),
-                _ => unread(e),
-            })?
+            let parts = walk_parts(path).map_err(|why| format!("{at}: {key} {why}"))?;
+            open_unowned(Path::new("/"), &parts).map_err(|why| format!("{at}: {key} {why}"))?
         };
         let meta = file.metadata().map_err(unread)?;
         if !meta.file_type().is_file() {
@@ -318,19 +327,6 @@ fn readable_labels() -> String {
     }
 }
 
-/// Open `path` to read, refusing a link in its last part, so a path
-/// checked to be a regular file and then swapped for a link is not read
-/// through the link. A fifo is opened without waiting for a writer, and
-/// the regular file check after the open refuses it. This is the rule of
-/// a process that is not root; root reads a client file through
-/// [`open_under`] alone.
-pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-}
-
 /// The effective uid of this process, read from `/proc/self/status`
 /// (`Uid:` line, second field), as the settings loader of the provision
 /// crate reads it. None when the file does not read or names nothing:
@@ -348,23 +344,22 @@ fn effective_uid() -> Option<u32> {
 
 /// Open one part of a path below an already open folder, through
 /// `/proc/self/fd/<fd of that folder>/<name>`, so the name resolves
-/// inside the folder the walk stands in and nowhere else. A folder is
-/// opened `O_DIRECTORY | O_NOFOLLOW` and the last part, the file,
-/// `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`: no link is followed anywhere on
-/// the way. Safe std throughout, as the workspace forbids unsafe code.
+/// inside the folder the walk stands in and nowhere else. A folder opens
+/// with `folder`, the flags the caller's read stands on ( [`open_walk`]
+/// says both spellings), and the last part, the file, `O_NOFOLLOW |
+/// O_NONBLOCK | O_NOCTTY`: no link is followed anywhere on the way. Both
+/// folder spellings hold `O_NOFOLLOW`, so a link answers `ELOOP` and the
+/// walk refuses it by name. std sets `O_CLOEXEC` on every open. Safe std
+/// throughout, as the workspace forbids unsafe code.
 fn open_below(
     held: &std::fs::File,
     name: &str,
-    folder: bool,
+    folder: Option<libc::c_int>,
 ) -> Result<std::fs::File, (std::io::Error, String)> {
     let at = format!("/proc/self/fd/{}/{}", held.as_raw_fd(), name);
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
-    if folder {
-        open.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
-    } else {
-        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
+    open.custom_flags(folder.unwrap_or(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY));
     open.open(&at).map_err(|e| (e, at))
 }
 
@@ -390,8 +385,11 @@ fn walk_why(e: std::io::Error, at: &str, shown: &str) -> String {
 }
 
 /// Why a folder that opened cannot be walked through, or None when it can:
-/// it must be owned by `owner` and written by its owner alone.
-fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<String> {
+/// with an expected `owner` it must be owned by that uid and written by its
+/// owner alone. The read by a process that is not root walks with no
+/// expected owner: it has no owner rule, and none is added for it.
+fn held_folder_why(dir: &std::fs::File, shown: &str, owner: Option<u32>) -> Option<String> {
+    let owner = owner?;
     let meta = match dir.metadata() {
         Ok(meta) => meta,
         Err(e) => return Some(format!("{shown} does not read: {}", e.kind())),
@@ -408,35 +406,77 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<Strin
     None
 }
 
-/// The walk of root's read of a client file: `parts` opens one part at a
-/// time from `start`, no link followed, each part opened relative to the
-/// folder already open, and the file and every folder on the way, the
-/// start included, must be owned by `owner` and not group or other
-/// writable (`mode & 0o022 == 0`). A `..` part is refused. The file's
-/// own part is looked at through the folder already held, with no link
-/// followed, before it opens: a fifo, a device, a socket or a folder
-/// put in the file's place is refused as not a regular file without
-/// being opened, and the type of what does open is read from the opened
-/// file as well. Each refusal names the path part refused and why, and
-/// never a byte of the file; the bytes come through the one file this
-/// opens, which the caller reads under its own bounds. Production reaches it through
-/// [`open_client_file`] and [`open_client_under`], which start it at `/`
-/// with `owner` 0 (root's rule, [`effective_uid`] taken as root when it
-/// cannot be read) after that folder rule; a test
+/// The walk of root's read of a client file: [`open_walk`] with `owner`
+/// as the expected owner of every part, the start and the file included
+/// (`mode & 0o022 == 0` on each folder and on the file). Production
+/// reaches it through [`open_client_file`] and [`open_client_under`],
+/// which start it at `/` with `owner` 0 (root's rule, [`effective_uid`]
+/// taken as root when it cannot be read) after that folder rule; a test
 /// starts at its own folder under TMPDIR with its own euid, which is all
 /// a non-root process can prove: that `/` and the real folders are
-/// root's is what the root rule is for, and no law runs as root. The key
-/// keeps its 0o077 rule on top, and a process that is not root keeps
-/// today's checks exactly as they are.
+/// root's is what the root rule is for, and no law runs as root. The read
+/// by a process that is not root walks the same way with the owner rule
+/// taken out and its folders opened `O_PATH` ([`open_unowned`]); the key
+/// keeps its 0o077 rule on top of both reads.
 pub(crate) fn open_under(
     start: &Path,
     owner: u32,
     parts: &[&str],
 ) -> Result<std::fs::File, String> {
+    open_walk(start, Some(owner), parts)
+}
+
+/// The walk of the read by a process that is not root: [`open_under`]
+/// with the owner rule taken out, so every part is opened and no link is
+/// followed, and no part is asked who owns it or who can write it. Its
+/// folders open `O_PATH | O_DIRECTORY | O_NOFOLLOW`: the walk pins each
+/// folder and asks no permission of it, so a folder the user may pass but
+/// not list is walked, and the file itself opens as root's walk opens it.
+/// The
+/// two rules that answer only for root, the owner rule and the folder
+/// rule of [`open_client_under`], stay root's: a process that is not root
+/// reads files under folders of its own, and today's checks after the
+/// open are its whole rule besides the walk.
+pub(crate) fn open_unowned(start: &Path, parts: &[&str]) -> Result<std::fs::File, String> {
+    open_walk(start, None, parts)
+}
+
+/// The walk of both reads: `parts` opens one part at a time from `start`,
+/// no link followed, each part opened relative to the folder already
+/// open. A folder on the way opens `O_DIRECTORY | O_NOFOLLOW` for root's
+/// read, which reads each folder it stands in, and `O_PATH | O_DIRECTORY |
+/// O_NOFOLLOW` for the read by a process that is not root, which pins the
+/// folder without asking anything of it and opens every part through
+/// `/proc/self/fd`; that read therefore walks folders it may pass but not
+/// list. A `..` part is refused. The file's own part is looked at through
+/// the folder already held, with no link followed, before it opens: a
+/// fifo, a device, a socket or a folder put in the file's place is
+/// refused as not a regular file without being opened, and the type of
+/// what does open is read from the opened file as well. Each refusal
+/// names the path part refused and why, and never a byte of the file; the
+/// bytes come through the one file this opens, which the caller reads
+/// under its own bounds. The owner rule is the argument: `Some` for
+/// root's read, whose file and every folder on the way, the start
+/// included, must be owned by that uid and not group or other writable,
+/// `None` for the read by a process that is not root, which has no owner
+/// rule.
+fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs::File, String> {
+    // The two reads open a folder on the way differently. Root's reads
+    // what it stands in, so it opens `O_RDONLY` and is refused a folder it
+    // cannot list: that is its rule, held exactly as it was. The read by
+    // a process that is not root only pins the folder with `O_PATH`: the
+    // open asks nothing of the folder, and every part is opened through
+    // `/proc/self/fd` below, so a folder the user may pass but not list
+    // (search without read) is walked and not refused.
+    let folder = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let folder = match owner {
+        Some(_) => folder,
+        None => folder | libc::O_PATH,
+    };
     let shown = start.display().to_string();
     let held = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(folder)
         .open(start)
         .map_err(|e| walk_why(e, &shown, &shown))?;
     if let Some(why) = held_folder_why(&held, &shown, owner) {
@@ -455,7 +495,8 @@ pub(crate) fn open_under(
         if *part == ".." {
             return Err(format!("{shown} names a parent folder"));
         }
-        let next = open_below(&held, part, true).map_err(|(e, at)| walk_why(e, &at, &shown))?;
+        let next =
+            open_below(&held, part, Some(folder)).map_err(|(e, at)| walk_why(e, &at, &shown))?;
         if let Some(why) = held_folder_why(&next, &shown, owner) {
             return Err(why);
         }
@@ -476,7 +517,7 @@ pub(crate) fn open_under(
     if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
         return Err(format!("{shown} is not a regular file"));
     }
-    let file = open_below(&held, last, false).map_err(|(e, at)| walk_why(e, &at, &shown))?;
+    let file = open_below(&held, last, None).map_err(|(e, at)| walk_why(e, &at, &shown))?;
     if let Some(why) = held_folder_why(&file, &shown, owner) {
         return Err(why);
     }
@@ -633,6 +674,54 @@ fn client_walk_parts<'p>(name: &str, path: &'p Path) -> Result<Vec<&'p str>, Str
     Ok(parts)
 }
 
+/// The parts of `path` as the read by a process that is not root walks
+/// them: the same text root's read takes ([`client_walk_parts`]), minus
+/// the folder rule, which is root's alone. The value must begin `/`, and
+/// after it every part must be UTF-8 text and a plain one ([`plain_part`]
+/// says what plain is), so a path that is not absolute, one holding a `.`
+/// or a `..` part, one holding a doubled slash and one ending in a slash
+/// or in `/.` are each refused naming the path as written and what is
+/// wrong with the part (an empty part, a `.` part, a `..` part, a part
+/// that is not UTF-8 text), before the walk of [`open_unowned`] ever
+/// opens a part. The load's path rule checks only that the two client
+/// settings are absolute paths, and nothing more: a path with a `.` part,
+/// a doubled slash or a trailing slash loads, and this refusal is what
+/// stops such a setting on the read, where the fix is to write the plain
+/// absolute path the load's rule takes. The words "not an absolute path"
+/// belong to the first case alone: an absolute path is never refused as
+/// non absolute.
+fn walk_parts(path: &Path) -> Result<Vec<&str>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let written = path.display().to_string();
+    let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/") else {
+        return Err(format!(
+            "{written} is not an absolute path: it does not begin with /"
+        ));
+    };
+    let bad = |what: &str| -> Result<Vec<&str>, String> {
+        Err(format!(
+            "{written} is not a path of plain parts the walk can open one part at a time from /: it holds {what}"
+        ))
+    };
+    let mut parts = Vec::new();
+    for raw in rest.split(|b| *b == b'/') {
+        let Ok(part) = std::str::from_utf8(raw) else {
+            return bad("a part that is not UTF-8 text");
+        };
+        if part.is_empty() {
+            return bad("an empty part");
+        }
+        if part == "." {
+            return bad("a `.` part");
+        }
+        if part == ".." {
+            return bad("a `..` part");
+        }
+        parts.push(part);
+    }
+    Ok(parts)
+}
+
 /// The whole labels of a key section the adapter host reads as its
 /// credential: PKCS#8, SEC1 and PKCS#1, the three its
 /// `PrivateKeyDer::from_pem_slice` takes (tehas-factory
@@ -686,6 +775,9 @@ fn private_key_labelled(pem: &[u8]) -> Result<bool, String> {
 
 /// The upstream names a factory may not set, the longest first, so a
 /// refusal names the longest of them the text holds where it matched.
+/// The fifth refused name, [`BOT_LOGIN`], shares no prefix with these,
+/// so the scan of the shared prefix below never reaches it and
+/// [`upstream_in_env`] looks for it whole in the plain text.
 const REFUSED_NAMES: [&str; 4] = [
     "TEHAS_ADAPTER_UPSTREAM_CERT_KEY",
     "TEHAS_ADAPTER_UPSTREAM_CERT",
@@ -695,10 +787,14 @@ const REFUSED_NAMES: [&str; 4] = [
 
 /// Why a factory's own `instance.env` may not carry what it sets of the
 /// adapter upstream's settings, `TEHAS_ADAPTER_UPSTREAM` and every name
-/// that begins so, one reason a name, naming it and never its value:
-/// industry writes the upstream from `[gateway]` ([`adapter_upstream`]),
-/// and the client certificate's are not a factory's to set by hand
-/// either.
+/// that begins so, and `TEHAS_BOT_LOGIN`, the fifth line of that block,
+/// one reason a name, naming it and never its value: industry writes the
+/// upstream from `[gateway]` ([`adapter_upstream`]), the client
+/// certificate's are not a factory's to set by hand either, and the
+/// login the gateway's minted tokens act as is industry's to write too,
+/// beside the four and only when the kit opens the word that loads it
+/// ([`bot_login_line`]). The refusal reads the factory's own text, never
+/// what the push appends: the line industry writes itself passes.
 ///
 /// The threat model is the factory's own for this file (tehas-factory
 /// `console/ops/src/config.rs`): instance.env is the operator's own code,
@@ -707,9 +803,10 @@ const REFUSED_NAMES: [&str; 4] = [
 /// grammar to do so: once quotes, backslash newlines and carriage returns
 /// are taken out, any text that holds `TEHAS_ADAPTER_UPSTREAM` is refused,
 /// an assignment, an `export`, a `declare` or a `readonly` naming it, an
-/// `eval`, a value, a comment and a here document alike. A name the shell
-/// builds from pieces the text does not hold whole (a backslash inside it,
-/// an ANSI-C string, a variable) is a crafted file, and passes. The
+/// `eval`, a value, a comment and a here document alike, and any text
+/// that holds `TEHAS_BOT_LOGIN` the same. A name the shell builds from
+/// pieces the text does not hold whole (a backslash inside it, an ANSI-C
+/// string, a variable) is a crafted file, and passes. The
 /// refusal names the longest of [`REFUSED_NAMES`] the text holds where it
 /// matched, and nothing after it. The load refuses the factory for any,
 /// and so does the push ([`instance_env`](crate::view::instance_env)).
@@ -719,7 +816,7 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
         .filter(|c| !matches!(c, '\'' | '"' | '\r'))
         .collect();
     let plain = plain.replace("\\\n", "");
-    let names: std::collections::BTreeSet<&str> = plain
+    let mut names: std::collections::BTreeSet<&str> = plain
         .match_indices(UPSTREAM)
         .map(|(at, _)| {
             REFUSED_NAMES
@@ -728,12 +825,22 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
                 .unwrap_or(UPSTREAM)
         })
         .collect();
+    // The fifth name shares no prefix with the four, so the scan above
+    // never reaches it: the plain text holds it whole, or does not.
+    if plain.contains(BOT_LOGIN) {
+        names.insert(BOT_LOGIN);
+    }
     names
         .into_iter()
         .map(|name| {
-            format!(
-                "{name} is industry's to write for the gateway's adapter listener, never a factory's own; take it out"
-            )
+            // The four lines name the listener; the login line is
+            // industry's for its own reason, beside the block.
+            let why = if name == BOT_LOGIN {
+                "beside the upstream block when the kit opens the login word"
+            } else {
+                "for the gateway's adapter listener"
+            };
+            format!("{name} is industry's to write {why}, never a factory's own; take it out")
         })
         .collect()
 }

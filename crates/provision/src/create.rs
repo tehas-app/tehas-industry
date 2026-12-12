@@ -3624,6 +3624,46 @@ pub fn upstream_push(
     }
 }
 
+/// Why the factory `name`'s own `instance.env` holds a line the push of
+/// that very text would refuse, or None when it does not: the adapter
+/// upstream's five names and the join questions, asked of the factory's
+/// text before an upgrade bumps or drains anything, so a hand written
+/// line stops the command with nothing touched rather than after the
+/// drain (AGENTS.md rule 2), as the create's reads do. The refusal is the
+/// push's own words, which the push asks again when it comes. A file that
+/// does not read is left to the unset check of the upgrade
+/// (`lifecycle::unset_required_of`), which says it first. The push reads
+/// only the factory's text before it adds
+/// anything of its own, so the values of `Pushed` below stand empty: they
+/// cannot change a refusal, and the answer taken here is the refusal
+/// alone.
+pub(crate) fn refuse_own_upstream_lines(
+    settings: &settings::Settings,
+    name: &str,
+) -> Result<(), String> {
+    let Some(f) = settings.factories.get(name) else {
+        return Ok(());
+    };
+    let Ok(text) = std::fs::read_to_string(f.dir.join("instance.env")) else {
+        return Ok(());
+    };
+    settings::view::instance_env(
+        &text,
+        &settings::view::Pushed {
+            models: &[],
+            app_id: 0,
+            millwright: None,
+            concurrency: 0,
+            slice_containers: None,
+            plugins: &[],
+            upstream: None,
+            bot_login: None,
+        },
+    )
+    .map(|_| ())
+    .map_err(|why| format!("{}: {why}", f.dir.join("instance.env").display()))
+}
+
 /// The adapter upstream's four lines the machine's `instance.env` carries
 /// now, each `NAME=value` as [`Upstream::lines`] has them, read as the
 /// factory's user: what the units its last install rendered agree with,

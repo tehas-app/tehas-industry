@@ -1033,8 +1033,15 @@ before it opens anything below it; a link found on the way is refused
 by name, and a fifo, a device, a socket or a folder put in the file's
 place is refused as not a regular file before it opens. A refusal stops
 the command with 78 and never names a byte of either file. A process that
-is not root keeps the checks of the paragraph above exactly as they
-are. The paths
+is not root, which is every test and the settings check run by a user,
+walks the path the same way, one part at a time from `/` with no link
+followed, so a link anywhere on the way is refused by name with the same
+words: the part that is a link is named. The two rules that answer only
+for root stay root's: the folder rule above, and the rule that the file
+and every folder on the way be owned by root and written by root alone. A
+process that is not root has no owner rule, and none is added: it reads
+files under folders of its own, and keeps the checks of the paragraph
+above. The paths
 the files go to on the machine hold the backend's user, and a user that
 would make a path the factory refuses stops the command with 78 too.
 
