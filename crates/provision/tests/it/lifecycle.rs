@@ -2308,7 +2308,7 @@ fn git_status(repo: &str) -> String {
 }
 
 #[tokio::test]
-async fn upgrade_with_a_tag_bumps_factory_toml_before_it_asks_the_machine() {
+async fn upgrade_with_a_tag_bumps_factory_toml_after_reading_the_running_release() {
     let d = Dirs::release("v2.30.0");
     let f = upgradable("v2.30.0", "v2.31.0");
     let (r, said) = run_tag(&f, &d, "v2.31.0").await;

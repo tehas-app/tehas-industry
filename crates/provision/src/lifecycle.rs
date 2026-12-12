@@ -390,7 +390,9 @@ pub struct Upgrade<'a> {
     pub name: &'a str,
     pub no_drain: bool,
     /// `--tag`: the tag to move to. It goes into the factory's
-    /// `factory.toml` before anything touches the machine.
+    /// `factory.toml` before anything of the machine is touched: before
+    /// the bump the machine may have been read, for the release it runs
+    /// or its status, and a read changes nothing.
     pub tag: Option<&'a str>,
     /// The release industry runs, which the factory's env is given, as
     /// [`create::create`] takes it.
@@ -456,8 +458,10 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
 /// `--tag`, refused before the bump and before the machine is asked for the
 /// release it runs: the tag must be a release tag, and
 /// `factories/<name>/factory.toml` must hold no change that is not
-/// committed. A refused bump asks the machine nothing and leaves the file
-/// as it was.
+/// committed. A refused bump touches nothing on the machine and leaves
+/// the file as it was. The machine may have been read before the
+/// refusal, for the release it runs (with `--no-drain`) or, on a plain
+/// upgrade, its status: a read changes nothing.
 fn refuse_bump<R: Runner>(runner: &R, repo: &Path, name: &str, tag: &str) -> Result<(), Stop> {
     if !queue::milestone::is_tag(tag) {
         return Err(Stop::Settings(format!(
@@ -782,8 +786,10 @@ pub async fn upgrade<R: Runner, B: Backend>(
     };
     // A tag that is not a release, and a `factory.toml` holding a change
     // that is not committed, are refused here, before the machine is asked
-    // for the release it runs: a refused bump asks the machine nothing and
-    // leaves the file as it was.
+    // for the release it runs: a refused bump touches nothing on the
+    // machine and leaves the file as it was. With `--no-drain` the
+    // machine has already been read above, for the release it runs; a
+    // read changes nothing.
     if let Some(tag) = tag {
         refuse_bump(runner, repo, name, tag)?;
     }
