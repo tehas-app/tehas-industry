@@ -60,6 +60,12 @@ pub struct Checked {
 /// of the shape tehas's rule takes (`<slug>[bot]`).
 const MILLWRIGHT_STAND_IN: &str = "industry-app-stand-in[bot]";
 
+/// The kit's word of the login's line, spelled as provision's create
+/// spells it: a law in the tests below reads create's source and pins
+/// the two spellings together, so the render cannot drift from the
+/// install in silence.
+const ADAPTER_UPSTREAM_LOGIN: &str = "adapter-upstream-login";
+
 /// Check every instance under `settings`, copying each into `scratch`,
 /// which must not be inside `settings`. A tree with no instance fails: the
 /// check never passes on nothing. With `render`, each loaded factory's
@@ -477,6 +483,22 @@ mod tests {
             .into_iter()
             .filter(|w| *w != provision::ADAPTER_UPSTREAM)
             .collect()
+    }
+
+    /// The render and the install spell the login's word one way: the
+    /// constant above equals the one provision's create declares, read
+    /// from its source, so a rename in one place stops the gate here
+    /// instead of letting the render write a block on a word the kit
+    /// would refuse.
+    #[test]
+    fn the_login_word_is_spelled_one_way_in_both_places() {
+        let create = include_str!("../../provision/src/create.rs");
+        let declared =
+            format!("const ADAPTER_UPSTREAM_LOGIN: &str = {ADAPTER_UPSTREAM_LOGIN:?};");
+        assert!(
+            create.contains(&declared),
+            "provision's create no longer declares the login's word as this file spells it"
+        );
     }
 
     /// With a kit's words that keep the upstream closed a named listener
