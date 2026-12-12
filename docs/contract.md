@@ -981,7 +981,10 @@ generator's `NOT_PUBLIC` as building.
   is touched.
   `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
-  the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them. The check
+  the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them, nor
+  `TEHAS_BOT_LOGIN`, whose line is industry's to write beside the four:
+  the refusal reads the factory's own text alone, so the line industry
+  writes itself passes. The check
   guards against a mistake, not against a file crafted to pass it, as
   the factory's own checks of this file do: the file is the operator's
   own code. It reads no shell grammar: once quotes, backslash newlines
@@ -1916,7 +1919,8 @@ refusals (#1598).
 | Changed | Kind | Readers |
 | --- | --- | --- |
 | `[workshop]` `app_id`, `installation` and `login`, `[millwright] login`, `[front] client_id`: 78 as unknown keys, with no fix hint (`[concierge]`'s too, until 2.0 ignored that table whole: "The concierge is gone") | `setting` refusals | Settings repository authors and `industry settings check`. 1.0 refused each at load, so no 1.0.x tree holds one |
-| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_BOT_LOGIN`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_GITHUB_APP_INSTALLATION`, `TEHAS_MILLWRIGHT_LOGIN` in a factory's `instance.env`: no longer refused by industry, which writes the app ID itself and no longer filters them from the copy it pushes | `instance.env` refusals | The same. 1.0 refused them at load, so no 1.0.x tree holds one |
+| `TEHAS_BOT_LOGIN` in a factory's `instance.env`: refused again from 2.1, by name and with a fix, as the four adapter upstream names are: the line is industry's to write beside them, never a factory's own | `instance.env` refusal | The same, and the create, the upgrade and `industry settings check`, which stop before anything is pushed or any machine is touched |
 | `TEHAS_FIXER_*` in a factory's `instance.env`: no longer refused; `industry upgrade` drops the line | `instance.env` refusal | The same. 1.0 refused it only for a factory millwright decides for |
 | The six per-role apps' secrets and `INDUSTRY_MILLWRIGHT_TOKEN`: no longer refused; `industry upgrade` unsets them from every layer, and a pool's `token_env` naming one is refused with 78 (and `[mcp] key_env`, until the MCP server went) | secret refusals | Operators, and `industry settings check --secrets` |
 
