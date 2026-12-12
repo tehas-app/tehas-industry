@@ -17,22 +17,32 @@
 //!   `packages` each id's name, read with the serde_json this crate's
 //!   tests already use.
 //! - For each member but provision itself, `cargo tree --offline
-//!   --locked -p <member> -e normal,build,features -i provision` must
+//!   --locked -p <member> -e normal,build,features -i provision
+//!   --target <t>` for every target a release ships and the host must
 //!   hold no `provision feature "fakes"` line. The edges are normal and
 //!   build, so no dev edge, where the feature belongs, is taken; a
 //!   member whose tree holds no provision is fine, and cargo's own
 //!   answer that the package did not match is believed, while any other
 //!   cargo failure fails the law with its stderr.
-//! - For provision itself, `cargo tree --offline --locked -p provision
-//!   -e normal,build,features --no-default-features` must hold no such
-//!   line either. That tree drops the default features, so the one hand
-//!   rule the resolver does not cover here stays: provision's own
-//!   `[features]` `default`, read from its manifest with the toml crate,
-//!   must not name `fakes`.
+//! - For provision itself, the same tree asked with
+//!   `--no-default-features` must hold no such line either. That tree
+//!   drops the default features, so the one hand rule the resolver does
+//!   not cover here stays: provision's own `[features]` `default`, read
+//!   from its manifest with the toml crate, must not name `fakes`.
+//!
+//! Cargo resolves a target gated dependency only for a target it is
+//! asked about, so every tree call passes each triple below and the
+//! host's, read from `rustc -vV`: a dependency gated to a target a
+//! release builds could otherwise turn the feature on unseen.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+
+/// The triples of the two cross builds a release ships. They must
+/// follow the build step of `.github/workflows/release.yml`, which
+/// builds each shipped program for both of them.
+const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
 /// Run cargo with `args` from the workspace root `root`, giving its
 /// stdout, or its stderr as the error.
@@ -42,6 +52,48 @@ fn cargo(root: &Path, args: &[&str]) -> Result<String, String> {
         .current_dir(root)
         .output()
         .expect("cargo can be run");
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+/// The host's target triple, from the `host` line of `rustc -vV`.
+fn host_target() -> String {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let output = Command::new(rustc)
+        .arg("-vV")
+        .output()
+        .expect("rustc can be run");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("rustc -vV prints no host line"))
+}
+
+/// Ask cargo for the tree of `-p <spec>` over the edges a release
+/// builds, with one `--target` for each shipped triple and the host,
+/// plus the extra asks of `extra`.
+fn tree(root: &Path, spec: &str, extra: &[&str], targets: &[String]) -> Result<String, String> {
+    let mut command = Command::new(env!("CARGO"));
+    command
+        .current_dir(root)
+        .arg("tree")
+        .arg("--offline")
+        .arg("--locked")
+        .arg("-p")
+        .arg(spec)
+        .arg("-e")
+        .arg("normal,build,features");
+    for ask in extra {
+        command.arg(ask);
+    }
+    for target in targets {
+        command.arg("--target").arg(target);
+    }
+    let output = command.output().expect("cargo can be run");
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -141,22 +193,14 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
         "cargo listed {} members: too few to guard",
         members.len()
     );
+    let mut targets: Vec<String> = RELEASE_TARGETS
+        .iter()
+        .map(|target| target.to_string())
+        .collect();
+    targets.push(host_target());
     let mut offenders = Vec::new();
     for member in &members {
-        match cargo(
-            &root,
-            &[
-                "tree",
-                "--offline",
-                "--locked",
-                "-p",
-                member,
-                "-e",
-                "normal,build,features",
-                "-i",
-                "provision",
-            ],
-        ) {
+        match tree(&root, member, &["-i", "provision"], &targets) {
             Ok(output) => {
                 if tree_holds_fakes(&output) {
                     offenders.push(format!(
@@ -171,20 +215,8 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
             }
         }
     }
-    let own = cargo(
-        &root,
-        &[
-            "tree",
-            "--offline",
-            "--locked",
-            "-p",
-            "provision",
-            "-e",
-            "normal,build,features",
-            "--no-default-features",
-        ],
-    )
-    .expect("cargo's tree of provision runs");
+    let own = tree(&root, "provision", &["--no-default-features"], &targets)
+        .expect("cargo's tree of provision runs");
     if tree_holds_fakes(&own) {
         offenders
             .push("provision: its own tree holds a provision feature \"fakes\" line".to_string());
