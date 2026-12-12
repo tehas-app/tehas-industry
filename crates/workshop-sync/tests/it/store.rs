@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use queue::ticket::{Hold, Source, Ticket};
 use queue::{Order, Pin};
@@ -815,8 +816,10 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
 
 /// The meeting the racing test's racers come to. A barrier cannot be
 /// broken: a racer that fails never comes back to it, and the others wait
-/// there for ever. Here every waiter leaves as soon as the meeting is
-/// broken, so a failing racer ends the race with its own error.
+/// there for ever. Here the meeting breaks on the first failure: every
+/// waiter leaves, the main thread makes no fresh claim and turns loose no
+/// further step, and the racers claim nothing beyond the few steps
+/// already turned loose. The race ends at once with that failure named.
 struct Meeting {
     state: std::sync::Mutex<MeetingState>,
     turned: std::sync::Condvar,
@@ -891,7 +894,11 @@ const RACERS: u64 = 8;
 /// racer and a step at which that racer returns an error instead of
 /// claiming, so a law can show that a failing racer ends the race. Err
 /// names the first failure seen; a racer that panics ends it likewise.
-fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<CommentKey>>, String> {
+fn racing_reclaims(
+    path: &Path,
+    fail: Option<(u64, u64)>,
+    claimed_after_break: &AtomicU64,
+) -> Result<Vec<Vec<CommentKey>>, String> {
     let store = open(path);
     let t = 1_000_000;
     let meeting = Meeting::new();
@@ -921,7 +928,12 @@ fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<Comm
                                 t + PENDING_STALE,
                                 false,
                             ) {
-                                Ok(claim) => claims.push(claim),
+                                Ok(claim) => {
+                                    if meeting.state().broken {
+                                        claimed_after_break.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                    claims.push(claim);
+                                }
                                 Err(e) => {
                                     meeting.break_it();
                                     return Err(format!("racer {racer} at step {step}: {e}"));
@@ -946,14 +958,20 @@ fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<Comm
             })
             .collect();
         for step in 0..STEPS {
+            // Once the meeting is broken the race is over: no fresh
+            // claim, no further step turned loose.
+            if meeting.state().broken {
+                break;
+            }
             if let Err(e) = store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
                 meeting.break_it();
                 return Err(format!("the fresh claim of step {step}: {e}"));
             }
             meeting.turn_around(step);
         }
-        // Every step is released or the meeting is broken by now, so no
-        // racer can block: joining waits only for its last claim.
+        // The loop ran to its end or stopped at a break: either way the
+        // meeting breaks here, every waiter leaves, and joining waits
+        // only for the claims already in the water.
         meeting.break_it();
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
@@ -988,7 +1006,8 @@ fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<Comm
 #[test]
 fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
     let d = dir();
-    let won = racing_reclaims(&d.join("chat.db"), None)
+    let after_break = AtomicU64::new(0);
+    let won = racing_reclaims(&d.join("chat.db"), None, &after_break)
         .expect("every racer claims its aged key without error");
     for step in 0..STEPS {
         let taken = won
@@ -1004,20 +1023,30 @@ fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
 }
 
 /// The law of the meeting: a racer made to fail on purpose ends the race
-/// with its own error, within seconds, while the other racers still wait
-/// at the meeting to claim. With a meeting that cannot be broken this law
+/// at once, with its own error. The main thread makes no fresh claim and
+/// turns loose no step after the break, and the other racers claim no
+/// step beyond those already in the water: only a few claims follow the
+/// break, where a meeting that went on claiming made hundreds of them,
+/// and the race ends in a time a full run of the 300 steps does not
+/// reach on a loaded host. With a meeting that cannot be broken this law
 /// never ends: the failing racer never comes back, and the rest wait at
 /// the meeting for ever.
 #[test]
 fn a_racer_that_fails_ends_the_race_with_its_error() {
     let d = dir();
+    let after_break = AtomicU64::new(0);
     let started = std::time::Instant::now();
-    let outcome = racing_reclaims(&d.join("chat.db"), Some((3, 1)));
+    let outcome = racing_reclaims(&d.join("chat.db"), Some((3, 1)), &after_break);
     let ended = started.elapsed();
     let e = outcome.expect_err("the racer made to fail ends the race with an error");
     assert!(e.contains("made to fail"), "{e}");
+    let late = after_break.load(Ordering::SeqCst);
     assert!(
-        ended < std::time::Duration::from_secs(60),
+        late <= 3 * RACERS,
+        "the race claimed {late} steps after the break, not the few already in the water"
+    );
+    assert!(
+        ended < std::time::Duration::from_secs(20),
         "the race took {ended:?} to end, not seconds"
     );
 }
