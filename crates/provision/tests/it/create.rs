@@ -4555,26 +4555,55 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
 /// The Ctrl-C half of the two terminal laws, after the key was typed: the
 /// child's own signal that it heard the Ctrl-C is its mark on disk, and,
 /// when the terminal still lives to carry it, the word it says. The word
-/// alone is not enough: the Ctrl-C ends this test binary's other half, the
-/// session leader that owns the terminal, and the terminal can go before
-/// the child's line is on its way, while the mark stays. A loaded host can
-/// also be late with the key and slow to run the trap, so the wait carries
-/// the 8 second bound the waits above use, not the five the child's old
-/// ten-second timer left room for.
+/// alone is not enough for either law: it can be lost while the mark
+/// stays. Under the plain law the key ends this test binary's other half,
+/// the session leader that owns the terminal, and the terminal can go
+/// before the child's line is on its way. Under the law that ignores
+/// SIGINT that half inherits the ignore and lives on until the child's
+/// trap runs or the child's bound ends, so the terminal goes later, on
+/// the run's way out. A loaded host can also be late with the key and
+/// slow to run the trap, so the wait carries the 8 second bound the waits
+/// above use, not the five the child's old ten second timer left room
+/// for. When neither signal comes by that bound the wait keeps going on
+/// the mark alone, bounded inside the child's own 20 second run bound,
+/// and fails by name: a key that came late, or one that never reached the
+/// child's trap, said with whether the child entered with its SIGINT
+/// ignored.
 fn hears_the_ctrl_c(int: &Pty, mark: &Path) {
     let began = Instant::now();
-    while !int.said().contains("heard")
-        && !mark.exists()
-        && began.elapsed() < Duration::from_secs(8)
-    {
+    let first = Duration::from_secs(8);
+    let extra = Duration::from_secs(10);
+    while !int.said().contains("heard") && !mark.exists() && began.elapsed() < first {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(
-        int.said().contains("heard") || mark.exists(),
-        "the child heard the Ctrl-C: {}",
-        int.said()
+    if int.said().contains("heard") || mark.exists() {
+        assert!(mark.exists(), "the child made its mark: {}", int.said());
+        return;
+    }
+    // Neither signal came by the first bound. Keep waiting on the mark,
+    // bounded, inside the child's own 20 second run bound, to tell a key
+    // that came late apart from one that never reached the child's trap.
+    while !mark.exists() && began.elapsed() < first + extra {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if mark.exists() {
+        panic!(
+            "the key came late: the mark appeared after {} ms, more than the 8 s bound: {}",
+            began.elapsed().as_millis(),
+            int.said(),
+        );
+    }
+    let said = int.said();
+    let entry = if said.contains("ready sigint=yes") {
+        "the child's SIGINT was ignored at its start"
+    } else if said.contains("ready sigint=no") {
+        "the child's SIGINT was at its default at its start"
+    } else {
+        "the child's ready line said nothing about its SIGINT"
+    };
+    panic!(
+        "the key never reached the child's trap: no mark by the end of the extra wait, and {entry}: {said}",
     );
-    assert!(mark.exists(), "the child made its mark: {}", int.said());
 }
 
 /// The same terminal check when the run that starts it ignores the Ctrl-C:
@@ -4754,9 +4783,19 @@ fn in_a_session_of_its_own() {
             // stopped listening on a timer of its own could miss a Ctrl-C
             // a loaded host delivers late, and no waiting by the test could
             // bring the mark back then.
+            // The ready line carries whether the shell entered with its
+            // SIGINT ignored, from bit 2 of its own SigIgn mask: the wait
+            // names that in its failure, so a child that never heard the
+            // key says why it could not have heard it.
             let script = "trap 'touch \"$PROVISION_SESSION_MARK\"; \
                           echo heard >/dev/tty; exit 0' INT; \
-                          trap '' HUP; echo ready >/dev/tty; \
+                          trap '' HUP; \
+                          ign=unknown; \
+                          mask=$(grep SigIgn /proc/$$/status 2>/dev/null | awk '{print $2}'); \
+                          if [ \"$mask\" != \"\" ]; then \
+                            if [ $((0x$mask & 2)) = 0 ]; then ign=no; else ign=yes; fi; \
+                          fi; \
+                          echo \"ready sigint=$ign\" >/dev/tty; \
                           while :; do sleep 0.1; done";
             // `env --default-signal` (GNU coreutils 8.31 and later)
             // resets SIGINT to its default before the exec: a shell
