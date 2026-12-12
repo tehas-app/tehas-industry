@@ -5398,21 +5398,74 @@ fn manager_exits(f: &Fake, words: &str, code: i32, said: &str) {
     );
 }
 
+/// Where the machine records its instances, one file per instance under
+/// an id of eight hex digits.
+const RECORDS: &str = "/etc/tehas/instances";
+/// The id of the factory's own record: the one whose line is the
+/// factory's instance path.
+const OWN: &str = "1a2b3c4d";
+/// The id of another instance the machine may record.
+const OTHER: &str = "5e6f7a8b";
+
+/// The instance path of factory `a` on the machine: what industry writes
+/// to its pointer, and what tehas's bootstrap records in its file.
+fn own_path() -> String {
+    provision::create::instance_on_machine("tehas")
+}
+
+/// The instance path of another user on the machine.
+fn other_path() -> String {
+    provision::create::instance_on_machine("other")
+}
+
 /// Say what the machine answers for its factory user's manager: the main
-/// pid, the instance record, its group's gid, and the groups line of the
-/// manager process.
+/// pid, the record of the factory's own instance and its group's gid, and
+/// the groups line of the manager process.
 fn manager_at(f: &Fake, groups: &str) {
     manager_says(
         f,
         &format!("systemctl show -p MainPID --value {MANAGER}"),
         "4242\n",
     );
-    manager_says(f, "ls -1 -- /etc/tehas/instances", "1a2b3c4d\n");
+    manager_says(f, &format!("ls -1 -- {RECORDS}"), &format!("{OWN}\n"));
     manager_says(
         f,
-        "getent group tehas-1a2b3c4d",
-        "tehas-1a2b3c4d:x:2002:tehas\n",
+        &format!("cat -- {RECORDS}/{OWN}"),
+        &format!("{}\n", own_path()),
     );
+    manager_says(
+        f,
+        &format!("getent group tehas-{OWN}"),
+        &format!("tehas-{OWN}:x:2002:tehas\n"),
+    );
+    manager_says(f, "cat -- /proc/4242/status", groups);
+}
+
+/// Say what the machine answers when it records two instances: `first`
+/// and `second` in the order its `ls` shows them, each record holding the
+/// path it is given, each group with a gid of its own (2002 for the
+/// factory's own, 3003 for the other), and the groups line `groups` of
+/// the manager process.
+fn manager_two_records(f: &Fake, first: (&str, &str), second: (&str, &str), groups: &str) {
+    manager_says(
+        f,
+        &format!("systemctl show -p MainPID --value {MANAGER}"),
+        "4242\n",
+    );
+    manager_says(
+        f,
+        &format!("ls -1 -- {RECORDS}"),
+        &format!("{}\n{}\n", first.0, second.0),
+    );
+    for (id, path) in [first, second] {
+        manager_says(f, &format!("cat -- {RECORDS}/{id}"), &format!("{path}\n"));
+        let gid = if id == OWN { "2002" } else { "3003" };
+        manager_says(
+            f,
+            &format!("getent group tehas-{id}"),
+            &format!("tehas-{id}:x:{gid}:tehas\n"),
+        );
+    }
     manager_says(f, "cat -- /proc/4242/status", groups);
 }
 
@@ -5606,4 +5659,216 @@ async fn an_upgrade_stops_when_getent_cannot_answer_for_the_group() {
         "nothing restarts: {:#?}",
         u.calls
     );
+}
+
+/// On the path, an upgrade whose manager holds the group of the factory's
+/// own instance restarts nothing when another instance's group is missing
+/// from it, and does not even ask that group: the root step made the
+/// factory's own group, and no other record asks for a restart.
+#[tokio::test]
+async fn on_the_path_an_upgrade_ignores_another_instance_group() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_two_records(
+            f,
+            (OTHER, &other_path()),
+            (OWN, &own_path()),
+            "Name: systemd\nGroups:\t1001 2002\n",
+        );
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains(&format!("getent group tehas-{OWN}"))),
+        "the own group was read: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("getent group tehas-{OTHER}"))),
+        "the other group was never asked: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "a manager that holds its own group is left alone: {:#?}",
+        u.calls
+    );
+}
+
+/// On the path, an upgrade whose manager lacks the group of the factory's
+/// own instance restarts it once when every other record's group is held,
+/// whichever order the records come in: its own record is the one whose
+/// line names the factory's instance path, not the first.
+#[tokio::test]
+async fn on_the_path_an_upgrade_restarts_for_its_own_record_alone() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_two_records(
+            f,
+            (OTHER, &other_path()),
+            (OWN, &own_path()),
+            "Name: systemd\nGroups:\t1001 3003\n",
+        );
+    })
+    .await;
+    assert_eq!(u.code, 0, "{}", u.e);
+    in_order(
+        &u.calls,
+        &[
+            "bootstrap.sh plugins tehas",
+            &format!("systemctl restart {MANAGER}"),
+            "libexec/console settings rules",
+            "/bin/tehas setup ",
+        ],
+    );
+    assert_eq!(
+        u.calls
+            .iter()
+            .filter(|c| c.contains(&format!("systemctl restart {MANAGER}")))
+            .count(),
+        1,
+        "exactly one restart: {:#?}",
+        u.calls
+    );
+}
+
+/// On the path, an upgrade whose records name no factory's instance path
+/// stops naming the record directory and the path: on the path the root
+/// step has just recorded it there, so its absence is not a machine
+/// industry knows. Nothing restarts, no group is asked, and the drained
+/// factory says how to put it back.
+#[tokio::test]
+async fn an_upgrade_stops_when_no_record_names_the_instance_path() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_says(
+            f,
+            &format!("systemctl show -p MainPID --value {MANAGER}"),
+            "4242\n",
+        );
+        manager_says(
+            f,
+            "cat -- /proc/4242/status",
+            "Name: systemd\nGroups:\t1001\n",
+        );
+        manager_says(f, &format!("ls -1 -- {RECORDS}"), &format!("{OTHER}\n"));
+        manager_says(
+            f,
+            &format!("cat -- {RECORDS}/{OTHER}"),
+            &format!("{}\n", other_path()),
+        );
+    })
+    .await;
+    assert_eq!(u.code, 1, "the missing record stops the command: {}", u.e);
+    assert!(u.e.contains(RECORDS), "the words name the records: {}", u.e);
+    assert!(
+        u.e.contains(&own_path()),
+        "the words name the path: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("industry factory undrain a"),
+        "the drained factory says how to put it back: {}",
+        u.e
+    );
+    assert!(
+        !u.calls.iter().any(|c| c.contains("getent group")),
+        "no group was asked: {:#?}",
+        u.calls
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "nothing restarts: {:#?}",
+        u.calls
+    );
+}
+
+/// On the path, an upgrade whose record directory is empty stops with the
+/// same words: the root step records there too, and an empty one knows no
+/// instance of the factory.
+#[tokio::test]
+async fn an_upgrade_stops_when_the_record_directory_holds_nothing() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_says(
+            f,
+            &format!("systemctl show -p MainPID --value {MANAGER}"),
+            "4242\n",
+        );
+        manager_says(
+            f,
+            "cat -- /proc/4242/status",
+            "Name: systemd\nGroups:\t1001\n",
+        );
+        manager_says(f, &format!("ls -1 -- {RECORDS}"), "");
+    })
+    .await;
+    assert_eq!(u.code, 1, "the empty directory stops the command: {}", u.e);
+    assert!(u.e.contains(RECORDS), "the words name the records: {}", u.e);
+    assert!(
+        u.e.contains(&own_path()),
+        "the words name the path: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("industry factory undrain a"),
+        "the drained factory says how to put it back: {}",
+        u.e
+    );
+}
+
+/// On the path, an upgrade whose manager answers MainPID `0`, or nothing
+/// at all, does not run it: no manager runs, and nothing here starts one.
+/// Not even the records are read.
+#[tokio::test]
+async fn an_upgrade_leaves_a_manager_without_a_main_pid_alone() {
+    for answer in ["0\n", ""] {
+        let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+            manager_says(
+                f,
+                &format!("systemctl show -p MainPID --value {MANAGER}"),
+                answer,
+            );
+            // The answers of a questioner that reads on: none of them
+            // is taken while the machine says no manager runs, and the
+            // status is named by the pid the machine itself answered.
+            let pid = answer.trim_end();
+            manager_says(f, &format!("ls -1 -- {RECORDS}"), &format!("{OWN}\n"));
+            manager_says(
+                f,
+                &format!("cat -- {RECORDS}/{OWN}"),
+                &format!("{}\n", own_path()),
+            );
+            manager_says(
+                f,
+                &format!("getent group tehas-{OWN}"),
+                &format!("tehas-{OWN}:x:2002:tehas\n"),
+            );
+            manager_says(
+                f,
+                &format!("cat -- /proc/{pid}/status"),
+                "Name: systemd\nGroups:\t1001\n",
+            );
+        })
+        .await;
+        assert_eq!(u.code, 0, "the answer {answer:?}: {}", u.e);
+        assert!(
+            !u.calls
+                .iter()
+                .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+            "the answer {answer:?} is no manager to restart: {:#?}",
+            u.calls
+        );
+        assert!(
+            !u.calls
+                .iter()
+                .any(|c| c.contains(&format!("ls -1 -- {RECORDS}"))),
+            "the answer {answer:?} asks no record: {:#?}",
+            u.calls
+        );
+    }
 }

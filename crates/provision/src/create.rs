@@ -3913,11 +3913,13 @@ const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
 /// create restarts the manager whenever it runs: on a machine the create
 /// has just made this stops nothing of value, and it is the same whether
 /// linger is on or off. The upgrade restarts it only when it runs and
-/// does not hold the group of an instance the machine records: that group
-/// is what the root step has just made, and a manager that holds it needs
-/// nothing. A manager that does not run is left alone on both paths: a
-/// unit takes its groups when it starts, and nothing here starts a
-/// manager. A restart that fails stops the command, naming the unit.
+/// does not hold the group of the factory's own instance, the one the
+/// machine records at the factory's instance path: that group is what the
+/// root step has just made, and a manager that holds it needs nothing.
+/// The group of another instance never asks for a restart. A manager that
+/// does not run is left alone on both paths: a unit takes its groups when
+/// it starts, and nothing here starts a manager. A restart that fails
+/// stops the command, naming the unit.
 fn restart_user_manager<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -3956,11 +3958,12 @@ fn manager_is_running<R: Runner>(runner: &R, m: &Machine<'_>, unit: &str) -> Res
 }
 
 /// Whether the factory user's manager runs and does not hold the group of
-/// an instance the machine records. A manager with no main pid does not
-/// run, and nothing here starts one. A manager gone by the time its
-/// status is read has started again since the pid was taken, and the new
-/// one holds the groups of a start behind the root step. With no record
-/// there is no group to look for, and no reason to restart.
+/// the factory's own instance: the one the machine records at the
+/// factory's instance path, which is the group the root step of the path
+/// has just made. No other record of the machine asks for a restart. A
+/// manager with no main pid does not run, and nothing here starts one. A
+/// status that cannot be read means the pid is gone, and no manager runs
+/// to restart.
 fn manager_lacks_the_group<R: Runner>(
     runner: &R,
     m: &Machine<'_>,
@@ -3992,17 +3995,50 @@ fn manager_lacks_the_group<R: Runner>(
         .ask_root(runner, "cat", &["--", &status])
         .map_err(|e| format!("{asked}: {e}"))?;
     if !ran.ended.ok() {
+        // A status the machine cannot read is a pid that is gone: its
+        // manager stopped, and no manager runs to restart.
         return Ok(false);
     }
     let groups = process_groups(&ran.stdout)
         .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))?;
+    let own = own_instance_id(runner, m)?;
+    let gid = instance_gid(runner, m, &own)?;
+    Ok(!groups.contains(&gid))
+}
+
+/// The id of the factory's own instance: the one record of
+/// [INSTANCE_RECORDS] whose line is the factory's instance path, the way
+/// tehas's bootstrap writes it from the pointer industry pushed for it.
+/// The root step of the path has just recorded it, so a machine where no
+/// record names that path is not a machine industry knows, and neither is
+/// one where two do: both stop, naming the records.
+fn own_instance_id<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<String, String> {
+    let asked = format!("find the record of the factory's instance in {INSTANCE_RECORDS}");
+    let path = instance_on_machine(m.user);
+    let mut named = Vec::new();
     for id in instance_ids(runner, m)? {
-        let gid = instance_gid(runner, m, &id)?;
-        if !groups.contains(&gid) {
-            return Ok(true);
+        let file = format!("{INSTANCE_RECORDS}/{id}");
+        let ran = m
+            .ask_root(runner, "cat", &["--", &file])
+            .map_err(|e| format!("{asked}: {e}"))?;
+        if !ran.ended.ok() {
+            return Err(format!("{asked}: {file}: {}", ran.failure()));
+        }
+        let line = ran.stdout.split(|b| *b == b'\n').next().unwrap_or_default();
+        if line == path.as_bytes() {
+            named.push(id);
         }
     }
-    Ok(false)
+    match named.len() {
+        0 => Err(format!(
+            "{asked}: {INSTANCE_RECORDS} holds no record of the instance path {path}"
+        )),
+        1 => Ok(named.remove(0)),
+        n => Err(format!(
+            "{asked}: {INSTANCE_RECORDS} holds {n} records of the instance path {path}: {}",
+            named.join(", ")
+        )),
+    }
 }
 
 /// The groups of a process, from the `Groups:` line of its own status
