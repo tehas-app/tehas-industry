@@ -3661,7 +3661,7 @@ pub(crate) fn refuse_own_upstream_lines(
         },
     )
     .map(|_| ())
-    .map_err(|why| format!("factories/{name}/instance.env: {why}"))
+    .map_err(|why| format!("{}: {why}", f.dir.join("instance.env").display()))
 }
 
 /// The adapter upstream's four lines the machine's `instance.env` carries

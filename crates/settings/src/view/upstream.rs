@@ -833,9 +833,14 @@ pub(crate) fn upstream_in_env(text: &str) -> Vec<String> {
     names
         .into_iter()
         .map(|name| {
-            format!(
-                "{name} is industry's to write for the gateway's adapter listener, never a factory's own; take it out"
-            )
+            // The four lines name the listener; the login line is
+            // industry's for its own reason, beside the block.
+            let why = if name == BOT_LOGIN {
+                "beside the upstream block when the kit opens the login word"
+            } else {
+                "for the gateway's adapter listener"
+            };
+            format!("{name} is industry's to write {why}, never a factory's own; take it out")
         })
         .collect()
 }

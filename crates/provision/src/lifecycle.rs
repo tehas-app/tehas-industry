@@ -720,11 +720,12 @@ pub async fn upgrade<R: Runner, B: Backend>(
     if !unset.is_empty() {
         return Err(Stop::Settings(unset.join("\n")));
     }
-    // The push of instance.env refuses a line the factory wrote of the
-    // adapter upstream's five, the login line among them: ask the push its
-    // question of the factory's own text here too, before the bump and the
-    // drain, so such a line stops the upgrade with nothing touched rather
-    // than meeting the same refusal after the drain (AGENTS.md rule 2).
+    // The settings load already refuses a line the factory wrote of the
+    // adapter upstream's five, the login line among them. This is the
+    // push's own question of the factory's text, asked here too: a line
+    // written after the load is caught before the bump, the drain and any
+    // push, so it stops the upgrade with nothing touched (AGENTS.md
+    // rule 2).
     create::refuse_own_upstream_lines(settings, name).map_err(Stop::Settings)?;
     // The pushes write the upstream: with the word open and no upstream to
     // give, the upgrade stops here, before anything is asked, drained or

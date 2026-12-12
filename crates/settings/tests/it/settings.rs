@@ -8933,6 +8933,22 @@ const UPSTREAM_LINES: [(&str, &str); 4] = [
 const UPSTREAM_REFUSED: &str =
     "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
 
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str =
+    "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
+/// The refusal of one refused name of the adapter upstream's five.
+fn refused_says(name: &str) -> String {
+    let tail = if name == "TEHAS_BOT_LOGIN" {
+        BOT_LOGIN_REFUSED
+    } else {
+        UPSTREAM_REFUSED
+    };
+    format!("{name} {tail}")
+}
+
 /// A factory's own instance.env may not set any of the adapter upstream's
 /// names, exported or not: the load refuses it, naming the line and never
 /// its value, so every command stops with 78 before it touches a machine,
@@ -9036,13 +9052,10 @@ fn refused_by_the_load_and_the_push(lines: &[(String, &[&str])]) {
         repo.factory("acme-web");
         repo.write("factories/acme-web/instance.env", &text);
         let problems = repo.load().err().unwrap_or_default();
-        let says: Vec<String> = names
-            .iter()
-            .map(|name| format!("{name} {UPSTREAM_REFUSED}"))
-            .collect();
+        let says: Vec<String> = names.iter().map(|name| refused_says(name)).collect();
         let said: Vec<&String> = problems
             .iter()
-            .filter(|p| p.contains(UPSTREAM_REFUSED))
+            .filter(|p| p.contains(UPSTREAM_REFUSED) || p.contains(BOT_LOGIN_REFUSED))
             .collect();
         let want: Vec<String> = says
             .iter()

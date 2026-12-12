@@ -6098,6 +6098,12 @@ const UPSTREAM_LINES: [(&str, &str); 4] = [
 const UPSTREAM_REFUSED: &str =
     "is industry's to write for the gateway's adapter listener, never a factory's own; take it out";
 
+/// What the refusal of the factory's own login line says after its name:
+/// the login is industry's to write beside the upstream block, when the
+/// kit opens the word that loads the line.
+const BOT_LOGIN_REFUSED: &str =
+    "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+
 /// A factory's own instance.env that sets any of the adapter upstream's
 /// names stops a create before anything is asked or pushed, naming the
 /// line and never its value, with the word closed or open.
@@ -6133,7 +6139,7 @@ fn a_create_refuses_a_hand_written_bot_login_line_by_name() {
         let (fake, r) = create_held_to(&d, &beside(&d, named_listener()), words);
         assert_eq!(
             r.unwrap_err(),
-            format!("{}: TEHAS_BOT_LOGIN {UPSTREAM_REFUSED}", env.display())
+            format!("{}: TEHAS_BOT_LOGIN {BOT_LOGIN_REFUSED}", env.display())
         );
         assert_eq!(fake.calls(), Vec::<String>::new(), "nothing asked");
         assert!(fake.pushed().is_empty(), "nothing pushed");
