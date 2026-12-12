@@ -471,6 +471,33 @@ fn a_non_root_read_refuses_a_link_in_the_last_part() {
     assert!(!why.contains("CERT-BYTES"), "{why}");
 }
 
+/// (w5) As a process that is not root, a client file under a folder the
+/// test owns still reads, through to the certificate's own refusal of
+/// bytes that are no PEM, when the folder gives the test no list
+/// permission at all: mode 0711 lets every hand pass without listing,
+/// and mode 0311 leaves the test's own hand with pass alone, so that
+/// folder is one the walk must stand in without reading. Before, the
+/// walk opened each folder `O_RDONLY` and refused such a folder as it
+/// does not read, while one whole open of the path needed only search.
+#[test]
+fn a_non_root_read_walks_a_folder_it_cannot_list() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o711u32, 0o311] {
+        let (dir, _owner) = walk_fixture(&format!("settings-user-walk-nolist-{mode:o}"));
+        let inner = dir.path().join("upstream");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(mode)).unwrap();
+        let cert = user_cert(&inner.join("client.pem"), "the cert\n");
+        let why = user_read(cert.clone(), user_key(dir.path(), "client.key")).unwrap_err();
+        assert_eq!(
+            why,
+            user_refusal(&cert, "does not read as a PEM certificate"),
+            "mode {mode:o}"
+        );
+        assert!(!why.contains("PermissionDenied"), "mode {mode:o}: {why}");
+    }
+}
+
 /// The walk root's read of a client file does, on the seam it gives its
 /// tests: the expected owner and the folder the walk starts from. These
 /// run as non-root, from a fresh folder of their own under TMPDIR whose

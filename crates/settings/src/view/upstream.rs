@@ -180,7 +180,10 @@ pub fn adapter_upstream(
 /// every test and the settings check run by a user, the open is the same
 /// walk of [`open_unowned`] from `/`, with the owner rule taken out: a
 /// link anywhere on the way is refused by name, with the same words as
-/// root's walk. The two rules that answer only for root stay root's: the
+/// root's walk. That walk opens each folder `O_PATH | O_DIRECTORY |
+/// O_NOFOLLOW`, asking nothing of the folder it stands in, so a folder
+/// the user may pass but not list is walked; the file itself opens as
+/// before. The two rules that answer only for root stay root's: the
 /// folder rule above, and the rule that the file and every folder on the
 /// way be owned by root and not group or other writable. A process that
 /// is not root has no owner rule, and none is added: it reads files under
@@ -224,7 +227,10 @@ pub(crate) fn client_files_as(f: &Factory, root: bool) -> Result<[Vec<u8>; 2], S
         // does not depend on what stands there. The read by a process that
         // is not root takes the walk without the owner rule: it has none
         // today, none is added here, and it reads files under folders of
-        // its own. The checks after the open stay as they were.
+        // its own. Its folders open `O_PATH`, which asks nothing of them,
+        // so a folder it may pass but not list is walked through, as such
+        // a folder read before the walk did. The checks after the open
+        // stay as they were.
         let mut file = if root {
             open_client_file(Path::new("/"), 0, &f.name, &at, key, path)?
         } else {
@@ -338,23 +344,22 @@ fn effective_uid() -> Option<u32> {
 
 /// Open one part of a path below an already open folder, through
 /// `/proc/self/fd/<fd of that folder>/<name>`, so the name resolves
-/// inside the folder the walk stands in and nowhere else. A folder is
-/// opened `O_DIRECTORY | O_NOFOLLOW` and the last part, the file,
-/// `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`: no link is followed anywhere on
-/// the way. Safe std throughout, as the workspace forbids unsafe code.
+/// inside the folder the walk stands in and nowhere else. A folder opens
+/// with `folder`, the flags the caller's read stands on ( [`open_walk`]
+/// says both spellings), and the last part, the file, `O_NOFOLLOW |
+/// O_NONBLOCK | O_NOCTTY`: no link is followed anywhere on the way. Both
+/// folder spellings hold `O_NOFOLLOW`, so a link answers `ELOOP` and the
+/// walk refuses it by name. std sets `O_CLOEXEC` on every open. Safe std
+/// throughout, as the workspace forbids unsafe code.
 fn open_below(
     held: &std::fs::File,
     name: &str,
-    folder: bool,
+    folder: Option<libc::c_int>,
 ) -> Result<std::fs::File, (std::io::Error, String)> {
     let at = format!("/proc/self/fd/{}/{}", held.as_raw_fd(), name);
     let mut open = std::fs::OpenOptions::new();
     open.read(true);
-    if folder {
-        open.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
-    } else {
-        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
-    }
+    open.custom_flags(folder.unwrap_or(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY));
     open.open(&at).map_err(|e| (e, at))
 }
 
@@ -411,8 +416,8 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: Option<u32>) -> Opti
 /// a non-root process can prove: that `/` and the real folders are
 /// root's is what the root rule is for, and no law runs as root. The read
 /// by a process that is not root walks the same way with the owner rule
-/// taken out ([`open_unowned`]); the key keeps its 0o077 rule on top of
-/// both reads.
+/// taken out and its folders opened `O_PATH` ([`open_unowned`]); the key
+/// keeps its 0o077 rule on top of both reads.
 pub(crate) fn open_under(
     start: &Path,
     owner: u32,
@@ -423,7 +428,11 @@ pub(crate) fn open_under(
 
 /// The walk of the read by a process that is not root: [`open_under`]
 /// with the owner rule taken out, so every part is opened and no link is
-/// followed, and no part is asked who owns it or who can write it. The
+/// followed, and no part is asked who owns it or who can write it. Its
+/// folders open `O_PATH | O_DIRECTORY | O_NOFOLLOW`: the walk pins each
+/// folder and asks no permission of it, so a folder the user may pass but
+/// not list is walked, and the file itself opens as root's walk opens it.
+/// The
 /// two rules that answer only for root, the owner rule and the folder
 /// rule of [`open_client_under`], stay root's: a process that is not root
 /// reads files under folders of its own, and today's checks after the
@@ -434,7 +443,12 @@ pub(crate) fn open_unowned(start: &Path, parts: &[&str]) -> Result<std::fs::File
 
 /// The walk of both reads: `parts` opens one part at a time from `start`,
 /// no link followed, each part opened relative to the folder already
-/// open. A `..` part is refused. The file's own part is looked at through
+/// open. A folder on the way opens `O_DIRECTORY | O_NOFOLLOW` for root's
+/// read, which reads each folder it stands in, and `O_PATH | O_DIRECTORY |
+/// O_NOFOLLOW` for the read by a process that is not root, which pins the
+/// folder without asking anything of it and opens every part through
+/// `/proc/self/fd`; that read therefore walks folders it may pass but not
+/// list. A `..` part is refused. The file's own part is looked at through
 /// the folder already held, with no link followed, before it opens: a
 /// fifo, a device, a socket or a folder put in the file's place is
 /// refused as not a regular file without being opened, and the type of
@@ -447,10 +461,22 @@ pub(crate) fn open_unowned(start: &Path, parts: &[&str]) -> Result<std::fs::File
 /// `None` for the read by a process that is not root, which has no owner
 /// rule.
 fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs::File, String> {
+    // The two reads open a folder on the way differently. Root's reads
+    // what it stands in, so it opens `O_RDONLY` and is refused a folder it
+    // cannot list: that is its rule, held exactly as it was. The read by
+    // a process that is not root only pins the folder with `O_PATH`: the
+    // open asks nothing of the folder, and every part is opened through
+    // `/proc/self/fd` below, so a folder the user may pass but not list
+    // (search without read) is walked and not refused.
+    let folder = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let folder = match owner {
+        Some(_) => folder,
+        None => folder | libc::O_PATH,
+    };
     let shown = start.display().to_string();
     let held = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(folder)
         .open(start)
         .map_err(|e| walk_why(e, &shown, &shown))?;
     if let Some(why) = held_folder_why(&held, &shown, owner) {
@@ -469,7 +495,8 @@ fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs
         if *part == ".." {
             return Err(format!("{shown} names a parent folder"));
         }
-        let next = open_below(&held, part, true).map_err(|(e, at)| walk_why(e, &at, &shown))?;
+        let next = open_below(&held, part, Some(folder))
+            .map_err(|(e, at)| walk_why(e, &at, &shown))?;
         if let Some(why) = held_folder_why(&next, &shown, owner) {
             return Err(why);
         }
@@ -490,7 +517,7 @@ fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs
     if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
         return Err(format!("{shown} is not a regular file"));
     }
-    let file = open_below(&held, last, false).map_err(|(e, at)| walk_why(e, &at, &shown))?;
+    let file = open_below(&held, last, None).map_err(|(e, at)| walk_why(e, &at, &shown))?;
     if let Some(why) = held_folder_why(&file, &shown, owner) {
         return Err(why);
     }
