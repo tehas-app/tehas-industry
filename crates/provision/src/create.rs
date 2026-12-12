@@ -4016,7 +4016,8 @@ fn process_groups(status: &[u8]) -> Option<Vec<u32>> {
         .split(|b| *b == b'\n')
         .find(|l| l.starts_with(b"Groups:"))?;
     line[b"Groups:".len()..]
-        .split_ascii_whitespace()
+        .split(|b: &u8| b.is_ascii_whitespace())
+        .filter(|n| !n.is_empty())
         .map(|n| std::str::from_utf8(n).ok()?.parse::<u32>().ok())
         .collect()
 }
