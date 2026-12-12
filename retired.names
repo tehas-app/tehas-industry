@@ -1673,6 +1673,6 @@ x-industry-obeya	#2263
 \bRELEASE_DIR\b	#2664
 
 # #2667 The run no longer asks the machine what ~/tehas/current
-# points at: a link under the factory's own home decides nothing, so the
-# question and its name retire together.
+# points at: a link under the factory's own home decides nothing of what
+# root runs, so the question and its name retire together.
 \bat_tag\b	#2667

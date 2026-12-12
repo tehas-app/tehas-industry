@@ -1271,9 +1271,10 @@ async fn move_at<R: Runner, B: Backend>(
     // machine only when the release it runs takes the upstream: the push
     // before `tehas update` gives them back byte for byte, so the units its
     // last install rendered keep agreeing with them (decision 1312). They
-    // are read for that push alone: whether root runs the root step after
-    // the update is not decided by a file the factory's user can write
-    // (decision 1329). A factory never on the path is not asked.
+    // are read for that push alone: the exit of this run's own `tehas
+    // update` tells when root runs the root step after it, and no file the
+    // factory's user can write decides what root runs (decision 1329). A
+    // factory never on the path is not asked.
     let on_machine = |ids| -> Result<Option<[String; 4]>, String> {
         let running = match (source, no_drain, from.as_deref()) {
             (settings::Source::Release { .. }, false, Some(running)) => running,
@@ -1293,16 +1294,18 @@ async fn move_at<R: Runner, B: Backend>(
     // the release's step, never what root runs: root runs the release
     // this run fetched and checked itself before the drain, from a
     // folder only root can write. A login user who fakes that exit can
-    // make root run the checked step early or again, nothing else:
-    // before this gate the install asked the machine what that link
-    // pointed at, and that answer could make root skip or run the step.
+    // make root run the checked step early or again, and lets the rest of
+    // this install go on: the run undrains and reports the tag. All of it
+    // is industry's own steps over bytes this run checked itself. Before
+    // this gate the install asked the machine what that link pointed at,
+    // and that answer could make root skip or run the step.
     // The mark an earlier upgrade left says only that an install was
     // left owed, not that an update of the tag ever exited 0: a run
     // whose update failed leaves both. So a resumed upgrade from a
     // release runs the same update step again, as the user and under
-    // the same bound: on a machine already at the tag that tehas ends
-    // the step as a no op for the release switch, and this run keeps
-    // this step's own exit as the word.
+    // the same bound: a released tehas at the tag it already runs
+    // switches nothing, and this run keeps this step's own exit as the
+    // word, whatever program answered it.
     let mut updated = false;
     if let settings::Source::Release { .. } = source {
         let ids = ids(runner, &m).map_err(|e| format!("{e}{stays}"))?;
