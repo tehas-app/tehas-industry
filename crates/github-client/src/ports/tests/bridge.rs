@@ -485,3 +485,88 @@ fn a_milestones_target_is_the_adapters_to_write() {
     // GitHub gives no milestone 0: its target names none a read answers.
     assert_eq!(milestone_of(&target_of(0)), None);
 }
+
+// --- The labels pass of a host command's check (#2685) ------------------------
+
+/// The marks read's answer: one node per label of the vendored table,
+/// each with an id of its own: what a project holds once `prepare` has
+/// run over it.
+fn labels_held_whole() -> String {
+    let names: Vec<String> = super::writes_more::table()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, _))| format!(r#"{{"id":"LA{i}","name":"{name}"}}"#))
+        .collect();
+    format!(
+        r#"{{"labels":{{"totalCount":{},"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[{}]}}}}"#,
+        names.len(),
+        names.join(",")
+    )
+}
+
+/// `prepare_labels` runs one host command's whole check: the write first,
+/// then the read of the repository's marks over the same handle, and the
+/// table's labels the read holds of none. A project the table covers
+/// answers empty, and the pass sends no write.
+#[tokio::test(flavor = "current_thread")]
+async fn the_labels_pass_of_a_covered_project_sends_nothing_and_lacks_nothing() {
+    use super::super::bridge::{blocking_on, prepare_labels};
+    use super::super::tickets::MARKS;
+    use super::issues::{all_played, body, data, ok, step, vars};
+    use super::writes::{played_as, writes};
+    use super::writes_more::{as_table, labels_found, labels_step};
+    let (gh, player) = played_as(
+        vec![
+            labels_step(labels_found(as_table)),
+            step(
+                body(MARKS, &vars(None, Some(None))),
+                ok(data(labels_held_whole())),
+            ),
+        ],
+        &[Scope::Agent],
+    );
+    let site: Arc<dyn Site> = {
+        let s: Arc<GitHub> = Arc::clone(&gh);
+        s
+    };
+    let missing = blocking_on(&site, C, prepare_labels)
+        .await
+        .expect("the pass stands");
+    assert!(missing.is_empty(), "{missing:?}");
+    all_played(&player);
+    assert_eq!(
+        writes(&gh),
+        0,
+        "a project the table covers asks for no write"
+    );
+}
+
+/// The why of a refused pass is the write's own, come back as the port
+/// gave it: once the write has refused, the read is never asked.
+#[tokio::test(flavor = "current_thread")]
+async fn a_labels_pass_whose_write_refuses_answers_the_write_and_asks_no_read() {
+    use super::super::bridge::{blocking_on, prepare_labels};
+    use super::issues::all_played;
+    use super::writes::played_as;
+    use super::writes_more::{labels_found, labels_step, make_step, table};
+    let first = table()[0].0;
+    let (site, player) = played_as(
+        vec![
+            labels_step(labels_found(|_, _, _| None)),
+            make_step(first, super::issues::status(500, "")),
+        ],
+        &[Scope::Agent],
+    );
+    let site: Arc<dyn Site> = site;
+    let e = blocking_on(&site, C, prepare_labels)
+        .await
+        .expect_err("the write refuses");
+    assert_eq!(
+        e,
+        Outcome::Unavailable {
+            why: Passing::Server,
+            sent: Sent::Maybe,
+        }
+    );
+    all_played(&player);
+}
