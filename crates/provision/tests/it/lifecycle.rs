@@ -4270,10 +4270,13 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
+    // the release on the path is the vendored kit's tag, so the law keeps
+    // its meaning when the kit moves.
+    let kit = kit_tag();
+    let f = upgradable("v2.1.0-beta.1", kit);
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     assert!(factory_api::kit_words().contains(&factory_api::ADAPTER_UPSTREAM));
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.3").await;
+    let (r, said) = run_tag(&f, &d, kit).await;
     let (code, e) = outcome(r);
     let calls = f.calls();
     assert_eq!(code, 78, "{e}\nsaid: {said:#?}\ncalls: {calls:#?}");
@@ -4299,14 +4302,17 @@ async fn an_upgrade_tagged_onto_the_path_checks_the_client_files_before_the_drai
 async fn an_upgrade_tagged_onto_the_path_with_the_client_files_writes_the_four_lines_after_the_update()
  {
     let (d, _pin) = tagged_onto_the_path(true);
-    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
-    publish(&f, "v2.1.0-beta.3");
+    // the release on the path is the vendored kit's tag, so the law keeps
+    // its meaning when the kit moves.
+    let kit = kit_tag();
+    let f = upgradable("v2.1.0-beta.1", kit);
+    publish(&f, kit);
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.3").await;
+    let (r, said) = run_tag(&f, &d, kit).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 0, "{e}\nsaid: {said:#?}");
     let calls = f.calls();
-    let up = update_cmd("v2.1.0-beta.3");
+    let up = update_cmd(kit);
     in_order(
         &calls,
         &[
@@ -4358,7 +4364,7 @@ async fn an_upgrade_back_off_the_path_checks_the_client_files_of_the_running_rel
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.1");
+    let f = upgradable(kit_tag(), "v2.1.0-beta.1");
     publish(&f, "v2.1.0-beta.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     let (r, said) = run_upgrade(&f, &d).await;
@@ -4395,7 +4401,7 @@ async fn an_upgrade_back_off_the_path_checks_the_client_files_of_the_running_rel
 #[tokio::test]
 async fn an_upgrade_back_off_the_path_with_the_client_files_proceeds() {
     let (d, pin) = tagged_onto_the_path(true);
-    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.1");
+    let f = upgradable(kit_tag(), "v2.1.0-beta.1");
     publish(&f, "v2.1.0-beta.1");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     runs_on(&f, &kit_block(&pin));
@@ -4425,7 +4431,7 @@ async fn a_tagged_upgrade_back_off_the_path_checks_the_client_files_of_the_runni
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.2");
+    let f = upgradable(kit_tag(), "v2.1.0-beta.2");
     publish(&f, "v2.1.0-beta.2");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     let (r, said) = run_tag(&f, &d, "v2.1.0-beta.2").await;
@@ -4465,7 +4471,7 @@ async fn a_tagged_upgrade_whose_running_release_cannot_be_read_leaves_factory_to
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.3", "v2.1.0-beta.2");
+    let f = upgradable(kit_tag(), "v2.1.0-beta.2");
     publish(&f, "v2.1.0-beta.2");
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     f.answer("tehas@a api --json", &[out(1, "", "boom")]);
@@ -4503,10 +4509,13 @@ async fn a_plain_upgrade_onto_the_path_checks_the_client_files_before_the_drain(
     let (d, _pin) = tagged_onto_the_path(false);
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
+    // the release it moves onto the path at is the vendored kit's tag, so
+    // the law keeps its meaning when the kit moves.
+    let kit = kit_tag();
+    let f = upgradable("v2.1.0-beta.1", kit);
     f.answer(
         "tehas@a status --json",
-        &[versions("v2.1.0-beta.1", "v2.1.0-beta.3", Some(true))],
+        &[versions("v2.1.0-beta.1", kit, Some(true))],
     );
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
     let (r, said) = run_upgrade(&f, &d).await;
@@ -4569,9 +4578,12 @@ async fn an_upgrade_tagged_onto_the_path_refuses_a_directory_cert_and_a_link_key
     std::os::unix::fs::symlink("/etc/shadow", &kp).unwrap();
     let file = d.repo.join("factories/a/factory.toml");
     let before = std::fs::read(&file).unwrap();
-    let f = upgradable("v2.1.0-beta.1", "v2.1.0-beta.3");
+    // the release on the path is the vendored kit's tag, so the law keeps
+    // its meaning when the kit moves.
+    let kit = kit_tag();
+    let f = upgradable("v2.1.0-beta.1", kit);
     *f.words.lock().unwrap() = None; // the vendored kit's own words: open
-    let (r, said) = run_tag(&f, &d, "v2.1.0-beta.3").await;
+    let (r, said) = run_tag(&f, &d, kit).await;
     let (code, e) = outcome(r);
     assert_eq!(code, 78, "{e}\nsaid: {said:#?}\ncalls: {:#?}", f.calls());
     assert!(
