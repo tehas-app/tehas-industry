@@ -813,81 +813,203 @@ fn a_comment_key_is_scoped_by_person_ticket_and_factory() {
     );
 }
 
-/// Claims of one aged key, released at the same moment from waiting
-/// threads, read the row as aged and without a url together: only one
-/// may take the press over, the rest are held like any repeat inside
-/// the window. Rounds repeat so a lost interleaving cannot hide the bug.
-#[test]
-fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
-    let d = dir();
-    let path = d.join("chat.db");
-    let store = open(&path);
+/// The meeting the racing test's racers come to. A barrier cannot be
+/// broken: a racer that fails never comes back to it, and the others wait
+/// there for ever. Here every waiter leaves as soon as the meeting is
+/// broken, so a failing racer ends the race with its own error.
+struct Meeting {
+    state: std::sync::Mutex<MeetingState>,
+    turned: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct MeetingState {
+    /// Racers that came to the current step and wait to be turned loose.
+    arrived: u64,
+    /// Steps turned loose: the racer of step s claims once this is s + 1.
+    released: u64,
+    /// A racer or the main thread failed; waiters are leaving.
+    broken: bool,
+}
+
+impl Meeting {
+    fn new() -> Meeting {
+        Meeting {
+            state: std::sync::Mutex::new(MeetingState::default()),
+            turned: std::sync::Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MeetingState> {
+        // The lock is held only across counter work and condvar waits,
+        // so a panic elsewhere leaves the meeting usable.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A racer comes to the meeting for `step` and waits for its turn.
+    /// False when the meeting broke before it was turned loose.
+    fn wait_for_turn(&self, step: u64) -> bool {
+        let mut st = self.state();
+        st.arrived += 1;
+        self.turned.notify_all();
+        while !st.broken && st.released < step + 1 {
+            st = self.turned.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        !st.broken
+    }
+
+    /// The main thread waits until every racer has come, then turns the
+    /// step loose. A broken meeting releases without waiting: its racers
+    /// left already, or will as they come.
+    fn turn_around(&self, step: u64) {
+        let mut st = self.state();
+        while !st.broken && st.arrived < RACERS {
+            st = self.turned.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        st.arrived = 0;
+        st.released = step + 1;
+        self.turned.notify_all();
+    }
+
+    /// Ends the meeting at once: every waiter leaves.
+    fn break_it(&self) {
+        let mut st = self.state();
+        st.broken = true;
+        self.turned.notify_all();
+    }
+}
+
+const STEPS: u64 = 300;
+const RACERS: u64 = 8;
+
+/// The racing body, shared by the test and by its law. The main thread
+/// makes each step's fresh claim and the racers press its aged key
+/// together, as the workshop's threads do: each racer goes through its
+/// own handle to the store, so separate connections leave one claim's
+/// commit window really open under the others' reads. `fail` names a
+/// racer and a step at which that racer returns an error instead of
+/// claiming, so a law can show that a failing racer ends the race. Err
+/// names the first failure seen; a racer that panics ends it likewise.
+fn racing_reclaims(path: &Path, fail: Option<(u64, u64)>) -> Result<Vec<Vec<CommentKey>>, String> {
+    let store = open(path);
     let t = 1_000_000;
-    const ROUNDS: u64 = 300;
-    const RACERS: u64 = 8;
-    let gate = std::sync::Barrier::new((RACERS + 1) as usize);
-    let start = std::sync::atomic::AtomicU64::new(0);
-    let won = std::thread::scope(|calls| {
+    let meeting = Meeting::new();
+    std::thread::scope(|calls| {
         let racers: Vec<_> = (0..RACERS)
-            .map(|_| {
-                // Each racer presses through its own handle to the store,
-                // as the workshop's threads do: separate connections, so
-                // one claim's commit window really is open under the
-                // others' reads.
-                let handle = open(&path);
-                let gate = &gate;
-                let start = &start;
+            .map(|racer| {
+                let handle = open(path);
+                let meeting = &meeting;
                 calls.spawn(move || {
-                    let mut taken = Vec::new();
-                    for round in 0..ROUNDS {
-                        gate.wait();
-                        while start.load(std::sync::atomic::Ordering::Acquire) < round + 1 {
-                            std::hint::spin_loop();
+                    let raced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut claims = Vec::new();
+                        for step in 0..STEPS {
+                            if !meeting.wait_for_turn(step) {
+                                return Ok(claims);
+                            }
+                            if fail == Some((racer, step)) {
+                                meeting.break_it();
+                                return Err(format!(
+                                    "racer {racer} was made to fail at step {step}"
+                                ));
+                            }
+                            match handle.claim(
+                                "alpha",
+                                7,
+                                "ann",
+                                &format!("chat-{step}"),
+                                t + PENDING_STALE,
+                                false,
+                            ) {
+                                Ok(claim) => claims.push(claim),
+                                Err(e) => {
+                                    meeting.break_it();
+                                    return Err(format!("racer {racer} at step {step}: {e}"));
+                                }
+                            }
                         }
-                        taken.push(
-                            handle
-                                .claim(
-                                    "alpha",
-                                    7,
-                                    "ann",
-                                    &format!("chat-{round}"),
-                                    t + PENDING_STALE,
-                                    false,
-                                )
-                                .unwrap(),
-                        );
+                        Ok(claims)
+                    }));
+                    match raced {
+                        Ok(result) => result,
+                        Err(p) => {
+                            meeting.break_it();
+                            let what = p
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                                .unwrap_or_else(|| "unknown".to_owned());
+                            Err(format!("racer {racer} panicked: {what}"))
+                        }
                     }
-                    taken
                 })
             })
             .collect();
-        for round in 0..ROUNDS {
-            assert_eq!(
-                store
-                    .claim("alpha", 7, "ann", &format!("chat-{round}"), t, false)
-                    .unwrap(),
-                CommentKey::Claimed,
-                "the fresh claim of round {round}"
-            );
-            gate.wait();
-            start.store(round + 1, std::sync::atomic::Ordering::Release);
+        for step in 0..STEPS {
+            if let Err(e) = store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
+                meeting.break_it();
+                return Err(format!("the fresh claim of step {step}: {e}"));
+            }
+            meeting.turn_around(step);
         }
-        racers
-            .into_iter()
-            .map(|racer| racer.join().unwrap())
-            .collect::<Vec<_>>()
-    });
-    for round in 0..ROUNDS {
+        let mut won = Vec::new();
+        for racer in racers {
+            match racer.join() {
+                Ok(Ok(claims)) => won.push(claims),
+                Ok(Err(e)) => {
+                    meeting.break_it();
+                    return Err(e);
+                }
+                Err(_) => {
+                    meeting.break_it();
+                    return Err("a racer thread ended in a panic".to_owned());
+                }
+            }
+        }
+        Ok(won)
+    })
+}
+
+/// Claims of one aged key, released at the same moment from waiting
+/// threads, read the row as aged and without a url together: only one
+/// may take the press over, the rest are held like any repeat inside
+/// the window. Steps repeat so a lost interleaving cannot hide the bug.
+#[test]
+fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
+    let d = dir();
+    let won = racing_reclaims(&d.join("chat.db"), None)
+        .expect("every racer claims its aged key without error");
+    for step in 0..STEPS {
         let taken = won
             .iter()
-            .filter(|claims| claims[round as usize] == CommentKey::Claimed)
+            .filter(|claims| claims[step as usize] == CommentKey::Claimed)
             .count();
         assert_eq!(
             taken, 1,
-            "round {round}: {} of {RACERS} claims of one aged key took the press",
+            "step {step}: {} of {RACERS} claims of one aged key took the press",
             taken
         );
     }
+}
+
+/// The law of the meeting: a racer made to fail on purpose ends the race
+/// with its own error, within seconds, while the other racers still wait
+/// at the meeting to claim. With a meeting that cannot be broken this law
+/// never ends: the failing racer never comes back, and the rest wait at
+/// the meeting for ever.
+#[test]
+fn a_racer_that_fails_ends_the_race_with_its_error() {
+    let d = dir();
+    let started = std::time::Instant::now();
+    let outcome = racing_reclaims(&d.join("chat.db"), Some((3, 1)));
+    let ended = started.elapsed();
+    let e = outcome
+        .err()
+        .expect("the racer made to fail ends the race with an error");
+    assert!(e.contains("made to fail"), "{e}");
+    assert!(
+        ended < std::time::Duration::from_secs(60),
+        "the race took {ended:?} to end, not seconds"
+    );
 }
 
 /// A key is stored under the folded login, as the cut press is: the same
