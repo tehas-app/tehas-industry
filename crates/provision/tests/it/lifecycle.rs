@@ -86,6 +86,9 @@ struct Fake {
     /// said line with `said ` in front: laws that pin the check before
     /// the first machine call turn it on.
     mark_check: Mutex<bool>,
+    /// The scripted answers of the labels pass on the factory's own
+    /// repository, and the log of what it asked there.
+    labels: common::Labels,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site.
@@ -116,6 +119,7 @@ impl Default for Fake {
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
             mark_check: Mutex::new(false),
+            labels: common::Labels::default(),
         }
     }
 }
@@ -277,8 +281,20 @@ impl Runner for Fake {
     fn code_host_site(
         &self,
         repo: &str,
-        _reach: provision::github::Reach,
+        reach: provision::github::Reach,
     ) -> Result<Arc<dyn Site>, String> {
+        if repo == "acme/a" {
+            // The factory's own repository, which only the labels pass
+            // opens: the ask is kept among the host's lines, so a law can
+            // pin it between the install and the undrain.
+            let reach = match &reach {
+                provision::github::Reach::App(a) => format!("app {}", a.id),
+                provision::github::Reach::Operator(_) => "operator".to_owned(),
+                provision::github::Reach::Anonymous => "anonymous".to_owned(),
+            };
+            self.keep(format!("github site {repo} as {reach}"));
+            return Ok(self.labels.site(repo, &reach));
+        }
         assert_eq!(repo, "tehas-app/tehas-factory");
         Ok(Arc::new(FakeSite::new(&self.code.0)))
     }
@@ -1434,7 +1450,7 @@ impl Dirs {
                 milestones: None,
                 release: None,
                 alerts: settings::Alerts::default(),
-                repo: "acme/web".to_owned(),
+                repo: "acme/a".to_owned(),
                 domain: None,
                 remanufacture: settings::Remanufacture::default(),
                 om_outbox: None,
@@ -5363,6 +5379,139 @@ async fn a_mktemp_answer_naming_no_work_directory_removes_nothing() {
             || c.contains("/tmp/elsewhere")),
         "{:#?}",
         u.calls
+    );
+}
+
+// --- The labels of an upstream factory, made through industry's App (#2685) ----
+
+/// An upgrade on the adapter upstream's path makes the factory's labels
+/// on its own repository through industry's own App: once, after the
+/// install that follows `tehas update` and before the undrain, so a cycle
+/// that starts after the undrain never reads a label that is not there.
+#[tokio::test]
+async fn an_upstream_upgrade_makes_the_labels_after_the_install_and_before_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a happy upgrade stands: {e:?}\nsaid: {said:#?}"));
+    let asks = f.labels.asks();
+    assert_eq!(f.labels.prepares(), 1, "the write is asked once: {asks:#?}");
+    assert!(
+        asks.iter().any(|a| a == "writes Ours(Agent)"),
+        "the handle is the App's own agent, not the factory's: {asks:#?}"
+    );
+    let calls = f.calls();
+    in_order(
+        &calls,
+        &[
+            update_cmd("v2.31.0").as_str(),
+            "/bin/tehas setup ",
+            "github site acme/a as app 1",
+            "tehas@a limit clear",
+        ],
+    );
+}
+
+/// When the port's write refuses, the upgrade stops with the named cause
+/// (the labels, the repository and the port's own why), the factory
+/// drained: as the other failures after the drain do, it names the
+/// undrain that clears it once an upgrade succeeds.
+#[tokio::test]
+async fn a_refused_prepare_leaves_the_upgraded_factory_drained_and_names_the_undrain() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    f.labels.refuse_prepare(tehas_ports::Outcome::Forbidden);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(e.contains("may not"), "the port's own why: {e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before it refused"
+    );
+}
+
+/// When the write answers Ok but the read of the repository's labels
+/// holds no row of the table, the upgrade stops naming that label, the
+/// factory drained: as the other failures after the drain do, it names
+/// the undrain that clears it once an upgrade succeeds.
+#[tokio::test]
+async fn an_upgrade_stops_naming_a_label_the_read_does_not_hold() {
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    let f = upgradable("v2.30.0", "v2.31.0");
+    *f.words.lock().unwrap() = Some(upstream_open());
+    publish(&f, "v2.31.0");
+    runs_on(&f, &upstream_block());
+    let held: Vec<tehas_ports::Mark> = tehas_ports::laws::marks::factory_marks()
+        .into_iter()
+        .filter(|m| *m != tehas_ports::Mark::Epic)
+        .collect();
+    f.labels.hold(held);
+    let (r, _) = run_upgrade(&f, &d).await;
+    let (code, e) = outcome(r);
+    assert_eq!(code, 1, "{e}");
+    assert!(e.contains("epic"), "the missing label is named: {e}");
+    assert!(e.contains("labels"), "{e}");
+    assert!(e.contains("acme/a"), "{e}");
+    assert!(
+        e.contains("industry factory undrain a"),
+        "the undrain is named: {e}"
+    );
+    let calls = f.calls();
+    assert!(
+        calls.iter().any(|c| c.contains("tehas@a drain --wait")),
+        "the drain was taken: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains("tehas@a limit clear")),
+        "never undrained: {calls:#?}"
+    );
+    assert_eq!(
+        f.labels.prepares(),
+        1,
+        "the write was asked once before the read lacked the row"
+    );
+}
+
+/// On the direct path, with no upstream named, an upgrade asks nothing of
+/// the labels: neither the write nor the read, not even a site on the
+/// factory's repository.
+#[tokio::test]
+async fn a_direct_upgrade_asks_nothing_of_the_labels() {
+    let d = Dirs::release("v2.31.0");
+    let f = upgradable("v2.30.0", "v2.31.0");
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap_or_else(|e| panic!("a direct upgrade stands: {e:?}\nsaid: {said:#?}"));
+    assert!(f.labels.asks().is_empty(), "{:#?}", f.labels.asks());
+    assert!(
+        !f.calls().iter().any(|c| c.contains("github site acme/a")),
+        "{:#?}",
+        f.calls()
     );
 }
 

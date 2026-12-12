@@ -4411,6 +4411,9 @@ pub fn install<R: Runner>(
             .map_err(|e| format!("{}: {e}", instance_env_file.display()))
     };
 
+    // The factory's repository, the one `tehas setup` is named: its labels
+    // are the ones the factory's cycles read.
+    let labels_repo = settings::instance_in_env(&env_text).repo;
     match source {
         settings::Source::Checkout { platform } => {
             let checkout = work.0.join("platform");
@@ -4437,6 +4440,16 @@ pub fn install<R: Runner>(
             run_steps(runner, &machine_steps(&m)?, say)?;
             let ids = ids(runner, &m)?;
             run_steps(runner, &machine_extra_steps(&m, ids, &f.machine)?, say)?;
+            if !upgrade && client.on() {
+                // On the adapter upstream's path the factory is given no
+                // App key, so its cycles could not make the labels they
+                // read: industry's App makes them here, from a checkout,
+                // before the install pushes any file and runs
+                // `bootstrap.sh root`. From a release they are made after
+                // the root step and before `tehas setup`; both orders are
+                // before any cycle can run.
+                crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
+            }
             let src = Sources {
                 from: From::Checkout {
                     platform: &checkout,
@@ -4568,6 +4581,22 @@ pub fn install<R: Runner>(
                 }
                 Err(e) => return Err(after_root(e)),
             };
+            if !upgrade && client.on() {
+                // The same call as the checkout's arm, whose order it
+                // differs from in its place alone: here, from a release,
+                // after the root step and before `tehas setup` runs; from
+                // a checkout, before the install. Both are before any
+                // cycle can run. The client's files are on the machine
+                // since before the installer, so a failure here puts them
+                // back, as every later failure does.
+                match crate::github::prepare_labels(runner, &apps.industry, &labels_repo) {
+                    Ok(()) => {}
+                    Err(e) if first => {
+                        return Err(after_root(client_put_back(runner, &m, client, e, say)));
+                    }
+                    Err(e) => return Err(after_root(e)),
+                }
+            }
             let src = Sources {
                 from: From::Release { setup: &setup },
                 instance: &f.dir,
