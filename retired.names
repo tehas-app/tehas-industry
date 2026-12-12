@@ -1654,3 +1654,8 @@ x-industry-obeya	#2263
 \bobeya_requires\b	#2527
 \bverify_obeya\b	#2527
 \bissue_search\b	#2618
+
+# #2668 The read by a process that is not root walks the client file from
+# `/` as root's does, so the open that followed a parent link is gone: both
+# reads open through the walk of open_under alone.
+\bopen_unfollowed\b	#2668

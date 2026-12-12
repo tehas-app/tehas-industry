@@ -7,7 +7,7 @@
 
 use super::{
     client_files_as, is_path, is_pins, is_upstream, open_client_file, open_client_under,
-    open_under, open_unfollowed, pins_value, upstream_value,
+    open_under, pins_value, upstream_value,
 };
 
 const UPSTREAM: &str = "TEHAS_ADAPTER_UPSTREAM";
@@ -358,19 +358,117 @@ fn the_copied_path_rule_takes_what_the_factory_takes() {
     }
 }
 
-/// The open of a client file refuses a link, so a path swapped for one
-/// after its check is not read through it: "a link is not one" holds at
-/// the open itself, not only at the check before it.
+// The read of a client file by a process that is not root: the walk from
+// `/` and its refusals. These drive the branch through [`client_files_as`]
+// with root false, exactly as [`client_files`] calls it when the effective
+// uid is not 0, with the factory's certificate path the one under test and
+// a key file of the fixture that only its owner reads, so the refusal seen
+// is always the certificate's. The laws are of the read, not of a single
+// open: a link is refused wherever it stands on the way, by name and with
+// the walk's own words, and a plain path still reads. No law runs as root,
+// as [`walk_fixture`] says.
+
+/// The read of [`client_files`] as a process that is not root makes it, of
+/// a certificate at `cert` and a key at `key`.
+fn user_read(cert: std::path::PathBuf, key: std::path::PathBuf) -> Result<[Vec<u8>; 2], String> {
+    let mut f = factory_with_cert(cert);
+    f.adapter_client_key = Some(key);
+    client_files_as(&f, false)
+}
+
+/// A key file of the fixture that only its owner reads.
+fn user_key(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let key = dir.join(name);
+    std::fs::write(&key, "the key\n").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    key
+}
+
+/// The certificate sits under `at` with these bytes, readable.
+fn user_cert(at: &std::path::Path, bytes: &str) -> std::path::PathBuf {
+    std::fs::write(at, bytes).unwrap();
+    at.to_path_buf()
+}
+
+/// The refusal sentence of a certificate part the walk refused.
+fn user_refusal(part: &std::path::Path, why: &str) -> String {
+    format!(
+        "factories/acme-web/factory.toml: adapter_client_cert {} {why}",
+        part.display()
+    )
+}
+
+/// (w1) As a process that is not root, a client file whose parent folder
+/// is a link is refused, naming the part that is a link: the file behind
+/// the link is not read, and no byte of it reaches the refusal.
 #[test]
-fn the_open_of_a_client_file_refuses_a_link() {
-    let dir = testing::TestDir::new("settings-client-link");
-    let file = dir.path().join("client.key");
-    std::fs::write(&file, "a file\n").unwrap();
-    let link = dir.path().join("link.key");
-    std::os::unix::fs::symlink(&file, &link).unwrap();
-    assert!(open_unfollowed(&file).is_ok());
-    let e = open_unfollowed(&link).unwrap_err();
-    assert_eq!(e.raw_os_error(), Some(libc::ELOOP), "{e}");
+fn a_non_root_read_refuses_a_linked_parent_folder() {
+    let (dir, _owner) = walk_fixture("settings-user-walk-parent-link");
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    user_cert(&real.join("client.pem"), "CERT-BYTES\n");
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let why = user_read(
+        linked.join("client.pem"),
+        user_key(dir.path(), "client.key"),
+    )
+    .unwrap_err();
+    assert_eq!(why, user_refusal(&linked, "is a link"));
+    assert!(!why.contains("CERT-BYTES"), "{why}");
+}
+
+/// (w2) As a process that is not root, a link in a deeper folder of the
+/// path is refused the same way: the walk stands in the folder above and
+/// opens the name inside it, so no link on the way is followed.
+#[test]
+fn a_non_root_read_refuses_a_link_in_a_deeper_folder() {
+    let (dir, _owner) = walk_fixture("settings-user-walk-deep-link");
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    user_cert(&real.join("client.pem"), "CERT-BYTES\n");
+    let above = dir.path().join("above");
+    std::fs::create_dir(&above).unwrap();
+    let inner = above.join("inner");
+    std::os::unix::fs::symlink(&real, &inner).unwrap();
+    let why = user_read(inner.join("client.pem"), user_key(dir.path(), "client.key")).unwrap_err();
+    assert_eq!(why, user_refusal(&inner, "is a link"));
+    assert!(!why.contains("CERT-BYTES"), "{why}");
+}
+
+/// (w3) As a process that is not root, a plain path still reads, as it
+/// did before the walk: both files open and their bytes come through, so
+/// the answer is the certificate's own of bytes that are no PEM, naming
+/// no link and no missing part. A full successful read of a pinned client
+/// is the law of the whole read in the crate's integration tests.
+#[test]
+fn a_non_root_read_takes_a_plain_path_still() {
+    let (dir, _owner) = walk_fixture("settings-user-walk-plain");
+    let inner = dir.path().join("upstream");
+    std::fs::create_dir(&inner).unwrap();
+    let cert = user_cert(&inner.join("client.pem"), "the cert\n");
+    let why = user_read(cert.clone(), user_key(dir.path(), "client.key")).unwrap_err();
+    assert_eq!(
+        why,
+        user_refusal(&cert, "does not read as a PEM certificate")
+    );
+    assert!(!why.contains("link"), "{why}");
+    assert!(!why.contains("regular file"), "{why}");
+}
+
+/// (w4) The last part being a link is still refused, and now by the walk
+/// that names it a link: a path checked to be a regular file and then
+/// swapped for a link is never read through the link.
+#[test]
+fn a_non_root_read_refuses_a_link_in_the_last_part() {
+    let (dir, _owner) = walk_fixture("settings-user-walk-last-link");
+    let real = user_cert(&dir.path().join("real.pem"), "CERT-BYTES\n");
+    let link = dir.path().join("client.pem");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let why = user_read(link.clone(), user_key(dir.path(), "client.key")).unwrap_err();
+    assert_eq!(why, user_refusal(&link, "is a link"));
+    assert!(!why.contains("CERT-BYTES"), "{why}");
 }
 
 /// The walk root's read of a client file does, on the seam it gives its

@@ -2071,7 +2071,8 @@ fn a_client_setting_left_out_is_refused_by_name() {
 }
 
 /// A file that is not a regular file, a directory, a link or one that is
-/// not there, is refused by setting and path.
+/// not there, is refused by setting and path: the link is refused as the
+/// link it is, by the walk of the read, which names the part.
 #[test]
 fn a_client_file_that_is_not_a_regular_file_is_refused() {
     let c = client();
@@ -2082,7 +2083,7 @@ fn a_client_file_that_is_not_a_regular_file_is_refused() {
     for (key, path, says) in [
         ("adapter_client_cert", &dir, "is not a regular file"),
         ("adapter_client_key", &dir, "is not a regular file"),
-        ("adapter_client_key", &link, "is not a regular file"),
+        ("adapter_client_key", &link, "is a link"),
         (
             "adapter_client_cert",
             &gone,

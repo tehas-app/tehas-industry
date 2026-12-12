@@ -141,9 +141,9 @@ pub fn adapter_upstream(
 /// the file at ([`KEY_MAX`], [`CERT_MAX`]), and a longer file is refused
 /// naming the setting, the path and the bound. Refused, naming the setting
 /// and the path alone: either setting
-/// not set; either file not a regular file (a link is not one: a read by
-/// a user refuses one in the last part of the path, and root's walk
-/// refuses a link on the way by name) or not
+/// not set; either file not a regular file (a link is not one: both
+/// reads walk the path and refuse a link anywhere on the way by name,
+/// naming the part that is a link) or not
 /// readable; a key file that gives its group or others any permission,
 /// read, write or execute; a certificate that does not read, or whose
 /// first certificate's key is not one of `f`'s pins; a key file whose key
@@ -177,9 +177,14 @@ pub fn adapter_upstream(
 /// refused and why, or the path and the expected folder, never a byte
 /// of the file. A process whose effective uid cannot be read takes that
 /// rule too, the stricter one. When the process is not root, which is
-/// every test and the settings check run by a user, today's checks stay
-/// exactly as they are: the walk is root's rule alone, and so is the
-/// folder rule.
+/// every test and the settings check run by a user, the open is the same
+/// walk of [`open_unowned`] from `/`, with the owner rule taken out: a
+/// link anywhere on the way is refused by name, with the same words as
+/// root's walk. The two rules that answer only for root stay root's: the
+/// folder rule above, and the rule that the file and every folder on the
+/// way be owned by root and not group or other writable. A process that
+/// is not root has no owner rule, and none is added: it reads files under
+/// folders of its own. The checks after the open stay as they were.
 fn client_files(f: &Factory) -> Result<[Vec<u8>; 2], String> {
     // A process whose effective uid cannot be read takes the root rule
     // too, the stricter answer ([`effective_uid`]).
@@ -208,25 +213,23 @@ pub(crate) fn client_files_as(f: &Factory, root: bool) -> Result<[Vec<u8>; 2], S
         let p = path.display();
         let not_regular = || format!("{at}: {key} {p} is not a regular file");
         let unread = |e: std::io::Error| format!("{at}: {key} {p} does not read: {}", e.kind());
-        // Root opens the file only through root's folders, and only under
-        // this factory's own one ([`open_client_file`],
-        // [`open_client_under`], [`open_under`]); the caller has said
-        // whether this process reads as root ([`client_files_as`],
-        // [`effective_uid`]). The folder rule answers from the setting's
-        // parts before any filesystem call, so the refusal of a path
-        // outside the folder does not depend on what stands there. Any
-        // other process keeps today's open exactly as it was.
+        // Both reads walk the path from `/`, one part at a time, opening
+        // each part inside the folder already held, so a link anywhere on
+        // the way is refused by name, with the walk's own words
+        // ([`open_under`], [`open_unowned`]). What is root's stays root's:
+        // root opens only through root's folders, and only under this
+        // factory's own one ([`open_client_file`], [`open_client_under`]),
+        // the folder rule answering from the setting's parts before any
+        // filesystem call, so the refusal of a path outside the folder
+        // does not depend on what stands there. The read by a process that
+        // is not root takes the walk without the owner rule: it has none
+        // today, none is added here, and it reads files under folders of
+        // its own. The checks after the open stay as they were.
         let mut file = if root {
             open_client_file(Path::new("/"), 0, &f.name, &at, key, path)?
         } else {
-            let meta = std::fs::symlink_metadata(path).map_err(unread)?;
-            if !meta.file_type().is_file() {
-                return Err(not_regular());
-            }
-            open_unfollowed(path).map_err(|e| match e.raw_os_error() {
-                Some(libc::ELOOP) => not_regular(),
-                _ => unread(e),
-            })?
+            let parts = walk_parts(path).map_err(|why| format!("{at}: {key} {why}"))?;
+            open_unowned(Path::new("/"), &parts).map_err(|why| format!("{at}: {key} {why}"))?
         };
         let meta = file.metadata().map_err(unread)?;
         if !meta.file_type().is_file() {
@@ -318,19 +321,6 @@ fn readable_labels() -> String {
     }
 }
 
-/// Open `path` to read, refusing a link in its last part, so a path
-/// checked to be a regular file and then swapped for a link is not read
-/// through the link. A fifo is opened without waiting for a writer, and
-/// the regular file check after the open refuses it. This is the rule of
-/// a process that is not root; root reads a client file through
-/// [`open_under`] alone.
-pub(crate) fn open_unfollowed(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-}
-
 /// The effective uid of this process, read from `/proc/self/status`
 /// (`Uid:` line, second field), as the settings loader of the provision
 /// crate reads it. None when the file does not read or names nothing:
@@ -390,8 +380,11 @@ fn walk_why(e: std::io::Error, at: &str, shown: &str) -> String {
 }
 
 /// Why a folder that opened cannot be walked through, or None when it can:
-/// it must be owned by `owner` and written by its owner alone.
-fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<String> {
+/// with an expected `owner` it must be owned by that uid and written by its
+/// owner alone. The read by a process that is not root walks with no
+/// expected owner: it has no owner rule, and none is added for it.
+fn held_folder_why(dir: &std::fs::File, shown: &str, owner: Option<u32>) -> Option<String> {
+    let owner = owner?;
     let meta = match dir.metadata() {
         Ok(meta) => meta,
         Err(e) => return Some(format!("{shown} does not read: {}", e.kind())),
@@ -408,31 +401,52 @@ fn held_folder_why(dir: &std::fs::File, shown: &str, owner: u32) -> Option<Strin
     None
 }
 
-/// The walk of root's read of a client file: `parts` opens one part at a
-/// time from `start`, no link followed, each part opened relative to the
-/// folder already open, and the file and every folder on the way, the
-/// start included, must be owned by `owner` and not group or other
-/// writable (`mode & 0o022 == 0`). A `..` part is refused. The file's
-/// own part is looked at through the folder already held, with no link
-/// followed, before it opens: a fifo, a device, a socket or a folder
-/// put in the file's place is refused as not a regular file without
-/// being opened, and the type of what does open is read from the opened
-/// file as well. Each refusal names the path part refused and why, and
-/// never a byte of the file; the bytes come through the one file this
-/// opens, which the caller reads under its own bounds. Production reaches it through
-/// [`open_client_file`] and [`open_client_under`], which start it at `/`
-/// with `owner` 0 (root's rule, [`effective_uid`] taken as root when it
-/// cannot be read) after that folder rule; a test
+/// The walk of root's read of a client file: [`open_walk`] with `owner`
+/// as the expected owner of every part, the start and the file included
+/// (`mode & 0o022 == 0` on each folder and on the file). Production
+/// reaches it through [`open_client_file`] and [`open_client_under`],
+/// which start it at `/` with `owner` 0 (root's rule, [`effective_uid`]
+/// taken as root when it cannot be read) after that folder rule; a test
 /// starts at its own folder under TMPDIR with its own euid, which is all
 /// a non-root process can prove: that `/` and the real folders are
-/// root's is what the root rule is for, and no law runs as root. The key
-/// keeps its 0o077 rule on top, and a process that is not root keeps
-/// today's checks exactly as they are.
+/// root's is what the root rule is for, and no law runs as root. The read
+/// by a process that is not root walks the same way with the owner rule
+/// taken out ([`open_unowned`]); the key keeps its 0o077 rule on top of
+/// both reads.
 pub(crate) fn open_under(
     start: &Path,
     owner: u32,
     parts: &[&str],
 ) -> Result<std::fs::File, String> {
+    open_walk(start, Some(owner), parts)
+}
+
+/// The walk of the read by a process that is not root: [`open_under`]
+/// with the owner rule taken out, so every part is opened and no link is
+/// followed, and no part is asked who owns it or who can write it. The
+/// two rules that answer only for root, the owner rule and the folder
+/// rule of [`open_client_under`], stay root's: a process that is not root
+/// reads files under folders of its own, and today's checks after the
+/// open are its whole rule besides the walk.
+pub(crate) fn open_unowned(start: &Path, parts: &[&str]) -> Result<std::fs::File, String> {
+    open_walk(start, None, parts)
+}
+
+/// The walk of both reads: `parts` opens one part at a time from `start`,
+/// no link followed, each part opened relative to the folder already
+/// open. A `..` part is refused. The file's own part is looked at through
+/// the folder already held, with no link followed, before it opens: a
+/// fifo, a device, a socket or a folder put in the file's place is
+/// refused as not a regular file without being opened, and the type of
+/// what does open is read from the opened file as well. Each refusal
+/// names the path part refused and why, and never a byte of the file; the
+/// bytes come through the one file this opens, which the caller reads
+/// under its own bounds. The owner rule is the argument: `Some` for
+/// root's read, whose file and every folder on the way, the start
+/// included, must be owned by that uid and not group or other writable,
+/// `None` for the read by a process that is not root, which has no owner
+/// rule.
+fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs::File, String> {
     let shown = start.display().to_string();
     let held = std::fs::OpenOptions::new()
         .read(true)
@@ -629,6 +643,41 @@ fn client_walk_parts<'p>(name: &str, path: &'p Path) -> Result<Vec<&'p str>, Str
     }
     if let Some(why) = client_folder_why(name, &parts) {
         return Err(why);
+    }
+    Ok(parts)
+}
+
+/// The parts of `path` as the read by a process that is not root walks
+/// them: the same text root's read takes ([`client_walk_parts`]), minus
+/// the folder rule, which is root's alone. The value must begin `/`, and
+/// after it every part must be UTF-8 text and a plain one ([`plain_part`]
+/// says what plain is), so a path that is not absolute, one holding a `.`
+/// or a `..` part, one holding a doubled slash and one ending in a slash
+/// or in `/.` are each refused naming the path as written, before the
+/// walk of [`open_unowned`] ever opens a part. The load's path rule
+/// refuses a path this refuses, so production walks no path that this
+/// does not take; the refusal is the fail closed answer to a setting that
+/// did not come through that rule.
+fn walk_parts(path: &Path) -> Result<Vec<&str>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let written = path.display().to_string();
+    let refuse = || {
+        format!(
+            "{written} is not an absolute path of plain parts the walk can open one part at a time from /"
+        )
+    };
+    let Some(rest) = path.as_os_str().as_bytes().strip_prefix(b"/") else {
+        return Err(refuse());
+    };
+    let mut parts = Vec::new();
+    for raw in rest.split(|b| *b == b'/') {
+        let Ok(part) = std::str::from_utf8(raw) else {
+            return Err(refuse());
+        };
+        if !plain_part(part) {
+            return Err(refuse());
+        }
+        parts.push(part);
     }
     Ok(parts)
 }
