@@ -64,6 +64,10 @@ struct Fake {
     /// Host commands that exit 1 when their line holds the text, before any
     /// answer by its start.
     fails: Mutex<Vec<String>>,
+    /// Whether the check of the tarball is kept among the calls, as its
+    /// said line with `said ` in front: laws that pin the check before
+    /// the first machine call turn it on.
+    mark_check: Mutex<bool>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site.
@@ -90,6 +94,7 @@ impl Default for Fake {
             words: Mutex::new(Some(closed_words())),
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
+            mark_check: Mutex::new(false),
         }
     }
 }
@@ -1518,7 +1523,12 @@ async fn run_clocked(
             industry_version: INDUSTRY_VERSION,
         },
         clock,
-        &mut |l: &str| said.push(l.to_owned()),
+        &mut |l: &str| {
+            if *f.mark_check.lock().unwrap() && l.starts_with("check the tarball of tehas") {
+                f.keep(format!("said: {l}"));
+            }
+            said.push(l.to_owned());
+        },
     )
     .await;
     (r, said)
@@ -4360,7 +4370,10 @@ fn at(calls: &[String], part: &str) -> usize {
 #[tokio::test]
 async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     let current = block_of(URL, &"33".repeat(32), CERT, KEY);
-    let u = upgraded("v2.30.0", "v2.31.0", Some(&current), |_| {}).await;
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&current), |f| {
+        *f.mark_check.lock().unwrap() = true;
+    })
+    .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(u.envs.len(), 2, "{:#?}", u.envs);
     assert!(u.envs[0].ends_with(&current), "{}", u.envs[0]);
@@ -4411,6 +4424,15 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
             .is_some_and(|c| download < c),
         "{:#?}",
         u.said
+    );
+    // The check stands before the root step touches the machine: the
+    // first call that changes it is the push of the client's certificate,
+    // and the check is said while the run is still on its own folder.
+    assert!(
+        at(&u.calls, "said: check the tarball of tehas v2.31.0")
+            < at(&u.calls, "client.pem as 0:0 mode 0644"),
+        "the check holds before the machine is touched: {:#?}",
+        u.calls
     );
     // The release's installer is not run on an upgrade, nor anything from
     // the place a factory's user can write.

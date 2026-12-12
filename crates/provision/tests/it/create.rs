@@ -82,6 +82,10 @@ struct Fake {
     /// The words of the checkout's own `api/features.txt`, which the fake
     /// clone writes into the checkout it makes, when a test says them.
     clone_features: RefCell<Option<Vec<&'static str>>>,
+    /// Whether the check of the tarball is kept among the calls, as its
+    /// said line with `said ` in front: laws that pin the check before
+    /// the first machine call turn it on.
+    mark_check: std::cell::Cell<bool>,
 }
 
 /// The machine's side of a test: the directories, which the port's file map
@@ -212,6 +216,7 @@ impl Default for Fake {
             // The laws of the upstream path name their own words.
             words: RefCell::new(Some(closed_words())),
             clone_features: RefCell::default(),
+            mark_check: std::cell::Cell::new(false),
         }
     }
 }
@@ -535,6 +540,14 @@ impl Fake {
 
     fn line(program: &str, args: &[String]) -> String {
         format!("{program} {}", args.join(" "))
+    }
+
+    /// Keep `line` among the calls, with the port's turn at the moment it
+    /// was said, so a law can place the said line before or after the
+    /// machine calls.
+    fn keep_said(&self, line: &str) {
+        self.seen.borrow_mut().push(self.port.calls().len());
+        self.calls.borrow_mut().push(format!("said: {line}"));
     }
 
     fn reply(&self, line: String, args: &[String]) -> io::Result<Output> {
@@ -2153,6 +2166,9 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
         "acme-web",
         INDUSTRY_VERSION,
         &mut |l: &str| {
+            if fake.mark_check.get() && l.starts_with("check the tarball of tehas") {
+                fake.keep_said(l);
+            }
             said.push(l.to_owned());
         },
     )
@@ -2163,6 +2179,7 @@ fn run_create(fake: &Fake, d: &Dirs, s: &settings::Settings) -> Result<Vec<Strin
 fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     let d = Dirs::new();
     let fake = fresh_release_machine();
+    fake.mark_check.set(true);
     let said = run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     let find = |start: &str| {
@@ -2171,6 +2188,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
             .position(|c| c.starts_with(start))
             .unwrap_or_else(|| panic!("{start} not in {calls:#?}"))
     };
+    let checked = find("said: check the tarball of tehas v2.0.0");
     let launch = find("port launch");
     let push = find("port push --recursive ");
     let install = find(&format!(
@@ -2187,8 +2205,9 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         })
         .expect("tehas setup with the instance's values");
     assert!(
-        launch < push && push < install && install < setup,
-        "the machine, then the release and the installer on it, then setup: {calls:#?}"
+        checked < launch && launch < push && push < install && install < setup,
+        "the check here, then the machine, then the release and the installer on \
+         it, then setup: {calls:#?}"
     );
     let download = said
         .iter()
@@ -7249,6 +7268,7 @@ fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values(
     let d = Dirs::new();
     let (fake, s) = on_the_key_path(&d);
     *fake.words.borrow_mut() = Some(upstream_open());
+    fake.mark_check.set(true);
     let said = run_create(&fake, &d, &s).unwrap();
     assert!(
         said.iter().any(|l| l.ends_with("is installed")),
@@ -7284,13 +7304,17 @@ fn at_its_tag_a_create_on_the_path_renders_the_root_s_unit_with_the_four_values(
                 .expect("the plugins said"),
         "the check holds before the machine is touched: {said:#?}"
     );
+    // The check's said line stands before the first call that touches
+    // the machine: the client's key is the first of them, and the check
+    // is said while the run is still on its own folder.
+    let checked = at("said: check the tarball of tehas");
     let made = at("mktemp -d /root/tehas-plugins.XXXXXXXXXX");
     let pushed = at(&format!(" acme-web{WORK}/{tarball} as 0:0 mode 0600"));
     let plugins = at("/bootstrap.sh plugins tehas");
     let removed = at(&format!("rm -rf -- {WORK}"));
     let key = at(&format!(" acme-web{CLIENT_KEY} as 0:0"));
     assert!(
-        key < made && made < pushed && pushed < plugins && plugins < removed,
+        checked < key && key < made && made < pushed && pushed < plugins && plugins < removed,
         "{calls:#?}"
     );
     assert!(removed < env_push_at(&calls), "{calls:#?}");
