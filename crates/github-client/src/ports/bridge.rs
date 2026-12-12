@@ -148,11 +148,14 @@ impl Handles {
 /// of them made or put back as the table gives it, by the tickets port's
 /// `prepare` under the App's agent, and then the marks read of the same
 /// handle held row by row against the table. A row is held when the read
-/// names it, its name compared ignoring ASCII case: the site compares a
-/// label name that way, and `prepare` leaves the case the project's label
-/// has, so the read back and `prepare` must agree on case or a repository
-/// that spells a row differently passes `prepare` with nothing sent and
-/// then stops the pass that reads it back. Ok: the table's labels the
+/// names it, its name compared ignoring ASCII case: the table's names and
+/// every mark name are ASCII, so ASCII case is the whole fold here. The
+/// site compares a label name that way, and `prepare` keeps the case the
+/// project's label has, putting right only the colour and the text that
+/// differ, so the read back and `prepare` must agree on case or a
+/// repository that spells a row differently passes `prepare`, which keeps
+/// the case the project's label has, and then stops the pass that reads
+/// it back. Ok: the table's labels the
 /// read does not hold, each by its name, empty when it holds every row.
 /// Err: the step's own outcome, the write's or the read's. Nothing is
 /// sent twice by this: `prepare` makes or puts back only what differs, so

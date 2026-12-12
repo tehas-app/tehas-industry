@@ -434,6 +434,34 @@ fn the_changes_of_one_page_are_read_whole_in_one_request() {
     );
 }
 
+/// A change holding a label that equals a row of tehas's table ignoring
+/// ASCII case holds that row's mark, as the site holds one label per name
+/// whatever the case: `Epic` is read as tehas's epic mark, while `epic `
+/// and `epics`, which no row names, stay the project's own marks by their
+/// names.
+#[test]
+fn a_change_holding_a_table_label_in_another_case_reads_its_mark() {
+    let p = played(vec![changes_q(&every(), None).step(ok(&page(
+        1,
+        None,
+        &[pr(
+            1,
+            "OPEN",
+            &["Epic", "epic ", "epics"],
+            &who("User", "Octo-Person", 101),
+        )],
+        None,
+    )))]);
+    let list = p
+        .code_host(&ours())
+        .changes(&every(), ALL_MAX)
+        .expect("the change")
+        .into_items();
+    p.all_asked();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].marks, [Mark::Epic, mark("epic "), mark("epics"),]);
+}
+
 #[test]
 fn a_merged_change_with_a_null_merge_commit_reads_with_no_commit() {
     let merged = pr(2, "MERGED", &[], "null");

@@ -209,8 +209,9 @@ pub fn mint_read<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<Strin
 /// as the App `a`, and read the repository's marks back through the same
 /// port: Ok when the read holds every row of the table. The read back
 /// checks the names of the rows, a name compared ignoring ASCII case as
-/// the site compares them and as `prepare` leaves the case the project's
-/// label has; the colours are put right by `prepare` itself, which the
+/// the site compares them: a repository that spells a row differently
+/// passes `prepare`, which keeps the case the project's label has, and
+/// `prepare` puts right its colour and text where they differ, which the
 /// read does not look at. The table is the vendored
 /// tehas copy, and the check is the port's own read. Err: a named cause
 /// that says labels, names the repository and gives the why, the port's

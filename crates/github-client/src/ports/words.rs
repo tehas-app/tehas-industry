@@ -141,9 +141,19 @@ pub(crate) fn mark_name(mark: &Mark) -> String {
 }
 
 /// The mark a label is: tehas's word, else a project's own mark by its
-/// name. None for a name no mark can have.
+/// name. None for a name no mark can have. A name equal to a row of the
+/// table ignoring ASCII case is that row's mark, as the ports' fake holds
+/// a ticket of `Epic` as holding tehas's `epic` and as `prepare` compares
+/// a name: the site finds one label per name whatever the case, so a row
+/// spelled differently is that row, never a project's own mark beside it.
+/// The table's names and every name a mark can carry are ASCII, so ASCII
+/// case is the whole fold here.
 pub(crate) fn mark_of(label: &str) -> Option<Mark> {
-    match words().labels.iter().find(|row| row.name == label) {
+    match words()
+        .labels
+        .iter()
+        .find(|row| row.name.eq_ignore_ascii_case(label))
+    {
         Some(row) => Some(row.mark.clone()),
         None => tehas_ports::MarkName::new(label).ok().map(Mark::Project),
     }

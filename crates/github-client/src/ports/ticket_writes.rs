@@ -499,8 +499,10 @@ impl Items {
 
     /// A project's own label made, or its colour and text put back where
     /// the spec gives them; already as the spec says is done with nothing
-    /// sent. A name that is one of tehas's labels is `Refused(Invalid)`:
-    /// those are `prepare`'s.
+    /// sent. A name that is one of tehas's labels, in any case, is
+    /// `Refused(Invalid)`: those are `prepare`'s, and the site holds one
+    /// label per name whatever the case, so such a name is the row, never
+    /// a project's own mark beside it.
     fn ensure(&mut self, spec: &MarkSpec) -> Did {
         let name = spec.name.as_str();
         if !matches!(words::mark_of(name), Some(Mark::Project(_))) {

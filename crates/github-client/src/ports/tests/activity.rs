@@ -109,6 +109,43 @@ fn played_with_bot(steps: Vec<super::super::replay::Step>) -> Played {
     super::reads::played_with_bot(steps, Some(9))
 }
 
+/// A label event of a change's timeline naming a row of tehas's table in
+/// another case is read as that row's mark, as the site holds one label
+/// per name whatever the case; `epic ` and `epics`, which no row names,
+/// stay the project's own marks by their names.
+#[test]
+fn a_change_timeline_event_of_a_table_label_in_another_case_reads_its_mark() {
+    let person = who("User", "Octo-Person", 101);
+    let labeled = |name: &str| {
+        format!(
+            r#"{{"__typename":"LabeledEvent","createdAt":"2026-11-20T13:00:00Z","actor":{person},"label":{{"name":"{name}"}}}}"#
+        )
+    };
+    let p = played_with_bot(vec![activity_q(7, 50).step(ok(&timeline(
+        7,
+        3,
+        &[labeled("Epic"), labeled("epic "), labeled("epics")],
+    )))]);
+    let got = p
+        .code_host(&ours())
+        .activity(no(7), Window::Last(n(50)))
+        .unwrap();
+    p.all_asked();
+    let what: Vec<ChangeHappened> = got.items.iter().map(|e| e.what.clone()).collect();
+    assert_eq!(
+        what,
+        [
+            ChangeHappened::Marked(tehas_ports::Mark::Epic),
+            ChangeHappened::Marked(project("epic ")),
+            ChangeHappened::Marked(project("epics")),
+        ]
+    );
+}
+
+fn project(name: &str) -> tehas_ports::Mark {
+    tehas_ports::Mark::Project(tehas_ports::MarkName::new(name).expect("a mark name"))
+}
+
 #[test]
 fn an_event_with_no_time_is_malformed() {
     let no_time = r#"{"__typename":"IssueComment","createdAt":null,"author":null}"#.to_owned();

@@ -7856,9 +7856,12 @@ fn a_create_stops_naming_a_label_the_read_does_not_hold() {
 /// A repository that spells one of tehas's labels differently from the
 /// table, `Epic` where the table says `epic`, holds the row all the same:
 /// the site compares a label name ignoring ASCII case, and `prepare`
-/// leaves the case the project's label has and sends nothing for it. The
-/// read back agrees, so the create the port's own check allowed stands:
-/// the factory is set up and reaches its end.
+/// keeps the case the project's label has. The scripted read here names
+/// that row as a project's own mark, which the real read gives no more
+/// for a row name, knowing such a name for tehas's own: what the law
+/// holds is the read back's own agreement with `prepare` on case,
+/// whatever case the read hands it. The create the port's own check
+/// allowed stands: the factory is set up and reaches its end.
 #[test]
 fn an_upstream_create_passes_a_repository_whose_labels_differ_from_the_table_in_case_alone() {
     let d = Dirs::new();
