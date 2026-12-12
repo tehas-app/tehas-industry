@@ -196,12 +196,22 @@ pub struct Pushed<'a> {
     /// block is, so a value of two pins sets both when tehas sources the
     /// file as shell. Four or none: never some of them.
     pub upstream: Option<&'a [String; 4]>,
+    /// The login the gateway's minted tokens act as, the fifth line of
+    /// the adapter upstream's block: `TEHAS_BOT_LOGIN`. Given beside
+    /// [`Pushed::upstream`] only when the factory's kit names the word
+    /// that says it loads the line; `None` writes no line and the block
+    /// stays the four lines it was, byte for byte. A login that is not
+    /// `<slug>[bot]`, the shape a mint answers, stops the push naming
+    /// it. With no upstream the login writes nothing, whatever it holds.
+    pub bot_login: Option<&'a str>,
 }
 
 /// `text`, a factory's `instance.env`, as industry pushes it: the lines of
 /// `[models]` ([`with_lines`]), then the app it acts as, then the plugin
 /// block and the adapter upstream's ([`Pushed::upstream`]) when given,
-/// then the size's [`MAX_CYCLES`]. tehas sources the file as shell, so a
+/// the upstream's block with its fifth line when a login was given
+/// beside it ([`Pushed::bot_login`]), then the size's
+/// [`MAX_CYCLES`]. tehas sources the file as shell, so a
 /// later line wins.
 /// Any line of the factory's own that sets the app or the millwright's app
 /// and nothing else is dropped, as the shell reads the file (settings'
@@ -247,12 +257,20 @@ pub fn instance_env(text: &str, add: &Pushed<'_>) -> Result<String, String> {
     // The upstream's pins are two words before a rotation, so the lines
     // are quoted as the plugin block is. Each value passed the factory's
     // rule in `adapter_upstream`, which takes no quote, `$`, backtick or
-    // backslash.
+    // backslash. The login its tokens act as joins the four as a fifth
+    // line only when one was given, and the comment names it then; the
+    // four alone, and their comment, stay byte for byte what they were.
     if let Some(lines) = add.upstream {
-        out.push_str(
-            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n",
-        );
-        for line in lines {
+        let login = add
+            .bot_login
+            .map(super::upstream::bot_login_line)
+            .transpose()?;
+        out.push_str(if login.is_some() {
+            "# Set by industry: the gateway's adapter listener, its pins, the client certificate and the login its tokens act as.\n"
+        } else {
+            "# Set by industry: the gateway's adapter listener, its pins and the client certificate.\n"
+        });
+        for line in lines.iter().chain(login.iter()) {
             let (name, value) = line.split_once('=').unwrap_or((line, ""));
             out.push_str(&format!("{name}=\"{value}\"\n"));
         }

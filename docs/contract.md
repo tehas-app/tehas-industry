@@ -822,12 +822,29 @@ generator's `NOT_PUBLIC` as building.
   written exactly so. A
   token is kept per
   factory and exact permission set until ten minutes before it expires.
-  `mint/cycle` answers `200` with `{"token": ..., "expires_at": ...}`,
-  `Content-Type: application/json`, `Cache-Control: no-store` and
-  GitHub's request id of the mint as `X-GitHub-Request-Id`, within the
-  cycle's bound (`contents` and `pull_requests` write, `issues` read;
-  more is `403` with `permissions`), and never keeps the token; its
-  record names the class `mint` and GitHub's request id.
+  `mint/cycle` answers `200` with a JSON object of exactly four keys,
+  in this order: `token`, the installation token as GitHub gave it (a
+  string of visible ASCII, never empty); `expires_at`, its expiry as
+  GitHub wrote it (a string, `YYYY-MM-DDTHH:MM:SSZ`, never null);
+  `permissions`, the token's permissions exactly as GitHub answered
+  them (an object of permission name to level string, no wider than
+  asked, with GitHub's `metadata` at `read` beside the cycle's
+  permissions, which a check against the bound must accept); and
+  `repositories`, an array of exactly one object of exactly three keys,
+  `id` (a positive integer, the repository's GitHub id), `name` and
+  `full_name` (strings, `full_name` being `<owner>/<name>`, equal to
+  the factory's own repository compared in any case), the factory's
+  repository as GitHub named it. No key beyond the four is ever sent:
+  `repository_selection` and `installation` are not passed on. It
+  answers with `Content-Type: application/json`, `Cache-Control:
+  no-store` and GitHub's request id of the mint as
+  `X-GitHub-Request-Id`, within the cycle's bound (`contents` and
+  `pull_requests` write, `issues` read; more is `403` with
+  `permissions`), and never keeps the token; its record names the class
+  `mint` and GitHub's request id. A GitHub answer that does not give
+  the token, its expiry, its permissions and exactly that one
+  repository with its `id`, `name` and `full_name` is `502` with `mint`,
+  and nothing is answered in its place.
   `signin/exchange` takes `application/json` of exactly `code` and
   `redirect_uri` (an `https` URL, its scheme in lower case, with no
   port or a port from 1 to 65535 and no fragment), and any other body is
@@ -946,7 +963,22 @@ generator's `NOT_PUBLIC` as building.
   the new files, the install puts the key, `github-app.pem`, back with
   the factory's other files, and the copy given to setup stays removed
   and is not put back; the push before the update keeps nothing aside,
-  as it gives the four lines only to a release that takes them.
+  as it gives the four lines only to a release that takes them. When
+  the kit's words also list `adapter-upstream-login`, the word of the
+  factory release that loads `TEHAS_BOT_LOGIN` from a pushed file, the
+  block opens to a fifth and last line before `TEHAS_MAX_CYCLES`,
+  `TEHAS_BOT_LOGIN="<slug>[bot]"`, under a comment that names it: the
+  login the gateway's minted tokens act as, `<slug>` the slug of
+  industry's App, the value quoted like the four above and holding
+  letters, digits and single hyphens, up to 39, then `[bot]`. It is
+  written exactly when the four lines are, by `factory create`,
+  `factory upgrade` and the render, and never without them; with
+  `adapter-upstream` alone the block stays the four lines under their
+  own comment, since a release without the newer word refuses a
+  settings file that sets it. The render, which asks GitHub nothing,
+  writes a stand-in login of the same form. Industry looks the login up
+  from GitHub only for a push that will write the line, before anything
+  is touched.
   `TEHAS_GITHUB_APP_ID` is still written, as the factory still requires
   it. A factory's `instance.env` may not hold `TEHAS_ADAPTER_UPSTREAM`,
   the `_SPKI`, `_CERT` and `_CERT_KEY` settings among them. The check
