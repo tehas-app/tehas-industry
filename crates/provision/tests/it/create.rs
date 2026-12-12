@@ -6049,6 +6049,15 @@ fn the_install_refuses_the_root_step_when_this_run_saw_no_update_exit_0() {
     let fake = running_factory();
     publish_checked(&fake);
     *fake.words.borrow_mut() = Some(upstream_open());
+    // The release of the factory's tag as its run would have fetched and
+    // checked it before the bump, in a folder of this test's own: the
+    // missing update exit is then the only guard left in front of the
+    // step, and no later refusal can stand in for it.
+    let (files, _key) = common::signed_release(PAST_THE_KIT);
+    let checked = testing::TestDir::new("industry-create-refusal-checked");
+    for (name, bytes) in &files {
+        std::fs::write(checked.join(name), bytes).unwrap();
+    }
     let e = install(
         &fake,
         &s,
@@ -6061,9 +6070,9 @@ fn the_install_refuses_the_root_step_when_this_run_saw_no_update_exit_0() {
         false,
         INDUSTRY_VERSION,
         Some(Some("acme-industry[bot]")),
-        // The refusal of the step comes before the question of the
-        // folder of checked bytes.
-        None,
+        // The folder of checked bytes is there: only the missing exit of
+        // this run's own update stops the step.
+        Some(&checked),
         None,
         &mut |_: &str| {},
     )
