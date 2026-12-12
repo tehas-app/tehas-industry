@@ -635,6 +635,26 @@ fn without_stdin(run: &Run) -> (Run, Option<usize>) {
     (kept, len)
 }
 
+/// The files under `dir`, each with its path relative to `dir`. A folder
+/// that cannot be read holds nothing the fake can see: the refusal of the
+/// push itself is the port's user's to give, not the fake's.
+fn tree_bodies(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = base.join(entry.file_name());
+        if path.is_dir() {
+            tree_bodies(&path, &rel, out);
+        } else if let Ok(body) = std::fs::read(&path)
+            && let Some(rel) = rel.to_str()
+        {
+            out.push((rel.to_owned(), body));
+        }
+    }
+}
+
 impl MachineState for FakeMachines {
     fn state(&self, t: &Target) -> Got<Presence> {
         match self.status(t)? {
@@ -844,12 +864,26 @@ impl Machines for FakeMachines {
                 m.files.insert(to.path.clone(), bytes.clone());
                 Ok(())
             })?;
-            if !tree {
-                self.pushed.lock().unwrap_or_else(|e| e.into_inner()).push((
-                    t.clone(),
-                    to.path.clone(),
-                    bytes,
-                ));
+            let mut pushed = self.pushed.lock().unwrap_or_else(|e| e.into_inner());
+            if tree {
+                // Every member of the pushed folder, with the bytes it
+                // carried as it went in, under where the folder lands: a
+                // law can read what this very run pushed, the `install`
+                // of a recursive release push among them, from the port
+                // alone.
+                let Some(name) = from.as_path().file_name().and_then(|n| n.to_str()) else {
+                    return Ok(());
+                };
+                let prefix = format!("{}/{}", to.path.as_str().trim_end_matches('/'), name);
+                let mut bodies = Vec::new();
+                tree_bodies(from.as_path(), std::path::Path::new(""), &mut bodies);
+                for (rel, body) in bodies {
+                    if let Ok(path) = GuestPath::new(&format!("{prefix}/{rel}")) {
+                        pushed.push((t.clone(), path, body));
+                    }
+                }
+            } else {
+                pushed.push((t.clone(), to.path.clone(), bytes));
             }
             Ok(())
         })

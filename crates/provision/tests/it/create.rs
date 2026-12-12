@@ -2247,8 +2247,8 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
 #[test]
 fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
     let d = Dirs::new();
-    // Bytes of this law alone: no other fixture packs them, so a folder
-    // of another run, live or stale, cannot answer for this one.
+    // Bytes of this law alone: the port record of the run is its own,
+    // and these bytes name the law whose tarball packs them.
     let installer =
         b"#!/bin/sh\n# the installer of the three tarball files law, bytes of this law alone\n";
     let fake = fresh_machine();
@@ -2262,7 +2262,6 @@ fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let _ = fake.code.world.clone().release("v2.0.0", &files);
-    let got = common::watch_installer(&fake.port, installer);
     run_create(&fake, &d, &d.release()).unwrap();
     let calls = fake.calls();
     assert!(
@@ -2275,9 +2274,20 @@ fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
             .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
         "the release is pushed in: {calls:#?}"
     );
+    // What this run's own port received as `install` of the release
+    // folder: its bytes are that run's checked tarball's member, byte
+    // for byte. Nothing outside the port answers here.
+    let pushes = fake.port.pushed();
+    let got: Vec<&[u8]> = pushes
+        .iter()
+        .filter(|(to, path, _)| {
+            to.name() == "acme-web" && path.as_str() == format!("{RELEASE_DIR}/install")
+        })
+        .map(|(_, _, bytes)| bytes.as_slice())
+        .collect();
     assert_eq!(
-        got.lock().unwrap().as_slice(),
-        installer.as_slice(),
+        got,
+        vec![installer.as_slice()],
         "the installer pushed as install is the tarball's member",
     );
 }

@@ -4696,7 +4696,6 @@ async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone(
         &[(provision::layout::TEHAS_INSTALLER, installer)],
     );
     give(&f, "v2.31.0", &files);
-    let got = common::watch_installer(f.port(), installer);
     // The update did not move the machine to the tag: the readlink
     // question says no, and the install runs the release in.
     f.port().guest(|_, run, _, _| {
@@ -4739,9 +4738,19 @@ async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone(
             .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
         "the release is pushed in: {calls:#?}"
     );
+    // What this run's own port received as `install` of the release
+    // folder: its bytes are that run's checked tarball's member, byte
+    // for byte. Nothing outside the port answers here.
+    let pushes = f.port().pushed();
+    let install_path = format!("{}/install", provision::create::RELEASE_DIR);
+    let got: Vec<&[u8]> = pushes
+        .iter()
+        .filter(|(to, path, _)| to.name() == "a" && path.as_str() == install_path.as_str())
+        .map(|(_, _, bytes)| bytes.as_slice())
+        .collect();
     assert_eq!(
-        got.lock().unwrap().as_slice(),
-        installer.as_slice(),
+        got,
+        vec![installer.as_slice()],
         "the installer pushed as install is the tarball's member",
     );
 }
