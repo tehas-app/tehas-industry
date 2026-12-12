@@ -807,3 +807,16 @@ pub fn example_upstream() -> (ClientFiles, provision::create::Upstream) {
         .unwrap();
     (files, up)
 }
+
+/// The lowercase hex SHA-256 of `bytes`, the shape a `file <sha> <path>`
+/// line of the vendored MANIFEST carries. A law that pins vendored bytes
+/// compares its reading against the manifest line and against its own
+/// const with this, so a pull at a later tag cannot quietly reword a
+/// file the law reads.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
