@@ -4758,8 +4758,8 @@ fn in_a_session_of_its_own() {
                           echo heard >/dev/tty; exit 0' INT; \
                           trap '' HUP; echo ready >/dev/tty; \
                           while :; do sleep 0.1; done";
-            // `env --default-signal` (GNU coreutils 8.24, so 8.31 and
-            // later) resets SIGINT to its default before the exec: a shell
+            // `env --default-signal` (GNU coreutils 8.31 and later)
+            // resets SIGINT to its default before the exec: a shell
             // that is not interactive cannot trap a signal it entered
             // ignored, and an ignored signal survives exec, so the child
             // of a run started with SIGINT ignored (any `cmd &` from a
