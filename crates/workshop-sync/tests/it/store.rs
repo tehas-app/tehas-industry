@@ -1429,3 +1429,87 @@ fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
         "the claim answered after {waited:?}: it did not wait for the writer"
     );
 }
+
+/// A page read on the very handle answers while a claim waits for the
+/// write lock, so a waiting press does not stall the pages with it. A
+/// second connection on the store's file takes the write lock with BEGIN
+/// IMMEDIATE and holds it about six seconds on its own thread, signalling
+/// once it holds it. A thread runs a claim of a fresh key (peek off) on
+/// the shared handle; about half a second later, while that claim is
+/// still waiting, the main thread peeks the same key (peek on) and reads
+/// one page of the chat, both on the SAME handle: each must answer in
+/// under three seconds. Once the writer lets go, the waiting claim
+/// answers Claimed. Everything is bounded (channel timeouts, a watchdog):
+/// the law fails past sixty seconds, it never hangs.
+#[test]
+fn a_read_answers_while_a_claim_waits() {
+    let d = dir();
+    let p = d.join("chat.db");
+    let s = std::sync::Arc::new(open(&p));
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let p2 = p.clone();
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        let w = rusqlite::Connection::open(&p2).map_err(|e| format!("writer open: {e}"))?;
+        w.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("writer begin: {e}"))?;
+        held_tx
+            .send(())
+            .map_err(|_| "the writer lost the main thread".to_owned())?;
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        w.execute_batch("COMMIT")
+            .map_err(|e| format!("writer commit: {e}"))?;
+        Ok(())
+    });
+    held_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the second connection took the write lock");
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_err()
+        {
+            eprintln!("a read or a claim on the shared handle did not return within sixty seconds");
+            std::process::abort();
+        }
+    });
+    // The waiting claim, on the same handle the pages read from, as the
+    // workshop's threads press it there.
+    let claiming = {
+        let s = std::sync::Arc::clone(&s);
+        std::thread::spawn(move || s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, false))
+    };
+    // A moment for the claim to reach the lock the writer holds, so the
+    // reads below ask their question while it is really waiting.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let started = std::time::Instant::now();
+    let peek = s.claim("alpha", 7, "ann", "chat-paged", 1_000_000, true);
+    let peeked = started.elapsed();
+    let started = std::time::Instant::now();
+    let seq = s.last_seq("alpha");
+    let read = started.elapsed();
+    let _ = done_tx.send(());
+    watchdog.join().unwrap();
+    writer
+        .join()
+        .unwrap()
+        .expect("the writer held the lock and committed");
+    let got = claiming
+        .join()
+        .unwrap_or_else(|_| panic!("the waiting claim thread ended in a panic"));
+    peek.expect("the peek answered while a claim waited");
+    seq.expect("the page read answered while a claim waited");
+    assert!(
+        peeked < std::time::Duration::from_secs(3),
+        "the peek answered after {peeked:?}, stalled behind the waiting claim"
+    );
+    assert!(
+        read < std::time::Duration::from_secs(3),
+        "the page read answered after {read:?}, stalled behind the waiting claim"
+    );
+    match got {
+        Ok(CommentKey::Claimed) => {}
+        Ok(other) => panic!("the claim of a fresh key answered {other:?}, not Claimed"),
+        Err(e) => panic!("the waiting claim failed: {e}"),
+    }
+}
