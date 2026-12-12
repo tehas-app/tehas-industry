@@ -186,8 +186,9 @@ pub const PORTS: &str = "console/ports/";
 /// upgrade runs `tehas update --to` the tag the machine already runs, so
 /// the law of that rerun reads this module at the pinned tag
 /// (tehas-app/tehas-industry#2701). The pull's own knowledge: the const
-/// is private, and only [`from_source`] reads it; a law that reads a
-/// vendored file names that path itself.
+/// is private, read by [`from_source`] and by [`check_source`] and named
+/// in this module's own tests; a law that reads a vendored file names
+/// that path itself.
 const UPDATE: &str = "console/ops/src/update/";
 
 /// tehas's licence and notice, at the root of its source. The vendored
