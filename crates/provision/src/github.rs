@@ -207,13 +207,17 @@ pub fn mint_read<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<Strin
 
 /// Make every label of tehas's table on the factory's repository `repo`
 /// as the App `a`, and read the repository's marks back through the same
-/// port: Ok when the read holds every row of the table. The table is the
-/// vendored tehas copy, and the check is the port's own read. Err: a
-/// named cause that says labels, names the repository and gives the why,
-/// the port's own when the write failed and the labels it lacks when the
-/// read does not hold a row. `prepare` makes or puts back only what
-/// differs, so a second run on a repository that has them sends nothing.
-pub fn prepare_labels<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<(), String> {
+/// port: Ok when the read holds every row of the table. The read back
+/// checks the names of the rows; the colours are put right by `prepare`
+/// itself, which the read does not look at. The table is the vendored
+/// tehas copy, and the check is the port's own read. Err: a named cause
+/// that says labels, names the repository and gives the why, the port's
+/// own when the write failed and the labels it lacks when the read does
+/// not hold a row. `prepare` makes or puts back only what differs, so a
+/// second run on a repository that has them sends nothing. Called only
+/// inside provision, on the create and the upgrade of an upstream
+/// factory.
+pub(crate) fn prepare_labels<R: Runner + ?Sized>(r: &R, a: &App, repo: &str) -> Result<(), String> {
     let what = format!("the labels of {repo}");
     let missing = pass(r, repo, Reach::App(a.clone()), &what, ports::prepare_labels)?;
     if missing.is_empty() {
