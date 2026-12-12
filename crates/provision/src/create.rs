@@ -4500,14 +4500,8 @@ const _: () = {
 
 /// The keys [`fetch_release`] trusts for a tehas release, in the order it
 /// tries them. The compile time law above holds [`SHIPPED_TEHAS_KEYS`] to
-/// exactly [`RELEASE_KEY`], and the shipped body returns that constant
-/// mapped and nothing else, one expression with no list to grow: the body
-/// a shipped build runs cannot differ from what the law holds, because it
-/// is the constant. Under the `fakes` feature the seeded fixture key of
-/// the tests stands beside the constant, so a test can build a release
-/// without tehas's private key; that body exists only under the feature
-/// and compiles into no shipped binary. Crate private, and read nowhere
-/// else.
+/// exactly [`RELEASE_KEY`], and this body returns that constant mapped
+/// and nothing else, one expression with no list to grow.
 #[cfg(not(feature = "fakes"))]
 fn trusted_tehas_keys() -> Vec<String> {
     SHIPPED_TEHAS_KEYS
@@ -4516,6 +4510,9 @@ fn trusted_tehas_keys() -> Vec<String> {
         .collect()
 }
 
+/// The same constant under the `fakes` feature, with the seeded fixture
+/// key of the tests pushed after it, so a test can build a release
+/// without tehas's private key. This body exists only under the feature.
 #[cfg(feature = "fakes")]
 fn trusted_tehas_keys() -> Vec<String> {
     let mut keys: Vec<String> = SHIPPED_TEHAS_KEYS
