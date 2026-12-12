@@ -443,6 +443,23 @@ fn seen_bytes(sup: &Fake) -> String {
     all
 }
 
+/// The raw answer body writes its keys in order: each `"key":` must come
+/// after the one before it, so the bytes hold the keys exactly as the
+/// contract names them. A law of the answer's shape lists the keys it
+/// expects, in that order. Sorting the parsed keys cannot say this:
+/// serde_json's map would answer either way.
+#[track_caller]
+fn keys_written_in_order(body: &str, keys: &[&str]) {
+    let mut from = 0;
+    for key in keys {
+        let needle = format!("\"{key}\":");
+        let at = body[from..]
+            .find(&needle)
+            .unwrap_or_else(|| panic!("{needle} missing from the answer: {body}"));
+        from += at + needle.len();
+    }
+}
+
 /// The secrets no answer and no record may hold: the App key's body, a
 /// JSON web token, and (with `token_too`) a minted token.
 #[track_caller]
@@ -1395,6 +1412,12 @@ async fn the_cycle_answer_holds_exactly_the_four_keys() {
     let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["expires_at", "permissions", "repositories", "token"]);
+    // And in the order the contract names them, as written: the pin the
+    // sorted keys cannot hold.
+    keys_written_in_order(
+        body_of(&got),
+        &["token", "expires_at", "permissions", "repositories"],
+    );
 }
 
 /// The token's permissions go out as GitHub answered them: the three the
@@ -1442,6 +1465,9 @@ async fn the_cycle_answer_carries_the_one_repository_with_its_id_name_and_full_n
     let mut keys: Vec<&String> = only.keys().collect();
     keys.sort();
     assert_eq!(keys, ["full_name", "id", "name"]);
+    // Written in the order the contract names them, as the body shows:
+    // the pin the sorted keys cannot hold.
+    keys_written_in_order(body_of(&got), &["id", "name", "full_name"]);
     assert_eq!(only["id"], json!(REPOSITORY_ID));
     assert_eq!(only["name"], json!("web"));
     assert_eq!(only["full_name"], json!("acme/web"));
