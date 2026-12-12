@@ -345,7 +345,13 @@ impl Default for Port {
                     })
                 }
                 ("mktemp", _) if run.who == Who::Root => {
-                    Some(ran(0, format!("{WORK}\n").as_bytes()))
+                    let release = run
+                        .cmd
+                        .args()
+                        .last()
+                        .is_some_and(|t| t.starts_with("/root/tehas-release."));
+                    let name = if release { RELEASE_WORK } else { WORK };
+                    Some(ran(0, format!("{name}\n").as_bytes()))
                 }
                 _ => None,
             },
@@ -4535,6 +4541,9 @@ async fn an_upgrade_off_the_path_removes_the_client_files() {
 /// The work directory the machine's `mktemp` gives the root step.
 const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
 
+/// The fresh release directory the machine's `mktemp` gives the installer.
+const RELEASE_WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
+
 /// Where the factory's instance.env is on its machine.
 const INSTANCE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
 
@@ -4801,7 +4810,7 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     assert!(
         !u.calls
             .iter()
-            .any(|c| c.contains("/var/tmp/tehas-release") || c.contains("/install --version")),
+            .any(|c| c.contains("/root/tehas-release") || c.contains("/install --version")),
         "{:#?}",
         u.calls
     );
@@ -5153,9 +5162,10 @@ async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone(
     );
     assert!(
         calls.iter().any(|c| {
-            c.contains(
-                "sh /var/tmp/tehas-release/install --version v2.31.0 --from /var/tmp/tehas-release",
-            ) && c.ends_with(" tehas")
+            c.contains(&format!(
+                "sh {RELEASE_WORK}/tehas-release/install --version v2.31.0 \
+                 --from {RELEASE_WORK}/tehas-release"
+            )) && c.ends_with(" tehas")
         }),
         "root runs the installer: {calls:#?}"
     );
@@ -5169,7 +5179,7 @@ async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone(
     // folder: its bytes are that run's checked tarball's member, byte
     // for byte. Nothing outside the port answers here.
     let pushes = f.port().pushed();
-    let install_path = format!("{}/install", provision::create::RELEASE_DIR);
+    let install_path = format!("{RELEASE_WORK}/tehas-release/install");
     let got: Vec<&[u8]> = pushes
         .iter()
         .filter(|(to, path, _)| to.name() == "a" && path.as_str() == install_path.as_str())

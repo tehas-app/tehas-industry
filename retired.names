@@ -1666,3 +1666,8 @@ x-industry-obeya	#2263
 # root's read walks through open_under and the non root read through
 # open_unowned, both over the same walk.
 \bopen_unfollowed\b	#2668
+
+# #2664 The create installs the release from a fresh directory root makes
+# with mktemp, as the upgrade does for its root step: the fixed folder
+# under the world-writable /var/tmp is gone, so the name itself retires.
+\bRELEASE_DIR\b	#2664

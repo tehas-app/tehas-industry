@@ -389,7 +389,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
 #[test]
 fn a_push_of_a_tree_is_the_release_s() {
     let dir = Path::new("/tmp/release");
-    let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0", None)
+    let work = "/root/tehas-release.t7Hq2Nxv4P";
+    let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0", None, work)
         .unwrap()
         .into_iter()
         .filter(|s| s.what == "push the release")
@@ -398,7 +399,7 @@ fn a_push_of_a_tree_is_the_release_s() {
     create::run_steps(&r, &push, &mut quiet()).unwrap();
     let today = r.take();
     let to = GuestFile {
-        path: GuestPath::new("/var/tmp/").unwrap(),
+        path: GuestPath::new(&format!("{work}/")).unwrap(),
         owner: None,
         mode: None,
     };

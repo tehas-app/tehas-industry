@@ -20,11 +20,11 @@ use provision::Output;
 use provision::create::SLICE_MEMORY_MAX;
 use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
-    RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
-    boot_state, create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow,
-    install, install_steps, instance_on_machine, instance_push_steps, keep_steps,
-    machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
-    restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
+    RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND, boot_state,
+    create, cycles_behind, endpoint, factory_tokens, factory_trees, forget_steps, grow, install,
+    install_steps, instance_on_machine, instance_push_steps, keep_steps, machine_extra_steps,
+    machine_steps, merge_tokens, refused_tokens, release_files, release_steps, restore_steps,
+    run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
 use provision::{
     Call, Ended, FakeMachines, Fault as MachineFault, Files, GuestCommand, GuestFile, GuestPath,
@@ -1341,21 +1341,29 @@ fn the_release_is_pushed_in_and_its_installer_run_as_root() {
         Path::new("/tmp/x/tehas-release"),
         "v0.10.0",
         None,
+        RELEASE_WORK,
     )
     .unwrap();
     let lines: Vec<String> = steps.iter().map(args).collect();
-    assert_eq!(
-        lines,
-        [
-            format!("port exec acme-web: rm -rf -- {RELEASE_DIR}"),
-            "port exec acme-web: apt-get update -q".to_owned(),
-            "port push --recursive /tmp/x/tehas-release acme-web/var/tmp/".to_owned(),
-            format!(
-                "port exec acme-web: sh {RELEASE_DIR}/install --version v0.10.0 --from {RELEASE_DIR} tehas"
-            ),
-        ]
+    assert_eq!(lines.len(), 4, "{lines:#?}");
+    assert!(
+        lines[0].starts_with("port exec acme-web: sh -c w=$1")
+            && lines[0].ends_with(&format!(" sh {RELEASE_WORK} /root /")),
+        "the check of the fresh directory and its parents: {}",
+        lines[0]
     );
-    assert_eq!(RELEASE_DIR, "/var/tmp/tehas-release");
+    assert_eq!(lines[1], "port exec acme-web: apt-get update -q");
+    assert_eq!(
+        lines[2],
+        format!("port push --recursive /tmp/x/tehas-release acme-web{RELEASE_WORK}/")
+    );
+    assert_eq!(
+        lines[3],
+        format!(
+            "port exec acme-web: sh {RELEASE_FOLDER}/install \
+             --version v0.10.0 --from {RELEASE_FOLDER} tehas"
+        )
+    );
 }
 
 #[test]
@@ -2204,7 +2212,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
     let launch = find("port launch");
     let push = find("port push --recursive ");
     let install = find(&format!(
-        "port exec acme-web: sh {RELEASE_DIR}/install --version v2.0.0 --from {RELEASE_DIR} tehas"
+        "port exec acme-web: sh {RELEASE_FOLDER}/install --version v2.0.0 --from {RELEASE_FOLDER} tehas"
     ));
     let setup = calls
         .iter()
@@ -2247,7 +2255,7 @@ fn a_fresh_factory_from_a_release_is_downloaded_checked_installed_and_set_up() {
         "industry checks the tarball in process: {calls:#?}"
     );
     assert!(
-        calls[push].ends_with("/tehas-release acme-web/var/tmp/"),
+        calls[push].ends_with(&format!("acme-web{RELEASE_WORK}/")),
         "{}",
         calls[push]
     );
@@ -2312,7 +2320,7 @@ fn a_release_of_the_three_tarball_files_installs_from_the_checked_tarball() {
     let got: Vec<&[u8]> = pushes
         .iter()
         .filter(|(to, path, _)| {
-            to.name() == "acme-web" && path.as_str() == format!("{RELEASE_DIR}/install")
+            to.name() == "acme-web" && path.as_str() == format!("{RELEASE_FOLDER}/install")
         })
         .map(|(_, _, bytes)| bytes.as_slice())
         .collect();
@@ -6227,7 +6235,7 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_t
     // four options of the four lines before the user, byte for byte as
     // the values of the pushed lines, as the upstream_open() laws hold.
     let values = upstream_values(&env);
-    let install = format!("{RELEASE_DIR}/install");
+    let install = format!("{RELEASE_FOLDER}/install");
     let ran = argv_of(&fake, &install);
     assert_eq!(ran.len(), 1, "{ran:#?}");
     let mut want: Vec<String> = [
@@ -6236,7 +6244,7 @@ fn with_the_vendored_kit_s_own_words_a_create_writes_the_four_lines_and_pushes_t
         "--version",
         PAST_THE_KIT,
         "--from",
-        RELEASE_DIR,
+        RELEASE_FOLDER,
     ]
     .map(str::to_owned)
     .to_vec();
@@ -6402,6 +6410,19 @@ pub(crate) const PARENTS_SH: &str = "for d in \"$@\"; do \
     { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
     done";
 
+/// The check of a fresh directory of root's, `$1`, and of each of its
+/// parents after it: the directory is root's with mode 0700, each parent
+/// root's and written by root alone. Nothing is changed. The same rule
+/// guards the root step's work directory and the installer's release
+/// directory.
+pub(crate) const WORK_SH: &str = "w=$1; shift; \
+    [ -n \"$(find \"$w\" -maxdepth 0 -type d -user 0 -group 0 -perm 700)\" ] || \
+    { echo \"$w is not a directory of root's alone\" >&2; exit 1; }; \
+    for d in \"$@\"; do \
+    [ -n \"$(find \"$d\" -maxdepth 0 -type d -user 0 ! -perm /022)\" ] || \
+    { echo \"$d is not a directory of root's that only root can write\" >&2; exit 1; }; \
+    done";
+
 /// The parents step's arguments, as the machine gets them.
 fn parents_argv() -> Vec<String> {
     [
@@ -6426,7 +6447,7 @@ fn call_at(calls: &[String], part: &str) -> usize {
 
 /// The line that runs the release's installer.
 fn installer() -> String {
-    format!("port exec acme-web: sh {RELEASE_DIR}/install ")
+    format!("port exec acme-web: sh {RELEASE_FOLDER}/install ")
 }
 
 /// The calls that push the client's files: by root, as root's, the
@@ -6734,7 +6755,7 @@ fn a_failed_installer_puts_the_previous_client_files_back() {
         assert_eq!(before.len(), if holding { 2 } else { 0 });
         let config = fake.files_under(CONFIG);
         fake.exits(
-            &format!("sh {RELEASE_DIR}/install"),
+            &format!("sh {RELEASE_FOLDER}/install"),
             1,
             "the installer refused",
         );
@@ -6868,7 +6889,7 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
             CLIENT_KEY.to_owned(),
         ]
     );
-    let install = format!("{RELEASE_DIR}/install");
+    let install = format!("{RELEASE_FOLDER}/install");
     let ran = argv_of(&fake, &install);
     assert_eq!(ran.len(), 1, "{ran:#?}");
     let mut want: Vec<String> = [
@@ -6877,7 +6898,7 @@ fn with_the_upstream_word_open_the_installer_is_given_the_four_values() {
         "--version",
         PAST_THE_KIT,
         "--from",
-        RELEASE_DIR,
+        RELEASE_FOLDER,
     ]
     .map(str::to_owned)
     .to_vec();
@@ -6904,7 +6925,7 @@ fn off_the_upstream_path_the_installer_is_given_no_option() {
         s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
         let (fake, r) = create_held_to(&d, &s, Some(words));
         r.unwrap();
-        let install = format!("{RELEASE_DIR}/install");
+        let install = format!("{RELEASE_FOLDER}/install");
         assert_eq!(
             argv_of(&fake, &install),
             [[
@@ -6913,7 +6934,7 @@ fn off_the_upstream_path_the_installer_is_given_no_option() {
                 "--version",
                 tag,
                 "--from",
-                RELEASE_DIR,
+                RELEASE_FOLDER,
                 "tehas"
             ]
             .map(str::to_owned)
@@ -7269,7 +7290,7 @@ fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
     s.factories.get_mut("acme-web").unwrap().tag = "v2.0.0".to_owned();
     let (fake, r) = create_held_to(&d, &s, Some(upstream_open()));
     r.unwrap();
-    let install = format!("{RELEASE_DIR}/install");
+    let install = format!("{RELEASE_FOLDER}/install");
     assert_eq!(
         argv_of(&fake, &install),
         [[
@@ -7278,7 +7299,7 @@ fn off_the_path_a_release_before_the_kit_gets_the_plain_installer() {
             "--version".to_owned(),
             "v2.0.0".to_owned(),
             "--from".to_owned(),
-            RELEASE_DIR.to_owned(),
+            RELEASE_FOLDER.to_owned(),
             "tehas".to_owned(),
         ]],
     );
@@ -7594,7 +7615,7 @@ const RELEASE_FOLDER: &str = "/root/tehas-release.t7Hq2Nxv4P/tehas-release";
 fn first_call(calls: &[String], what: impl Fn(&String) -> bool) -> (usize, String) {
     calls
         .iter()
-        .position(|c| what(c))
+        .position(what)
         .map(|i| (i, calls[i].clone()))
         .unwrap_or_else(|| panic!("no call in {calls:#?}"))
 }

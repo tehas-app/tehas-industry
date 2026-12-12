@@ -1457,8 +1457,17 @@ pub fn machine_extra_steps(
 /// download.
 pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
-/// Where the release's files go on the machine, for the installer's `--from`.
-pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
+/// The `mktemp` template of the create's release directory: under root's
+/// home, root's alone, a fresh name on every run. The fixed name this
+/// replaces sat under the world-writable `/var/tmp`, where the factory's
+/// login user could recreate it between root's removal and root's push,
+/// and root then wrote the release into a directory that user controlled
+/// (tehas-app/tehas-industry#2664).
+const RELEASE_TEMPLATE: &str = "/root/tehas-release.XXXXXXXXXX";
+
+/// The name of the run's host folder of the release's files, kept by the
+/// push: the installer is given that directory inside the fresh one.
+pub(crate) const RELEASE_FOLDER: &str = "tehas-release";
 
 /// The files of a release industry needs: the tarball with its checksum and
 /// signature, which industry checks in process before a create touches a
@@ -1482,28 +1491,31 @@ pub fn release_files(tag: &str) -> [String; 3] {
 /// machine.
 const INSTALLER_MAX: u64 = 1 << 20;
 
-/// Put the release's files on the machine and run its installer as root: it
-/// checks the tarball, makes the user and prepares the machine with that
-/// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
-/// with `~/tehas/current` pointing at it. On the adapter upstream's path,
-/// `upstream`, the installer is given its options before the user, which it
-/// passes to `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
-/// none.
+/// The steps that put the release's files of the host folder `dir` into
+/// the fresh directory `work` root just made, and run its installer as
+/// root from there: the installer checks the tarball, makes the user and
+/// prepares the machine with that release's `bootstrap.sh`, then puts the
+/// release in `~/tehas/versions/<tag>` with `~/tehas/current` pointing at
+/// it. On the adapter upstream's path, `upstream`, the installer is given
+/// its options before the user, which it passes to `bootstrap.sh`
+/// (tehas-app/tehas-factory#4677, part E); off it, none. `work` is taken
+/// only from [`release_install`], which made it with `mktemp` this run,
+/// checked it and removes it after.
 pub fn release_steps(
     m: &Machine<'_>,
     dir: &Path,
     tag: &str,
     upstream: Option<&Upstream>,
+    work: &str,
 ) -> Result<Vec<Step>, String> {
-    let install = format!("{RELEASE_DIR}/install");
-    let mut installer = vec![
-        "sh",
-        install.as_str(),
-        "--version",
-        tag,
-        "--from",
-        RELEASE_DIR,
-    ];
+    let folder = format!(
+        "{work}/{}",
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .ok_or("the release folder has no name to push under")?
+    );
+    let install = format!("{folder}/install");
+    let mut installer = vec!["sh", install.as_str(), "--version", tag, "--from", &folder];
     if let Some(u) = upstream {
         installer.extend(u.options());
     }
@@ -1511,16 +1523,73 @@ pub fn release_steps(
     Ok(vec![
         root_step(
             m,
-            "clear the release directory on the machine",
-            &["rm", "-rf", "--", RELEASE_DIR],
+            "check the release directory and its parents are root's alone",
+            &["sh", "-c", WORK_SH, "sh", work, WORK_IN, "/"],
         )?,
         // The installer apt-gets minisign before that release's bootstrap.sh
         // refreshes the package index, and a fresh image has none.
         root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
             .within(APT_BOUND)?,
-        push_tree(m, "push the release", dir, "/var/tmp/")?,
+        push_tree(m, "push the release", dir, &format!("{work}/"))?,
         root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
     ])
+}
+
+/// The create's install of the release (tehas-app/tehas-industry#2664),
+/// shaped as the upgrade's root step: root makes a fresh release directory
+/// of the template's own shape, the answer taken only if it has that
+/// shape, checks it and its parents are root's alone, pushes the checked
+/// release in, runs that release's installer from it, and removes the
+/// directory whether the install succeeded or not, by the name this run
+/// made. A release the fetch refused never reaches this: its bytes are
+/// checked before any machine is touched.
+fn release_install<R: Runner>(
+    runner: &R,
+    m: &Machine<'_>,
+    dir: &Path,
+    tag: &str,
+    upstream: Option<&Upstream>,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let made = "make the installer's release directory";
+    say(made);
+    let ran = m
+        .ask_root(runner, "mktemp", &["-d", RELEASE_TEMPLATE])
+        .map_err(|e| format!("{made}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{made}: {}", ran.failure()));
+    }
+    let Some(work) = work_dir(&ran.stdout, RELEASE_TEMPLATE) else {
+        let e = format!("{made}: mktemp did not answer with a directory of {RELEASE_TEMPLATE}");
+        // What root made is removed where the answer names it safely: a
+        // word of it of the template's shape, and nothing else.
+        let named = named_work_dirs(&ran.stdout, RELEASE_TEMPLATE);
+        if named.is_empty() {
+            return Err(e);
+        }
+        let mut argv = vec!["rm", "-rf", "--"];
+        argv.extend(named.iter().map(String::as_str));
+        let removed = root_step(m, "remove the release directory", &argv)
+            .and_then(|step| run_steps(runner, &[step], say));
+        return Err(match removed {
+            Ok(()) => e,
+            Err(r) => format!("{e}; {r}"),
+        });
+    };
+    let steps = release_steps(m, dir, tag, upstream, &work);
+    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    let removed = root_step(
+        m,
+        "remove the release directory",
+        &["rm", "-rf", "--", &work],
+    )
+    .and_then(|step| run_steps(runner, &[step], say));
+    match (done, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(r)) => Err(r),
+        (Err(e), Err(r)) => Err(format!("{e}; {r}")),
+    }
 }
 
 /// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
@@ -3774,23 +3843,24 @@ const UNPACK_SH: &str = "set -eu; cd -- \"$1\"; list=$(tar -tzf \"$2\"); \
     tar -xzf \"$2\" --no-same-owner";
 
 /// The machine's answer to `mktemp`, if it is a directory the template
-/// makes: the template with its `X`s made letters and digits.
-fn work_dir(said: &[u8]) -> Option<String> {
+/// `template` makes: the template with its `X`s made letters and digits.
+/// The rule is the same for every fresh root directory of a run: the work
+/// directory of the root step and the release directory of the installer.
+fn work_dir(said: &[u8], template: &str) -> Option<String> {
     let said = std::str::from_utf8(said).ok()?.strip_suffix('\n')?;
-    let stem = WORK_TEMPLATE.trim_end_matches('X');
+    let stem = template.trim_end_matches('X');
     let fresh = said.strip_prefix(stem)?;
-    (fresh.len() == WORK_TEMPLATE.len() - stem.len()
-        && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then(|| said.to_owned())
+    (fresh.len() == template.len() - stem.len() && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| said.to_owned())
 }
 
-/// The directories of the template's shape an answer of `mktemp` that
+/// The directories of `template`'s shape an answer of `mktemp` that
 /// [`work_dir`] refuses names among its words: the ones root can remove
 /// knowing it made them.
-fn named_work_dirs(said: &[u8]) -> Vec<String> {
+fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
     String::from_utf8_lossy(said)
         .split_ascii_whitespace()
-        .filter_map(|w| work_dir(format!("{w}\n").as_bytes()))
+        .filter_map(|w| work_dir(format!("{w}\n").as_bytes(), template))
         .collect()
 }
 
@@ -3834,11 +3904,11 @@ fn plugins_step<R: Runner>(
     if !ran.ended.ok() {
         return Err(format!("{made}: {}", ran.failure()));
     }
-    let Some(work) = work_dir(&ran.stdout) else {
+    let Some(work) = work_dir(&ran.stdout, WORK_TEMPLATE) else {
         let e = format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}");
         // What root made is removed where the answer names it safely: a
         // word of it of the template's shape, and nothing else.
-        let named = named_work_dirs(&ran.stdout);
+        let named = named_work_dirs(&ran.stdout, WORK_TEMPLATE);
         if named.is_empty() {
             return Err(e);
         }
@@ -4258,7 +4328,7 @@ pub fn install<R: Runner>(
             } else {
                 None
             };
-            let dir = work.0.join("tehas-release");
+            let dir = work.0.join(RELEASE_FOLDER);
             if !installed || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 // The installation on the release repository's owner is
@@ -4297,11 +4367,7 @@ pub fn install<R: Runner>(
                         plugins_step(runner, &m, &dir, &f.tag, p, &mut rendered, say)?;
                     }
                 } else {
-                    run_steps(
-                        runner,
-                        &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
-                        say,
-                    )?;
+                    release_install(runner, &m, &dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)
@@ -4688,8 +4754,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path,
-        named_work_dirs, plugins_argv, plugins_due, trusted_tehas_keys, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
+        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
+        trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -4743,16 +4810,22 @@ mod tests {
     }
 
     /// Of an answer `work_dir` refuses, only the words of the template's
-    /// shape are named for removal.
+    /// shape are named for removal. The rule is one rule for both fresh
+    /// root directories of a run: the work directory and the release
+    /// directory each keep to their own template.
     #[test]
     fn only_a_word_of_the_template_s_shape_is_removed() {
         assert_eq!(
-            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a"),
+            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a", WORK_TEMPLATE),
             ["/root/tehas-plugins.k3Jd9QpX2a"]
         );
         assert_eq!(
-            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n"),
+            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n", WORK_TEMPLATE),
             ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        assert_eq!(
+            named_work_dirs(b"made /root/tehas-release.t7Hq2Nxv4P\n", RELEASE_TEMPLATE),
+            ["/root/tehas-release.t7Hq2Nxv4P"]
         );
         for none in [
             &b""[..],
@@ -4762,21 +4835,32 @@ mod tests {
             b"/root/tehas-plugins.k3Jd9Qp..a",
             b"/root/tehas-plugins.k3Jd9QpX2a/..",
             b"/root/tehas-plugins.*",
+            b"/var/tmp/tehas-release",
+            b"/tmp/tehas-release.t7Hq2Nxv4P",
+            b"/root/tehas-release.t7Hq2Nxv..P",
         ] {
             assert!(
-                named_work_dirs(none).is_empty(),
+                named_work_dirs(none, WORK_TEMPLATE).is_empty()
+                    && named_work_dirs(none, RELEASE_TEMPLATE).is_empty(),
                 "{}",
                 String::from_utf8_lossy(none)
             );
         }
     }
 
-    /// Only a directory the template makes is taken from `mktemp`'s answer.
+    /// Only a directory the template makes is taken from `mktemp`'s
+    /// answer: one line, the template's own prefix, and its `X`s made
+    /// letters and digits. The other template's answer is refused too:
+    /// each fresh root directory of the run keeps to its own template.
     #[test]
     fn the_work_directory_is_one_the_template_makes() {
         assert_eq!(
-            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n").as_deref(),
+            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n", WORK_TEMPLATE).as_deref(),
             Some("/root/tehas-plugins.k3Jd9QpX2a")
+        );
+        assert_eq!(
+            work_dir(b"/root/tehas-release.t7Hq2Nxv4P\n", RELEASE_TEMPLATE).as_deref(),
+            Some("/root/tehas-release.t7Hq2Nxv4P")
         );
         for no in [
             &b"/root/tehas-plugins.k3Jd9QpX2a"[..],
@@ -4785,9 +4869,17 @@ mod tests {
             b"/root/tehas-plugins.k3Jd9QpX2\n",
             b"/root/tehas-plugins.k3Jd9QpX2ab\n",
             b"/root/tehas-plugins.k3Jd9Qp..a\n",
+            b"/root/tehas-plugins.k3Jd9QpX2a\n/root/tehas-plugins.k3Jd9QpX2a\n",
+            &b"/root/tehas-release.t7Hq2Nxv4P"[..],
+            b"/var/tmp/tehas-release\n",
+            b"/tmp/tehas-release.t7Hq2Nxv4P\n",
+            b"/root/tehas-release.t7Hq2Nxv4\n",
+            b"/root/tehas-release.t7Hq2Nxv4Pa\n",
+            b"/root/tehas-release.t7Hq2Nxv4P\n/root/tehas-release.t7Hq2Nxv4P\n",
             b"",
         ] {
-            assert!(work_dir(no).is_none(), "{no:?}");
+            assert!(work_dir(no, WORK_TEMPLATE).is_none(), "{no:?}");
+            assert!(work_dir(no, RELEASE_TEMPLATE).is_none(), "{no:?}");
         }
     }
 
