@@ -6078,6 +6078,17 @@ fn the_install_refuses_the_root_step_when_this_run_saw_no_update_exit_0() {
         "nothing pushed: {:?}",
         fake.pushed()
     );
+    let calls = fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("mktemp") || c.contains("bootstrap.sh")),
+        "root made no work directory and ran no step of the release: {calls:#?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.starts_with("port ")),
+        "no machine command ran after the refusal: {calls:#?}"
+    );
 }
 
 /// With the word open, a create of a factory whose tag is before the
