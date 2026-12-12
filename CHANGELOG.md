@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-- A press on a busy machine waits for the store instead of failing with `database is locked` (#2699). The store now waits thirty seconds for the database write lock rather than five, so a claim holds its answer when another writer has the lock for a while: a loaded machine can keep a writer from the lock for seconds, and the press waits it out and goes.
+- A press on a busy machine waits for the workshop store instead of failing with database is locked, and pages keep answering while it waits (#2699).
 
 - The racing store test no longer hangs when a racer's claim fails (#2698). The racers of the aged key test met at a barrier that a failed racer could not leave, and the whole test waited there for ever: the meeting now breaks when any racer fails or panics, when the main thread's fresh claim of a step goes wrong or no longer answers Claimed, or when the main thread unwinds, and every waiter leaves it. A broken meeting ends the race: the main thread makes no fresh claim once it has seen the break and turns loose no further step, the racers claim nothing beyond the steps already turned loose, and the race ends with the first failure in time named. A law makes one racer fail on purpose and shows the race ends at once, with a few claims after the break; another makes two fail and shows the earlier one is the one named.
 

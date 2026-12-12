@@ -1375,31 +1375,40 @@ fn a_store_from_before_the_claim_time_gains_the_column() {
 /// store waited by, while the main thread's claim of a fresh key waits
 /// on the first connection: the claim must answer Claimed once the
 /// writer lets go, and it must have waited, so the law also asks that
-/// it took over five seconds. A claim that never comes back is a
-/// failure, never a hang: a watchdog ends the whole run sixty seconds
-/// after the claim began.
+/// it took over five seconds. The wait is measured from the moment the
+/// writer reports it holds the lock, its Instant sent over the channel,
+/// so a descheduled main thread cannot make it read under five seconds;
+/// a writer that fails before it takes the lock shows its own error. A
+/// claim that never comes back is a failure, never a hang: a watchdog
+/// ends the whole run sixty seconds after the claim began.
 #[test]
 fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
     let d = dir();
     let p = d.join("chat.db");
     let s = open(&p);
-    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<Result<std::time::Instant, String>>();
     let p2 = p.clone();
     let writer = std::thread::spawn(move || -> Result<(), String> {
-        let w = rusqlite::Connection::open(&p2).map_err(|e| format!("writer open: {e}"))?;
-        w.execute_batch("BEGIN IMMEDIATE")
-            .map_err(|e| format!("writer begin: {e}"))?;
-        locked_tx
-            .send(())
-            .map_err(|_| "the writer lost the main thread".to_owned())?;
-        std::thread::sleep(std::time::Duration::from_secs(6));
-        w.execute_batch("COMMIT")
-            .map_err(|e| format!("writer commit: {e}"))?;
-        Ok(())
+        let held = (|| -> Result<std::time::Instant, String> {
+            let w = rusqlite::Connection::open(&p2).map_err(|e| format!("writer open: {e}"))?;
+            w.execute_batch("BEGIN IMMEDIATE")
+                .map_err(|e| format!("writer begin: {e}"))?;
+            // The moment the lock is held: the law's clock starts here.
+            let at = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            w.execute_batch("COMMIT")
+                .map_err(|e| format!("writer commit: {e}"))?;
+            Ok(at)
+        })();
+        // Report the lock with its moment, or the writer's own error
+        // when it failed before taking the lock.
+        let _ = held_tx.send(held.clone());
+        held.map(|_| ())
     });
-    locked_rx
+    let held_at = held_rx
         .recv_timeout(std::time::Duration::from_secs(30))
-        .expect("the second connection took the write lock");
+        .expect("the second connection reported its lock")
+        .unwrap_or_else(|e| panic!("the writer failed before it held the lock: {e}"));
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
         if done_rx
@@ -1410,9 +1419,8 @@ fn a_claim_waits_out_a_writer_that_holds_the_database_for_six_seconds() {
             std::process::abort();
         }
     });
-    let started = std::time::Instant::now();
     let got = s.claim("alpha", 7, "ann", "chat-held", 1_000_000, false);
-    let waited = started.elapsed();
+    let waited = held_at.elapsed();
     let _ = done_tx.send(());
     watchdog.join().unwrap();
     writer

@@ -277,7 +277,11 @@ pub struct ChangeRow {
 /// How long one statement waits for the write lock before it fails. A
 /// loaded machine can put a writer to sleep while it holds the lock, so
 /// a statement can wait past a few seconds and still get its turn: a
-/// press waits rather than fails with database is locked.
+/// press waits rather than fails with database is locked. A statement
+/// that waits holds the write connection's mutex while it waits, up to
+/// this bound, so other writes on the handle wait with it; reads answer
+/// on the read only connection and do not wait, and a claim waits at
+/// most once.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ORDER: &str = "order";
@@ -292,8 +296,11 @@ const COLOURS: (&str, &str) = ("", "usage colours");
 const RELEASES: &str = "releases";
 
 pub struct Store {
-    // A mutex, so sessions on other threads append while the web server
-    // reads. Each call holds it for one short statement.
+    // The write connection, behind a mutex so sessions on other threads
+    // append while the web server runs. A statement that waits for the
+    // write lock holds this mutex while it waits, up to BUSY_TIMEOUT, so
+    // other writes on the handle wait with it; reads answer on the read
+    // connection below and do not wait, and a claim waits at most once.
     db: Mutex<Connection>,
     // The same file, opened read only, for every call whose body runs
     // SELECTs alone: a WAL reader never waits on a writer, so a statement
