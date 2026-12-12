@@ -1193,7 +1193,8 @@ generator's `NOT_PUBLIC` as building.
   update`; then the client files; then the root step; then, on the
   path, the restart of the factory user's systemd manager, asked for
   only when the machine says the manager runs and its groups lack the
-  group of a recorded instance; then the new four
+  group of the factory's own instance, the one the machine records at
+  the factory's instance path; then the new four
   lines, or none when the factory leaves the path; then the install's
   check and restart. `tehas update` runs as the factory's user and never
   renders the unit root owns, and the release's installer is not run on
