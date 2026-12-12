@@ -82,6 +82,10 @@ struct Fake {
     /// Host commands that exit 1 when their line holds the text, before any
     /// answer by its start.
     fails: Mutex<Vec<String>>,
+    /// Whether the check of the tarball is kept among the calls, as its
+    /// said line with `said ` in front: laws that pin the check before
+    /// the first machine call turn it on.
+    mark_check: Mutex<bool>,
 }
 
 /// `tehas-app/tehas-factory` on tehas's fake site.
@@ -111,6 +115,7 @@ impl Default for Fake {
             words: Mutex::new(Some(closed_words())),
             code: Code::default(),
             fails: Mutex::new(Vec::new()),
+            mark_check: Mutex::new(false),
         }
     }
 }
@@ -1559,7 +1564,12 @@ async fn run_clocked(
             industry_version: INDUSTRY_VERSION,
         },
         clock,
-        &mut |l: &str| said.push(l.to_owned()),
+        &mut |l: &str| {
+            if *f.mark_check.lock().unwrap() && l.starts_with("check the tarball of tehas") {
+                f.keep(format!("said: {l}"));
+            }
+            said.push(l.to_owned());
+        },
     )
     .await;
     (r, said)
@@ -4528,38 +4538,11 @@ const WORK: &str = "/root/tehas-plugins.k3Jd9QpX2a";
 /// Where the factory's instance.env is on its machine.
 const INSTANCE_ENV: &str = "/home/tehas/.config/tehas/instance/instance.env";
 
-/// The tarball of `tag` as the fake code host holds it.
-fn tarball_bytes(tag: &str) -> Vec<u8> {
-    format!("the tarball of tehas {tag}\n").into_bytes()
-}
-
-/// The line `sha256sum` writes for `tag`'s tarball.
-fn sum_line(tag: &str) -> String {
-    use sha2::Digest;
-    let hex: String = sha2::Sha256::digest(tarball_bytes(tag))
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("{hex}  {}\n", provision::layout::tehas_tarball(tag))
-}
-
-/// The release `tag` of tehas-app/tehas-factory on the fake code host, its
-/// tarball's `.sha256` saying `sum`.
-fn publish_with(f: &Fake, tag: &str, sum: &str) {
-    let tarball = provision::layout::tehas_tarball(tag);
-    let files: Vec<(String, Vec<u8>)> = provision::create::release_files(tag)
-        .into_iter()
-        .map(|n| {
-            let bytes = if n == tarball {
-                tarball_bytes(tag)
-            } else if n == format!("{tarball}.sha256") {
-                sum.as_bytes().to_vec()
-            } else {
-                n.as_bytes().to_vec()
-            };
-            (n, bytes)
-        })
-        .collect();
+/// Put `release`'s three tarball files on the fake code host as the
+/// release `tag`. The in-process check of the fetch holds the fixture key
+/// under the `fakes` feature beside the vendored one, so no key file is
+/// read and no key is asked of the host.
+fn give(f: &Fake, tag: &str, files: &[(String, Vec<u8>)]) {
     let files: Vec<(&str, &[u8])> = files
         .iter()
         .map(|(n, b)| (n.as_str(), b.as_slice()))
@@ -4567,9 +4550,47 @@ fn publish_with(f: &Fake, tag: &str, sum: &str) {
     let _ = f.code.0.clone().release(tag, &files);
 }
 
-/// The release `tag`, whole and with the right sum.
+/// The member list every fixture tarball carries: the installer, as the
+/// check of the fetch takes it out of the checked bytes.
+fn members() -> Vec<(&'static str, &'static [u8])> {
+    vec![(provision::layout::TEHAS_INSTALLER, common::INSTALLER_BYTES)]
+}
+
+/// The release `tag` of tehas-app/tehas-factory on the fake code host as
+/// the three tarball files only: a real gzip tar signed with the fixture
+/// key and holding the installer.
 fn publish(f: &Fake, tag: &str) {
-    publish_with(f, tag, &sum_line(tag));
+    let (files, _key) = common::signed_release(tag);
+    give(f, tag, &files);
+}
+
+/// [`publish`], its signature made by the seeded key of `seed`: good under
+/// that key alone and refused under the vendored one and under the tests'
+/// fixture key alike.
+fn publish_of_key(f: &Fake, tag: &str, seed: u8) {
+    let (files, _other) = provision::layout::signed_tehas_release_of_key(seed, tag, &members());
+    give(f, tag, &files);
+}
+
+/// [`publish`], its `.sha256` holding `line` where the tarball's hash
+/// should be: refused unless it is that line.
+fn publish_with_sum(f: &Fake, tag: &str, line: &str) {
+    let (files, _key) =
+        provision::layout::signed_tehas_release_with_sum(line.as_bytes(), tag, &members());
+    give(f, tag, &files);
+}
+
+/// The release `tag` with a `.sha256` naming all zeros where the hash of
+/// `tarball` should be: refused as the sum that is not the one named.
+fn publish_bad(f: &Fake, tag: &str, tarball: &str) {
+    publish_with_sum(f, tag, &format!("{}  {tarball}\n", "0".repeat(64)));
+}
+
+/// The release `tag` signed by the seeded key of 23: neither the vendored
+/// key nor the fixture key holds it. The `tarball` is passed so both
+/// publish helpers share one shape.
+fn publish_other_key(f: &Fake, tag: &str, _tarball: &str) {
+    publish_of_key(f, tag, 23);
 }
 
 /// The factory's machine holds an instance.env that ends in `block`.
@@ -4711,7 +4732,10 @@ fn at(calls: &[String], part: &str) -> usize {
 #[tokio::test]
 async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
     let current = block_of(URL, &"33".repeat(32), CERT, KEY);
-    let u = upgraded("v2.30.0", "v2.31.0", Some(&current), |_| {}).await;
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&current), |f| {
+        *f.mark_check.lock().unwrap() = true;
+    })
+    .await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(u.envs.len(), 2, "{:#?}", u.envs);
     assert!(u.envs[0].ends_with(&current), "{}", u.envs[0]);
@@ -4741,21 +4765,37 @@ async fn on_the_path_an_upgrade_gives_the_root_step_its_place_and_its_calls() {
         root_step_calls(&u.calls),
         root_step_of("v2.31.0", &options_of(URL, &pins(), CERT, KEY))
     );
-    // The release is checked here before anything of the step: its
-    // installer and its tarball, each against the vendored key.
-    let checks: Vec<&String> = u
-        .calls
-        .iter()
-        .filter(|c| c.starts_with("minisign -q -V -p "))
-        .collect();
-    assert_eq!(checks.len(), 2, "{:#?}", u.calls);
-    assert!(checks[0].ends_with("/install.minisig"), "{}", checks[0]);
+    // The release is checked here before anything of the step: industry
+    // checks the tarball in process, against the vendored key, and takes
+    // the installer out of the checked bytes. No minisign of a loose
+    // installer runs, and the check is said after the download.
     assert!(
-        checks[1].ends_with("/tehas-v2.31.0-linux-x86_64.tar.gz.minisig"),
-        "{}",
-        checks[1]
+        !u.calls.iter().any(|c| c.starts_with("minisign")),
+        "{:#?}",
+        u.calls
     );
-    assert!(at(&u.calls, "tar.gz.minisig") < at(&u.calls, "client.pem as 0:0"));
+    let download = u
+        .said
+        .iter()
+        .position(|l| l == "download tehas v2.31.0 from tehas-app/tehas-factory")
+        .expect("the download said");
+    assert!(
+        u.said
+            .iter()
+            .position(|l| l == "check the tarball of tehas v2.31.0")
+            .is_some_and(|c| download < c),
+        "{:#?}",
+        u.said
+    );
+    // The check stands before the root step touches the machine: the
+    // first call that changes it is the push of the client's certificate,
+    // and the check is said while the run is still on its own folder.
+    assert!(
+        at(&u.calls, "said: check the tarball of tehas v2.31.0")
+            < at(&u.calls, "client.pem as 0:0 mode 0644"),
+        "the check holds before the machine is touched: {:#?}",
+        u.calls
+    );
     // The release's installer is not run on an upgrade, nor anything from
     // the place a factory's user can write.
     assert!(
@@ -4852,6 +4892,8 @@ async fn never_on_the_path_an_upgrade_runs_plain_plugins_only_with_the_word_open
     let u = upgraded("v2.0.0", "v2.0.5", None, |_| {}).await;
     assert_eq!(u.code, 0, "{}", u.e);
     assert_eq!(root_step_calls(&u.calls), root_step_of("v2.0.5", ""));
+    // No cat of the machine's instance.env, and no cat of a key file: the
+    // in-process check holds the key the binary carries.
     assert!(
         !u.calls
             .iter()
@@ -4976,7 +5018,7 @@ async fn a_release_that_fails_its_check_stops_before_any_change() {
         provision::layout::tehas_tarball("v2.31.0")
     );
     let f = upgradable("v2.30.0", "v2.31.0");
-    publish_with(&f, "v2.31.0", &wrong);
+    publish_with_sum(&f, "v2.31.0", &wrong);
     let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
     assert_eq!(u.code, 1, "{}", u.e);
     assert!(u.e.contains("SHA-256"), "{}", u.e);
@@ -4984,18 +5026,159 @@ async fn a_release_that_fails_its_check_stops_before_any_change() {
         changes_after_update(&u.calls, "v2.31.0"),
         Vec::<String>::new()
     );
-    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
-        f.fails
-            .lock()
-            .unwrap()
-            .push("tehas-v2.31.0-linux-x86_64.tar.gz.minisig".to_owned());
-    })
-    .await;
+    // The fake keeps the first release it is given for a tag, so this one
+    // is published alone.
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish_of_key(&f, "v2.31.0", 23);
+    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
     assert_eq!(u.code, 1, "{}", u.e);
     assert!(u.e.contains("signature"), "{}", u.e);
     assert_eq!(
         changes_after_update(&u.calls, "v2.31.0"),
         Vec::<String>::new()
+    );
+}
+
+/// The refused tarball of an upgrade never reaches root as an installer:
+/// the refusal comes at the install step, once `tehas update` has run, on
+/// the very path that runs the installer (the machine is not at the tag,
+/// so the install would fetch, push and run the release), and root is
+/// never asked to run `install` and nothing of the refused release is
+/// pushed. The refusal names the file it came from, and the factory stays
+/// drained as it does for the step's other failures, which say to undrain
+/// it.
+#[tokio::test]
+async fn a_refused_tarball_of_an_upgrade_runs_no_installer() {
+    let tarball = provision::layout::tehas_tarball("v2.31.0");
+    for (why, publish, want) in [
+        (
+            "the sum is not the one the .sha256 names",
+            publish_bad as fn(&Fake, &str, &str),
+            tarball.as_str(),
+        ),
+        (
+            "the signature does not hold",
+            publish_other_key as fn(&Fake, &str, &str),
+            "the signature does not hold",
+        ),
+    ] {
+        let f = upgradable("v2.30.0", "v2.31.0");
+        publish(&f, "v2.31.0", &tarball);
+        // The update did not move the machine to the tag: the install
+        // would fetch, push and run the release, and the refusal must
+        // stop it before any of that.
+        f.port().guest(|_, run, _, _| {
+            let at_tag = run.who == Who::Root
+                && run.cmd.program() == "sh"
+                && run
+                    .cmd
+                    .args()
+                    .last()
+                    .is_some_and(|a| a.starts_with("test \"$(readlink"));
+            at_tag.then(|| ran(1, b""))
+        });
+        let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+        assert_eq!(u.code, 1, "{why}: {}", u.e);
+        assert!(
+            u.e.contains(want),
+            "the refusal names what was refused ({why}): {}",
+            u.e
+        );
+        assert!(
+            u.e.contains("the factory stays drained"),
+            "the refusal says the factory is drained: {}",
+            u.e
+        );
+        // The refusal is at the install step: `tehas update` ran first.
+        at(&u.calls, &update_cmd("v2.31.0"));
+        assert!(
+            !u.calls.iter().any(|c| c.contains("/install --version")),
+            "root runs no installer of the refused release: {:#?}",
+            u.calls
+        );
+        assert!(
+            !u.calls
+                .iter()
+                .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+            "nothing of the refused release is pushed: {:#?}",
+            u.calls
+        );
+    }
+}
+
+/// The upgrade reaches the same download as `factory create`: when the
+/// install after `tehas update` finds the machine not at the tag, the
+/// release is fetched as the three tarball files only, checked in process
+/// against the vendored key, and the bytes root runs as the installer are
+/// the tarball's member pushed beside the files. No minisign runs.
+#[tokio::test]
+async fn an_upgrade_of_a_machine_not_at_the_tag_installs_from_the_tarball_alone() {
+    let f = upgradable("v2.30.0", "v2.31.0");
+    // Bytes of this law alone: no other fixture packs them, so a folder
+    // of another run, live or stale, cannot answer for this one.
+    let installer =
+        b"#!/bin/sh\n# the installer of the upgrade tarball law, bytes of this law alone\n";
+    let (files, _key) = provision::layout::signed_tehas_release(
+        "v2.31.0",
+        &[(provision::layout::TEHAS_INSTALLER, installer)],
+    );
+    give(&f, "v2.31.0", &files);
+    // The update did not move the machine to the tag: the readlink
+    // question says no, and the install runs the release in.
+    f.port().guest(|_, run, _, _| {
+        let at_tag = run.who == Who::Root
+            && run.cmd.program() == "sh"
+            && run
+                .cmd
+                .args()
+                .last()
+                .is_some_and(|a| a.starts_with("test \"$(readlink"));
+        at_tag.then(|| ran(1, b""))
+    });
+    let mut d = Dirs::release("v2.31.0");
+    beside_a_listener(&mut d, Some("gw.example.org"));
+    *f.words.lock().unwrap() = Some(upstream_open());
+    runs_on(&f, &upstream_block());
+    let (r, said) = run_upgrade(&f, &d).await;
+    r.unwrap();
+    let calls = f.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("minisign")),
+        "{calls:#?}"
+    );
+    assert!(
+        said.iter()
+            .any(|l| l == "check the tarball of tehas v2.31.0"),
+        "{said:#?}"
+    );
+    assert!(
+        calls.iter().any(|c| {
+            c.contains(
+                "sh /var/tmp/tehas-release/install --version v2.31.0 --from /var/tmp/tehas-release",
+            ) && c.ends_with(" tehas")
+        }),
+        "root runs the installer: {calls:#?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("port push --recursive ") && c.contains("/tehas-release ")),
+        "the release is pushed in: {calls:#?}"
+    );
+    // What this run's own port received as `install` of the release
+    // folder: its bytes are that run's checked tarball's member, byte
+    // for byte. Nothing outside the port answers here.
+    let pushes = f.port().pushed();
+    let install_path = format!("{}/install", provision::create::RELEASE_DIR);
+    let got: Vec<&[u8]> = pushes
+        .iter()
+        .filter(|(to, path, _)| to.name() == "a" && path.as_str() == install_path.as_str())
+        .map(|(_, _, bytes)| bytes.as_slice())
+        .collect();
+    assert_eq!(
+        got,
+        vec![installer.as_slice()],
+        "the installer pushed as install is the tarball's member",
     );
 }
 

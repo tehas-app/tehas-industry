@@ -320,6 +320,25 @@ impl ClientFiles {
     }
 }
 
+/// The bytes of the installer member of the fixture releases: what
+/// [`signed_release`] writes at `host/release/install` of the tarball, and
+/// what a create is held to push as `install` and root to run.
+pub const INSTALLER_BYTES: &[u8] =
+    b"#!/bin/sh\n# tehas's release installer, a fixture of these tests\n";
+
+/// tehas's release `tag` as the fake code host takes it: the three tarball
+/// files only, a real gzip tar signed with the seeded test key and holding
+/// the installer at [`provision::layout::TEHAS_INSTALLER`], with the public
+/// half of the key that holds them. The fetch's in-process check holds the
+/// seeded key beside the vendored one under the `fakes` feature, so a law
+/// that publishes these needs no answer of a key file.
+pub fn signed_release(tag: &str) -> (Vec<(String, Vec<u8>)>, String) {
+    provision::layout::signed_tehas_release(
+        tag,
+        &[(provision::layout::TEHAS_INSTALLER, INSTALLER_BYTES)],
+    )
+}
+
 /// Industry's gateway with its adapter listener on 192.0.2.1:8481, named
 /// `gw.example.org`, with a current and a next pin of the listener's.
 pub fn named_gateway() -> settings::Gateway {

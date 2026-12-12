@@ -5,9 +5,10 @@
 //! Where tehas comes from is the backend's [`settings::Source`]:
 //!
 //! - A **release** (the default): industry downloads the tag's signed release
-//!   and its installer here, checks the installer's signature with the key
-//!   every tehas release is signed with, pushes the files in and runs the
-//!   installer as root (tehas `host/release/install`: it checks the tarball,
+//!   tarball with its sum and its signature, checks the tarball itself in
+//!   process with the key every tehas release is signed with, takes the
+//!   installer out of it, pushes the files in and runs the installer as root
+//!   (tehas `host/release/install`: it checks the tarball,
 //!   makes the user and prepares the machine with that release's
 //!   `bootstrap.sh`). Then `tehas setup`, as the factory's user, with the
 //!   values of the factory's `instance.env` (tehas `host/docs/new-project.md`,
@@ -1448,46 +1449,38 @@ pub fn machine_extra_steps(
 /// The key every tehas release is signed with: tehas `host/release/minisign.pub`,
 /// the one its installer carries, as the pull step took it from the pinned
 /// release (`cargo xtask tehas pull`). The installer checks the tarball with
-/// it; industry checks the installer. Never a key from the download.
+/// it on the machine; industry checks the same bytes itself, in process, and
+/// takes the installer out of them. On a create the check stops before any
+/// machine is touched; the upgrade reaches it at its install step, after
+/// `tehas update` has run, and a refusal there runs no installer and leaves
+/// the factory drained as the step's other failures do. Never a key from the
+/// download.
 pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
 /// Where the release's files go on the machine, for the installer's `--from`.
 pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
 
 /// The files of a release industry needs: the tarball with its checksum and
-/// signature, which the installer checks, and the installer with its own
-/// signature, which industry checks.
-pub fn release_files(tag: &str) -> [String; 5] {
+/// signature, which industry checks in process before a create touches a
+/// machine.
+/// The installer is not one of them: industry takes it out of the checked
+/// tarball, so a release is never asked for a loose installer or its own
+/// signature.
+pub fn release_files(tag: &str) -> [String; 3] {
     let tarball = crate::layout::tehas_tarball(tag);
     [
         tarball.clone(),
         format!("{tarball}.sha256"),
         format!("{tarball}.minisig"),
-        "install".to_owned(),
-        "install.minisig".to_owned(),
     ]
 }
 
-/// The step that checks the installer's signature, in `dir`, against `key`,
-/// a file holding [`RELEASE_KEY`].
-pub fn check_step(dir: &Path, key: &Path) -> Step {
-    Step::new(
-        "check the installer's signature",
-        "minisign",
-        [
-            "-q",
-            "-V",
-            "-p",
-            &key.display().to_string(),
-            "-m",
-            &dir.join("install").display().to_string(),
-            "-x",
-            &dir.join("install.minisig").display().to_string(),
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    )
-}
+/// The most bytes [`fetch_release`] takes for the installer member of a
+/// checked tarball. The installer is one shell script: tehas packs far
+/// under this. A release holding a bigger member is refused, so a packed
+/// bomb ends in a refusal at the member rather than in memory or on a
+/// machine.
+const INSTALLER_MAX: u64 = 1 << 20;
 
 /// Put the release's files on the machine and run its installer as root: it
 /// checks the tarball, makes the user and prepares the machine with that
@@ -3817,44 +3810,6 @@ fn plugins_argv<'a>(work: &'a str, tag: &str, user: &'a str, p: Plugins<'a>) -> 
     argv
 }
 
-/// Check the tarball of `tag` in `dir`, as [`fetch_release`] left it, on
-/// this side: its SHA-256 is the one its `.sha256` names, and its signature
-/// holds against `key`, a file holding [`RELEASE_KEY`]. Root unpacks it
-/// and runs what it holds, so it is checked before anything is touched.
-fn check_tarball<R: Runner>(
-    runner: &R,
-    dir: &Path,
-    key: &Path,
-    tag: &str,
-    say: &mut impl FnMut(&str),
-) -> Result<(), String> {
-    let tarball = crate::layout::tehas_tarball(tag);
-    let read = |name: &str| {
-        let path = dir.join(name);
-        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-    };
-    crate::layout::sum_matches(
-        &read(&format!("{tarball}.sha256"))?,
-        &tarball,
-        &read(&tarball)?,
-    )?;
-    let check = Step::new(
-        "check the release's signature",
-        "minisign",
-        strings(&[
-            "-q",
-            "-V",
-            "-p",
-            &key.display().to_string(),
-            "-m",
-            &dir.join(&tarball).display().to_string(),
-            "-x",
-            &dir.join(format!("{tarball}.minisig")).display().to_string(),
-        ]),
-    );
-    run_steps(runner, &[check], say)
-}
-
 /// The upgrade's root step (decision 1311): root makes a fresh work
 /// directory, checks it and its parents are root's alone, takes the
 /// checked tarball of `tag` from `dir` into it as root's, unpacks it there
@@ -4306,21 +4261,18 @@ pub fn install<R: Runner>(
             let dir = work.0.join("tehas-release");
             if !installed || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-                let key = work.0.join("minisign.pub");
-                std::fs::write(&key, RELEASE_KEY).map_err(|e| format!("{}: {e}", key.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
                 // Read-only, and with no credential for a public repository:
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
-                fetch_release(runner, release_repo, &f.tag, &dir, &key, &reach, say)?;
-                // Root runs what the tarball holds in the root step, so it
-                // is checked here too, before anything is touched; the
-                // installer checks it itself.
-                if plugins.is_some() {
-                    check_tarball(runner, &dir, &key, &f.tag, say)?;
-                }
+                // The one check of the tarball, in process, over the bytes
+                // as they were downloaded: its sum, its signature and the
+                // installer taken out of it. The root step unpacks, and
+                // the installer checks, the same file; no second read of
+                // another one.
+                fetch_release(runner, release_repo, &f.tag, &dir, &reach, say)?;
             }
             write_instance_env()?;
             resize(runner, &m, say)?;
@@ -4545,18 +4497,97 @@ fn is_plain_path(v: &str) -> bool {
         })
 }
 
-/// Download the release and check its installer, stopping before any
-/// machine is touched when the release lacks a file: a tag from before the
-/// installer existed cannot make a factory this way. It is read as `reach`
-/// says, by the reader's rule (`crate::github`): with no credential for a
-/// public repository, else the App's token over that repository alone,
-/// which goes in a request's header, never on a command line.
+/// The keys a shipped build trusts for a tehas release: the vendored key
+/// the binary carries, [`RELEASE_KEY`], and nothing else. A constant so
+/// the law under it holds at compile time, in every build that ships.
+const SHIPPED_TEHAS_KEYS: &[&str] = &[RELEASE_KEY];
+
+/// Whether two texts hold the same bytes, written for the law under it:
+/// `==` on `&str` does not run in a constant.
+#[cfg(not(feature = "fakes"))]
+const fn same_text(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The law of the shipped key list, checked by the compiler in every
+/// build without `fakes`: the list holds exactly one key, and that key is
+/// [`RELEASE_KEY`]. A second key added to it, or the vendored key dropped
+/// from it, stops a release build. A test could not hold this law: the
+/// crate's own dev-dependency turns `fakes` on for every test build, so
+/// only a build that ships ever sees the list without the fixture key.
+#[cfg(not(feature = "fakes"))]
+const _: () = {
+    assert!(
+        SHIPPED_TEHAS_KEYS.len() == 1,
+        "a shipped build trusts one key, the vendored one"
+    );
+    assert!(
+        same_text(SHIPPED_TEHAS_KEYS[0], RELEASE_KEY),
+        "the key a shipped build trusts is the vendored one"
+    );
+};
+
+/// The keys [`fetch_release`] trusts for a tehas release, in the order it
+/// tries them. The compile time law above holds [`SHIPPED_TEHAS_KEYS`] to
+/// exactly [`RELEASE_KEY`], and this body returns that constant mapped
+/// and nothing else, one expression with no list to grow.
+#[cfg(not(feature = "fakes"))]
+fn trusted_tehas_keys() -> Vec<String> {
+    SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect()
+}
+
+/// The same constant under the `fakes` feature, with the seeded fixture
+/// key of the tests pushed after it, so a test can build a release
+/// without tehas's private key. This body exists only under the feature.
+#[cfg(feature = "fakes")]
+fn trusted_tehas_keys() -> Vec<String> {
+    let mut keys: Vec<String> = SHIPPED_TEHAS_KEYS
+        .iter()
+        .map(|key| (*key).to_owned())
+        .collect();
+    keys.push(crate::layout::tehas_fixture_key());
+    keys
+}
+
+/// Download the release and check it in process, stopping when the release
+/// lacks one of the three tarball files, when its SHA-256 is not the one its
+/// `.sha256` names, when its signature does not hold against a key from
+/// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
+/// release of that shape cannot make a factory this way. On a create this
+/// runs before any machine is touched, so nothing is pushed; the upgrade
+/// reaches it at its install step, after `tehas update` has run, and a
+/// refusal there runs no installer and leaves the factory drained as the
+/// step's other failures do. No key file is read and none is written: the
+/// check is given the vendored text directly, and never a key from the
+/// download. Under the `fakes` feature the seeded fixture key of the tests
+/// holds beside the vendored one, so a test can build a release without
+/// tehas's private key; a shipped binary builds without the feature and only
+/// the vendored key holds. The installer root later runs is the member
+/// `host/release/install` of the checked tarball, written beside the
+/// downloaded files: never a loose file from the download. The release is
+/// read as `reach` says, by the reader's rule (`crate::github`): with no
+/// credential for a public repository, else the App's token over that
+/// repository alone, which goes in a request's header, never on a command
+/// line.
 fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,
     dir: &Path,
-    key: &Path,
     reach: &crate::github::Reach,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4572,13 +4603,56 @@ fn fetch_release<R: Runner>(
         .collect();
     if !missing.is_empty() {
         return Err(format!(
-            "the release {tag} of {repo} lacks {}; industry installs from a release with an installer (tehas v0.10.0 or later)",
+            "the release {tag} of {repo} lacks {}; industry installs from a release tarball with its sum and signature",
             missing.join(", ")
         ));
     }
     crate::github::download_release(runner, repo, tag, &wanted, dir, reach)
         .map_err(|e| format!("{what}: {e}"))?;
-    run_steps(runner, &[check_step(dir, key)], say)
+    // The key is industry's own: the vendored text the binary carries,
+    // given to the check directly. It is never read back from a file and
+    // never a key from the download. Under `fakes` the seeded fixture key
+    // of the tests holds beside it, so a test can build a release without
+    // tehas's private key.
+    say(&format!("check the tarball of tehas {tag}"));
+    // The keys the fetch trusts, tried in turn: the vendored key the binary
+    // carries is first and alone in a shipped build; under `fakes` the
+    // seeded fixture key of the tests holds beside it, so a test can build
+    // a release without tehas's private key. It is never a key from the
+    // download, and none is read back from a file. When every key refuses,
+    // the last refusal is what a person sees, so a trusted-comment refusal
+    // of a fixture-signed tarball reads as the key that matches the bytes
+    // would.
+    let mut tarball = None;
+    let mut refusal = String::new();
+    for key in trusted_tehas_keys() {
+        match crate::layout::checked_tehas_tarball(dir, &key, tag) {
+            Ok(bytes) => {
+                tarball = Some(bytes);
+                break;
+            }
+            Err(e) => refusal = e,
+        }
+    }
+    let tarball = match tarball {
+        Some(tarball) => tarball,
+        None => return Err(format!("check tehas {tag} from {repo}: {refusal}")),
+    };
+    let installer = crate::layout::tehas_member(
+        &tarball[..],
+        tag,
+        crate::layout::TEHAS_INSTALLER,
+        INSTALLER_MAX,
+    )
+    .map_err(|e| format!("check tehas {tag} from {repo}: {e}"))?;
+    // 0644 is enough: root runs it as `sh install`, never through its own
+    // name, and the push keeps the file off every path the factory's user
+    // can write.
+    let install = dir.join("install");
+    std::fs::write(&install, &installer).map_err(|e| format!("{}: {e}", install.display()))?;
+    std::fs::set_permissions(&install, std::fs::Permissions::from_mode(0o644))
+        .map_err(|e| format!("{}: {e}", install.display()))?;
+    Ok(())
 }
 
 /// A directory of this run's own, removed when dropped: the copy of
@@ -4614,8 +4688,8 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path, named_work_dirs,
-        plugins_argv, plugins_due, work_dir,
+        Plugins, RELEASE_KEY, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path,
+        named_work_dirs, plugins_argv, plugins_due, trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -4800,5 +4874,30 @@ mod tests {
         for no in ["/", "//", "$HOME/x", "relative", "/srv/a b", "~/x", ""] {
             assert!(!is_plain_path(no), "{no:?}");
         }
+    }
+
+    /// The fetch trusts the vendored key first. Under `fakes` the seeded
+    /// fixture key of the tests stands second, and never in place of the
+    /// vendored key. That a shipped build trusts the vendored key alone
+    /// is no test's work: this module can only run with `fakes`, so the
+    /// law lives beside [`trusted_tehas_keys`] as a const check the
+    /// compiler makes of every build that ships.
+    #[test]
+    fn the_fetch_trusts_the_vendored_key_and_no_other_shipped() {
+        let keys = trusted_tehas_keys();
+        assert_eq!(
+            keys.first().map(String::as_str),
+            Some(RELEASE_KEY),
+            "the vendored key the binary carries is the one the fetch checks against first"
+        );
+        assert_eq!(
+            keys.len(),
+            2,
+            "under `fakes` the fixture key stands beside it"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "the fixture key never stands in place of the vendored"
+        );
     }
 }

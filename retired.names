@@ -1655,6 +1655,12 @@ x-industry-obeya	#2263
 \bverify_obeya\b	#2527
 \bissue_search\b	#2618
 
+# #2679: a release is asked for the three tarball files only and
+# industry checks the tarball in process, so the loose installer check
+# steps are retired.
+\bcheck_step\b	#2679
+\bcheck_tarball\b	#2679
+
 # #2668 The read by a process that is not root walks the client file from
 # `/` as root's does, so the open that followed a parent link is gone:
 # root's read walks through open_under and the non root read through
