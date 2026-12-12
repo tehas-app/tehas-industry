@@ -8019,12 +8019,15 @@ fn installer_stub(name: &str, answer: &str) -> String {
     format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$STUB_LOG/{name}.log\"\n{answer}")
 }
 
-/// The stub commands the vendored installer calls besides its own tools:
-/// the ones that would reach the machine's users, its packages, its
-/// systemd and its signature checks. `id` answers root and the factory's
-/// group, `getent` answers the home the law set in `$STUB_HOME`, and the
-/// rest only log: nothing under the home is owned by anyone but the
-/// test's user, and nothing is installed or restarted by these runs.
+/// The stub commands an installer run under real sh meets besides its
+/// own tools. `id` answers root and the factory's group, `getent` answers
+/// the home the law set in `$STUB_HOME`, and `minisign` accepts, so the
+/// installer needs no package install of its own. The rest only log:
+/// nothing under the home is owned by anyone but the test's user, nothing
+/// is installed and nothing is restarted by these runs. The user and
+/// package commands belong to the release's `bootstrap.sh`, a stub here;
+/// the ones left in the PATH only answer, so a call reaches the log and
+/// never the machine.
 fn write_installer_stubs(stubs: &Path) {
     let by_name: [(&str, &str); 8] = [
         (
@@ -8087,15 +8090,17 @@ fn state_under(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 /// again over an installed release: the rerun must converge to the same
 /// state. The proof is the vendored script run twice under real sh, with
 /// the create's own argv, a PATH of stub commands where root's `id`, the
-/// user's `getent` and every state-changing call live, and the user's home
-/// a tree of the test: after run 2, `current` is a link to
-/// `versions/<tag>`, `versions/<tag>` holds exactly the files of run 1
-/// with the same bytes, `state/release-history` differs from run 1 by one
-/// more line naming the same tag, which is what the update's `last_three`
-/// skips, and no other path under the home differs. The second run makes
-/// no user and installs no package: the installer's guards pass over what
-/// is there, and its own `bootstrap.sh` runs once per run as the release's
-/// copy, a stub of this law since its rerun is not this law's claim.
+/// user's `getent` and every command that could reach the machine live,
+/// and the user's home a tree of the test: after run 2, `current` is a
+/// link to `versions/<tag>`, `versions/<tag>` holds exactly the files of
+/// run 1 with the same bytes, its `VERSION` naming the tag among them,
+/// `state/release-history` differs from run 1 by one more line naming the
+/// same tag, which is what the update's `last_three` skips, and no other
+/// path under the home differs. The release's own `bootstrap.sh` is a
+/// stub in this law, which sees it called once per run with the same
+/// arguments and nothing of what it does to the host: the guards that
+/// make its user and package steps skip or redo to the same end are the
+/// claim of the law of its root part, which reads the vendored bytes.
 #[test]
 fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
     let tag = pinned_tag();
@@ -8206,11 +8211,16 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
         "run 1 unpacked the release"
     );
     for (path, bytes) in &first {
-        if path == history || path == &version {
+        if path == history {
             continue;
         }
         assert_eq!(&second[path], bytes, "the rerun changed {path}");
     }
+    assert_eq!(
+        second[&version],
+        format!("{tag}\n").as_bytes(),
+        "the rerun left the VERSION of the tag it installed"
+    );
     assert!(
         second[history].starts_with(&first[history][..]),
         "run 2 only appended to the history run 1 left: {:?}",
@@ -8221,20 +8231,156 @@ fn at_its_tag_the_vendored_installer_run_again_converges_to_the_same_state() {
         format!("{tag}\n{tag}\n").as_bytes(),
         "the history differs from run 1 by one more line naming the same tag"
     );
-    for name in ["useradd", "usermod", "apt-get", "systemctl"] {
-        let called = std::fs::read_to_string(logs.join(format!("{name}.log")));
-        assert!(
-            called.as_deref().unwrap_or("").is_empty(),
-            "the reruns called {name}: {called:?}"
-        );
-    }
+    // The one claim the stub lets this law make of the host preparation:
+    // each run prepared the host once, with the release's own copy of
+    // bootstrap.sh and the create's own arguments. What the real script
+    // does with them is the law of its root part.
+    let prepared_log = std::fs::read_to_string(logs.join("bootstrap.log")).unwrap();
+    let prepared: Vec<&str> = prepared_log.lines().collect();
+    assert_eq!(prepared.len(), 2, "each run prepared the host once");
     assert_eq!(
-        std::fs::read_to_string(logs.join("bootstrap.log"))
-            .unwrap()
+        prepared[0], prepared[1],
+        "both runs prepared the host with the same arguments"
+    );
+}
+
+/// The installer the create runs prepares the host with the release's own
+/// `bootstrap.sh root <user>`, on every run and so again on a host the
+/// first run already prepared: no state-changing step of that root part
+/// may take twice. The proof is the vendored bytes of the real script at
+/// the pinned tag, no stub: the user is made only when `id` says it is
+/// missing, the packages are the one list whose install apt ends the same
+/// way for a second time, the docker group is added with the append flag
+/// so a member stays, lingering and Docker are enabled by the commands
+/// that change nothing when they already are, the cgroup-driver step
+/// returns at once when Docker already uses the systemd driver, the slice
+/// is skipped whole when its three files equal what is installed and
+/// systemd has read them, and the plugin part makes each group, user,
+/// directory, unit, rule and drop in only when that result is not yet in
+/// place (tehas-app/tehas-industry#2701).
+#[test]
+fn the_vendored_bootstrap_root_part_run_again_at_its_tag_takes_no_step_twice() {
+    let tag = pinned_tag();
+    let manifest = include_str!("../../../../vendor/tehas/MANIFEST");
+    assert!(
+        manifest.lines().any(|l| l == format!("tag {tag}")),
+        "the vendored bootstrap.sh is the pinned tag's"
+    );
+    assert!(
+        manifest
             .lines()
-            .count(),
-        2,
-        "each run prepared the host once, with the release's own bootstrap.sh"
+            .any(|l| l.split_whitespace().nth(2) == Some("bootstrap.sh")),
+        "the manifest names this file, so the vendored bytes are the tag's"
+    );
+    let bootstrap = include_str!("../../../../vendor/tehas/bootstrap.sh");
+    // The user is made only when `id` says it is missing: a rerun takes
+    // the account as it is.
+    assert!(
+        bootstrap.contains(
+            r#"if ! id "$user" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$user""#
+        ),
+        "the root part would make the user again on a rerun: {tag}"
+    );
+    // The packages: one list, installed by the command that ends with the
+    // same set present when they already are: a redo to the same end.
+    assert!(
+        bootstrap.contains(
+            r#"  apt-get update -qq
+  apt-get install -y -qq "${packages[@]}""#
+        ),
+        "the root part installs its packages by another word: {tag}"
+    );
+    // The docker group goes in with the append flag, so a member of the
+    // group stays one, and the group holds the same accounts after two
+    // runs as after one.
+    assert!(
+        bootstrap.contains(r#"usermod -aG docker "$user""#),
+        "the docker group is not added by an append: {tag}"
+    );
+    // Lingering and Docker's enablement, each by the command that changes
+    // nothing when it is already on: a redo to the same end.
+    assert!(
+        bootstrap.contains(r#"loginctl enable-linger "$user""#)
+            && bootstrap.contains("systemctl enable --now docker"),
+        "the root part enables something by another word: {tag}"
+    );
+    // The cgroup driver: the step returns at once when Docker already
+    // runs on the systemd driver, so daemon.json is written and Docker
+    // restarted only by a run that still owes the change.
+    assert!(
+        bootstrap.contains(r#"[ "$driver" != systemd ] && [ "$version" = 2 ] || return 0"#),
+        "the cgroup driver step has no answer for a host already on systemd: {tag}"
+    );
+    // The slice: all three files are compared with what is installed, and
+    // when all equal and systemd has read them the part returns without
+    // writing, reloading or starting anything.
+    assert!(
+        bootstrap.contains(
+            r#"if [ ! -f "$to" ] || ! cmp -s "${part%% *}" "$to"; then all_equal=no; break; fi"#
+        ) && bootstrap.contains(
+            r#"if [ "$all_equal" = yes ] && slice_loaded; then
+    echo "bootstrap: slice part already in place"
+    return 0"#
+        ),
+        "the slice part is written again without asking whether it is in place: {tag}"
+    );
+    // The plugin part plans before anything changes and then applies,
+    // where every step is skipped when its result is in place.
+    assert!(
+        bootstrap.contains(
+            r#"  plugin_plan "$user"
+  plugin_apply "$user""#
+        ) && bootstrap.contains("Each step is skipped when its result is"),
+        "the plugin part does not claim its steps skip when in place: {tag}"
+    );
+    // The instance's group and its two system users: made only when the
+    // account or the group is not there yet.
+    assert!(
+        bootstrap.contains(r#"[ -n "$(group_of "tehas-$id")" ] || groupadd --system "tehas-$id""#),
+        "the plugin group is made without asking whether it is there: {tag}"
+    );
+    assert!(
+        bootstrap.contains(
+            r#"[ -n "$(passwd_of "tehas-$role-$id")" ] ||
+      useradd --system"#
+        ),
+        "a plugin user is made without asking whether it is there: {tag}"
+    );
+    // The instance's folders: made once, and given their owner and mode
+    // only when what stands there differs from the plan.
+    assert!(
+        bootstrap.contains(r#"[ -d "$d" ] || mkdir "$d""#)
+            && bootstrap.contains(r#"[ "${o% *}" = "$uid $gid" ] || chown "$owner:$group" "$d""#)
+            && bootstrap.contains(r#"[ "${o##* }" = "$mode" ] || chmod "$mode" "$d""#),
+        "a plugin folder is changed again without asking what it is: {tag}"
+    );
+    // The units and the sudoers rule: each written only when its text
+    // differs from what the template renders, the manager reloaded and
+    // the units enabled only by a run that wrote something or finds a
+    // unit not enabled.
+    assert!(
+        bootstrap.contains(r#"cmp -s "$tmp" "$want" && continue"#)
+            && bootstrap.contains(r#"if ! cmp -s "$tmp" "$want"; then"#)
+            && bootstrap.contains(r#"plugin_units_do is-enabled --quiet "$unit" || changed=1"#)
+            && bootstrap.contains(r#"if [ "$changed" = 1 ]; then"#),
+        "a unit or the rule is written and enabled again without asking: {tag}"
+    );
+    // The login user joins the instance's group only when it is not
+    // already one of its members.
+    assert!(
+        bootstrap.contains(
+            r#"case ",$(group_of "tehas-$id" | cut -d: -f4)," in
+    *",$user,"*) ;;"#
+        ),
+        "the login user is added to the instance's group again without asking: {tag}"
+    );
+    // The caller drop ins: written only when the text differs, and put in
+    // place by one rename, so a rerun leaves each file standing untouched.
+    assert!(
+        bootstrap.contains(r#"printf "%s\n" "$t" | cmp -s - "$f" 2>/dev/null && continue"#)
+            && bootstrap.contains(r#"mv -f -- "$f.new" "$f""#),
+        "a drop in is written again without asking whether it says this: {tag}"
     );
 }
 
