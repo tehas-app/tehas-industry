@@ -4059,9 +4059,12 @@ pub fn install<R: Runner>(
     // The login the tokens the gateway mints act as, the fifth line of
     // the adapter upstream's block: written only when the four are
     // written and the kit's words open the word that loads the line. The
-    // factory's own millwright login when it has one, else industry's
-    // app's, asked here, before anything is touched, as every other read
-    // of the create is.
+    // value is industry's own App's login either way: a factory with an
+    // app of its own is given that same login as its millwright line
+    // (FactoryApp::of reads it from industry's App alone), so the two
+    // arms below name one login, never two. The create asks GitHub for
+    // it here, before anything is touched, as every other read of the
+    // create is.
     let bot_login = if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) {
         match bot_login {
             Some(asked) => asked.map(str::to_owned),
