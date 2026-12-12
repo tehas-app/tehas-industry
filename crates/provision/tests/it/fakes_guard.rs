@@ -17,13 +17,20 @@
 //!   `packages` each id's name, read with the serde_json this crate's
 //!   tests already use.
 //! - For each member but provision itself, `cargo tree --offline
-//!   --locked -p <member> -e normal,build,features -i provision
-//!   --target <t>` for every target a release ships and the host must
-//!   hold no `provision feature "fakes"` line. The edges are normal and
-//!   build, so no dev edge, where the feature belongs, is taken; a
-//!   member whose tree holds no provision is fine, and cargo's own
-//!   answer that the package did not match is believed, while any other
-//!   cargo failure fails the law with its stderr.
+//!   --locked -p <member> -e normal,build,features --prefix none -i
+//!   provision --target <t>` for every target a release ships and the
+//!   host must hold no `provision feature "fakes"` line. The edges are
+//!   normal and build, so no dev edge, where the feature belongs, is
+//!   taken. `--prefix none` prints no branch marks, so a line is
+//!   matched whole: the whole output line, trimmed of trailing space,
+//!   must read `provision feature "fakes"`, and no terminal setting
+//!   can hide one. The format is held closed too: a tree that printed
+//!   must hold a line starting `provision v`, the root of an inverse
+//!   tree, and a tree that printed nothing must say so with cargo's
+//!   own `warning: nothing to print.` line, or the law fails with the
+//!   output. A member whose tree holds no provision is fine, and
+//!   cargo's own answer that the package did not match is believed,
+//!   while any other cargo failure fails the law with its stderr.
 //! - For provision itself, the same tree asked with
 //!   `--no-default-features` must hold no such line either. That tree
 //!   drops the default features, so the one hand rule the resolver does
@@ -74,9 +81,16 @@ fn host_target() -> String {
 }
 
 /// Ask cargo for the tree of `-p <spec>` over the edges a release
-/// builds, with one `--target` for each shipped triple and the host,
-/// plus the extra asks of `extra`.
-fn tree(root: &Path, spec: &str, extra: &[&str], targets: &[String]) -> Result<String, String> {
+/// builds, with `--prefix none` so no branch marks are printed, one
+/// `--target` for each shipped triple and the host, plus the extra
+/// asks of `extra`. Give its stdout and stderr together, or its
+/// stderr alone as the error.
+fn tree(
+    root: &Path,
+    spec: &str,
+    extra: &[&str],
+    targets: &[String],
+) -> Result<(String, String), String> {
     let mut command = Command::new(env!("CARGO"));
     command
         .current_dir(root)
@@ -86,7 +100,9 @@ fn tree(root: &Path, spec: &str, extra: &[&str], targets: &[String]) -> Result<S
         .arg("-p")
         .arg(spec)
         .arg("-e")
-        .arg("normal,build,features");
+        .arg("normal,build,features")
+        .arg("--prefix")
+        .arg("none");
     for ask in extra {
         command.arg(ask);
     }
@@ -95,7 +111,10 @@ fn tree(root: &Path, spec: &str, extra: &[&str], targets: &[String]) -> Result<S
     }
     let output = command.output().expect("cargo can be run");
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok((
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
     } else {
         Err(String::from_utf8_lossy(&output.stderr).into_owned())
     }
@@ -139,14 +158,35 @@ fn cargo_members(root: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// Whether cargo's tree output turns provision's `fakes` feature on: a
-/// feature line of the tree, with the branch marks trimmed, reads
-/// `provision feature "fakes"`.
+/// Whether cargo's `--prefix none` tree output turns provision's
+/// `fakes` feature on: one of its lines, trimmed of trailing space,
+/// reads `provision feature "fakes"`. No branch marks are printed to
+/// trim, so no terminal setting can hide a line.
 fn tree_holds_fakes(output: &str) -> bool {
-    output.lines().any(|line| {
-        line.trim_start_matches(['│', '├', '└', '─', ' '])
-            .starts_with("provision feature \"fakes\"")
-    })
+    output
+        .lines()
+        .any(|line| line.trim_end() == "provision feature \"fakes\"")
+}
+
+/// Fail closed on cargo's tree format: a tree that printed must name
+/// provision on its root line, one starting `provision v`, and a tree
+/// that printed nothing must say so with cargo's own nothing to print
+/// warning. Without these the whole line match above could quietly
+/// find nothing, so the law fails with the output.
+fn assert_tree_shaped(who: &str, stdout: &str, stderr: &str) {
+    if stdout.trim().is_empty() {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.trim() == "warning: nothing to print."),
+            "cargo printed no tree of {who} without its warning: {stderr}"
+        );
+    } else {
+        assert!(
+            stdout.lines().any(|line| line.starts_with("provision v")),
+            "cargo's tree of {who} holds no line starting provision v: {stdout}"
+        );
+    }
 }
 
 /// The entries of provision's own `[features]` `default` that name
@@ -201,8 +241,9 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
     let mut offenders = Vec::new();
     for member in &members {
         match tree(&root, member, &["-i", "provision"], &targets) {
-            Ok(output) => {
-                if tree_holds_fakes(&output) {
+            Ok((stdout, stderr)) => {
+                assert_tree_shaped(member, &stdout, &stderr);
+                if tree_holds_fakes(&stdout) {
                     offenders.push(format!(
                         "{member}: cargo's tree holds a provision feature \"fakes\" line"
                     ));
@@ -215,8 +256,9 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
             }
         }
     }
-    let own = tree(&root, "provision", &["--no-default-features"], &targets)
+    let (own, own_stderr) = tree(&root, "provision", &["--no-default-features"], &targets)
         .expect("cargo's tree of provision runs");
+    assert_tree_shaped("provision", &own, &own_stderr);
     if tree_holds_fakes(&own) {
         offenders
             .push("provision: its own tree holds a provision feature \"fakes\" line".to_string());
