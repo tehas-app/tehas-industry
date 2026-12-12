@@ -3997,12 +3997,9 @@ fn manager_lacks_the_group<R: Runner>(
     let groups = process_groups(&ran.stdout)
         .ok_or_else(|| format!("{asked}: {status} holds no Groups line"))?;
     for id in instance_ids(runner, m)? {
-        match instance_gid(runner, m, &id)? {
-            // No such group is an answer: a group the machine does not
-            // have is one no manager holds.
-            None => return Ok(true),
-            Some(gid) if !groups.contains(&gid) => return Ok(true),
-            Some(_) => {}
+        let gid = instance_gid(runner, m, &id)?;
+        if !groups.contains(&gid) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -4055,27 +4052,33 @@ fn instance_ids<R: Runner>(runner: &R, m: &Machine<'_>) -> Result<Vec<String>, S
 }
 
 /// The gid of the instance group `tehas-<id>`, read from the machine with
-/// `getent`, or none when the machine has no such group. An answer that
-/// reads like a group line but holds no gid stops the command: only the
-/// machine's own words decide what its groups are.
-fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<Option<u32>, String> {
+/// `getent`. A machine that has no such group is not one a restart can
+/// fix, and stops the command with words naming it; so does an answer
+/// that reads like a group line but holds no gid: only the machine's own
+/// words decide what its groups are.
+fn instance_gid<R: Runner>(runner: &R, m: &Machine<'_>, id: &str) -> Result<u32, String> {
     let group = format!("tehas-{id}");
     let asked = format!("read the gid of the group {group}");
     let ran = m
         .ask_root(runner, "getent", &["group", &group])
         .map_err(|e| format!("{asked}: {e}"))?;
     if !ran.ended.ok() {
-        // `getent` exits 1 when the name is nowhere, and 2 when it cannot
-        // read the databases: only the first is the answer "no group".
-        return match ran.ended {
-            Ended::Exit(1) => Ok(None),
-            _ => Err(format!("{asked}: {}", ran.failure())),
-        };
+        // `getent` exits 2 when the key is nowhere, and 1 when the
+        // database is unknown or the arguments are missing (man getent,
+        // and the machine answers so): the first says the machine has no
+        // such group, and the second answers nothing at all. The root
+        // step of the path has just made that group, so its absence is
+        // not a machine industry knows. Both ends stop; the second stops
+        // with the machine's words.
+        return Err(match ran.ended {
+            Ended::Exit(2) => format!("{asked}: the machine has no group {group}"),
+            _ => format!("{asked}: {}", ran.failure()),
+        });
     }
     let line = std::str::from_utf8(&ran.stdout)
         .map_err(|e| format!("{asked}: the line is no words: {e}"))?;
     match line.split(':').nth(2).map(str::parse::<u32>) {
-        Some(Ok(gid)) => Ok(Some(gid)),
+        Some(Ok(gid)) => Ok(gid),
         _ => Err(format!("{asked}: the line holds no gid: {line:?}")),
     }
 }

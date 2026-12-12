@@ -5540,3 +5540,70 @@ async fn a_failed_manager_restart_stops_the_upgrade_naming_the_unit() {
     let setup = u.calls.iter().any(|c| c.contains("/bin/tehas setup "));
     assert!(!setup, "setup never ran: {:#?}", u.calls);
 }
+
+/// On the path, an upgrade whose machine has no group for the factory's
+/// own instance stops with words naming the group: the root step has
+/// just made it, and a machine without it is none a restart can fix. The
+/// factory is left drained and its other failures after the drain are
+/// named, with the way back.
+#[tokio::test]
+async fn an_upgrade_stops_when_the_machine_has_no_group_for_its_own_instance() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+        manager_exits(f, "getent group tehas-1a2b3c4d", 2, "");
+    })
+    .await;
+    assert_eq!(u.code, 1, "the missing group stops the command: {}", u.e);
+    assert!(
+        u.e.contains("the machine has no group tehas-1a2b3c4d"),
+        "the words name the group: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("industry factory undrain a"),
+        "the drained factory says how to put it back: {}",
+        u.e
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "nothing restarts: {:#?}",
+        u.calls
+    );
+}
+
+/// On the path, a `getent` that exits 1 has no database to read or no
+/// argument: no answer at all, and the upgrade stops with the machine's
+/// words, drained as its other failures after the drain do.
+#[tokio::test]
+async fn an_upgrade_stops_when_getent_cannot_answer_for_the_group() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        manager_at(f, "Name: systemd\nGroups:\t1001\n");
+        manager_exits(
+            f,
+            "getent group tehas-1a2b3c4d",
+            1,
+            "Unknown database: groupss",
+        );
+    })
+    .await;
+    assert_eq!(u.code, 1, "no answer stops the command: {}", u.e);
+    assert!(
+        u.e.contains("Unknown database: groupss"),
+        "the machine's own words: {}",
+        u.e
+    );
+    assert!(
+        u.e.contains("industry factory undrain a"),
+        "the drained factory says how to put it back: {}",
+        u.e
+    );
+    assert!(
+        !u.calls
+            .iter()
+            .any(|c| c.contains(&format!("systemctl restart {MANAGER}"))),
+        "nothing restarts: {:#?}",
+        u.calls
+    );
+}
