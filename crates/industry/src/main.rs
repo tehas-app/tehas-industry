@@ -1491,8 +1491,9 @@ async fn factory(
             // The check of the settings checkout asks who runs this: the
             // elevated run of a host upgrade is the industry user, who
             // may read its own checkout with its own git. `/proc` says
-            // who this is; where it does not, the check keeps the line
-            // that only root's caller the machine lets through.
+            // who this is; where it does not, the check keeps the
+            // runuser line, which the machine lets through for root
+            // alone.
             let me = provision::layout::effective_uid(
                 &std::fs::read_to_string("/proc/self/status").unwrap_or_default(),
             );

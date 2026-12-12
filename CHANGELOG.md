@@ -4,7 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-- `industry factory upgrade --tag` on a host no longer stops at its check of the settings checkout (#2710): the check asked runuser of the machine for every caller, and util-linux's runuser refuses every caller that is not root, its own user among them, so the elevated run of the command, which is the industry user, stopped there. As the industry user the check runs git itself, root still checks through runuser and is decided before any question to the host, and any other user is refused by name, told who it runs as, who the user is and its uid, and to run the command with sudo or as that user.
+- `industry factory upgrade --tag` on a host no longer stops at its check of the settings checkout (#2710): the check asked runuser of the machine for every caller, and util-linux's runuser refuses every caller that is not root, its own user among them, so the elevated run of the command, which is the industry user, stopped there. As the industry user the check runs git itself, root still checks through runuser and is decided before any question to the host, and any other user is refused by name, told who it runs as, who the user is, its uid where the host answers it, and to run the command with sudo or as that user.
 
 - A press on a busy machine waits for the workshop store instead of failing with database is locked, and pages keep answering while it waits (#2699).
 
