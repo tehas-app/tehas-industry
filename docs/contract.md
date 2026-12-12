@@ -999,13 +999,12 @@ generator's `NOT_PUBLIC` as building.
   `adapter_client_cert` and `adapter_client_key`, each an absolute path,
   refused at load with `78` when it is not. An upgrade checks them for
   every release the machine may run on, before anything of the machine
-  is touched: the tag `factory.toml` names, the target it is given and
-  the newest release a plain upgrade moves to, each before the bump,
-  and the release the machine runs now, after the bump; every check
-  comes before the drain, the archive, the pushes and `tehas update`.
-  On the path, `factory create`
-  and `factory upgrade` read and check each file before anything is
-  touched, and stop with `78`, naming the setting and the path and never
+  is touched: the tag `factory.toml` names, the target it is given, the
+  newest release a plain upgrade moves to, and the release the machine
+  runs now, each before the bump; every check comes before the drain,
+  the archive, the pushes and `tehas update`. On the path, `factory
+  create` and `factory upgrade` read and check each file before anything
+  is touched, and stop with `78`, naming the setting and the path and never
   a byte of either file, when: a setting is not set; a file is not a
   regular file (a link is not one, and the open refuses one) or does not
   read; the key file gives its group or
