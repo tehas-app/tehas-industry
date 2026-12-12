@@ -495,8 +495,8 @@ fn open_walk(start: &Path, owner: Option<u32>, parts: &[&str]) -> Result<std::fs
         if *part == ".." {
             return Err(format!("{shown} names a parent folder"));
         }
-        let next = open_below(&held, part, Some(folder))
-            .map_err(|(e, at)| walk_why(e, &at, &shown))?;
+        let next =
+            open_below(&held, part, Some(folder)).map_err(|(e, at)| walk_why(e, &at, &shown))?;
         if let Some(why) = held_folder_why(&next, &shown, owner) {
             return Err(why);
         }

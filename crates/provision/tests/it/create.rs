@@ -6101,8 +6101,7 @@ const UPSTREAM_REFUSED: &str =
 /// What the refusal of the factory's own login line says after its name:
 /// the login is industry's to write beside the upstream block, when the
 /// kit opens the word that loads the line.
-const BOT_LOGIN_REFUSED: &str =
-    "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
+const BOT_LOGIN_REFUSED: &str = "is industry's to write beside the upstream block when the kit opens the login word, never a factory's own; take it out";
 
 /// A factory's own instance.env that sets any of the adapter upstream's
 /// names stops a create before anything is asked or pushed, naming the
