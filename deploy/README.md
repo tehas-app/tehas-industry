@@ -1087,9 +1087,10 @@ not root's or that its group or others can write stops the command, and
 makes `/etc/tehas/upstream/<user>` root's with mode 0700.
 
 With the word listed, every upgrade from a release runs the root step,
-below, after `tehas update`, a resumed one alike, and only when this
-run's own `tehas update` of the tag exited 0: an upgrade that ran no
-such update runs no step of the release. A create always runs the
+below, and only after this run's own `tehas update` of the tag exited 0:
+a resumed upgrade runs that update again first, and an upgrade whose own
+update failed stops there, drained and named by the update, running no
+step of the release. A create always runs the
 release's installer, which renders the unit itself, so a create runs no
 root step. What `~/tehas/current` points at decides nothing: the link is
 a link under the factory's own home, and nothing a login user can write
@@ -1104,7 +1105,7 @@ the unit itself, given the four options on the path. On the path a create puts o
 client files, runs the installer with the four options, then writes the
 new four lines. Off the path it runs the installer plain, then pushes
 `instance.env` with none of the four lines, then removes the client files
-if they are there. An upgrade
+if they are there. An upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1120,12 +1121,13 @@ runs in this order:
 6. The install's check and restart, as before.
 
 `tehas update` runs as the factory's user and does not render the unit
-root owns, so the root step does. Industry downloads the release of the
+root owns, so the root step does. On this route industry downloads the release of the
 tag the machine will follow, as `factory create` does, and checks its
 tarball's sha256 and signature against the vendored tehas key before the
 bump and the drain, so a refused release leaves the factory running and
 undrained; the install after `tehas update` works from those bytes and
-downloads no release of its own.
+downloads no release of its own. An upgrade from a checkout asks its App
+logins in its install, as it did before these pre-bump asks existed.
 Root makes a fresh directory with `mktemp` under `/root`, checks that it
 is root's with mode 0700 and that `/root` and `/` are root's and written
 by root alone, takes the tarball into it as root's, unpacks it there with

@@ -4,27 +4,7 @@ Industry's changes, one section per release, newest first. Industry 1.x kept no 
 
 ## Unreleased
 
-- The create and the upgrade no longer ask the machine what `~/tehas/current`
-points at (#2667): that link lives under the factory's own home, which its
-login user can write, so nothing a login user can write decides what root runs.
-The create always installs the release: it pushes the tarball, its `.sha256`,
-its `.minisig` and the installer taken out of the checked tarball into a fresh
-directory that `mktemp` makes under `/root` from the template
-`/root/tehas-release.XXXXXXXXXX`, refuses an answer that names anything else,
-has root check that the directory and its parents are root's alone, runs the
-release's installer there as root from that folder, and removes the directory
-when the install ends, succeeded or failed. The upgrade installs nothing of its
-own: the root step of the release runs only when this very run saw its own
-`tehas update` of the tag exit 0, and an install asked to run it otherwise
-refuses by name. The upgrade also fetches and checks the release of the tag the
-machine will follow before its bump and its drain, into a folder of this run's
-own, and the install after `tehas update` works from those bytes and downloads
-no release of its own; a release whose sum, signature or installer is refused
-stops the upgrade with `factory.toml` byte for byte as it was and the factory
-undrained. Both App logins, the factory's own and industry's, are asked once
-before the bump and carried to both pushes, so the push before `tehas update`
-and the install after it ask GitHub nothing, and a login GitHub will not answer
-for the factory's own App stops the upgrade before the bump too.
+- The create and the upgrade no longer ask the machine what `~/tehas/current` points at (#2664, #2667): that link lives under the factory's own home, which its login user can write, so nothing a login user can write decides what root runs. The create always installs the release: it pushes the tarball, its `.sha256`, its `.minisig` and the installer taken out of the checked tarball into a fresh directory that `mktemp` makes under `/root` from the template `/root/tehas-release.XXXXXXXXXX`, refuses an answer that names anything else, has root check that the directory and its parents are root's alone, runs the release's installer there as root from that folder, and removes the directory when the install ends, succeeded or failed. The upgrade installs nothing of its own: the root step of the release runs only after this run's own `tehas update` of the tag exited 0, never a literal and never an earlier run's word, so a resumed upgrade runs that update again before any root step and stops, drained and named by the failed update, when it fails again; an install asked to run the step otherwise refuses by name. On the release route the upgrade also fetches and checks the release of the tag the machine will follow before its bump and its drain, into a folder of this run's own, and the install after `tehas update` works from those bytes and downloads no release of its own; a release whose sum, signature or installer is refused stops the upgrade with `factory.toml` byte for byte as it was and the factory undrained. On that route both App logins, the factory's own and industry's, are asked once before the bump and carried to both pushes, so the push before `tehas update` and the install after it ask GitHub nothing, and a login GitHub will not answer for the factory's own App stops the upgrade before the bump too; an upgrade from a checkout asks its logins in the install, as before.
 
 - `factory create` and the install after `tehas update` take tehas from the release tarball alone (#2679). A release is now asked for three files: the tarball, its `.sha256` and its `.minisig`. The loose `install` and `install.minisig` are asked for no more, and no `minisign` of a loose installer runs: industry checks the tarball itself, in process, over the bytes as they were downloaded, holding that its sum is the one its `.sha256` names and that the vendored tehas key signs them as that tarball of that tag, the trusted comment naming the file. The installer root runs is the member `host/release/install` of that checked tarball: industry takes it out, writes it as `install` beside the downloaded files (0644) and pushes it with them, so the bytes root runs are bytes of the checked archive, never bytes of a second file a release could pack differently. A release lacking one of the three files, a tarball whose sum does not match, one signed by another key, one whose trusted comment names another tag or another file, and one whose checked tarball holds no installer member each stop `factory create` before any machine is touched and before anything is pushed, naming what was refused. The upgrade asks the same of the release before its bump and its drain, so a refusal leaves the factory running, undrained and with `factory.toml` as it was; the install after `tehas update` works from the bytes that check made and downloads no release of its own. The vendored key stays the only key that holds in every shipped build: a build made with the test feature also trusts a seeded fixture key beside it, and such a build never ships. The check is given the key from the binary itself, and never a key file and never a key from the download.
 
