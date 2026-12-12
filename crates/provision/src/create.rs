@@ -1592,15 +1592,6 @@ fn release_install<R: Runner>(
     }
 }
 
-/// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
-/// is the installer's link to it. A machine that is not there yet answers
-/// no.
-pub fn at_tag<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> bool {
-    let test = format!("test \"$(readlink -- {})\" = versions/{tag}", m.current());
-    m.ask_root(runner, "sh", &["-c", &test])
-        .is_ok_and(|ran| ran.ended.ok())
-}
-
 /// What `tehas setup` is given: the factory's required settings, from its
 /// `instance.env`, and the model endpoint its `models.json` names for the
 /// provider. The token it needs is in the tokens file pushed before it runs.
@@ -3508,6 +3499,9 @@ pub fn create<R: Runner>(
         secrets,
         name,
         false,
+        // The create installs the release itself: its own installer, not an
+        // update, brings the machine to the tag.
+        false,
         industry_version,
         // The create asks GitHub for the login itself, here, before
         // anything is touched.
@@ -4034,15 +4028,20 @@ exit 0
     })
 }
 
-/// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
-/// the checkout at the factory's tag is put in place of the one on the
-/// machine; from a release, `tehas update --to` has moved the machine already
-/// (lifecycle) and the install only applies the files and runs `tehas setup`
-/// again. From a release at the machine's tag, a create or an upgrade with
-/// the adapter upstream's word open gets the root step of that release
-/// after the client files and before the new `instance.env`
-/// ([`plugins_due`]); one that runs the installer does not, as the
-/// installer renders the root's unit itself. A create from a checkout off
+/// `create`, and with `upgrade` a factory moved to its tag: from a
+/// checkout, the checkout at the factory's tag is put in place of the one
+/// on the machine; from a release, the create always installs the release
+/// with its installer, and the upgrade's `tehas update --to` has moved the
+/// machine already (lifecycle), so the install applies the files and runs
+/// `tehas setup` again and installs nothing. With the word open the
+/// upgrade gets the root step of that release
+/// ([`plugins_due`]) after the client files and before the new
+/// `instance.env`, and it runs only when this very run saw its own
+/// `tehas update` of the tag exit 0 (`updated`): a create's installer
+/// renders the root's unit itself, and what `~/tehas/current` points at
+/// is a link under the factory's own home, which its login user can
+/// write, so it decides nothing (tehas-app/tehas-industry#2667).
+/// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
 /// usage ([`bootstrap_direct_probe`]), and removes the client files after
@@ -4055,6 +4054,13 @@ pub fn install<R: Runner>(
     secrets: &Path,
     name: &str,
     upgrade: bool,
+    // Whether this very run saw its own `tehas update` of the factory to
+    // its tag exit 0: the only thing that lets the upgrade's root step
+    // run. A resumed upgrade passes it too, as the run whose update moved
+    // the machine is what left the mark that made this one a resume. A
+    // create passes false: its installer, not an update, brings the
+    // machine to the tag.
+    updated: bool,
     industry_version: &str,
     // The login the gateway's minted tokens act as, when the upgrade
     // asked it before its bump: `Some` with the answer GitHub gave, or
@@ -4315,21 +4321,27 @@ pub fn install<R: Runner>(
                 app_id: Some(app.id),
                 instance,
             };
-            // A machine already at the tag needs no download and no
-            // installer: tehas update moved it there, or an earlier create
-            // did.
-            let installed = at_tag(runner, &m, &f.tag);
-            // At the tag no installer runs, so with the word open the root
-            // step renders the root's unit from the release, on a create
-            // as on an upgrade (decision 1329); the installer does that
-            // itself.
-            let plugins = if installed {
-                plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag))
-            } else {
-                None
-            };
+            // What of the release runs, and what root runs after it, are
+            // decided by the kind of run this is and by what this run saw
+            // its own `tehas update` do: never by `~/tehas/current`, a
+            // link under the factory's own home that its login user can
+            // write (tehas-app/tehas-industry#2667). The create always
+            // installs the release; the installer makes the user, prepares
+            // the machine with that release's `bootstrap.sh`, root's unit
+            // among its work, and a rerun over an installed release is
+            // what the vendored script is built for. The upgrade installs
+            // nothing: its update moved the machine, and the root step
+            // renders the root's unit from the release.
+            let plugins = plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag));
             let dir = work.0.join(RELEASE_FOLDER);
-            if !installed || plugins.is_some() {
+            if upgrade && plugins.is_some() && !updated {
+                return Err(format!(
+                    "the upgrade ran no `tehas update` of {name} to {} that exited 0: \
+                     root runs no step of the release",
+                    f.tag
+                ));
+            }
+            if !upgrade || plugins.is_some() {
                 std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
@@ -4359,8 +4371,7 @@ pub fn install<R: Runner>(
             // and the lines but not the unit: the error says so.
             let mut rendered = false;
             let ready = (|| {
-                if installed {
-                    say(&format!("tehas {} is installed", f.tag));
+                if upgrade {
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {

@@ -1250,6 +1250,13 @@ async fn move_at<R: Runner, B: Backend>(
             secrets,
             name,
             true,
+            // This run saw its own `tehas update` of the tag exit 0, or it
+            // is the retry of an upgrade whose run did: the machine is at
+            // the tag by an update industry watched, which is what lets
+            // the root step of the release run. The link under the
+            // factory's home is asked of nothing (tehas-app/tehas-industry
+            // #2667).
+            true,
             industry_version,
             // The same login the push before `tehas update` carried: the
             // upgrade asked it before the bump, so the install asks

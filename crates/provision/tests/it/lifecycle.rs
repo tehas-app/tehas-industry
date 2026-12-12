@@ -5370,3 +5370,59 @@ async fn a_mktemp_answer_naming_no_work_directory_removes_nothing() {
         u.calls
     );
 }
+
+/// A step that fails after the upgrade's root step rendered the unit says
+/// the unit carries the new release's lines until the command is run
+/// again, which is the way back: here `tehas setup` of the install refuses
+/// after the plugins call succeeded.
+#[tokio::test]
+async fn a_failure_after_the_root_step_says_a_run_again_puts_the_unit_right() {
+    let f = upgradable("v2.30.0", "v2.31.0");
+    publish(&f, "v2.31.0");
+    f.port().guest(|_, run, _, _| {
+        (run.who == the_user()
+            && run.cmd.program().ends_with("/bin/tehas")
+            && run.cmd.args().first().is_some_and(|a| a == "setup"))
+        .then(|| ran(78, b""))
+    });
+    let u = upgraded_on(f, "v2.31.0", Some(&upstream_block())).await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(
+        u.e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{}",
+        u.e
+    );
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "the plugins call ran: {:#?}",
+        u.calls
+    );
+}
+
+/// A plugins call that succeeded rendered the unit even when removing the
+/// work directory after it fails: the error says the unit carries the new
+/// release's lines until the command is run again, and the client's files
+/// are put back as for any failure before the new lines.
+#[tokio::test]
+async fn a_failed_removal_after_the_plugins_call_says_a_run_again_puts_the_unit_right() {
+    let u = upgraded("v2.30.0", "v2.31.0", Some(&upstream_block()), |f| {
+        root_fails(f, "rm", WORK);
+    })
+    .await;
+    assert_eq!(u.code, 1, "{}", u.e);
+    assert!(u.e.contains("remove the work directory"), "{}", u.e);
+    assert!(
+        u.e.contains("the root's unit carries what the plugins slice of tehas v2.31.0 rendered until the create or upgrade is run again"),
+        "{}",
+        u.e
+    );
+    assert!(
+        u.calls
+            .iter()
+            .any(|c| c.contains("/bootstrap.sh plugins tehas")),
+        "{:#?}",
+        u.calls
+    );
+}

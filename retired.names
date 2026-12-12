@@ -1671,3 +1671,8 @@ x-industry-obeya	#2263
 # with mktemp, as the upgrade does for its root step: the fixed folder
 # under the world-writable /var/tmp is gone, so the name itself retires.
 \bRELEASE_DIR\b	#2664
+
+# #2667 The run no longer asks the machine what ~/tehas/current
+# points at: a link under the factory's own home decides nothing, so the
+# question and its name retire together.
+\bat_tag\b	#2667
