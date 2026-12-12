@@ -8,8 +8,8 @@
 //! is who says which manifests a build holds: a path dependency under the
 //! root joins the members even when the root's `[workspace] members`
 //! list does not name it, and a hand reader misses such a crate while
-//! cargo ships it. Three questions are asked, the first two of cargo and
-//! the third of provision's own manifest:
+//! cargo ships it. Four questions are asked, the first three of cargo and
+//! the fourth of provision's own manifest:
 //!
 //! - `cargo metadata --offline --locked --no-deps --format-version 1`,
 //!   run from the workspace root by the cargo this test runs under,
@@ -35,6 +35,12 @@
 //!   cargo's whole line saying the package specification did not
 //!   match: a stderr holding any other non empty line, a help line
 //!   included, fails the law with that stderr.
+//! - The same tree asked of the whole workspace with `--workspace`
+//!   instead of `-p <member>` must hold no such line either: cargo
+//!   unifies features across the packages built in one run, and the
+//!   release builds its programs in one. The call has no tolerated
+//!   refusal, and provision is a member, so a refused or empty answer
+//!   fails the law with cargo's stderr.
 //! - For provision itself, the same tree asked with
 //!   `--no-default-features` must hold no such line either. That tree
 //!   drops the default features, so the one hand rule the resolver does
@@ -95,14 +101,14 @@ fn host_target() -> String {
         .unwrap_or_else(|| panic!("rustc -vV prints no host line"))
 }
 
-/// Ask cargo for the tree of `-p <spec>` over the edges a release
-/// builds, with `--prefix none` so no branch marks are printed, one
-/// `--target` for each shipped triple and the host, plus the extra
-/// asks of `extra`. Give its stdout and stderr together, or its
-/// stderr alone as the error.
+/// Ask cargo for the tree of the packages `select` names over the edges
+/// a release builds, with `--prefix none` so no branch marks are
+/// printed, one `--target` for each shipped triple and the host, plus
+/// the extra asks of `extra`. Give its stdout and stderr together, or
+/// its stderr alone as the error.
 fn tree(
     root: &Path,
-    spec: &str,
+    select: &[&str],
     extra: &[&str],
     targets: &[String],
 ) -> Result<(String, String), String> {
@@ -111,9 +117,11 @@ fn tree(
         .current_dir(root)
         .arg("tree")
         .arg("--offline")
-        .arg("--locked")
-        .arg("-p")
-        .arg(spec)
+        .arg("--locked");
+    for arg in select {
+        command.arg(arg);
+    }
+    command
         .arg("-e")
         .arg("normal,build,features")
         .arg("--prefix")
@@ -255,7 +263,7 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
     targets.push(host_target());
     let mut offenders = Vec::new();
     for member in &members {
-        match tree(&root, member, &["-i", "provision"], &targets) {
+        match tree(&root, &["-p", member], &["-i", "provision"], &targets) {
             Ok((stdout, stderr)) => {
                 assert_tree_shaped(member, &stdout, &stderr);
                 if tree_holds_fakes(&stdout) {
@@ -277,8 +285,31 @@ fn no_shipped_dependency_turns_on_the_fakes_feature_of_provision() {
             }
         }
     }
-    let (own, own_stderr) = tree(&root, "provision", &["--no-default-features"], &targets)
-        .expect("cargo's tree of provision runs");
+    // `--workspace` holds every set the release may build in one cargo
+    // run, so the feature cannot turn on only where two members meet.
+    let (whole, whole_stderr) = match tree(&root, &["--workspace"], &["-i", "provision"], &targets)
+    {
+        Ok(answer) => answer,
+        Err(stderr) => panic!("cargo refused the tree of the workspace built together: {stderr}"),
+    };
+    assert!(
+        !whole.trim().is_empty(),
+        "cargo printed no tree of the workspace built together: {whole_stderr}"
+    );
+    assert_tree_shaped("the workspace built together", &whole, &whole_stderr);
+    if tree_holds_fakes(&whole) {
+        offenders.push(
+            "the workspace built together: cargo's tree holds a provision feature \"fakes\" line"
+                .to_string(),
+        );
+    }
+    let (own, own_stderr) = tree(
+        &root,
+        &["-p", "provision"],
+        &["--no-default-features"],
+        &targets,
+    )
+    .expect("cargo's tree of provision runs");
     assert_tree_shaped("provision", &own, &own_stderr);
     if tree_holds_fakes(&own) {
         offenders
