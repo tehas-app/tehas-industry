@@ -124,25 +124,11 @@ const LISTENER_CERT: &[u8] =
 pub fn give_example_listener_cert(repo: &Path) {
     let cert = repo.join("adapter-cert.pem");
     std::fs::write(&cert, LISTENER_CERT).expect("listener certificate: cannot write the PEM");
-    // The settings own the name of their file: the copy's file is found
-    // by the line the example holds, not by its name, and the line is
-    // given the path of the certificate written beside the copy.
-    let at = "adapter_cert = \"/etc/industry/adapter/cert.pem\"";
-    let want = format!("adapter_cert = {:?}", cert.display().to_string());
-    let mut found = false;
-    for e in std::fs::read_dir(repo).expect("listener certificate: cannot read the folder") {
-        let path = e.expect("one entry").path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        if !text.contains(at) {
-            continue;
-        }
-        let text = text.replacen(at, &want, 1);
-        std::fs::write(&path, text).expect("listener certificate: cannot write the settings");
-        found = true;
-    }
-    assert!(found, "the example names the listener certificate");
+    // The settings own the name of their file and the write: the settings
+    // crate's edit sets the line the example holds to the path of the
+    // certificate written beside the copy. An example that names no
+    // listener certificate is refused there, by its own words.
+    settings::adapter_cert_set(repo, &cert).expect("listener certificate: cannot set the line");
 }
 
 /// The whole example tree copied into `repo`, which must not exist, with a

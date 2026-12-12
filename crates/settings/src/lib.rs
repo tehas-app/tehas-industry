@@ -403,7 +403,7 @@ pub mod view;
 #[cfg(test)]
 mod tests;
 
-pub use edit::{FactoryChange, Retag, add, pool_set, retag, set};
+pub use edit::{FactoryChange, Retag, add, adapter_cert_set, pool_set, retag, set};
 pub use files::write_atomic;
 pub use files::{Held, Locked, lock_as};
 use rewrite::is_unused_secret;
