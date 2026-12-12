@@ -21,9 +21,11 @@
 //!   provision --target <t>` for every target a release ships and the
 //!   host must hold no `provision feature "fakes"` line. The edges are
 //!   normal and build, so no dev edge, where the feature belongs, is
-//!   taken. Cargo reads each member with its default features, the way
-//!   the release workflow builds it: a non default `[features]` entry
-//!   that forwards provision/fakes is not read here. `--prefix none`
+//!   taken. Cargo reads each member alone with its default features,
+//!   and the workspace call below reads all members built together with
+//!   theirs: the release builds its programs together, which that call
+//!   covers. A non default `[features]` entry that forwards
+//!   provision/fakes is not read either way. `--prefix none`
 //!   prints no branch marks, so a line is
 //!   matched whole: the whole output line, trimmed of trailing space,
 //!   must read `provision feature "fakes"`, and no terminal setting
@@ -33,8 +35,10 @@
 //!   own `warning: nothing to print.` line, or the law fails with the
 //!   output. A member whose tree holds no provision is fine only on
 //!   cargo's whole line saying the package specification did not
-//!   match: a stderr holding any other non empty line, a help line
-//!   included, fails the law with that stderr.
+//!   match, cargo's package cache waiting line being the one other
+//!   stderr line the refused arm passes over: a stderr holding any
+//!   other non empty line, a help line included, fails the law with
+//!   that stderr.
 //! - The same tree asked of the whole workspace with `--workspace`
 //!   instead of `-p <member>` must hold no such line either: cargo
 //!   unifies features across the packages built in one run, and the
@@ -62,8 +66,9 @@ use std::process::Command;
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
 /// Cargo's whole line for an inverse tree whose member holds no
-/// provision, the only answer such a member may give. A stderr with
-/// this line and any other non empty line is not cargo's plain
+/// provision, the only answer such a member may give, beside cargo's
+/// package cache waiting line below. A stderr with this line and any
+/// other non empty line than that waiting line is not cargo's plain
 /// answer, so the law fails with it.
 const NO_PROVISION: &str = "error: package ID specification `provision` did not match any packages";
 
