@@ -4296,14 +4296,14 @@ exit 0
 /// and checked before its bump (`checked`), from a folder only root can
 /// write: the install fetches none of its own
 /// (tehas-app/tehas-industry#2664). A login user who fakes the exit can
-/// make root run that checked step early or again, and lets the rest of
-/// the install go on, the undrain and the tag report with it: all of it
-/// industry's own steps over checked bytes. What `~/tehas/current` points
-/// at decides nothing of what root runs: the link is under the factory's
-/// own home, which the login user can write; its tehas runs the update
-/// whose exit tells when root runs, and root's step never works from the
-/// link itself (tehas-app/tehas-industry#2667). A create's installer
-/// renders the root's unit itself.
+/// make root run that checked step early or again; the rest of the
+/// install then goes on as it would: root still runs only the checked
+/// bytes, and the user's steps run that user's tehas as that user. What
+/// `~/tehas/current` points at decides nothing of what root runs: the
+/// link is under the factory's own home, which the login user can write;
+/// its tehas runs the update whose exit tells when root runs, and root's
+/// step never works from the link itself (tehas-app/tehas-industry#2667).
+/// A create's installer renders the root's unit itself.
 /// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
@@ -4626,9 +4626,10 @@ pub fn install<R: Runner>(
             // `tehas update` exit decides only when root runs that step:
             // the update is the login user's own tehas, so its exit is
             // the machine's word too, and a login user who fakes it can
-            // bring the checked step early or again and let the rest of
-            // the install go on, the undrain and the tag report with it:
-            // all of it industry's own steps over checked bytes.
+            // bring the checked step early or again; the rest of the run
+            // then goes on as it would: root still runs only the checked
+            // bytes, the user's own steps run that user's tehas as that
+            // user, and the tag reported is that machine's own answer.
             // The create always installs the release; the installer
             // makes the user, prepares
             // the machine with that release's `bootstrap.sh`, root's unit

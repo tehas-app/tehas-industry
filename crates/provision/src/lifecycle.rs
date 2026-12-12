@@ -1294,17 +1294,17 @@ async fn move_at<R: Runner, B: Backend>(
     // the release's step, never what root runs: root runs the release
     // this run fetched and checked itself before the drain, from a
     // folder only root can write. A login user who fakes that exit can
-    // make root run the checked step early or again, and lets the rest of
-    // this install go on: the run undrains and reports the tag. All of it
-    // is industry's own steps over bytes this run checked itself. Before
-    // this gate the install asked the machine what that link pointed at,
-    // and that answer could make root skip or run the step.
+    // make root run the checked step early or again; the rest of the run
+    // then goes on as it would: root still runs only the checked bytes,
+    // the user's own steps run that user's tehas as that user, and the
+    // tag reported is that machine's own answer. Before this gate the
+    // install asked the machine what that link pointed at, and that
+    // answer could make root skip or run the step.
     // The mark an earlier upgrade left says only that an install was
     // left owed, not that an update of the tag ever exited 0: a run
     // whose update failed leaves both. So a resumed upgrade from a
     // release runs the same update step again, as the user and under
-    // the same bound: a released tehas at the tag it already runs
-    // switches nothing, and this run keeps this step's own exit as the
+    // the same bound, and this run keeps this step's own exit as the
     // word, whatever program answered it.
     let mut updated = false;
     if let settings::Source::Release { .. } = source {
