@@ -1488,6 +1488,15 @@ async fn factory(
         }
         Op::Upgrade => {
             let secrets = secrets.unwrap_or(Path::new(""));
+            // The check of the settings checkout asks who runs this: the
+            // elevated run of a host upgrade is the industry user, who
+            // may read its own checkout with its own git. `/proc` says
+            // who this is; where it does not, the check keeps the
+            // runuser line, which the machine lets through for root
+            // alone.
+            let me = provision::layout::effective_uid(
+                &std::fs::read_to_string("/proc/self/status").unwrap_or_default(),
+            );
             let target = lifecycle::Upgrade {
                 host: &host(),
                 repo,
@@ -1496,6 +1505,7 @@ async fn factory(
                 no_drain,
                 tag,
                 industry_version: industry::version(),
+                me,
             };
             // The clock is passed unread.
             lifecycle::upgrade(&runner, &backend, s, target, now, &mut say).await
