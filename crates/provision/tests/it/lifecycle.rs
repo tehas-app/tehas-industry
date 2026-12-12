@@ -5277,8 +5277,9 @@ async fn an_upgrade_runs_the_root_step_whichever_way_the_current_link_points() {
 
 /// An upgrade whose own `tehas update` fails runs neither the release's
 /// installer nor the root step, and says so by the failed command's own
-/// words: what root runs is decided by the exit of this run's update, and
-/// a run that did not see it succeed runs neither.
+/// words: whether root runs the checked step is told by the exit of
+/// this run's update, never what it runs, and a run that did not see it
+/// succeed runs neither.
 #[tokio::test]
 async fn an_upgrade_whose_update_fails_runs_neither_installer_nor_root_step() {
     let f = upgradable("v2.30.0", "v2.31.0");
