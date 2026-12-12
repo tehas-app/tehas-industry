@@ -83,9 +83,12 @@ names its own client certificate and key, `adapter_client_cert` and
 `adapter_client_key`, in its `factory.toml` (see "The adapter upstream's
 client files" below, and `example/industry.toml` and
 `example/factories/acme-web/factory.toml`, which now ship these lines).
-`factory create` and `factory upgrade` stop with 78 while they are not
-named or a file does not read, whatever the factory's tag, and nothing
-falls back to the App key.
+`factory create` and `factory upgrade` stop with 78 while the listener
+is not named or its certificate does not read, whatever the factory's
+tag, and nothing falls back to the App key. The client pair is asked of
+a factory on a release at or past the kit's tag: its create and upgrade
+stop with 78 while the pair is not named, a file does not read, or the
+certificate's key is none of the factory's `adapter_spki` pins.
 
 The workshop and millwright are refused by the settings while their pool
 has no servers.

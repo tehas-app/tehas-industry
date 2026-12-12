@@ -94,8 +94,9 @@ pub const NOT_PUBLIC: [(&str, Why); 64] = [
         "factory-api method factory::Factory::plugin_skills",
         Why::Building,
     ),
-    // The factory's adapter row, the top-level `adapter` of
-    // `tehas plugin --json` (#2506): building with the plugins until the
+    // The factory's adapter row, the plugin of kind `adapter` inside the
+    // `plugins` array of `tehas plugin --json`; the top-level `adapter`,
+    // a name, is not read (#2506): building with the plugins until the
     // tehas release that ships the row (docs/contract.md, "What is
     // building"). Industry only ever reads the row.
     ("factory-api fn plugin_args", Why::Building),
