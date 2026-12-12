@@ -3506,6 +3506,9 @@ pub fn create<R: Runner>(
         // The create asks GitHub for the login itself, here, before
         // anything is touched.
         None,
+        // The create fetches and checks the release itself, below, before
+        // anything of the machine is touched.
+        None,
         say,
     )
 }
@@ -4041,6 +4044,9 @@ exit 0
 /// renders the root's unit itself, and what `~/tehas/current` points at
 /// is a link under the factory's own home, which its login user can
 /// write, so it decides nothing (tehas-app/tehas-industry#2667).
+/// The bytes of the release the root step works from are the ones the
+/// upgrade fetched and checked before its bump (`checked`): the install
+/// fetches none of its own (tehas-app/tehas-industry#2664).
 /// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
@@ -4071,6 +4077,13 @@ pub fn install<R: Runner>(
     // the login here, before anything is touched, as the read below
     // shows.
     bot_login: Option<Option<&str>>,
+    // The folder holding the release this run fetched and checked before
+    // its bump: the only bytes an upgrade's root step works from. The
+    // create passes `None` and fetches its own, into a folder of this
+    // install's own; an upgrade whose root step has no folder in front of
+    // it refuses rather than fetching after the drain
+    // (tehas-app/tehas-industry#2664).
+    checked: Option<&Path>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -4333,7 +4346,6 @@ pub fn install<R: Runner>(
             // nothing: its update moved the machine, and the root step
             // renders the root's unit from the release.
             let plugins = plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag));
-            let dir = work.0.join(RELEASE_FOLDER);
             if upgrade && plugins.is_some() && !updated {
                 return Err(format!(
                     "the upgrade ran no `tehas update` of {name} to {} that exited 0: \
@@ -4341,21 +4353,35 @@ pub fn install<R: Runner>(
                     f.tag
                 ));
             }
-            if !upgrade || plugins.is_some() {
-                std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            if upgrade && plugins.is_some() && checked.is_none() {
+                return Err(format!(
+                    "the upgrade of {name} fetched and checked no release of {} before its \
+                     bump: this install fetches none of its own",
+                    f.tag
+                ));
+            }
+            // The create's own copy of the release, fetched and checked
+            // here over the bytes as they were downloaded: its sum, its
+            // signature and the installer taken out of it. The installer
+            // and the root step work from the same file; no second read
+            // of another one. An upgrade carries the folder its own run
+            // made before the bump, and downloads nothing here
+            // (tehas-app/tehas-industry#2664).
+            let work_dir = work.0.join(RELEASE_FOLDER);
+            let dir: &Path = if upgrade {
+                checked.unwrap_or(&work_dir)
+            } else {
+                std::fs::create_dir(&work_dir)
+                    .map_err(|e| format!("{}: {e}", work_dir.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
                 // Read-only, and with no credential for a public repository:
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
-                // The one check of the tarball, in process, over the bytes
-                // as they were downloaded: its sum, its signature and the
-                // installer taken out of it. The root step unpacks, and
-                // the installer checks, the same file; no second read of
-                // another one.
-                fetch_release(runner, release_repo, &f.tag, &dir, &reach, say)?;
-            }
+                fetch_release(runner, release_repo, &f.tag, &work_dir, &reach, say)?;
+                &work_dir
+            };
             write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
@@ -4375,10 +4401,10 @@ pub fn install<R: Runner>(
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, &dir, &f.tag, p, &mut rendered, say)?;
+                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
                     }
                 } else {
-                    release_install(runner, &m, &dir, &f.tag, upstream.as_ref(), say)?;
+                    release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 let ids = ids(runner, &m)?;
                 let pushed = std::fs::read_to_string(&instance_env_file)
@@ -4644,23 +4670,26 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// lacks one of the three tarball files, when its SHA-256 is not the one its
 /// `.sha256` names, when its signature does not hold against a key from
 /// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
-/// release of that shape cannot make a factory this way. On a create this
-/// runs before any machine is touched, so nothing is pushed; the upgrade
-/// reaches it at its install step, after `tehas update` has run, and a
-/// refusal there runs no installer and leaves the factory drained as the
-/// step's other failures do. No key file is read and none is written: the
+/// release of that shape cannot make a factory this way. It runs before
+/// any machine is touched: on a create, so nothing is pushed; on an
+/// upgrade, before the bump and the drain, so a refusal leaves
+/// `factory.toml` as it was and the factory undrained
+/// (tehas-app/tehas-industry#2664). No key file is read and none is written: the
 /// check is given the vendored text directly, and never a key from the
 /// download. Under the `fakes` feature the seeded fixture key of the tests
 /// holds beside the vendored one, so a test can build a release without
 /// tehas's private key; a shipped binary builds without the feature and only
-/// the vendored key holds. The installer root later runs is the member
+/// the vendored key holds. The create calls it before any machine is
+/// touched; the upgrade calls it before its bump and drain, and its
+/// install works from those bytes (tehas-app/tehas-industry#2664). The
+/// installer root later runs is the member
 /// `host/release/install` of the checked tarball, written beside the
 /// downloaded files: never a loose file from the download. The release is
 /// read as `reach` says, by the reader's rule (`crate::github`): with no
 /// credential for a public repository, else the App's token over that
 /// repository alone, which goes in a request's header, never on a command
 /// line.
-fn fetch_release<R: Runner>(
+pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,

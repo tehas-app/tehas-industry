@@ -6019,6 +6019,9 @@ fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_ope
         true,
         INDUSTRY_VERSION,
         Some(None),
+        // No folder of checked bytes: the disagreement of the gates is
+        // refused before the release folder is even asked for.
+        None,
         &mut |_: &str| {},
     )
     .unwrap_err();
