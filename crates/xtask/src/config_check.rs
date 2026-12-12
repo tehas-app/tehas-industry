@@ -493,8 +493,7 @@ mod tests {
     #[test]
     fn the_login_word_is_spelled_one_way_in_both_places() {
         let create = include_str!("../../provision/src/create.rs");
-        let declared =
-            format!("const ADAPTER_UPSTREAM_LOGIN: &str = {ADAPTER_UPSTREAM_LOGIN:?};");
+        let declared = format!("const ADAPTER_UPSTREAM_LOGIN: &str = {ADAPTER_UPSTREAM_LOGIN:?};");
         assert!(
             create.contains(&declared),
             "provision's create no longer declares the login's word as this file spells it"
