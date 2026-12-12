@@ -417,7 +417,8 @@ pub fn pool_set(
 
 /// `industry.toml` with the gateway's `adapter_cert` set to `cert`, keeping
 /// the comments and layout around the line. Fails unless the key is there
-/// to set: an edit gives a new name to a setting the file does not hold.
+/// to set: an edit never gives a new name to a setting the file does not
+/// hold.
 pub(crate) fn edit_adapter_cert(text: &str, cert: &str) -> Result<String, String> {
     let mut doc = parse(text, "industry.toml")?;
     let gateway = doc
@@ -434,11 +435,13 @@ pub(crate) fn edit_adapter_cert(text: &str, cert: &str) -> Result<String, String
 }
 
 /// Set the gateway's `adapter_cert` in the instance's `industry.toml` to
-/// `cert`, and return the file's path. Unlike the commands' edits this
-/// does not load the settings to check the change: it exists for a copy of
-/// the shipped example, whose named certificate is the very file missing
-/// until the caller writes it, so the settings do not load before the edit
-/// and the load's refusal would stop the one change that lets them.
+/// `cert`, and return the file's path. For tests and setup tooling working
+/// over a copy, never for a command: a command edits through the checked
+/// edits, which load the settings and refuse what they cannot use. This
+/// writes without loading the settings to check the change, as the copy it
+/// serves is the shipped example whose named certificate is the very file
+/// missing until the caller writes it: the settings do not load before the
+/// edit, so the load's refusal would stop the one change that lets them.
 pub fn adapter_cert_set(repo: &Path, cert: &Path) -> Result<PathBuf, String> {
     let (folder, file_name) = checkout::folder(repo, "industry.toml")?;
     let (text, kept) = folder.read(&file_name)?;
