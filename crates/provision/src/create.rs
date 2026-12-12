@@ -3994,8 +3994,11 @@ pub fn install<R: Runner>(
     // The login the gateway's minted tokens act as, when the upgrade
     // asked it before its bump: `Some` with the answer GitHub gave, or
     // `Some(None)` when the upgrade found that no push was to write the
-    // line. `None` is the create's own: it asks GitHub for the login
-    // here, before anything is touched, as the read below shows.
+    // line. `Some(None)` beside an open gate of this install is the two
+    // calls contradicting each other, and the install refuses it before
+    // anything is pushed. `None` is the create's own: it asks GitHub for
+    // the login here, before anything is touched, as the read below
+    // shows.
     bot_login: Option<Option<&str>>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
@@ -4067,7 +4070,19 @@ pub fn install<R: Runner>(
     // create is.
     let bot_login = if upstream.is_some() && words.contains(&ADAPTER_UPSTREAM_LOGIN) {
         match bot_login {
-            Some(asked) => asked.map(str::to_owned),
+            // The upgrade's gate and this install's disagree: the upgrade
+            // found that no push was to write the line, and this install
+            // is to write it. Nothing here can say which side is wrong,
+            // so the install refuses instead of writing the four lines
+            // silently with no fifth, and before anything is pushed.
+            Some(None) => {
+                return Err(format!(
+                    "{name}: this install is to write the adapter upstream's lines with the \
+                     login's word open, and the upgrade passed that no push was to write the \
+                     login's line: the two gates disagree, and nothing was pushed"
+                ));
+            }
+            Some(Some(asked)) => Some(asked.to_owned()),
             None => Some(match &apps.millwright {
                 Some(login) => login.clone(),
                 None => crate::github::login(runner, &apps.industry)?,

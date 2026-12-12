@@ -22,7 +22,7 @@ use provision::create::{
     Act, Boot, From, ISOLATED, Ids, InstancePush, LEVEL_TOOLS, Machine, MachineAct, Probe,
     RELEASE_DIR, RELEASE_KEY, RELOAD_BOUND, Runner, SHARED, Setup, Sources, Step, USER_BOUND,
     boot_state, check_step, create, cycles_behind, endpoint, factory_tokens, factory_trees,
-    forget_steps, grow, install_steps, instance_on_machine, instance_push_steps, keep_steps,
+    forget_steps, grow, install, install_steps, instance_on_machine, instance_push_steps, keep_steps,
     machine_extra_steps, machine_steps, merge_tokens, refused_tokens, release_files, release_steps,
     restore_steps, run_steps, slice_check, tokens, upgrade_files, with_mcp,
 };
@@ -5689,6 +5689,40 @@ fn a_create_without_the_login_word_writes_no_fifth_line_and_asks_none() {
         fake.logins.borrow().is_empty(),
         "{:?}",
         fake.logins.borrow()
+    );
+}
+
+/// The two gates disagree, and the install refuses rather than drop the
+/// line: the upgrade passed `Some(None)`, that its ask found no push was
+/// to write the login's line, while this install's own gate is open, the
+/// four lines to write and the login's word listed. The block of four
+/// alone would leave the factory on the upstream with no login the
+/// gateway's tokens act as, said as success. The refusal names the
+/// disagreement and comes before anything is pushed.
+#[test]
+fn the_install_refuses_a_login_the_upgrade_never_asked_while_its_own_gate_is_open() {
+    let d = Dirs::new();
+    let s = beside(&d, named_listener());
+    let fake = running_factory();
+    publish_checked(&fake);
+    *fake.words.borrow_mut() = Some(login_open());
+    let e = install(
+        &fake,
+        &s,
+        &d.repo,
+        &d.secrets,
+        "acme-web",
+        true,
+        INDUSTRY_VERSION,
+        Some(None),
+        &mut |_: &str| {},
+    )
+    .unwrap_err();
+    assert!(e.contains("the two gates disagree"), "{e}");
+    assert!(
+        fake.pushed().is_empty(),
+        "nothing pushed: {:?}",
+        fake.pushed()
     );
 }
 
