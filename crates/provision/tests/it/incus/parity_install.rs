@@ -81,8 +81,12 @@ fn each_fails_in_its_words(steps: &[Step], base: impl Fn() -> Rec, fails: &[(&st
     }
 }
 
+/// The fresh release directory the check step guards: a name of the
+/// template's shape, as `release_install` hands it.
+const WORK: &str = "/root/tehas-release.t7Hq2Nxv4P";
+
 fn release_steps() -> Vec<Step> {
-    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None).unwrap()
+    create::release_steps(&m(), Path::new("/tmp/release"), "v1.0.0", None, WORK).unwrap()
 }
 
 #[test]
@@ -90,30 +94,34 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
     let r = Rec::default();
     let (done, said) = run_saying(&r, &release_steps());
     done.unwrap();
-    let install = "incus exec a -- timeout --kill-after=30s 7110 sh /var/tmp/tehas-release/install --version v1.0.0 \
-                   --from /var/tmp/tehas-release tehas";
+    let folder = format!("{WORK}/release");
+    let check = format!(
+        "incus exec a -- timeout --kill-after=30s 1710 sh -c {} sh {WORK} /root /",
+        crate::create::WORK_SH
+    );
+    let install = format!(
+        "incus exec a -- timeout --kill-after=30s 7110 sh {folder}/install \
+         --version v1.0.0 --from {folder} tehas"
+    );
     assert_eq!(
         r.take(),
         by(&[
-            (
-                S_RUN,
-                "incus exec a -- timeout --kill-after=30s 1710 rm -rf -- /var/tmp/tehas-release"
-            ),
+            (S_RUN, check.as_str()),
             (
                 S_RUN,
                 "incus exec a -- timeout --kill-after=30s 1710 apt-get update -q"
             ),
             (
                 PUSH_RUN,
-                "incus file push --recursive /tmp/release a/var/tmp/"
+                &format!("incus file push --recursive /tmp/release a{WORK}/")
             ),
-            (L_RUN, install),
+            (L_RUN, install.as_str()),
         ])
     );
     assert_eq!(
         said,
         [
-            "clear the release directory on the machine",
+            "check the release directory and its parents are root's alone",
             "refresh the package index",
             "push the release",
             "install tehas v1.0.0",
@@ -124,8 +132,8 @@ fn the_release_steps_ask_and_say_as_at_c22f742a() {
         Rec::default,
         &[
             (
-                "incus exec a -- timeout --kill-after=30s 1710 rm",
-                "clear the release directory on the machine",
+                "incus exec a -- timeout --kill-after=30s 1710 sh -c w=$1",
+                "check the release directory and its parents are root's alone",
             ),
             (
                 "incus exec a -- timeout --kill-after=30s 1710 apt-get",

@@ -389,7 +389,8 @@ fn a_run_as_the_user_is_create_s_as_user() {
 #[test]
 fn a_push_of_a_tree_is_the_release_s() {
     let dir = Path::new("/tmp/release");
-    let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0", None)
+    let work = "/root/tehas-release.t7Hq2Nxv4P";
+    let push: Vec<create::Step> = create::release_steps(&m(), dir, "v1.0.0", None, work)
         .unwrap()
         .into_iter()
         .filter(|s| s.what == "push the release")
@@ -398,7 +399,7 @@ fn a_push_of_a_tree_is_the_release_s() {
     create::run_steps(&r, &push, &mut quiet()).unwrap();
     let today = r.take();
     let to = GuestFile {
-        path: GuestPath::new("/var/tmp/").unwrap(),
+        path: GuestPath::new(&format!("{work}/")).unwrap(),
         owner: None,
         mode: None,
     };
@@ -1026,35 +1027,11 @@ fn ids_ask_and_fail_as_at_c40758f1() {
     }
 }
 
-/// The question whether the machine runs the release's tag, asked before a
-/// download, as at c40758f1.
-#[test]
-fn the_tag_is_asked_as_at_c40758f1() {
-    let r = Rec::default();
-    assert!(create::at_tag(&r, &m(), "v1.0.0"));
-    assert_eq!(
-        r.take(),
-        by(&[(
-            "ask",
-            "incus exec a -- sh -c test \"$(readlink -- /home/tehas/tehas/current)\" = versions/v1.0.0"
-        )])
-    );
-    let other = Rec::default().with("incus exec a -- sh -c test", 1, "", "");
-    assert!(!create::at_tag(&other, &m(), "v1.0.0"));
-    let gone = Rec::default().with(
-        "incus exec a -- sh -c test",
-        1,
-        "",
-        "Error: Instance not found",
-    );
-    assert!(!create::at_tag(&gone, &m(), "v1.0.0"));
-    let broken = Rec::default().failing(
-        "incus exec a -- sh",
-        io::ErrorKind::BrokenPipe,
-        "incus: broken",
-    );
-    assert!(!create::at_tag(&broken, &m(), "v1.0.0"));
-}
+// The question whether the machine runs the release's tag is gone: what
+// `~/tehas/current` points at is a link under the factory's own home, and
+// nothing a login user can write decides what root runs
+// (tehas-app/tehas-industry#2667). Its pin, the tag asked as at c40758f1,
+// went with it.
 
 // --- The host's side, as industry-host asked it at b76a24f5 ---------------
 //

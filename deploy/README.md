@@ -1086,20 +1086,29 @@ or makes `/etc/tehas` and `/etc/tehas/upstream` as above, so one that is
 not root's or that its group or others can write stops the command, and
 makes `/etc/tehas/upstream/<user>` root's with mode 0700.
 
-With the word listed, every create and every upgrade from a release that
-finds the machine at its tag runs the root step, below: an upgrade after
-`tehas update`, a resumed one alike, and a create at the tag the machine
-runs already, which runs no installer. This holds whether the factory is
-on the path, moves onto it, changes its address, pins or client paths,
+With the word listed, every upgrade from a release runs the root step,
+below, and only after this run's own `tehas update` of the tag exited 0:
+a resumed upgrade runs that update again first, and an upgrade whose own
+update failed stops there, drained and named by the update, running no
+step of the release. A create always runs the
+release's installer, which renders the unit itself, so a create runs no
+root step. What `~/tehas/current` points at decides nothing of what root
+runs: the link is under the factory's own home, and the update its tehas
+runs tells only when root runs the checked step. Nothing a login user
+can write decides what root runs. This holds whether the factory is on
+the path, moves onto it, changes its address, pins or client paths,
 leaves it, or was never on it. With the word listed `factory upgrade
 --no-drain` is refused with 64 before anything is asked or touched, since
 it runs `tehas update` alone and so no root step: run the upgrade without
 `--no-drain`, which drains and undrains on its own. A create that runs
 the release's installer needs no root step, since the installer renders
-the unit itself, given the four options on the path. On the path a create at its tag puts on the
-client files, runs the root step, then writes the new four lines. Off the
-path it runs the root step, then pushes `instance.env` with none of the
-four lines, then removes the client files if they are there. An upgrade
+the unit itself, given the four options on the path. On the path a
+create puts on the client files, runs the installer with the four
+options, then restarts the factory user's systemd manager when the
+machine says it runs, then writes the new four lines. Off the path
+it runs the installer plain, then pushes `instance.env` with none
+of the four lines, then removes the client files if they are there. An
+upgrade from a release
 runs in this order:
 
 1. The push before `tehas update` carries the four lines the factory's
@@ -1115,9 +1124,14 @@ runs in this order:
 6. The install's check and restart, as before.
 
 `tehas update` runs as the factory's user and does not render the unit
-root owns, so the root step does. Industry downloads the release of the
-factory's tag, as `factory create` does, and checks its tarball's sha256
-and signature against the vendored tehas key before anything is touched.
+root owns, so the root step does. On this route industry downloads the
+release of the tag the machine will follow, as `factory create` does,
+and checks its tarball's sha256 and signature against the vendored
+tehas key before the bump and the drain, so a refused release leaves
+the factory running and undrained; the install after `tehas update`
+works from those bytes and downloads no release of its own. An upgrade
+from a checkout asks its App logins in its install, as it did before
+these pre-bump asks existed.
 Root makes a fresh directory with `mktemp` under `/root`, checks that it
 is root's with mode 0700 and that `/root` and `/` are root's and written
 by root alone, takes the tarball into it as root's, unpacks it there with
@@ -1146,7 +1160,9 @@ kept copies are dropped, so a later failure (the slice check, or starting
 the units and the router) leaves the new client files and lines in place,
 beside the unit the new release rendered, and the error says so too. In
 both cases run the command again, which puts it right. An upgrade runs
-neither the release's installer nor anything from `/var/tmp/tehas-release`.
+no installer of the release: what root runs of it is the root step,
+working from the tarball this run fetched and checked before its bump
+and drain, and pushed into its work directory under root's own home.
 
 To rotate a client certificate: add the new key's pin to `adapter_spki`
 beside the old one (at most two), point the two settings at the new files,
