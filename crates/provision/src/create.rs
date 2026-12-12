@@ -1457,8 +1457,17 @@ pub fn machine_extra_steps(
 /// download.
 pub const RELEASE_KEY: &str = include_str!("../../../vendor/tehas/host/release/minisign.pub");
 
-/// Where the release's files go on the machine, for the installer's `--from`.
-pub const RELEASE_DIR: &str = "/var/tmp/tehas-release";
+/// The `mktemp` template of the create's release directory: under root's
+/// home, root's alone, a fresh name on every run. The fixed name this
+/// replaces sat under the world-writable `/var/tmp`, where the factory's
+/// login user could recreate it between root's removal and root's push,
+/// and root then wrote the release into a directory that user controlled
+/// (tehas-app/tehas-industry#2664).
+const RELEASE_TEMPLATE: &str = "/root/tehas-release.XXXXXXXXXX";
+
+/// The name of the run's host folder of the release's files, kept by the
+/// push: the installer is given that directory inside the fresh one.
+pub(crate) const RELEASE_FOLDER: &str = "tehas-release";
 
 /// The files of a release industry needs: the tarball with its checksum and
 /// signature, which industry checks in process before a create touches a
@@ -1482,54 +1491,120 @@ pub fn release_files(tag: &str) -> [String; 3] {
 /// machine.
 const INSTALLER_MAX: u64 = 1 << 20;
 
-/// Put the release's files on the machine and run its installer as root: it
-/// checks the tarball, makes the user and prepares the machine with that
-/// release's `bootstrap.sh`, then puts the release in `~/tehas/versions/<tag>`
-/// with `~/tehas/current` pointing at it. On the adapter upstream's path,
-/// `upstream`, the installer is given its options before the user, which it
-/// passes to `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
-/// none.
-pub fn release_steps(
+mod release {
+    use super::*;
+
+    /// The steps that put the release's files of the host folder `dir` into
+    /// the fresh directory `work` root just made, and run its installer as
+    /// root from there: the installer checks the tarball, makes the user
+    /// and prepares the machine with that release's `bootstrap.sh`, then
+    /// puts the release in `~/tehas/versions/<tag>` with `~/tehas/current`
+    /// pointing at it. On the adapter upstream's path, `upstream`, the
+    /// installer is given its options before the user, which it passes to
+    /// `bootstrap.sh` (tehas-app/tehas-factory#4677, part E); off it,
+    /// none. `work` is taken only from [`super::release_install`], which
+    /// made it with `mktemp` this run, checked it and removes it after.
+    pub fn steps(
+        m: &Machine<'_>,
+        dir: &Path,
+        tag: &str,
+        upstream: Option<&Upstream>,
+        work: &str,
+    ) -> Result<Vec<Step>, String> {
+        let folder = format!(
+            "{work}/{}",
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("the release folder has no name to push under")?
+        );
+        let install = format!("{folder}/install");
+        let mut installer = vec!["sh", install.as_str(), "--version", tag, "--from", &folder];
+        if let Some(u) = upstream {
+            installer.extend(u.options());
+        }
+        installer.push(m.user);
+        Ok(vec![
+            root_step(
+                m,
+                "check the release directory and its parents are root's alone",
+                &["sh", "-c", WORK_SH, "sh", work, WORK_IN, "/"],
+            )?,
+            // The installer apt-gets minisign before that release's
+            // bootstrap.sh refreshes the package index, and a fresh image
+            // has none.
+            root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
+                .within(APT_BOUND)?,
+            push_tree(m, "push the release", dir, &format!("{work}/"))?,
+            root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
+        ])
+    }
+}
+
+/// The steps of [`release::steps`]: in the shipped build a name of the
+/// crate alone, whose only caller is [`release_install`], so its promise
+/// that `work` is a directory this run made, checked and removed holds by
+/// visibility. The argv-pin laws of this crate's own tests build these
+/// steps under `fakes`, as `layout` opens its signed fixtures there.
+#[cfg(not(feature = "fakes"))]
+pub(crate) use release::steps as release_steps;
+#[cfg(feature = "fakes")]
+pub use release::steps as release_steps;
+
+/// The create's install of the release (tehas-app/tehas-industry#2664),
+/// shaped as the upgrade's root step: root makes a fresh release directory
+/// of the template's own shape, the answer taken only if it has that
+/// shape, checks it and its parents are root's alone, pushes the checked
+/// release in, runs that release's installer from it, and removes the
+/// directory whether the install succeeded or not, by the name this run
+/// made. A release the fetch refused never reaches this: its bytes are
+/// checked before any machine is touched.
+fn release_install<R: Runner>(
+    runner: &R,
     m: &Machine<'_>,
     dir: &Path,
     tag: &str,
     upstream: Option<&Upstream>,
-) -> Result<Vec<Step>, String> {
-    let install = format!("{RELEASE_DIR}/install");
-    let mut installer = vec![
-        "sh",
-        install.as_str(),
-        "--version",
-        tag,
-        "--from",
-        RELEASE_DIR,
-    ];
-    if let Some(u) = upstream {
-        installer.extend(u.options());
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let made = "make the installer's release directory";
+    say(made);
+    let ran = m
+        .ask_root(runner, "mktemp", &["-d", RELEASE_TEMPLATE])
+        .map_err(|e| format!("{made}: {e}"))?;
+    if !ran.ended.ok() {
+        return Err(format!("{made}: {}", ran.failure()));
     }
-    installer.push(m.user);
-    Ok(vec![
-        root_step(
-            m,
-            "clear the release directory on the machine",
-            &["rm", "-rf", "--", RELEASE_DIR],
-        )?,
-        // The installer apt-gets minisign before that release's bootstrap.sh
-        // refreshes the package index, and a fresh image has none.
-        root_step(m, "refresh the package index", &["apt-get", "update", "-q"])?
-            .within(APT_BOUND)?,
-        push_tree(m, "push the release", dir, "/var/tmp/")?,
-        root_step(m, &format!("install tehas {tag}"), &installer)?.within(INSTALL_BOUND)?,
-    ])
-}
-
-/// Whether the machine runs tehas `tag` from a release: `~/tehas/current`
-/// is the installer's link to it. A machine that is not there yet answers
-/// no.
-pub fn at_tag<R: Runner>(runner: &R, m: &Machine<'_>, tag: &str) -> bool {
-    let test = format!("test \"$(readlink -- {})\" = versions/{tag}", m.current());
-    m.ask_root(runner, "sh", &["-c", &test])
-        .is_ok_and(|ran| ran.ended.ok())
+    let Some(work) = work_dir(&ran.stdout, RELEASE_TEMPLATE) else {
+        let e = format!("{made}: mktemp did not answer with a directory of {RELEASE_TEMPLATE}");
+        // What root made is removed where the answer names it safely: a
+        // word of it of the template's shape, and nothing else.
+        let named = named_work_dirs(&ran.stdout, RELEASE_TEMPLATE);
+        if named.is_empty() {
+            return Err(e);
+        }
+        let mut argv = vec!["rm", "-rf", "--"];
+        argv.extend(named.iter().map(String::as_str));
+        let removed = root_step(m, "remove the release directory", &argv)
+            .and_then(|step| run_steps(runner, &[step], say));
+        return Err(match removed {
+            Ok(()) => e,
+            Err(r) => format!("{e}; {r}"),
+        });
+    };
+    let steps = release_steps(m, dir, tag, upstream, &work);
+    let done = steps.and_then(|steps| run_steps(runner, &steps, say));
+    let removed = root_step(
+        m,
+        "remove the release directory",
+        &["rm", "-rf", "--", &work],
+    )
+    .and_then(|step| run_steps(runner, &[step], say));
+    match (done, removed) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(e), Ok(())) => Err(e),
+        (Ok(()), Err(r)) => Err(r),
+        (Err(e), Err(r)) => Err(format!("{e}; {r}")),
+    }
 }
 
 /// What `tehas setup` is given: the factory's required settings, from its
@@ -3439,9 +3514,18 @@ pub fn create<R: Runner>(
         secrets,
         name,
         false,
+        // The create installs the release itself: its own installer, not an
+        // update, brings the machine to the tag.
+        false,
         industry_version,
         // The create asks GitHub for the login itself, here, before
         // anything is touched.
+        None,
+        // The create fetches and checks the release itself, below, before
+        // anything of the machine is touched.
+        None,
+        // The create reads its Apps itself, below, before anything is
+        // touched.
         None,
         say,
     )
@@ -3723,16 +3807,17 @@ enum Plugins<'a> {
     Plain,
 }
 
-/// Whether a create or an upgrade from a release at the machine's tag runs
-/// the root step, and with what (decision 1329): `open` says the words open
-/// the adapter upstream, `now` is the upstream the settings give the
-/// factory at its tag, and `takes` says that tag takes the upstream
-/// ([`takes_upstream`]). With the word open every one runs it: on the path
-/// with the four options; off it with `--upstream direct` from a release
-/// that takes the upstream and the plain call from one before, which
-/// refuses any option of the upstream's. With the word closed there is no
-/// step. What the machine's `instance.env` says is not asked: a file the
-/// factory's user can write does not decide what root runs.
+/// Whether the upgrade's install runs the root step, and with what
+/// (decision 1329): `open` says the words open the adapter upstream,
+/// `now` is the upstream the settings give the factory at its tag, and
+/// `takes` says that tag takes the upstream ([`takes_upstream`]). With
+/// the word open the install runs it: on the path with the four options;
+/// off it with `--upstream direct` from a release that takes the upstream
+/// and the plain call from one before, which refuses any option of the
+/// upstream's. With the word closed there is no step. A create never runs
+/// it: its installer renders the root's unit itself. What the machine's
+/// `instance.env` says is not asked: a file the factory's user can write
+/// does not decide what root runs.
 fn plugins_due(open: bool, now: Option<&Upstream>, takes: bool) -> Option<Plugins<'_>> {
     match (now, open, takes) {
         (Some(u), _, _) => Some(Plugins::Upstream(u)),
@@ -3774,23 +3859,24 @@ const UNPACK_SH: &str = "set -eu; cd -- \"$1\"; list=$(tar -tzf \"$2\"); \
     tar -xzf \"$2\" --no-same-owner";
 
 /// The machine's answer to `mktemp`, if it is a directory the template
-/// makes: the template with its `X`s made letters and digits.
-fn work_dir(said: &[u8]) -> Option<String> {
+/// `template` makes: the template with its `X`s made letters and digits.
+/// The rule is the same for every fresh root directory of a run: the work
+/// directory of the root step and the release directory of the installer.
+fn work_dir(said: &[u8], template: &str) -> Option<String> {
     let said = std::str::from_utf8(said).ok()?.strip_suffix('\n')?;
-    let stem = WORK_TEMPLATE.trim_end_matches('X');
+    let stem = template.trim_end_matches('X');
     let fresh = said.strip_prefix(stem)?;
-    (fresh.len() == WORK_TEMPLATE.len() - stem.len()
-        && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then(|| said.to_owned())
+    (fresh.len() == template.len() - stem.len() && fresh.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .then(|| said.to_owned())
 }
 
-/// The directories of the template's shape an answer of `mktemp` that
+/// The directories of `template`'s shape an answer of `mktemp` that
 /// [`work_dir`] refuses names among its words: the ones root can remove
 /// knowing it made them.
-fn named_work_dirs(said: &[u8]) -> Vec<String> {
+fn named_work_dirs(said: &[u8], template: &str) -> Vec<String> {
     String::from_utf8_lossy(said)
         .split_ascii_whitespace()
-        .filter_map(|w| work_dir(format!("{w}\n").as_bytes()))
+        .filter_map(|w| work_dir(format!("{w}\n").as_bytes(), template))
         .collect()
 }
 
@@ -3834,11 +3920,11 @@ fn plugins_step<R: Runner>(
     if !ran.ended.ok() {
         return Err(format!("{made}: {}", ran.failure()));
     }
-    let Some(work) = work_dir(&ran.stdout) else {
+    let Some(work) = work_dir(&ran.stdout, WORK_TEMPLATE) else {
         let e = format!("{made}: mktemp did not answer with a directory of {WORK_TEMPLATE}");
         // What root made is removed where the answer names it safely: a
         // word of it of the template's shape, and nothing else.
-        let named = named_work_dirs(&ran.stdout);
+        let named = named_work_dirs(&ran.stdout, WORK_TEMPLATE);
         if named.is_empty() {
             return Err(e);
         }
@@ -3904,12 +3990,14 @@ fn user_manager_unit(uid: u32) -> String {
 /// alone may open the adapter host's sockets of the instance.
 const INSTANCE_RECORDS: &str = "/etc/tehas/instances";
 
-/// Restart the factory user's systemd manager after the root step of an
-/// install on the adapter upstream's path (#2682). The root step has just
-/// put the factory's user in the instance group, which a step run with
-/// `runuser` takes fresh but the manager keeps from its own start: a
-/// manager that started before the root step leaves every user unit of
-/// the factory outside the group, unable to reach the adapter host. A
+/// Restart the factory user's systemd manager after the install's step
+/// that puts the factory's user in the instance group, on the adapter
+/// upstream's path (#2682): the release's installer on a create, the
+/// root step on an upgrade. That step has just put the user in the
+/// group, which a step run with `runuser` takes fresh but the manager
+/// keeps from its own start: a manager that started before it leaves
+/// every user unit of the factory outside the group, unable to reach
+/// the adapter host. A
 /// create restarts the manager whenever it runs: on a machine the create
 /// has just made this stops nothing of value, and it is the same whether
 /// linger is on or off. The upgrade restarts it only when it runs and
@@ -4193,15 +4281,33 @@ exit 0
     })
 }
 
-/// `create`, and with `upgrade` a factory moved to its tag: from a checkout,
-/// the checkout at the factory's tag is put in place of the one on the
-/// machine; from a release, `tehas update --to` has moved the machine already
-/// (lifecycle) and the install only applies the files and runs `tehas setup`
-/// again. From a release at the machine's tag, a create or an upgrade with
-/// the adapter upstream's word open gets the root step of that release
-/// after the client files and before the new `instance.env`
-/// ([`plugins_due`]); one that runs the installer does not, as the
-/// installer renders the root's unit itself. A create from a checkout off
+/// `create`, and with `upgrade` a factory moved to its tag: from a
+/// checkout, the checkout at the factory's tag is put in place of the one
+/// on the machine; from a release, the create always installs the release
+/// with its installer, and the upgrade's `tehas update --to` has moved the
+/// machine already (lifecycle), so the install applies the files and runs
+/// `tehas setup` again and installs nothing. With the word open the
+/// upgrade gets the root step of that release
+/// ([`plugins_due`]) after the client files and before the new
+/// `instance.env`, and it runs only when this very run saw its own
+/// `tehas update` of the tag exit 0 (`updated`): never a literal, never
+/// an earlier run's answer. That step runs the tehas that
+/// `~/tehas/current` points at, as the login user, so its exit is the
+/// machine's own word too: it decides only when root runs the release's
+/// step, never what root runs. Root runs the release the upgrade fetched
+/// and checked before its bump (`checked`), from a folder only root can
+/// write: the install fetches none of its own
+/// (tehas-app/tehas-industry#2664). A login user who fakes the exit can
+/// make root run that checked step early or again; the rest of the
+/// install then goes on as it would: root still runs only industry's
+/// own commands and the checked release bytes, and the user's steps
+/// run that user's tehas as that user. What
+/// `~/tehas/current` points at decides nothing of what root runs: the
+/// link is under the factory's own home, which the login user can write;
+/// its tehas runs the update whose exit tells when root runs, and root's
+/// step never works from the link itself (tehas-app/tehas-industry#2667).
+/// A create's installer renders the root's unit itself.
+/// A create from a checkout off
 /// the path gives its `bootstrap.sh root` the direct option when the
 /// machine's own `bootstrap.sh` advertises the upstream options in root's
 /// usage ([`bootstrap_direct_probe`]), and removes the client files after
@@ -4214,6 +4320,13 @@ pub fn install<R: Runner>(
     secrets: &Path,
     name: &str,
     upgrade: bool,
+    // Whether this very run saw its own `tehas update` of the factory to
+    // its tag exit 0: the only thing that lets the upgrade's root step
+    // run, and never an earlier run's answer nor a mark left on the
+    // drain. A resumed upgrade runs that update again and passes this
+    // run's own exit of it (lifecycle). A create passes false: its
+    // installer, not an update, brings the machine to the tag.
+    updated: bool,
     industry_version: &str,
     // The login the gateway's minted tokens act as, when the upgrade
     // asked it before its bump: `Some` with the answer GitHub gave, or
@@ -4224,6 +4337,19 @@ pub fn install<R: Runner>(
     // the login here, before anything is touched, as the read below
     // shows.
     bot_login: Option<Option<&str>>,
+    // The folder holding the release this run fetched and checked before
+    // its bump: the only bytes an upgrade's root step works from. The
+    // create passes `None` and fetches its own, into a folder of this
+    // install's own; an upgrade whose root step has no folder in front of
+    // it refuses rather than fetching after the drain
+    // (tehas-app/tehas-industry#2664).
+    checked: Option<&Path>,
+    // The Apps the upgrade read before its bump, their logins asked with
+    // them: the upgrade asks both logins once, before the bump, and both
+    // pushes take the answers from it, so the install asks GitHub their
+    // logins no more (tehas-app/tehas-industry#2667). `None` is the
+    // create's own: it reads the Apps here, before anything is touched.
+    apps: Option<&FactoryApp>,
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let f = settings
@@ -4281,7 +4407,14 @@ pub fn install<R: Runner>(
     }
     // The key is checked before anything is touched: a bad one would stop at
     // tehas setup, after the machine.
-    let apps = FactoryApp::of(runner, settings, f, &all_tokens)?;
+    let borrowed;
+    let apps = match apps {
+        Some(a) => a,
+        None => {
+            borrowed = FactoryApp::of(runner, settings, f, &all_tokens)?;
+            &borrowed
+        }
+    };
     let app = apps.app.clone();
     // The login the tokens the gateway mints act as, the fifth line of
     // the adapter upstream's block: written only when the four are
@@ -4445,9 +4578,9 @@ pub fn install<R: Runner>(
                 // App key, so its cycles could not make the labels they
                 // read: industry's App makes them here, from a checkout,
                 // before the install pushes any file and runs
-                // `bootstrap.sh root`. From a release they are made after
-                // the root step and before `tehas setup`; both orders are
-                // before any cycle can run.
+                // `bootstrap.sh root`. From a release they are made
+                // after its installer and before `tehas setup`; both
+                // orders are before any cycle can run.
                 crate::github::prepare_labels(runner, &apps.industry, &labels_repo)?;
             }
             let src = Sources {
@@ -4487,35 +4620,64 @@ pub fn install<R: Runner>(
                 app_id: Some(app.id),
                 instance,
             };
-            // A machine already at the tag needs no download and no
-            // installer: tehas update moved it there, or an earlier create
-            // did.
-            let installed = at_tag(runner, &m, &f.tag);
-            // At the tag no installer runs, so with the word open the root
-            // step renders the root's unit from the release, on a create
-            // as on an upgrade (decision 1329); the installer does that
-            // itself.
-            let plugins = if installed {
-                plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag))
+            // The kind of run this is decides what of the release runs,
+            // and what root runs after it: the bytes of that step are
+            // the release this run fetched and checked, never
+            // `~/tehas/current`, a link under the factory's own home
+            // that its login user can write
+            // (tehas-app/tehas-industry#2667). What this run saw its own
+            // `tehas update` exit decides only when root runs that step:
+            // the update is the login user's own tehas, so its exit is
+            // the machine's word too, and a login user who fakes it can
+            // bring the checked step early or again; the rest of the run
+            // then goes on as it would: root still runs only industry's
+            // own commands and the checked release bytes, the user's
+            // own steps run that user's tehas as that user, and the
+            // tag reported is that machine's own answer.
+            // The create always installs the release; the installer
+            // makes the user, prepares
+            // the machine with that release's `bootstrap.sh`, root's unit
+            // among its work, and a rerun over an installed release is
+            // what the vendored script is built for. The upgrade installs
+            // nothing: its update moved the machine, and the root step
+            // renders the root's unit from the release.
+            let plugins = plugins_due(client.touched(), upstream.as_ref(), takes_upstream(&f.tag));
+            if upgrade && plugins.is_some() && !updated {
+                return Err(format!(
+                    "the upgrade ran no `tehas update` of {name} to {} that exited 0: \
+                     root runs no step of the release",
+                    f.tag
+                ));
+            }
+            if upgrade && plugins.is_some() && checked.is_none() {
+                return Err(format!(
+                    "the upgrade of {name} fetched and checked no release of {} before its \
+                     bump: this install fetches none of its own",
+                    f.tag
+                ));
+            }
+            // The create's own copy of the release, fetched and checked
+            // here over the bytes as they were downloaded: its sum, its
+            // signature and the installer taken out of it. The installer
+            // and the root step work from the same file; no second read
+            // of another one. An upgrade carries the folder its own run
+            // made before the bump, and downloads nothing here
+            // (tehas-app/tehas-industry#2664).
+            let work_dir = work.0.join(RELEASE_FOLDER);
+            let dir: &Path = if upgrade {
+                checked.unwrap_or(&work_dir)
             } else {
-                None
-            };
-            let dir = work.0.join("tehas-release");
-            if !installed || plugins.is_some() {
-                std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                std::fs::create_dir(&work_dir)
+                    .map_err(|e| format!("{}: {e}", work_dir.display()))?;
                 // The installation on the release repository's owner is
                 // looked up, not read from the instance.
                 // Industry's app: a factory's own is on its repositories alone.
                 // Read-only, and with no credential for a public repository:
                 // the release is only downloaded.
                 let reach = crate::github::Reach::App(apps.industry.clone());
-                // The one check of the tarball, in process, over the bytes
-                // as they were downloaded: its sum, its signature and the
-                // installer taken out of it. The root step unpacks, and
-                // the installer checks, the same file; no second read of
-                // another one.
-                fetch_release(runner, release_repo, &f.tag, &dir, &reach, say)?;
-            }
+                fetch_release(runner, release_repo, &f.tag, &work_dir, &reach, say)?;
+                &work_dir
+            };
             write_instance_env()?;
             resize(runner, &m, say)?;
             run_steps(runner, &machine_steps(&m)?, say)?;
@@ -4531,22 +4693,18 @@ pub fn install<R: Runner>(
             // and the lines but not the unit: the error says so.
             let mut rendered = false;
             let ready = (|| {
-                if installed {
-                    say(&format!("tehas {} is installed", f.tag));
+                if upgrade {
                     // After the client's files, which the plugins slice
                     // refuses to be without, and before the new lines.
                     if let Some(p) = plugins {
-                        plugins_step(runner, &m, &dir, &f.tag, p, &mut rendered, say)?;
+                        plugins_step(runner, &m, dir, &f.tag, p, &mut rendered, say)?;
                     }
                 } else {
-                    run_steps(
-                        runner,
-                        &release_steps(&m, &dir, &f.tag, upstream.as_ref())?,
-                        say,
-                    )?;
+                    release_install(runner, &m, dir, &f.tag, upstream.as_ref(), say)?;
                 }
                 if first {
-                    // The root step has just put the factory's user in the
+                    // The release's installer, or on an upgrade the root
+                    // step, has just put the factory's user in the
                     // instance group, which alone may open the adapter
                     // host's sockets of the instance. The user's own
                     // systemd manager keeps the groups it started with,
@@ -4584,7 +4742,7 @@ pub fn install<R: Runner>(
             if !upgrade && client.on() {
                 // The same call as the checkout's arm, whose order it
                 // differs from in its place alone: here, from a release,
-                // after the root step and before `tehas setup` runs; from
+                // after its installer and before `tehas setup` runs; from
                 // a checkout, before the install. Both are before any
                 // cycle can run. The client's files are on the machine
                 // since before the installer, so a failure here puts them
@@ -4836,23 +4994,26 @@ fn trusted_tehas_keys() -> Vec<String> {
 /// lacks one of the three tarball files, when its SHA-256 is not the one its
 /// `.sha256` names, when its signature does not hold against a key from
 /// [`trusted_tehas_keys`], or when the checked tarball holds no installer: a
-/// release of that shape cannot make a factory this way. On a create this
-/// runs before any machine is touched, so nothing is pushed; the upgrade
-/// reaches it at its install step, after `tehas update` has run, and a
-/// refusal there runs no installer and leaves the factory drained as the
-/// step's other failures do. No key file is read and none is written: the
+/// release of that shape cannot make a factory this way. It runs before
+/// any machine is touched: on a create, so nothing is pushed; on an
+/// upgrade, before the bump and the drain, so a refusal leaves
+/// `factory.toml` as it was and the factory undrained
+/// (tehas-app/tehas-industry#2664). No key file is read and none is written: the
 /// check is given the vendored text directly, and never a key from the
 /// download. Under the `fakes` feature the seeded fixture key of the tests
 /// holds beside the vendored one, so a test can build a release without
 /// tehas's private key; a shipped binary builds without the feature and only
-/// the vendored key holds. The installer root later runs is the member
+/// the vendored key holds. The create calls it before any machine is
+/// touched; the upgrade calls it before its bump and drain, and its
+/// install works from those bytes (tehas-app/tehas-industry#2664). The
+/// installer root later runs is the member
 /// `host/release/install` of the checked tarball, written beside the
 /// downloaded files: never a loose file from the download. The release is
 /// read as `reach` says, by the reader's rule (`crate::github`): with no
 /// credential for a public repository, else the App's token over that
 /// repository alone, which goes in a request's header, never on a command
 /// line.
-fn fetch_release<R: Runner>(
+pub(crate) fn fetch_release<R: Runner>(
     runner: &R,
     repo: &str,
     tag: &str,
@@ -4957,8 +5118,9 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Plugins, RELEASE_KEY, Scratch, UNPACK_SH, Upstream, WORK_SH, is_plain_path,
-        named_work_dirs, plugins_argv, plugins_due, trusted_tehas_keys, work_dir,
+        Plugins, RELEASE_KEY, RELEASE_TEMPLATE, Scratch, UNPACK_SH, Upstream, WORK_SH,
+        WORK_TEMPLATE, is_plain_path, named_work_dirs, plugins_argv, plugins_due,
+        trusted_tehas_keys, work_dir,
     };
     use std::process::Command;
 
@@ -5012,16 +5174,22 @@ mod tests {
     }
 
     /// Of an answer `work_dir` refuses, only the words of the template's
-    /// shape are named for removal.
+    /// shape are named for removal. The rule is one rule for both fresh
+    /// root directories of a run: the work directory and the release
+    /// directory each keep to their own template.
     #[test]
     fn only_a_word_of_the_template_s_shape_is_removed() {
         assert_eq!(
-            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a"),
+            named_work_dirs(b"/root/tehas-plugins.k3Jd9QpX2a", WORK_TEMPLATE),
             ["/root/tehas-plugins.k3Jd9QpX2a"]
         );
         assert_eq!(
-            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n"),
+            named_work_dirs(b"made /root/tehas-plugins.k3Jd9QpX2a\n", WORK_TEMPLATE),
             ["/root/tehas-plugins.k3Jd9QpX2a"]
+        );
+        assert_eq!(
+            named_work_dirs(b"made /root/tehas-release.t7Hq2Nxv4P\n", RELEASE_TEMPLATE),
+            ["/root/tehas-release.t7Hq2Nxv4P"]
         );
         for none in [
             &b""[..],
@@ -5031,21 +5199,32 @@ mod tests {
             b"/root/tehas-plugins.k3Jd9Qp..a",
             b"/root/tehas-plugins.k3Jd9QpX2a/..",
             b"/root/tehas-plugins.*",
+            b"/var/tmp/tehas-release",
+            b"/tmp/tehas-release.t7Hq2Nxv4P",
+            b"/root/tehas-release.t7Hq2Nxv..P",
         ] {
             assert!(
-                named_work_dirs(none).is_empty(),
+                named_work_dirs(none, WORK_TEMPLATE).is_empty()
+                    && named_work_dirs(none, RELEASE_TEMPLATE).is_empty(),
                 "{}",
                 String::from_utf8_lossy(none)
             );
         }
     }
 
-    /// Only a directory the template makes is taken from `mktemp`'s answer.
+    /// Only a directory the template makes is taken from `mktemp`'s
+    /// answer: one line, the template's own prefix, and its `X`s made
+    /// letters and digits. The other template's answer is refused too:
+    /// each fresh root directory of the run keeps to its own template.
     #[test]
     fn the_work_directory_is_one_the_template_makes() {
         assert_eq!(
-            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n").as_deref(),
+            work_dir(b"/root/tehas-plugins.k3Jd9QpX2a\n", WORK_TEMPLATE).as_deref(),
             Some("/root/tehas-plugins.k3Jd9QpX2a")
+        );
+        assert_eq!(
+            work_dir(b"/root/tehas-release.t7Hq2Nxv4P\n", RELEASE_TEMPLATE).as_deref(),
+            Some("/root/tehas-release.t7Hq2Nxv4P")
         );
         for no in [
             &b"/root/tehas-plugins.k3Jd9QpX2a"[..],
@@ -5054,9 +5233,17 @@ mod tests {
             b"/root/tehas-plugins.k3Jd9QpX2\n",
             b"/root/tehas-plugins.k3Jd9QpX2ab\n",
             b"/root/tehas-plugins.k3Jd9Qp..a\n",
+            b"/root/tehas-plugins.k3Jd9QpX2a\n/root/tehas-plugins.k3Jd9QpX2a\n",
+            &b"/root/tehas-release.t7Hq2Nxv4P"[..],
+            b"/var/tmp/tehas-release\n",
+            b"/tmp/tehas-release.t7Hq2Nxv4P\n",
+            b"/root/tehas-release.t7Hq2Nxv4\n",
+            b"/root/tehas-release.t7Hq2Nxv4Pa\n",
+            b"/root/tehas-release.t7Hq2Nxv4P\n/root/tehas-release.t7Hq2Nxv4P\n",
             b"",
         ] {
-            assert!(work_dir(no).is_none(), "{no:?}");
+            assert!(work_dir(no, WORK_TEMPLATE).is_none(), "{no:?}");
+            assert!(work_dir(no, RELEASE_TEMPLATE).is_none(), "{no:?}");
         }
     }
 
