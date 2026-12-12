@@ -873,7 +873,7 @@ fn settings_with_obeya(d: &TestDir) -> settings::Settings {
     .unwrap();
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::give_example_listener_cert(&repo);
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     settings::load(&repo).unwrap_or_else(|p| panic!("{:?}", p.0))
 }
 

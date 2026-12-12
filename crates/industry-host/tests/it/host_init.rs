@@ -68,7 +68,7 @@ fn ready() -> (testing::TestDir, Layout, Host) {
     );
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::give_example_listener_cert(&l.settings());
+    testing::give_example_listener_cert(&l.settings(), settings::adapter_cert_set);
     with_servers(&l.settings());
     let h = Host::default();
     h.answer("uname -r", 0, "6.18.0-1-amd64\n");

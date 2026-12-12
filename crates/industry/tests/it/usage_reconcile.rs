@@ -37,6 +37,7 @@ fn reconcile(state: &Path, from: &str, tokens: &str) -> Output {
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &dir,
+        settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
     std::mem::forget(dir);

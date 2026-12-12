@@ -3259,7 +3259,7 @@ fn example_settings_load() {
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
     let dir = testing::TestDir::new("example-load");
-    testing::copy_example(&root, &dir);
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let s = load(&dir).unwrap();
 
     assert_eq!(s.factories.keys().collect::<Vec<_>>(), ["acme-web"]);
@@ -3285,7 +3285,7 @@ fn the_examples_commented_servers_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    testing::give_example_listener_cert(repo.path());
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let main = &repo.load().unwrap().gateway.unwrap().servers["main"];
     assert_eq!(main.len(), 2, "a main endpoint and a backup");
     assert_eq!(main[0].url, "https://models.example.org/v1");
@@ -4723,7 +4723,7 @@ fn the_examples_commented_archive_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    testing::give_example_listener_cert(repo.path());
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let a = repo.load().unwrap().archive.unwrap();
     assert_eq!(a.dir, PathBuf::from("/var/lib/industry/archive"));
 }
@@ -4744,7 +4744,7 @@ fn the_examples_commented_skills_load() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    testing::give_example_listener_cert(repo.path());
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let s = repo.load().unwrap();
     assert_eq!(
         s.skills,
@@ -6996,7 +6996,7 @@ fn the_examples_commented_fleet_loads() {
         "factories/acme-web/instance.env",
         &read("factories/acme-web/instance.env"),
     );
-    testing::give_example_listener_cert(repo.path());
+    testing::give_example_listener_cert(repo.path(), settings::adapter_cert_set);
     let fleet = Fleet::of(&repo.load().unwrap()).unwrap();
     assert_eq!(fleet.industries["acme"].factories, ["acme-web"]);
     assert_eq!(

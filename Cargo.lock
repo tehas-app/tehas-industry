@@ -2243,7 +2243,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
- "settings",
  "tokio",
 ]
 

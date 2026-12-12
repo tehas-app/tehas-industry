@@ -41,7 +41,7 @@ fn settings(release: &str, api_list: &str) -> (TestDir, settings::Settings) {
     );
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::give_example_listener_cert(&repo);
+    testing::give_example_listener_cert(&repo, settings::adapter_cert_set);
     let toml = repo.join("industry.toml");
     let text = std::fs::read_to_string(&toml).unwrap().replace(
         "\nservers = []\n",
@@ -153,6 +153,7 @@ fn no_annex_registered_lists_none() {
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &dir,
+        settings::adapter_cert_set,
     );
     let example = settings::load(&dir).expect("the example loads");
     std::mem::forget(dir);

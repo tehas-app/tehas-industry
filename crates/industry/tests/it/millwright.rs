@@ -83,7 +83,7 @@ fn at_tag(tag: &str) -> settings::Settings {
     let dir = testing::TestDir::new("millwright-example");
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::copy_example(&root, &dir);
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let mut s = settings::load(&dir).unwrap();
     s.factories.get_mut("acme-web").unwrap().tag = tag.to_owned();
     s

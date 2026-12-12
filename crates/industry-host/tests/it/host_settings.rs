@@ -52,7 +52,7 @@ fn host() -> (testing::TestDir, Layout) {
     );
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::give_example_listener_cert(&l.settings());
+    testing::give_example_listener_cert(&l.settings(), settings::adapter_cert_set);
     with_servers(&l.settings());
     (root, l)
 }

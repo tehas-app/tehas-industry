@@ -23,7 +23,7 @@ use testing::fake_host::{self, Reply};
 pub fn loaded() -> settings::Settings {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example");
     let dir = testing::TestDir::new("provision-example");
-    testing::copy_example(&root, &dir);
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
     assert!(!s.obeya_on());
     assert!(settings::view::Fleet::of(&s).is_err());

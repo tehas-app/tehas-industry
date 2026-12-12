@@ -13,7 +13,7 @@ fn example_dir() -> std::path::PathBuf {
 /// here reads a file after the load, so the folder is left to the runner.
 fn example() -> settings::Settings {
     let dir = testing::TestDir::new("supported-release-example");
-    testing::copy_example(&example_dir(), &dir);
+    testing::copy_example(&example_dir(), &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
     std::mem::forget(dir);
     s

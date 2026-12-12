@@ -25,6 +25,7 @@ fn factory(verb: &str) -> (i32, String) {
     testing::copy_example(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &dir,
+        settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
     std::mem::forget(dir);

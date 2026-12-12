@@ -212,7 +212,7 @@ fn loaded() -> Settings {
     let dir = testing::TestDir::new("loop-example");
     // The example names the gateway's listener certificate at a host path
     // no test host has: the copy carries one that reads beside it.
-    testing::copy_example(&root, &dir);
+    testing::copy_example(&root, &dir, settings::adapter_cert_set);
     let s = settings::load(&dir).unwrap();
     std::mem::forget(dir);
     assert!(!s.obeya_on());

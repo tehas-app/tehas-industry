@@ -3238,7 +3238,7 @@ mod tests {
         );
         // The example names the gateway's listener certificate at a host path
         // no test host has: the copy carries one that reads beside it.
-        testing::give_example_listener_cert(repo);
+        testing::give_example_listener_cert(repo, settings::adapter_cert_set);
         let toml = repo.join(std::path::Path::new("industry").with_extension("toml"));
         let text = std::fs::read_to_string(&toml).unwrap().replace(
             "\nservers = []\n",

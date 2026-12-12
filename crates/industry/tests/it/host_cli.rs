@@ -127,6 +127,7 @@ fn the_project_flag_wins_over_the_setting() {
         testing::copy_example(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
             &dir,
+            settings::adapter_cert_set,
         );
         let mut s = settings::load(&dir).unwrap();
         let (user, image, source) = match &s.backend {
@@ -303,6 +304,7 @@ fn a_concierge_question_not_answered_refuses_both_gates() {
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &dir,
+        settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();
@@ -335,6 +337,7 @@ fn the_root_settings_check_refuses_with_the_concierge_container() {
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &dir,
+        settings::adapter_cert_set,
     );
     let example = std::path::PathBuf::from(dir.path());
     let s = settings::load(&example).unwrap();

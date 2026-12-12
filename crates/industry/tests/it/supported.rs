@@ -17,7 +17,7 @@ fn example_dir() -> std::path::PathBuf {
 /// it names lives at a host path no test host has.
 fn copy_example(to: &Path) {
     copy_tree(&example_dir(), to);
-    testing::give_example_listener_cert(to);
+    testing::give_example_listener_cert(to, settings::adapter_cert_set);
 }
 
 fn copy_tree(from: &Path, to: &Path) {

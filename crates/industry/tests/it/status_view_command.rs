@@ -49,6 +49,7 @@ fn example_repo() -> PathBuf {
     testing::copy_example(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example"),
         &d,
+        settings::adapter_cert_set,
     );
     let repo = PathBuf::from(d.path());
     std::mem::forget(d);
