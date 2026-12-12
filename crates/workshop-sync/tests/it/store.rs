@@ -833,6 +833,8 @@ struct MeetingState {
     released: u64,
     /// A racer or the main thread failed; waiters are leaving.
     broken: bool,
+    /// The first failure handed to a broken meeting, kept for the naming.
+    first_failure: Option<String>,
 }
 
 impl Meeting {
@@ -875,28 +877,53 @@ impl Meeting {
         self.turned.notify_all();
     }
 
-    /// Ends the meeting at once: every waiter leaves.
-    fn break_it(&self) {
+    /// Ends the meeting at once: every waiter leaves, the main thread
+    /// stops claiming, and no further step is turned loose. `failure`
+    /// names what broke it: the meeting keeps the first one handed here,
+    /// so the race names the failure that came first in time, whatever
+    /// order the racers are joined in.
+    fn break_it(&self, failure: Option<String>) {
         let mut st = self.state();
         st.broken = true;
+        if st.first_failure.is_none() {
+            st.first_failure = failure;
+        }
         self.turned.notify_all();
+    }
+
+    /// The first failure the meeting was broken by, if any.
+    fn first_failure(&self) -> Option<String> {
+        self.state().first_failure.clone()
     }
 }
 
 const STEPS: u64 = 300;
 const RACERS: u64 = 8;
 
-/// The racing body, shared by the test and by its law. The main thread
+/// A racer made to fail: which racer, at which step, and how long it
+/// waits once its step is turned loose before failing instead of
+/// claiming. The waiting lets one law bring two failures in a named
+/// order, the earlier one first in time.
+struct MadeToFail {
+    racer: u64,
+    step: u64,
+    wait: std::time::Duration,
+}
+
+/// The racing body, shared by the test and by its laws. The main thread
 /// makes each step's fresh claim and the racers press its aged key
 /// together, as the workshop's threads do: each racer goes through its
 /// own handle to the store, so separate connections leave one claim's
-/// commit window really open under the others' reads. `fail` names a
-/// racer and a step at which that racer returns an error instead of
-/// claiming, so a law can show that a failing racer ends the race. Err
-/// names the first failure seen; a racer that panics ends it likewise.
+/// commit window really open under the others' reads. `fail` names the
+/// racers made to return an error instead of claiming at a chosen step,
+/// so the laws can show that a failing racer ends the race. Once the
+/// meeting is broken the main thread claims and releases no more and the
+/// racers claim nothing beyond the steps already in the water: the race
+/// ends at once. Err names the failure the meeting saw first, whatever
+/// order the racers are joined in; a racer that panics ends it likewise.
 fn racing_reclaims(
     path: &Path,
-    fail: Option<(u64, u64)>,
+    fail: &[MadeToFail],
     claimed_after_break: &AtomicU64,
 ) -> Result<Vec<Vec<CommentKey>>, String> {
     let store = open(path);
@@ -911,14 +938,17 @@ fn racing_reclaims(
                     let raced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut claims = Vec::new();
                         for step in 0..STEPS {
-                            if fail == Some((racer, step)) {
-                                meeting.break_it();
-                                return Err(format!(
-                                    "racer {racer} was made to fail at step {step}"
-                                ));
-                            }
                             if !meeting.wait_for_turn(step) {
                                 return Ok(claims);
+                            }
+                            if let Some(made) = fail
+                                .iter()
+                                .find(|made| made.racer == racer && made.step == step)
+                            {
+                                std::thread::sleep(made.wait);
+                                let what = format!("racer {racer} was made to fail at step {step}");
+                                meeting.break_it(Some(what.clone()));
+                                return Err(what);
                             }
                             match handle.claim(
                                 "alpha",
@@ -935,8 +965,9 @@ fn racing_reclaims(
                                     claims.push(claim);
                                 }
                                 Err(e) => {
-                                    meeting.break_it();
-                                    return Err(format!("racer {racer} at step {step}: {e}"));
+                                    let what = format!("racer {racer} at step {step}: {e}");
+                                    meeting.break_it(Some(what.clone()));
+                                    return Err(what);
                                 }
                             }
                         }
@@ -945,13 +976,14 @@ fn racing_reclaims(
                     match raced {
                         Ok(result) => result,
                         Err(p) => {
-                            meeting.break_it();
                             let what = p
                                 .downcast_ref::<String>()
                                 .cloned()
                                 .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
                                 .unwrap_or_else(|| "unknown".to_owned());
-                            Err(format!("racer {racer} panicked: {what}"))
+                            let what = format!("racer {racer} panicked: {what}");
+                            meeting.break_it(Some(what.clone()));
+                            Err(what)
                         }
                     }
                 })
@@ -964,15 +996,15 @@ fn racing_reclaims(
                 break;
             }
             if let Err(e) = store.claim("alpha", 7, "ann", &format!("chat-{step}"), t, false) {
-                meeting.break_it();
-                return Err(format!("the fresh claim of step {step}: {e}"));
+                meeting.break_it(Some(format!("the fresh claim of step {step}: {e}")));
+                break;
             }
             meeting.turn_around(step);
         }
         // The loop ran to its end or stopped at a break: either way the
         // meeting breaks here, every waiter leaves, and joining waits
         // only for the claims already in the water.
-        meeting.break_it();
+        meeting.break_it(None);
         let results: Vec<Result<Vec<CommentKey>, String>> = racers
             .into_iter()
             .map(|racer| {
@@ -981,12 +1013,17 @@ fn racing_reclaims(
                     .unwrap_or_else(|_| Err("a racer thread ended in a panic".to_owned()))
             })
             .collect();
-        if let Some((racer, _)) = fail {
-            // The law's racer always returns its error: name that one,
-            // whatever else failed while the race ran.
-            if let Err(e) = &results[racer as usize] {
-                return Err(e.clone());
-            }
+        // The first failure the meeting kept is the one to name, not the
+        // failure of the lowest-numbered racer. When a law injects a
+        // single failure, name that racer's own: an unrelated real
+        // failure must not steal the naming from the racer made to fail.
+        if fail.len() == 1
+            && let Err(e) = &results[fail[0].racer as usize]
+        {
+            return Err(e.clone());
+        }
+        if let Some(e) = meeting.first_failure() {
+            return Err(e);
         }
         let mut won = Vec::new();
         for result in results {
@@ -1007,7 +1044,7 @@ fn racing_reclaims(
 fn two_racing_reclaims_of_one_aged_key_carry_one_press() {
     let d = dir();
     let after_break = AtomicU64::new(0);
-    let won = racing_reclaims(&d.join("chat.db"), None, &after_break)
+    let won = racing_reclaims(&d.join("chat.db"), &[], &after_break)
         .expect("every racer claims its aged key without error");
     for step in 0..STEPS {
         let taken = won
@@ -1036,7 +1073,15 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
     let d = dir();
     let after_break = AtomicU64::new(0);
     let started = std::time::Instant::now();
-    let outcome = racing_reclaims(&d.join("chat.db"), Some((3, 1)), &after_break);
+    let outcome = racing_reclaims(
+        &d.join("chat.db"),
+        &[MadeToFail {
+            racer: 3,
+            step: 1,
+            wait: std::time::Duration::ZERO,
+        }],
+        &after_break,
+    );
     let ended = started.elapsed();
     let e = outcome.expect_err("the racer made to fail ends the race with an error");
     assert!(e.contains("made to fail"), "{e}");
@@ -1049,6 +1094,36 @@ fn a_racer_that_fails_ends_the_race_with_its_error() {
         ended < std::time::Duration::from_secs(20),
         "the race took {ended:?} to end, not seconds"
     );
+}
+
+/// The first failure in time is the one the race names, even when the
+/// later failure belongs to the lower-numbered racer: racer 5 fails as
+/// soon as its step is turned loose, racer 2 only a second after, so the
+/// race returns racer 5's error. Naming failures by racer order would
+/// answer with racer 2 here.
+#[test]
+fn the_race_names_the_failure_that_came_first_in_time() {
+    let d = dir();
+    let after_break = AtomicU64::new(0);
+    let outcome = racing_reclaims(
+        &d.join("chat.db"),
+        &[
+            MadeToFail {
+                racer: 5,
+                step: 1,
+                wait: std::time::Duration::ZERO,
+            },
+            MadeToFail {
+                racer: 2,
+                step: 1,
+                wait: std::time::Duration::from_secs(1),
+            },
+        ],
+        &after_break,
+    );
+    let e = outcome.expect_err("the racers made to fail end the race with an error");
+    assert!(e.contains("racer 5 was made to fail"), "{e}");
+    assert!(!e.contains("racer 2"), "{e}");
 }
 
 /// A key is stored under the folded login, as the cut press is: the same
