@@ -1169,9 +1169,10 @@ generator's `NOT_PUBLIC` as building.
   install asked to run the step otherwise refuses by
   name. A create always installs the release from a fresh folder root
   makes with `mktemp`, and runs no root step: its installer renders the
-  root's unit itself. What `~/tehas/current` points at is never read:
-  the link lives under the factory's own home, which its login user can
-  write, and nothing a login user can write decides what root runs.
+  root's unit itself. `~/tehas/current` is run, not read: the link lives
+  under the factory's own home, which its login user can write; the
+  update its tehas runs tells when root runs the root step, and nothing
+  a login user can write decides what root runs.
   This holds whether the factory is on the path, moves onto it, changes
   its address, pins or client paths, leaves it, or was never on it. An
   upgrade with `--no-drain` runs no root step, so with the word listed
