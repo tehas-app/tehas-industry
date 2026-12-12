@@ -379,6 +379,64 @@ pub fn host_as_user(user: &str, cmd: &[String]) -> HostLine {
     }
 }
 
+/// The line that asks the host for the uid of `user`: `id -u <user>`,
+/// whose trimmed answer is one number. A caller of
+/// [`host_as_user_from`] asks it through its runner when the process is
+/// neither root nor that user, and takes an answer that is not one
+/// number, or no answer, as no answer.
+pub(crate) fn uid_of_line(user: &str) -> HostLine {
+    HostLine {
+        program: "id",
+        args: words(&["-u", user]),
+    }
+}
+
+/// The line for a run on the host as `user`, chosen by who this process
+/// is. `me` is its effective uid, None when the machine did not say;
+/// `user_uid` is the question of the user's uid, asked at most once, and
+/// only where the answer can change the line.
+///
+/// Root, and a process whose uid the machine did not say, take the one
+/// runuser line of [`host_as_user`] and ask nothing of the host first:
+/// root never runs a command itself in files another user owns, and an
+/// unknown caller is put on the line the machine's own runuser will
+/// refuse rather than on a guessed one. A process that is that user runs
+/// the command itself, `cmd`'s first word the program: the machine's
+/// runuser refuses every caller that is not root, that user among them,
+/// so that user's own tools are what may read files of their own. Anyone
+/// else is refused by name, told who it runs as, who the user is and its
+/// uid, and to run the command with sudo or as that user. The order is
+/// the safety: root is decided before any question to the host, so an
+/// answer to that question that the caller controls can only ever send a
+/// non root caller to run the command as itself.
+pub fn host_as_user_from(
+    me: Option<u32>,
+    user: &str,
+    user_uid: impl FnOnce() -> Option<u32>,
+    cmd: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let Some(me) = me.filter(|who| *who != 0) else {
+        let line = host_as_user(user, cmd);
+        return Ok((line.program.to_owned(), line.args));
+    };
+    match user_uid() {
+        Some(uid) if uid == me => {
+            let (program, args) = cmd
+                .split_first()
+                .ok_or_else(|| format!("{user}: no command was given to run"))?;
+            Ok((program.clone(), args.to_vec()))
+        }
+        uid => Err(match uid {
+            Some(uid) => format!(
+                "this process runs as uid {me}, which is neither root nor {user} (uid {uid} on this host): run it with sudo, or as {user}"
+            ),
+            None => format!(
+                "this process runs as uid {me}, which is neither root nor {user}, whose uid this host does not say: run it with sudo, or as {user}"
+            ),
+        }),
+    }
+}
+
 /// `args` as root in `n`, kept as a question is.
 fn root(p: &Project, n: &str, args: &[&str]) -> Line {
     let mut out = words(&["exec", n, "--"]);

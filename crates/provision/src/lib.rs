@@ -79,7 +79,7 @@ pub use hold::{
 pub use incus::factory::{Backend, Factory, Incus, Output, RUN_TIMEOUT, first_line, read_disk};
 pub use journal::{FACTORY, GATE, args, line, write as journal_write};
 
-pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user};
+pub use incus::argv::{BRIDGE, Line, PUT_SH, host_as_user, host_as_user_from};
 pub use incus::transport::{How, Local, Transport};
 #[cfg(feature = "fakes")]
 pub use incus::transport::{Replay, Sample};

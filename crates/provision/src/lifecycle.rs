@@ -397,6 +397,12 @@ pub struct Upgrade<'a> {
     /// The release industry runs, which the factory's env is given, as
     /// [`create::create`] takes it.
     pub industry_version: &'a str,
+    /// The effective user of the process, None when `/proc` does not say.
+    /// The check of the settings checkout lets that user run its own
+    /// git, sends root through runuser, and refuses anyone else: the
+    /// check answers whether root may later act on settings the industry
+    /// user can write.
+    pub me: Option<u32>,
 }
 
 /// Why `upgrade` stopped. A value industry cannot use is told apart from a
@@ -422,7 +428,12 @@ pub enum Stop {
 /// checkout. Industry never commits, so it refuses instead: `industry-pull`
 /// runs `git pull --ff-only`, and a checkout it cannot move is left as it
 /// is, so a dirty file blocks every later settings pull.
-fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(), Stop> {
+fn checkout_is_clean<R: Runner>(
+    runner: &R,
+    repo: &Path,
+    file: &str,
+    me: Option<u32>,
+) -> Result<(), Stop> {
     let repo_text = repo.display().to_string();
     let words = create::strings(&argv_owners::git_argv(&[
         "-C",
@@ -432,14 +443,34 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
         "--",
         file,
     ]));
-    // The checkout belongs to the industry user, who can change it and the
-    // git config that reaches it: root asks no git of it. The check runs as
-    // that user, on the one host line the machine port owns for a run as a
-    // user, where git reads a checkout of its own user and does not refuse
-    // for dubious ownership (#2357).
-    let words = crate::host_as_user(crate::layout::USER, &words);
+    // The check decides whether root later acts on a checkout the
+    // industry user can write, so who runs it is settled before the
+    // checkout is read, on the line the adapter owns. Root never runs git
+    // in that checkout: git would read the user's files and config as
+    // root, and refuse for dubious ownership (#2357), so root's line
+    // through runuser runs git as the user, where git reads a checkout of
+    // its own user. The industry user runs git itself: the elevated run
+    // of `sudo industry factory upgrade` is that user, and the machine's
+    // runuser refuses every caller that is not root, that user among
+    // them, so a check asking runuser of it stopped every host upgrade.
+    // Anyone else is refused by name before the checkout is read, and a
+    // process whose uid the machine did not say takes root's line, which
+    // the machine's runuser then refuses: fail safe, never a direct run
+    // on a guess. The uid of the user is asked of the host once, and
+    // only where the answer can change the line.
+    let uid_line = crate::incus::argv::uid_of_line(crate::layout::USER);
+    let user_uid = || {
+        runner
+            .ask(uid_line.program, &uid_line.args)
+            .ok()
+            .filter(|out| out.ok())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|text| text.trim().parse::<u32>().ok())
+    };
+    let (program, args) = crate::host_as_user_from(me, crate::layout::USER, user_uid, &words)
+        .map_err(Stop::Failed)?;
     let out = runner
-        .ask(words.program, &words.args)
+        .ask(&program, &args)
         .map_err(|e| Stop::Failed(e.to_string()))?;
     if !out.ok() {
         return Err(Stop::Failed(format!(
@@ -462,13 +493,19 @@ fn checkout_is_clean<R: Runner>(runner: &R, repo: &Path, file: &str) -> Result<(
 /// the file as it was. The machine may have been read before the
 /// refusal, for the release it runs (with `--no-drain`) or, on a plain
 /// upgrade, its status: a read changes nothing.
-fn refuse_bump<R: Runner>(runner: &R, repo: &Path, name: &str, tag: &str) -> Result<(), Stop> {
+fn refuse_bump<R: Runner>(
+    runner: &R,
+    repo: &Path,
+    name: &str,
+    tag: &str,
+    me: Option<u32>,
+) -> Result<(), Stop> {
     if !queue::milestone::is_tag(tag) {
         return Err(Stop::Settings(format!(
             "--tag {tag:?} is not a release tag like v0.9.0"
         )));
     }
-    checkout_is_clean(runner, repo, &settings::factory_file(name))
+    checkout_is_clean(runner, repo, &settings::factory_file(name), me)
 }
 
 /// `--tag`: write the new tag into the factory's `factory.toml`.
@@ -725,6 +762,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
         repo,
         name,
         tag,
+        me,
         ..
     } = target;
     // A flag these words do not allow, before anything is read or asked.
@@ -818,7 +856,7 @@ pub async fn upgrade<R: Runner, B: Backend>(
     // machine has already been read above, for the release it runs; a
     // read changes nothing.
     if let Some(tag) = tag {
-        refuse_bump(runner, repo, name, tag)?;
+        refuse_bump(runner, repo, name, tag, me)?;
     }
     // The release the machine runs now is checked too, exactly as the push
     // before `tehas update` will need it (`on_machine` gives its four lines

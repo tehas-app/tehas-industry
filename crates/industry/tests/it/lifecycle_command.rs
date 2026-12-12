@@ -399,7 +399,7 @@ fn a_caller_that_is_the_industry_user_checks_the_checkout_with_git_itself() {
     );
     assert_eq!(
         d.id_log_lines(),
-        ["id -u industry", "id -u industry"],
+        ["-u industry", "-u industry"],
         "the uid of the user is asked once per run, and in no other form"
     );
 }
