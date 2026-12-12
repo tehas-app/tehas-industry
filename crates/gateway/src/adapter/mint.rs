@@ -228,6 +228,15 @@ struct Repository {
     full_name: String,
 }
 
+/// What [`answered`] reads from GitHub's answer to a cycle's mint: the
+/// token's permissions as GitHub answered them, and the one repository.
+/// The pair travels under this name so the value of a permission appears
+/// in no function's signature; the type stays the module's.
+struct Answered {
+    permissions: serde_json::Map<String, serde_json::Value>,
+    repository: Repository,
+}
+
 /// What mints: industry's App, when the settings give its key, and the
 /// host of GitHub's API; and the `adapter` tokens kept.
 pub(crate) struct Minter {
@@ -413,7 +422,8 @@ impl Minter {
             return Err(refused(MINT, id.clone()));
         };
         let (permissions, repository) = if cycle {
-            answered(&answer.body, repo).ok_or_else(|| refused(MINT, id.clone()))?
+            let read = answered(&answer.body, repo).ok_or_else(|| refused(MINT, id.clone()))?;
+            (read.permissions, read.repository)
         } else {
             (serde_json::Map::new(), Repository::default())
         };
@@ -576,10 +586,7 @@ fn narrow(answer: &[u8], asked: &Permissions, name: &str) -> bool {
 /// zero or a shape it cannot name, or a full name of another owner. The
 /// cycle's mint refuses such an answer as every other failure, with
 /// nothing answered in its place; the `adapter` class never asks this.
-fn answered(
-    answer: &[u8],
-    repo: &str,
-) -> Option<(serde_json::Map<String, serde_json::Value>, Repository)> {
+fn answered(answer: &[u8], repo: &str) -> Option<Answered> {
     let serde_json::Value::Object(v) = serde_json::from_slice(answer).ok()? else {
         return None;
     };
@@ -601,14 +608,14 @@ fn answered(
     if !full_name.eq_ignore_ascii_case(repo) {
         return None;
     }
-    Some((
-        permissions.clone(),
-        Repository {
+    Some(Answered {
+        permissions: permissions.clone(),
+        repository: Repository {
             id,
             name: name.to_owned(),
             full_name: full_name.to_owned(),
         },
-    ))
+    })
 }
 
 #[cfg(test)]
