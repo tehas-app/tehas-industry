@@ -4549,15 +4549,19 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
         int.said()
     );
     int.type_in(b"\x03");
-    // The child's own signal that it heard the Ctrl-C: its mark on disk,
-    // and, when the terminal still lives to carry it, the word it says.
-    // The word alone is not enough: the Ctrl-C ends this test binary's
-    // other half, the session leader that owns the terminal, and the
-    // terminal can go before the child's line is on its way, while the
-    // mark stays. A loaded host can also be late with the key and slow to
-    // run the trap, so the wait carries the 8 second bound the waits
-    // above use, not the five the child's old ten-second timer left room
-    // for.
+    hears_the_ctrl_c(&int, &mark);
+}
+
+/// The Ctrl-C half of the two terminal laws, after the key was typed: the
+/// child's own signal that it heard the Ctrl-C is its mark on disk, and,
+/// when the terminal still lives to carry it, the word it says. The word
+/// alone is not enough: the Ctrl-C ends this test binary's other half, the
+/// session leader that owns the terminal, and the terminal can go before
+/// the child's line is on its way, while the mark stays. A loaded host can
+/// also be late with the key and slow to run the trap, so the wait carries
+/// the 8 second bound the waits above use, not the five the child's old
+/// ten-second timer left room for.
+fn hears_the_ctrl_c(int: &Pty, mark: &Path) {
     let began = Instant::now();
     while !int.said().contains("heard")
         && !mark.exists()
@@ -4571,6 +4575,27 @@ fn a_child_on_a_terminal_reads_it_and_hears_its_ctrl_c() {
         int.said()
     );
     assert!(mark.exists(), "the child made its mark: {}", int.said());
+}
+
+/// The same terminal check when the run that starts it ignores the Ctrl-C:
+/// an ignored signal survives exec, so the terminal child starts with
+/// SIGINT ignored too, and a shell that is not interactive cannot trap a
+/// signal it entered ignored (POSIX). Any `cmd &` from a shell that is not
+/// interactive starts its run that way, so the child must meet SIGINT at
+/// its default before its script sets the trap. The mode is started under
+/// `sh` with SIGINT ignored, as that `cmd &` does.
+#[test]
+fn a_child_on_a_terminal_hears_its_ctrl_c_when_the_run_ignores_sigint() {
+    let dir = testing::TestDir::new("provision-ctrl-c-ignored");
+    let mark = dir.join("heard");
+    let mut int = Pty::start_ignoring_sigint("tty-int", &[(MARK, &mark.display().to_string())]);
+    assert!(
+        int.saw("ready", Duration::from_secs(8)),
+        "the child started: {}",
+        int.said()
+    );
+    int.type_in(b"\x03");
+    hears_the_ctrl_c(&int, &mark);
 }
 
 /// Names what [`in_a_session_of_its_own`] does when it is run again.
@@ -4603,15 +4628,37 @@ impl Pty {
             .map(|w| format!("'{w}'"))
             .collect::<Vec<_>>()
             .join(" ");
-        let mut child = Command::new("script")
-            .args(["-q", "-e", "-c", &line, "/dev/null"])
+        Pty::spawn(
+            Command::new("script").args(["-q", "-e", "-c", &line, "/dev/null"]),
+            mode,
+            env,
+        )
+    }
+
+    /// `start`, with the run's SIGINT ignored at its entry, as a `cmd &`
+    /// from a shell that is not interactive does: what the child on the
+    /// terminal inherits then is what the law named below checks the
+    /// child does not depend on.
+    fn start_ignoring_sigint(mode: &str, env: &[(&str, &str)]) -> Pty {
+        let line = again()
+            .iter()
+            .map(|w| format!("'{w}'"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        // `line` travels as $0: putting it in the script text would ask
+        // the shell there to read its quotes a second time.
+        let outer = "trap '' INT; exec script -q -e -c \"$0\" /dev/null";
+        Pty::spawn(Command::new("sh").args(["-c", outer, &line]), mode, env)
+    }
+
+    fn spawn(command: &mut Command, mode: &str, env: &[(&str, &str)]) -> Pty {
+        command
             .env(SESSION, mode)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
         let out: Arc<Mutex<Vec<u8>>> = Arc::default();
         let (mut pipe, kept) = (child.stdout.take().unwrap(), Arc::clone(&out));
         std::thread::spawn(move || {
